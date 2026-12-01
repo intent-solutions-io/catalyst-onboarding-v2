@@ -4,12 +4,15 @@
 |---|---|
 | Document | 038-OD-OPNS-inbox-collector-recovery-runbook |
 | Date | 2026-12-01 |
-| Status | Proposed. Written from the code on `main` at `d957dfd` during the provider outage that began 2026-11-26 (bead `9kg.97`); not yet exercised against a real recovery. Section 7 lists what is unverified. |
+| Status | Proposed. Written from the code on `main` at `a8eeea2` during the provider outage that began 2026-11-26 (bead `9kg.97`) and reviewed against the code by the operations specialist. **Not exercised against a real recovery.** Section 8 lists what is unverified. |
 | Applies to | The applicant mailbox collector (`correspondence.inbound.Collect`) in any live environment |
 | Classification | Public repository: no hosts, addresses, credentials or mailbox values |
 
-Every step that changes production is marked **WRITE** and needs the owner's go at that moment. Everything
-else is read-only.
+Every step that changes production is marked **WRITE** and needs the owner's go at that moment. Reads of
+production database rows or of the provider mailbox are outside the standing host preflight (`032` section 2.1
+reads neither); they are run by the owner or under the owner's explicit go. Never paste a Message-ID, a
+subject or an address into a bead, a pull request or this repository: record only UIDs, the UIDVALIDITY and
+counts.
 
 ## 1. What an outage looks like
 
@@ -25,37 +28,51 @@ replies wait in the mailbox, unread by Catalyst.
   `catalyst_health` report `collector.failing` and, once the watermark is older than three poll intervals,
   `collector.stale_watermark`. Without a scheduled health check nobody is told (bead `9kg.101`).
 - Reminders, escalations and lapses whose due time is later than the watermark are deferred, so silence is
-  never mistaken for "no reply". After six deferrals each opens a `collector_stale` staff item and keeps
-  waiting.
+  never mistaken for "no reply". Each retries every ten minutes; on its sixth look, after five counted
+  deferrals, it opens a `collector_stale` staff item and keeps waiting.
+- Filing copies of sent mail and reconciling uncertain sends also need IMAP, so those wait too.
 
-How to tell, read-only: the first line of the status wrapper, or `correspondence_health` (the `collector`
+How to tell, read-only: the first line of the status wrapper, `correspondence_health` (the `collector`
 section), or the cursor row on the staff queue (state, reason, watermark, failures).
 
-## 2. The normal return (the mailbox keeps its UIDVALIDITY)
+## 2. Decide which case you are in
 
-Nothing needs to be done. The next scheduled pass connects and collection resumes.
+| What the cursor shows once IMAP answers again | Case | Go to |
+|---|---|---|
+| State `ok`, failures back to 0, `last_uid` rising | The mailbox kept its UIDVALIDITY | Section 3 |
+| State `resync`, a `mailbox_uidvalidity_changed` item | UIDVALIDITY changed on a normal cursor | Section 4 |
+| State `blocked`, `blocked_reason=takeover_uidvalidity_mismatch` | UIDVALIDITY changed on a takeover cursor | Sections 4 and 5 |
+| State `blocked`, any other reason | Something else changed at the provider | Section 6 |
+
+## 3. The normal return (the mailbox kept its UIDVALIDITY)
+
+Nothing needs to be done to the collector. The next scheduled pass connects and collection resumes.
 
 1. Passes run one poll interval apart (60 seconds by default), **50 messages per pass**
    (`CATALYST_MAIL_BATCH_SIZE`). A full batch does not trigger an immediate next pass, so a backlog of *n*
    messages takes about *n*/50 minutes.
-2. The first pass that stores anything resets `consecutive_failures`, so `collector.failing` clears early.
+2. Any pass that does not fail resets `consecutive_failures`, so `collector.failing` clears on the first one.
 3. The watermark moves only on a **complete** pass: 50 or fewer messages left, no overrun, no fetch failure.
    Until then `collector.stale_watermark` stays, and reminders and lapses stay deferred. That is the design:
    a reminder must not go out while the applicant's reply is still in the backlog.
-4. Each stored reply is associated and trusted or held by the rule in force (`016` section 4 C; `037`).
-5. After the first complete pass, deferred reminders, escalations and lapses look again on their next retry
-   (ten minutes). Quiet hours and the minimum gap between reminders still apply. A case whose reply arrived in
-   the backlog and was trusted is `reply_pending`, so its reminder is held and its lapse is cancelled.
+4. Each stored reply is associated, then trusted or held, by the rule in force (`016` section 4 C; `037`).
+5. After the first complete pass, deferred reminders, escalations and lapses look again on their next retry.
+   Quiet hours and the minimum gap between reminders still apply. A trusted backlog reply puts its questions
+   in `reply_pending`, which holds their reminders; a lapse is cancelled because a trusted message from the
+   applicant now exists after the lapse was scheduled.
 
-**Order relative to the held-reply re-check (`037` section 4.3).** `correspondence_retrust` reads stored
-columns and does not need the collector. Run it **before collection resumes, or as soon as it does**: a
-released reply puts its questions in `reply_pending`, which holds their reminders. The returning backlog
-does not protect replies that were collected and held before the outage.
+**The held-reply re-check comes first (`037` sections 4.3 and 6).** `correspondence_retrust` reads stored
+columns and does not need the collector. Run its dry run, show the owner the count, then `--apply
+--approval-ref <reference>` (**WRITE**) **before collection resumes, or as soon as it does**: a released
+reply holds the reminders for its questions, and the returning backlog does not protect replies that were
+collected and held before the outage. At reply-reading activation level 2 every released reply whose reading
+satisfies all its questions continues at once, unread by a person; `037` section 6 describes releasing at
+level 1 first.
 
 ### Recovery is finished when
 
-- the cursor is `ok`, `blocked_reason` is empty, `consecutive_failures` is 0 and `complete_through_at` is
-  within three poll intervals of now;
+- the cursor is `ok`, `blocked_reason` is empty, `consecutive_failures` is 0, `complete_through_at` is within
+  three poll intervals of now, and `complete_through_uid` is not below `last_uid`;
 - `correspondence_health` reports none of `collector.blocked`, `collector.failing`,
   `collector.stale_watermark`, `collector.broken_chain`;
 - the reply section shows the backlog's replies leaving `awaiting_processing`, and the reminder section shows
@@ -67,78 +84,102 @@ does not protect replies that were collected and held before the outage.
   on the staff queue once recovery is finished.
 - Read the cases whose replies arrived in the backlog before trusting the queue to be current.
 
-## 3. The mailbox comes back with a different UIDVALIDITY
+## 4. The mailbox comes back with a different UIDVALIDITY
 
 A provider that rebuilds or moves a mailbox may issue a new UIDVALIDITY. UIDs then mean nothing across the
 change. What happens depends on how the cursor was started.
 
 | Cursor | What the collector does | What you see |
 |---|---|---|
-| Normal (`start_mode` not `takeover`) | Re-walks the whole mailbox under the new validity. Messages already stored are recognised by their content digest and have no second effect. | State `resync`, a `mailbox_uidvalidity_changed` item, then back to `ok`. Acknowledge the item. |
+| Normal (`start_mode` not `takeover`) | Re-walks the whole mailbox under the new validity. A message already stored is recognised by its content digest (a headers-only one by Message-ID, size and internal date) and has no second effect. | State `resync`, a `mailbox_uidvalidity_changed` item, then back to `ok`. Acknowledge the item. |
 | Takeover (the cursor was started at a chosen UID so that an earlier system's history is not read as new mail) | **Stops before reading anything.** A re-walk from UID 1 would store the earlier system's history as new applicant mail. | State `blocked`, `blocked_reason=takeover_uidvalidity_mismatch`, a `collector_blocked` item, no further pass queued. |
 
 A takeover cursor in this state stays blocked until an operator restarts it at a position proved against the
-new validity. That is section 4.
+new validity. That is section 5.
 
-**Do not** run `correspondence_mailbox recover` on a takeover cursor. It refuses a blocked cursor, and on an
-unblocked one it rewinds to UID 1 under the stored validity with no takeover guard, which would ingest the
-earlier system's history.
+**Do not** run `correspondence_mailbox recover` on a takeover cursor. It refuses a blocked cursor (its
+refusal text names the restart action, which is the wrong tool for this block), and on an unblocked one it
+rewinds to UID 1 with no guard on the rewind, which would ingest the earlier system's history.
 
 **Do not** use the staff "restart collector" action for this block. It sets the state back to `ok` without
 changing the stored validity, so the next pass blocks again.
 
-## 4. Restarting a takeover cursor after a UIDVALIDITY change (WRITE; owner's go; get it right once)
+## 5. Restarting a takeover cursor after a UIDVALIDITY change (WRITE; owner's go)
 
 `catalyst_mail_cursor_start --from-uid N --uidvalidity V --override`
 
+**There is no supported correction once a pass has read mail under `V`.** Prove `N` before running it.
+
+- Run it **only** when the cursor is `blocked` with `takeover_uidvalidity_mismatch`. On a cursor that is
+  still running, a pass in flight could write its own position over the new one.
 - `V` is the mailbox's new UIDVALIDITY. `N` is the first UID, under `V`, that Catalyst should read.
 - The command makes **no connection**. It does not check `V` or `N` against the server. A wrong `V` blocks
-  the next pass with nothing read, which is recoverable. **A wrong `N` cannot be detected afterwards.**
-- It refuses non-positive values, and refuses when a stored message location already exists at or after `N`
-  under `V`.
+  the next pass with nothing read, which is recoverable. **A wrong `N` cannot be detected by the code.**
+- Its one refusal for a position (a stored location already exists at or after `N` under `V`) cannot fire
+  after a reset, because nothing is stored under the new `V` yet. It protects nothing here.
 - It sets the cursor to `V`, position `N - 1`, state `ok`, clears the block and the failure count, clears the
-  watermark, opens a `mailbox_history_out_of_scope` item and queues a pass. It writes a log line naming the
-  host user. It writes no application event and no journal entry, so record the act in the release notes
-  (`032`).
+  watermark, opens a `mailbox_history_out_of_scope` item and queues a pass unless one is already queued or
+  running. It writes a log line naming the host user, no application event and no journal entry: record the
+  act in the private operations record.
 
-### Choosing N
+### What a wrong N does
 
-The two errors are not symmetric.
+| Error | Effect |
+|---|---|
+| `N` before the original takeover boundary | The earlier system's messages have no stored digest, so they are stored as new mail. Any that thread to a known Message-ID from the verified address are trusted, can reopen a lapsed case, and at activation level 2 can be read and applied with nobody looking (`037`). |
+| `N` after the first unread message | The mail before `N` is never read. The watermark passes it, and reminders and lapses treat those applicants as silent. Nothing detects it. |
+| `N` anywhere inside the mail Catalyst already stored | Safe. Stored messages are recognised and have no second effect; everything after them is read. |
 
-| Error | Effect | Detectable |
-|---|---|---|
-| `N` too early (before the original takeover boundary) | The earlier system's messages have no stored digest, so they are stored as new applicant mail: wrong replies on live cases. | Only by reading what was stored. |
-| `N` too late | Mail before `N` is never read. The watermark passes it, and reminders and lapses treat those applicants as silent. | No. |
-| `N` exactly at, or a little before, the first message Catalyst itself stored | Messages Catalyst already holds are recognised by digest (`duplicates_seen` rises, no second effect). Everything after them is read. | Yes: `duplicates_seen` equals the overlap. |
+### Choosing N: inside what Catalyst already holds, near its end
 
-So the safe choice is: **`N` = the new UID of the earliest message Catalyst itself stored.** Everything from
-there on is either already held (and deduplicated) or new. To find it:
+Catalyst stored a contiguous run of messages from the original takeover boundary up to the outage. Every
+position inside that run is safe, and the further from its start the further from the earlier system's
+history. So:
 
-1. Read-only, from the database: the earliest stored inbound message's `Message-ID`, internal date and size
-   (the first row by stored location under the old validity).
-2. Read-only, from the mailbox, with a client the owner already uses (webmail shows headers; an IMAP client
-   can `EXAMINE` and `SEARCH HEADER Message-ID`): the mailbox's UIDVALIDITY (`V`) and the UID of that same
-   message (`N`). Catalyst has no command that prints the server's values; they are read only inside a pass.
-   A second IMAP login is an external act on the provider account and belongs to the owner.
-3. Check the neighbours: the message after it in the mailbox should be the second one Catalyst stored. If the
-   order does not match, or the message cannot be found, **stop and leave the cursor blocked** (`035` section
+1. From the database (read-only, owner's go): the stored messages in stored order, with each one's
+   Message-ID, internal date and size. Keep the list off any public surface.
+2. From the mailbox, without changing it: the new UIDVALIDITY (`V`) and the new UID of each of those
+   messages. Use an IMAP client that opens the folder with `EXAMINE` and fetches with `BODY.PEEK` or headers
+   only. **Webmail is not read-only: opening a message marks it seen.** A second IMAP login is an act on the
+   provider account and belongs to the owner. Catalyst has no command that prints the server's values; they
+   are read only inside a pass.
+3. Check the whole mapping, not one pair:
+   - every stored message is found, and the new UIDs are in the same order as the stored order;
+   - internal dates do not decrease along the new UIDs across the stored run and into the outage window;
+   - every message newer than the last stored one has a UID above that message's new UID;
+   - the number of messages between the first and the last stored one matches what Catalyst holds, allowing
+     only for messages that staff knowingly moved or deleted.
+4. If all of that holds, **`N` = the new UID of about the fifth-latest stored message.** An error of a few
+   positions either way still lands inside stored mail.
+5. If any check fails, or a message cannot be found, **stop and leave the cursor blocked** (`035` section
    8.1): no contiguous boundary can be proved, and a person must decide what to do with the mailbox.
 
-Deduplication depends on the provider having preserved the message bytes. If it rewrote them (added headers,
-re-encoded), the same `Message-ID` arrives with a different digest and is stored as a `message_id_conflict`
-item, not associated. A burst of those right after the restart means exactly that; stop and read them before
-going on.
+### Doing it
 
-### After the restart
+1. Stop the worker (**WRITE**), so the queued pass waits.
+2. Run the command (**WRITE**).
+3. Read the cursor back: `uidvalidity` is `V`, `last_uid` is `N - 1`, state `ok`, `start_mode` `takeover`.
+4. Start the worker (**WRITE**).
 
-- Watch the first passes: `duplicates_seen` should rise by the number of messages Catalyst already held, then
-  stop rising.
-- Then section 2 applies (backlog, watermark, reminders, clean-up).
-- The old `collector_blocked` item is not resolved by the command and has no resolution on the staff queue.
-  It stays open until that is fixed (section 7).
+### Checking it worked
+
+- Among the locations stored under `V`, **none at or below the last stored message's new UID may be marked
+  `new`.** Every one of those must be `digest` or `metadata` (recognised). `duplicates_seen` is cumulative,
+  counts digest matches only and is not reset by the command, so do not judge by it.
+- A `new` location in that range means a message Catalyst did not hold was ingested: either earlier-system
+  history, or the provider rewrote the message bytes so a stored message no longer matches. The same
+  Message-ID with different bytes shows as a `message_id_conflict` item and is not associated.
+- If that happens: stop the worker (**WRITE**), pause automation for each application a wrongly stored
+  message was attached to (**WRITE**), and resolve each on the staff queue (dismiss or mark as spoofed).
+  Stored locations are insert-only; nothing is deleted. Then decide with the owner how to continue.
+- After a clean start, check per `035` section 8.1: no duplicate reply, welcome or signing request went out,
+  the pauses that existed are still in place, and replies to first-generation threads still associate.
+- Then section 3 applies (backlog, watermark, reminders, clean-up).
+- The old `collector_blocked` item is not resolved by the command, and the restart action that would resolve
+  it is refused once the cursor is no longer blocked. It stays open until that gap is closed (section 8).
 - Acknowledge the new `mailbox_history_out_of_scope` item.
 
-## 5. Other reasons a returning collector blocks at once
+## 6. Other reasons a returning collector blocks at once
 
 A provider that moves a mailbox to new hardware may also change what the collector connects to. These block
 on the **first** occurrence and queue no further pass:
@@ -148,27 +189,34 @@ on the **first** occurrence and queue no further pass:
 | `tls_refused` | A new certificate that does not verify for the configured host | Owner: confirm the provider's host name; never switch verification off |
 | `peer_refused` | The host resolves to an address outside the allowed set | Owner: host configuration change (WRITE) |
 | `auth_failed` | The mailbox password or login changed | Owner: credential change (WRITE, secret rotation per `027`) |
-| `not_configured`, `takeover_cursor_not_set` | Configuration lost in a redeploy | Owner: configuration (WRITE) |
+| `not_configured` | Mail configuration missing after a redeploy | Owner: configuration (WRITE) |
+| `takeover_cursor_not_set` | The takeover setting is on but the cursor was not started by `catalyst_mail_cursor_start` | Owner: section 5; the restart action only blocks again |
 
 `protocol_error` and `folder_missing` block after five failures in a row.
 
-Once the cause is fixed, the staff "restart collector" action (WRITE) queues a pass again. It is the right
-tool for these blocks, and the wrong one for `takeover_uidvalidity_mismatch`.
+Once the cause is fixed, the staff "restart collector" action (WRITE) queues a pass again and resolves the
+cursor's open items. It is the right tool for `tls_refused`, `peer_refused`, `auth_failed` and
+`not_configured`, and the wrong one for the two takeover reasons.
 
-## 6. Every production write in this runbook
+## 7. Every production write in this runbook
 
-Each needs the owner's go when it is done: `catalyst_mail_cursor_start --override`; the staff restart action;
-any host, credential or environment change; any redeploy; any external IMAP login to the provider;
-`correspondence_retrust --apply`; staff acknowledgements and pauses.
+Each needs the owner's go when it is done: `correspondence_retrust --apply`; stopping and starting the
+worker; `catalyst_mail_cursor_start --override`; the staff restart action; any host, credential or
+environment change; any redeploy; any IMAP login to the provider; staff acknowledgements, resolutions and
+pauses. Reads of the production database and of the mailbox are not writes but are still the owner's to run
+or approve.
 
-## 7. Not verified, and gaps found while writing
+## 8. Not verified, and gaps found while writing
 
 - This runbook has not been exercised against a real recovery. The takeover block and restart are covered by
   synthetic tests only (`tests/test_legacy_mailbox_takeover.py`, `tests/test_mailbox_takeover.py`).
 - Whether the provider's migration preserves message bytes, internal dates and UID order is unknown.
-- No command prints the server's UIDVALIDITY, UIDNEXT or the UID of a given `Message-ID`, and
-  `catalyst_mail_cursor_start` has no dry run. A read-only inspection command would remove the riskiest
-  manual step in section 4.
-- `collector_blocked` has no staff resolution, so the item outlives a takeover restart.
-- `correspondence_mailbox recover` has no takeover guard.
+- No command prints the server's UIDVALIDITY, UIDNEXT or the UID of a stored message, and
+  `catalyst_mail_cursor_start` has no dry run and no check against the server. A read-only inspection command
+  that maps stored messages to server UIDs would remove the riskiest manual step in section 5.
+- A wrong `--override` has no rollback once a pass has read.
+- `collector_blocked` cannot be resolved after a takeover restart.
+- `correspondence_mailbox recover` has no guard against rewinding a takeover cursor.
+- UIDs reused under an unchanged UIDVALIDITY (a mailbox restored from a backup) are not detected; the
+  watermark could advance over them.
 - An `unreachable` outage opens no staff item; only a scheduled health check reveals it (bead `9kg.101`).
