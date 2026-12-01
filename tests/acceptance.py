@@ -2001,6 +2001,7 @@ P6_SUPPORTING = {
         "test_clarification::test_9kg99_the_policy_never_applies_a_staff_associated_reply_or_a_mixed_reading",
         "test_clarification::test_9kg99_the_activation_level_and_its_gate_are_fixed_in_code_and_checked_at_start_up",
         "test_clarification::test_9kg99_end_to_end_a_collected_reply_with_no_provider_result_is_read_and_applied_for_both_questions",
+        "test_clarification::test_9kg99_an_answer_leads_to_reassessment_and_admission_with_no_person",
     ],
     "9kg.100 the owner-run re-check releases held replies that pass the rule in force through the collector's own step, and touches nothing else (037)": [
         "test_processing::test_9kg100_a_dry_run_reports_what_would_be_released_and_changes_nothing",

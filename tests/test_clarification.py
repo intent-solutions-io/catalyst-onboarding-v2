@@ -1522,6 +1522,39 @@ def test_9kg99_the_activation_level_and_its_gate_are_fixed_in_code_and_checked_a
         assert len(problems({name: "2"})) == 1, name  # never from the environment
 
 
+def test_9kg99_an_answer_leads_to_reassessment_and_admission_with_no_person(
+    c, monkeypatch, settings
+):
+    """The outcome 037 was decided for, in one chain: the applicant answers, the reply policy settles the question,
+    the reassessment runs, and the routine policy admits. No staff actor appears after the question was approved."""
+    admit = valid(recommendation="admit", confidence="high")
+    for finding in admit["criteria"]:
+        finding.update(
+            rating="supported",
+            summary="Shown in the sample.",
+            citations=[{"evidence_alias": "E1", "quote": QUOTE}],
+        )
+    app, q, received, seen = answered(
+        c, monkeypatch, settings, interpretation(answer()), admit
+    )
+    asked = app.events.order_by("-id").first().pk
+    run_worker()
+    run_worker()
+    app.refresh_from_db()
+    q.refresh_from_db()
+    assert seen["calls"] == 2 and q.status == "satisfied" and app.stage == "admitted"
+    after = list(app.events.filter(pk__gt=asked).values_list("kind", "actor_type"))
+    kinds = [kind for kind, _ in after]
+    assert "question_outcomes_confirmed" in kinds and "routine_advanced" in kinds
+    assert kinds.index("question_outcomes_confirmed") < kinds.index("routine_advanced")
+    assert not [
+        kind for kind, actor in after if actor == "staff"
+    ]  # nobody clicked anything
+    assert not StaffItem.objects.filter(
+        application=app, status="open", reason_code="reply_needs_review"
+    ).exists()
+
+
 SECOND = "I also wrote the synthetic test suite myself"
 
 
