@@ -2525,7 +2525,7 @@ production on a host, which stays the owner's go (`9kg.31.5`, `029` section 13).
   `mail_password` secret. The post-restore step (the reconcile kind: the Sent-folder read, never SMTP) runs in
   `post-restore` with the owner's login, and its lift runs in `restore` with the erasure key added for that run only,
   so the erasure key and the mail password are never in one process. `restore` keeps the administrator password and
-  has no route out. The trusted authserv-id is a required input too, or every inbound reply reads unverified. The
+  has no route out. The trusted authserv-id is a required input too; without it every inbound reply reads unverified under `CATALYST_REPLY_TRUST=provider_dmarc` (under the default `sender_and_thread`, `037`, a threaded reply from the verified address is trusted without it). The
   host firewall restricts the network's destinations to the mail host, and its readback is a deploy gate (`9kg.28`);
   Documenso's route is a separate decision with its canary (`9kg.31.2`). A test pins which services hold the route
   and the secret; the staging definition is unchanged.
