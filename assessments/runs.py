@@ -288,7 +288,7 @@ class RunAssessment:
                     Run.INVALID_OUTPUT,
                     exc.code,
                     staff="assessment_failed",
-                    requests=F("requests_used") + REQUESTS_PER_ATTEMPT,
+                    requests=REQUESTS_PER_ATTEMPT,
                     validation_codes=exc.problems,
                 )
             else:
@@ -602,11 +602,13 @@ class RunAssessment:
             AssessmentInvocation.objects.filter(run=run, attempt=claim.attempt).update(
                 status="completed", finished_at=Now()
             )
+            # Added to what earlier attempts of this run already counted (9kg.104): an ending that makes no request of
+            # its own (a refusal, a budget stop, a provider error) must not erase a rejected attempt's requests.
             _finish_run(
                 run,
                 status,
                 error_code=code,
-                requests_used=requests,
+                requests_used=F("requests_used") + requests,
                 validation_codes=list(validation_codes),
             )
             if staff:

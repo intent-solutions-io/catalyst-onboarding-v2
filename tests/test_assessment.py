@@ -1267,3 +1267,59 @@ def test_9kg104_schema_codes_use_only_the_schemas_own_names_and_are_bounded():
     )
     assert agent.schema_problems(RuntimeError("no cause"), Outer) == []
     assert agent.schema_problems(wrapper, object) == []  # a diagnostic never raises
+
+
+def test_9kg104_an_ending_without_requests_keeps_what_a_rejected_attempt_already_counted(
+    a, monkeypatch
+):
+    """A rejected first attempt, then a provider failure on the last attempt: the run ends failed, and the two
+    requests the rejected attempt made are still on it."""
+    bad = valid(quote="A quote that appears nowhere in the evidence")
+    app, run, seen = assessed(
+        a, monkeypatch, bad, bad, RuntimeError("synthetic provider failure")
+    )
+    again()
+    run.refresh_from_db()
+    assert seen["calls"] == 3 and run.status == "failed"
+    assert run.error_code == "provider_RuntimeError" and run.requests_used == 2
+    assert open_items(app, "assessment_failed") == 1
+
+
+def test_9kg104_an_answer_refused_with_no_validation_error_still_gets_a_reason():
+    from types import SimpleNamespace
+
+    class Refused(Exception):
+        pass
+
+    # what run_checked records when the library gives up with nothing chained (no tool call, an unparsed one)
+    assert (
+        agent.schema_problems(
+            Refused("Exceeded maximum output retries (1)"), SimpleNamespace()
+        )
+        == []
+    )
+    assert agent.NO_DETAIL == "rejected_before_checks"
+
+
+def test_9kg104_a_plain_text_answer_is_recorded_as_rejected_before_checks(
+    a, monkeypatch, settings
+):
+    from pydantic_ai.messages import TextPart
+
+    settings.CATALYST_ASSESSMENT_ATTEMPTS = 1
+    seen = {"calls": 0}
+
+    def respond(messages, info):
+        seen["calls"] += 1
+        return ModelResponse(
+            parts=[TextPart("I would rather answer in prose. ada@example.test")]
+        )
+
+    monkeypatch.setattr(agent, "TEST_MODEL", FunctionModel(respond))
+    app = collect(a, work_url_1=url(a, "/w"), contribution="I wrote the parser.")
+    run_worker()
+    run = AssessmentRun.objects.get(application=app)
+    assert run.status == "invalid_output" and seen["calls"] == 2
+    assert run.validation_codes == [
+        "rejected_before_checks"
+    ]  # a reason, and none of the model's words

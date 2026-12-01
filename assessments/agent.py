@@ -75,6 +75,9 @@ class InvalidOutput(Exception):
 
 
 SCHEMA_CODES = 8  # at most this many schema codes on one rejected answer
+NO_DETAIL = (
+    "rejected_before_checks"  # the library gave up with no validation error to name
+)
 
 
 def _field_names(schema) -> set:
@@ -395,7 +398,14 @@ def run_checked(
         )
         # 9kg.104: when the last answer never reached `check` because the typed schema refused it, say which fields
         # failed and how, so a rejected run is not left without a reason (the earlier answer's codes would mislead).
-        raise InvalidOutput(code, schema_problems(exc, output_type) or last) from None
+        # Neither a schema error nor one of our own checks: the answer was refused before either could speak
+        # (typically no tool call at all, or one that could not be parsed). Say so, instead of recording nothing.
+        found = (
+            (schema_problems(exc, output_type) or last or [NO_DETAIL])
+            if code == "invalid_output_after_repair"
+            else last
+        )
+        raise InvalidOutput(code, found) from None
     except ModelUnavailable, InvalidOutput, BudgetStop:
         raise
     except (

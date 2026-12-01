@@ -2017,6 +2017,9 @@ P6_SUPPORTING = {
         "test_assessment::test_9kg104_a_second_rejection_ends_the_run_for_staff_and_nothing_is_asked_a_fifth_time",
         "test_assessment::test_9kg104_an_answer_the_schema_refuses_says_which_fields_and_never_what_the_model_wrote",
         "test_assessment::test_9kg104_schema_codes_use_only_the_schemas_own_names_and_are_bounded",
+        "test_assessment::test_9kg104_an_ending_without_requests_keeps_what_a_rejected_attempt_already_counted",
+        "test_assessment::test_9kg104_an_answer_refused_with_no_validation_error_still_gets_a_reason",
+        "test_assessment::test_9kg104_a_plain_text_answer_is_recorded_as_rejected_before_checks",
     ],
     "9kg.70 the custody key store's faults page under their own codes, an erased document's absent key never (026)": [
         "test_custody_health::test_9kg_70_a_healthy_store_raises_nothing_and_an_erased_document_is_counted_never_paged",
