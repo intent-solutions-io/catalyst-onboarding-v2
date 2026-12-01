@@ -26,7 +26,7 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.db import connection, transaction
-from django.db.models import CharField, Exists, OuterRef, Sum
+from django.db.models import CharField, Exists, F, OuterRef, Sum
 from django.db.models.functions import Cast, Coalesce, Now
 
 from applications.models import Application, ApplicationEvent, Stage
@@ -281,15 +281,18 @@ class RunAssessment:
         except agent.ModelUnavailable as exc:
             self._end(claim, run, Run.REFUSED, str(exc), staff="assessment_failed")
         except agent.InvalidOutput as exc:
-            self._end(
-                claim,
-                run,
-                Run.INVALID_OUTPUT,
-                exc.code,
-                staff="assessment_failed",
-                requests=REQUESTS_PER_ATTEMPT,
-                validation_codes=exc.problems,
-            )
+            if claim.final:
+                self._end(
+                    claim,
+                    run,
+                    Run.INVALID_OUTPUT,
+                    exc.code,
+                    staff="assessment_failed",
+                    requests=REQUESTS_PER_ATTEMPT,
+                    validation_codes=exc.problems,
+                )
+            else:
+                self._retry_rejected(claim, run, exc)
         except agent.BudgetStop as exc:
             self._end(claim, run, Run.CAPPED, str(exc), staff="assessment_capped")
         except agent.ProviderError as exc:
@@ -599,17 +602,56 @@ class RunAssessment:
             AssessmentInvocation.objects.filter(run=run, attempt=claim.attempt).update(
                 status="completed", finished_at=Now()
             )
+            # Added to what earlier attempts of this run already counted (9kg.104): an ending that makes no request of
+            # its own (a refusal, a budget stop, a provider error) must not erase a rejected attempt's requests.
             _finish_run(
                 run,
                 status,
                 error_code=code,
-                requests_used=requests,
+                requests_used=F("requests_used") + requests,
                 validation_codes=list(validation_codes),
             )
             if staff:
                 _staff(Application.objects.get(pk=run.application_id), staff, run)
 
         ledger.finish(claim, self, status=ledger_status, error=code, write=write)
+
+    def _retry_rejected(self, claim, run, exc) -> None:
+        """9kg.104: an answer rejected after its one repair is asked for once more before a person is. A model's
+        output varies from call to call, and in production one run in five ended here with nobody re-queueing it, so
+        the case sat at `assessing`. Bounded by the action's attempts (`CATALYST_ASSESSMENT_ATTEMPTS`), the same
+        bound a provider error retries under, and by every budget the pre-call checks again. The rejected attempt
+        stays counted; what was wrong with it (reason codes only) is recorded as an event. The run carries the codes of
+        its last rejected attempt only when it ends rejected, so a run that then succeeds shows none."""
+
+        def write():
+            AssessmentInvocation.objects.filter(run=run, attempt=claim.attempt).update(
+                status="completed", finished_at=Now()
+            )
+            AssessmentRun.objects.filter(pk=run.pk, status=Run.RESERVED).update(
+                status=Run.QUEUED,
+                requests_used=F("requests_used") + REQUESTS_PER_ATTEMPT,
+            )
+            event(
+                Application.objects.get(pk=run.application_id),
+                "assessment_output_rejected",
+                {
+                    "run": str(run.public_id),
+                    "attempt": claim.attempt,
+                    "code": exc.code,
+                    "validation_codes": list(exc.problems),
+                },
+                actor_ref=f"pending_action:{claim.id}",
+            )
+
+        ledger.finish(
+            claim,
+            self,
+            status=Status.QUEUED,
+            error=exc.code,
+            write=write,
+            due_in=ledger.retry_delay(claim.attempt),
+        )
 
     def _succeed(self, claim, run, request, outcome):
         import pydantic_ai
@@ -628,7 +670,7 @@ class RunAssessment:
                 output=data,
                 output_sha256=snapshot.snapshot_sha256(data),
                 flags=flags(outcome.output, request),
-                requests_used=outcome.requests,
+                requests_used=F("requests_used") + outcome.requests,
                 input_tokens=outcome.input_tokens,
                 output_tokens=outcome.output_tokens,
                 provider=outcome.provider,

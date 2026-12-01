@@ -32,8 +32,11 @@ assert unsafe(text + ' someone@example.test')
 
 @pytest.mark.parametrize("fault", ["", "quote", "unsafe_text"])
 def test_p3_long_narratives_keep_provenance_checks_without_wasting_a_repair(
-    a, monkeypatch, fault
+    a, monkeypatch, settings, fault
 ):
+    settings.CATALYST_ASSESSMENT_ATTEMPTS = (
+        1  # one attempt: these check a rejected run, not the retry before it (9kg.104)
+    )
     output = valid()
     output["criteria"][0]["summary"] = (
         "The sample describes parser implementation and validation. " * 20

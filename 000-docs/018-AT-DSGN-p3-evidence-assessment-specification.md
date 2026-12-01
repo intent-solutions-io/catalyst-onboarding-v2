@@ -524,7 +524,7 @@ GATE-S1 and GATE-P2.
 | TEST-P3-22 | a fabricated alias or a quote not found verbatim fails validation, repairs once, then staff | 3B.2 |
 | TEST-P3-23 | `admit` with an unsupported required criterion is flagged, not altered | 3B.2 |
 | TEST-P3-24 | delimiter and role-marker injection is neutralized; the rendered request keeps its fencing | 3B.2 |
-| TEST-P3-25 | malformed output: one repair, never a third request; nothing partial stored | 3B.2 |
+| TEST-P3-25 | malformed output: one repair, never a third request in the attempt; nothing partial stored. Since 2026-12 (`9kg.104`) a rejected attempt is followed by one further attempt (the action's attempt bound, `CATALYST_ASSESSMENT_ATTEMPTS`) before the run ends for staff; every request stays counted | 3B.2 |
 | TEST-P3-26 | budgets per run and per application, including a race for the last unit on separate connections | 3B.2 |
 | TEST-P3-27 | provider timeout and server error: at most the stated attempts, then `failed` | 3B.2 |
 | TEST-P3-28 | input changed between freeze and call: `refused: input_changed`, no call | 3B.2 |
@@ -725,6 +725,13 @@ boundary. Their findings were applied before merge; the dispositions are below.
   - `result.usage` is a property;
   - `UsageLimits` has `total_tokens_limit` (F-4 corrected);
   - `retries=1` gives exactly one repair.
+  - **Amended 2026-12 (`9kg.104`):** an answer still rejected after its repair no longer ends the run at once. The
+    run is re-queued for one more attempt under the action's attempt bound, the bound a provider error already
+    retries under, and the pre-call checks every budget again. The rejected attempt is recorded as an
+    `assessment_output_rejected` event with reason codes only. An answer the typed schema refused is recorded as
+    `schema:<error type>:<field path>` codes built from the schema's own field names, never from model text.
+    Production read of 2026-12-01 (a dated snapshot): 14 of 67 runs had ended rejected with no retry, 10 of them
+    with no reason recorded.
 - **Live models.** They are refused in three layers:
   1. `ALLOW_MODEL_REQUESTS = False` is set when `assessments/agent.py` is imported, which is the only path to a
      model. **Deviation from 5.5:** it is not set in `ready()`, because importing PydanticAI costs about 2 s in
