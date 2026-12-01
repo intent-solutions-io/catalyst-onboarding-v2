@@ -42,8 +42,9 @@ Every document in this directory is **preliminary and subject to review** until 
 | [034-RA-ANLY-first-generation-to-v2-drop-in-parity-inventory.md](034-RA-ANLY-first-generation-to-v2-drop-in-parity-inventory.md) | First-generation to v2 drop-in parity inventory: the live service step by step, a 49-row parity table, what the swap must change, the ten gaps an applicant or the owner would notice, first-generation work in flight; feeds the drop-in replacement epic | Analysis 2026-10-30, filed 2026-10-31; recommendations only |
 | [035-AT-DSGN-first-generation-import-mapping.md](035-AT-DSGN-first-generation-import-mapping.md) | The first-generation import (`catalyst_import_v1`, bead bgl.16): mapping per first-generation table, state to stage, submission keys, why agreements become member-on-file records, what is lossy, what in-flight cases need from v2, and the operator's run | Design 2026-10-31; built and tested on synthetic data; not yet run against production |
 | [036-AT-DSGN-discord-community-access.md](036-AT-DSGN-discord-community-access.md) | Optional reviewed Discord identity binding, role obligations, recovery and erasure integration (`9kg.81`) | In development; default off; synthetic evidence only |
+| [037-AT-DECR-owner-decisions-reply-trust-and-automatic-continuation-2026-12-01.md](037-AT-DECR-owner-decisions-reply-trust-and-automatic-continuation-2026-12-01.md) | Owner decisions of 2026-12-01: a reply threaded to mail we sent, from the verified address, is trusted without a provider result (`CATALYST_REPLY_TRUST`); at activation level 2 the reply policy applies a fully satisfied reading and the case continues; held replies are re-checked by `correspondence_retrust` (`9kg.98`, `9kg.99`, `9kg.100`) | Decided 2026-12-01; implementation in development; not released; synthetic evidence only |
 
-Next free number: `036`.
+Next free number: `038`.
 
 **After-action reports** go in `000-aars/` inside this directory (filing standard v4.5 §3.1.3): global
 `NNN`, `NNN-AA-AACR-<slug>.md`, from the template above. Filed: `014` (first slice), `017` (P2), `020` (P3), `022` (P4), `025` (P5), `028` (P6). Cadence: `009` section 10.

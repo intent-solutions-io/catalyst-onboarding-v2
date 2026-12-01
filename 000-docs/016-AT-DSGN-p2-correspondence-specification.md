@@ -41,7 +41,8 @@
 **Judgement is not automated in P2.** A trusted reply from a person that may answer a question is routed
 to staff confirmation, and a held `interpret_reply` action is created for P3. No reply satisfies a
 question by itself, and no code path in P2 calls a model. Staff-confirmed outcomes are an intermediate
-implementation, not a change to the longer-term automation objective.
+implementation, not a change to the longer-term automation objective. (Since `037`, 2026-12-01: at reply
+interpretation activation level 2 the reply policy may apply a fully satisfied reading; see `037` section 4.2.)
 
 **The P3 interface is typed but not implemented.** It is a Python protocol, `ReplyInterpreter`, in
 `correspondence/interpreter.py`. It imports neither PydanticAI nor any model client.
@@ -54,7 +55,7 @@ implementation, not a change to the longer-term automation objective.
   into the derivative text). P3 validates deterministically that every cited span exists, and that a
   question requiring evidence has an attachment or link actually present (`004` J-07 step 2).
 - **While the staff-confirmation default holds** (`004` J-07; POL-04, POL-06), even a P3 outcome is a
-  proposal that staff confirm.
+  proposal that staff confirm. The owner ended that default for one case on 2026-12-01 (`037` section 4.2).
 
 **Out of scope:**
 
@@ -578,7 +579,7 @@ recovery **never** uses `from_now` and **never** silently skips messages already
 | C0 Automatic and bounce first | `auto_markers` and delivery-status reports; `association.py`, using the same pure check as D1 | inside B4 | Runs **before** trust and association. A bounce is matched only through the original Message-ID embedded in it, is never a reply, and its effects are fail-safe (D1). Its `message/delivery-status` and `message/rfc822` parts are parsed as headers only. An automatic message never sets `reply_pending`. | TEST-P2-02, 10, 33; system |
 | C1 Association | `In-Reply-To`, then `References` | the matched application and `ApprovedMessage` | Exact, case-insensitive match against our stored Message-IDs only. No match: `exception` with reason `unmatched`, plus a staff item. A reply to a closed application resolves to that application and becomes an exception; it is never applied to a newer application with the same address. | TEST-P2-01, 18; staff |
 | C2 Sender | `From` | `from_matches_verified_address` | Exactly one mailbox, compared by exact case-folded comparison of the ASCII (IDNA) form. If Unicode normalization would change the address, it counts as a mismatch. `Reply-To`, `Sender` and display names are never used. | TEST-P2-16; staff |
-| C3 Authentication evidence and trust | `Authentication-Results`; the trust table below | `auth_evidence`, `trust_decision` | Only the **topmost** header whose authserv-id equals the configured trusted id is read; any other is `untrusted`. **Catalyst reads that header's `dmarc=` result and never computes alignment itself**: the trusted receiving MTA does. Its `spf=` and `dkim=` results are recorded for staff only. RFC 8601 requires the receiving MTA to delete forged instances of its own authserv-id (section 5) and leaves the trust relationship to configuration (section 1.6). Whether the production provider does this is unverified (8.3). In P2 the trusted id is a synthetic setting, and the test server stamps the header. | TEST-P2-17; staff |
+| C3 Authentication evidence and trust | `Authentication-Results`; the trust table below | `auth_evidence`, `trust_decision` | Only the **topmost** header whose authserv-id equals the configured trusted id is read; any other is `untrusted`. **Catalyst reads that header's `dmarc=` result and never computes alignment itself**: the trusted receiving MTA does. Its `spf=` and `dkim=` results are recorded for staff only. RFC 8601 requires the receiving MTA to delete forged instances of its own authserv-id (section 5) and leaves the trust relationship to configuration (section 1.6). Whether the production provider does this is unverified (8.3). In P2 the trusted id is a synthetic setting, and the test server stamps the header. **Amended 2026-12-01 (`037`):** in the production read of 2026-12-01 (a dated snapshot, `037` section 2) no stored message carried a provider result, so under the default rule `CATALYST_REPLY_TRUST=sender_and_thread` a reply that answers a Message-ID we know, from the verified address, is trusted without one; see the amendment under the trust table. | TEST-P2-17; staff |
 | C4 Queue | exception rows; `StaffItem` | one open item per dedupe key | Staff associate, dismiss or mark as spoofed, under the permission matrix (F). **No association or resolution changes the verified identity, the recipient, adopted evidence or the admission stage.** Associating a message links it to an application and nothing more. | TEST-P2-06, 18, 53, 54; staff |
 
 **Trust table** (DMARC under RFC 9989: a pass needs an authenticated identifier, from SPF or DKIM,
@@ -597,12 +598,25 @@ No row grants authority to change the verified identity or to satisfy a question
 staff associate an `unverified` message, it then behaves as `trusted` for that message only, with the
 actor recorded.
 
+**Amendment of 2026-12-01 (owner decisions, `037`).** The table above is the rule `provider_dmarc`. The
+default rule is now `sender_and_thread`, the first generation's: when the trusted authserv-id reported no
+usable result (the fourth row), a reply that answers a Message-ID we know and whose `From` matches is
+`trusted`, with `auth_evidence` still recorded. A DMARC `fail` is still `auth_failed`, a mismatched sender is
+still `sender_mismatch`, contradictory DMARC results stay `unverified`, and a message associated only by a
+subject reference stays `unverified` without a pass. The full table is `037` section 4.1. Replies held under
+the earlier rule are re-checked by the owner-run `correspondence_retrust` (`037` section 4.3).
+
+No row changes the verified identity. A trust row still never satisfies a question by itself; since `037` a
+question may be satisfied without staff only by the reply policy, on a validated reading in which every
+question is satisfied and nothing is flagged (`037` section 4.2, activation level 2). At levels 0 and 1 staff
+confirm every outcome as before.
+
 ### D. Reply processing
 
 | Step | Input and owner | Records and transaction | Permitted action; failures and recovery | Tests; next party |
 |---|---|---|---|---|
 | D1 Classify | `process_reply` (automated, subject `application`, so a pause holds it); `processing.py` | One transaction: application, questions, message, then the fenced action | A delivery-status report is a **bounce**. A hard bounce (5.x.x) for our message and the verified recipient pauses automation and opens a staff item; a soft bounce (4.x.x) is recorded only. RFC 3834 markers (`Auto-Submitted` other than `no`) or `Precedence: bulk, junk or auto_reply`, auto-reply headers and list headers mean **automatic**. **The autoresponder rule (one rule, used everywhere):** a single automatic message is classified `automated_reply`, never answered, satisfies nothing, and neither suppresses reminders nor pauses automation. Automatic messages count toward the loop threshold, and crossing it pauses automation and opens a staff item. | TEST-P2-02, 10, 33, 34; system |
-| D2 Reply from a person | a `trusted` (or staff-associated) message | The message stays `awaiting_processing`; a held `interpret_reply` per question that is still open; item `reply_needs_review` | Questions stay `reply_pending` until staff confirm (D3), close the reply (D4) or withdraw the question. P3 proposals, once they exist, also go to staff for confirmation. | TEST-P2-08, 09, 43, 44; staff, then P3 |
+| D2 Reply from a person | a `trusted` (or staff-associated) message | The message stays `awaiting_processing`; a held `interpret_reply` per question that is still open; item `reply_needs_review` | Questions stay `reply_pending` until staff confirm (D3), close the reply (D4) or withdraw the question. P3 proposals, once they exist, also go to staff for confirmation; since `037` the reply policy applies a fully satisfied, unflagged one at activation level 2 and leaves every other with staff. | TEST-P2-08, 09, 43, 44; staff, then P3 |
 | D3 Outcome | `confirm_question_outcome` (F) | One transaction: application, questions, message; compare-and-set the message from `awaiting_processing` to `processed`; apply each link; refresh question status; synchronize reminders (E3); cancel held `interpret_reply`; event | `satisfied`, `partial` (question becomes `partially_answered`) or `not_addressed` (question returns to `open`). Links already `void_withdrawn` or `stale` are skipped. A concurrent loser does nothing. P2 changes no application stage (ADR-13). | TEST-P2-08, 09, 32; staff, then P3 |
 | D4 Close without outcome | `close_reply_without_outcome` (permission `confirm_question_outcome`), for a reply with no pending link left (for example, all its questions were withdrawn) or with no questions at all | One transaction: compare-and-set the message from `awaiting_processing` to `processed`, with a reason code; resolve its `reply_needs_review` item; write the event | No question changes. A human reply is still read before it is closed. | TEST-P2-50; staff |
 
@@ -722,8 +736,8 @@ update. Providers are never called while a row lock is held (`ledger.py` rule 3)
 
 | Threat | Control |
 |---|---|
-| Spoofed `From` | The trust table (C3): only `trusted` affects questions or reminders; satisfaction always needs staff confirmation; no row changes identity |
-| A learned Message-ID in a forged reply | Association uses the Message-ID; trust needs the sender and the evidence, against the matched application only |
+| Spoofed `From` | The trust table (C3): only `trusted` affects questions or reminders; no row changes identity. Since `037` a spoofed `From` that also answers a known Message-ID is trusted when the provider reports nothing; what the forger gains is listed in `037` section 5: answering open questions, which reopens a lapsed case, stops reminders and, at activation level 2, can settle the questions and start a reassessment the routine policy may act on |
+| A learned Message-ID in a forged reply | Association uses the Message-ID; trust needs the sender and, under `provider_dmarc`, the evidence, against the matched application only. Under `sender_and_thread` (`037`) a learned Message-ID with a forged matching `From` is trusted unless the provider reports a failure: an accepted risk (`037` section 5); signing mail and the mailbox invitation go only to the verified address, and a decline is never automatic |
 | Forged `Authentication-Results` | Only the topmost header with the trusted authserv-id is read; safe only if the provider deletes forged copies (RFC 8601 section 5), which is unverified (8.3) |
 | Forged bounce | Counts only for our embedded Message-ID and the verified recipient; the effect fails safe |
 | Header injection outbound | Static subjects, allow-listed variables, a standard-library `EmailMessage` whose header policy rejects newlines, the frozen recipient only, no CC or BCC from any input |

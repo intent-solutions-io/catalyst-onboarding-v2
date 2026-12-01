@@ -12,6 +12,11 @@
   any address that Unicode normalization would change counts as a mismatch, so a look-alike never matches.
 - C3: only the topmost `Authentication-Results` header whose authserv-id equals the configured trusted id is
   read, and only its `dmarc=` result; Catalyst never computes alignment. The trust table decides the effect.
+  Under `CATALYST_REPLY_TRUST = "sender_and_thread"` (the default; owner decision 2026-12-01, 037, the first
+  generation's rule) a person's reply that answers a Message-ID we know, from the verified address, is trusted when
+  the provider recorded no usable result; a provider `fail` still refuses it, and contradictory results stay
+  unverified. `"provider_dmarc"` restores the earlier table, where only a provider `pass` trusts. The evidence is
+  recorded either way, so the audit trail shows a reply that was trusted without a provider stamp.
 
 No decision here changes the verified identity, the recipient, adopted evidence or the stage (C4).
 """
@@ -27,6 +32,12 @@ TRUSTED = "trusted"
 AUTH_FAILED = "auth_failed"
 UNVERIFIED = "unverified"
 SENDER_MISMATCH = "sender_mismatch"
+# CATALYST_REPLY_TRUST: which C3 table is in force. Any other value behaves as the stricter one.
+SENDER_AND_THREAD = "sender_and_thread"
+PROVIDER_DMARC = "provider_dmarc"
+REPLY_TRUST_RULES = (SENDER_AND_THREAD, PROVIDER_DMARC)
+# 9kg.100: the application event written when a reply held under the earlier table is released by the re-check.
+RETRUSTED_EVENT = "inbound_retrusted_by_rule"
 
 _AUTO_SUBMITTED_NO = re.compile(r"^\s*no\s*(;|$)", re.I)
 _SEND_REF = re.compile(r"^<c([0-9a-f]{32})@([^>]+)>$", re.I)
@@ -40,19 +51,29 @@ def is_automatic(markers: dict) -> bool:
         return True
     if markers.get("precedence", "").strip().lower() in ("bulk", "junk", "auto_reply"):
         return True
-    return any(name in markers for name in ("x-autoreply", "x-autorespond", "list-id", "list-unsubscribe"))
+    return any(
+        name in markers
+        for name in ("x-autoreply", "x-autorespond", "list-id", "list-unsubscribe")
+    )
 
 
 def send_ref_of(message_id: str):
     """Our Message-IDs are <c{send_ref hex}@{CATALYST_MAIL_DOMAIN}> (016 3.2). Anything else is not ours."""
     match = _SEND_REF.match(message_id.strip())
-    if not match or match.group(2).lower() != str(settings.CATALYST_MAIL_DOMAIN).lower():
+    if (
+        not match
+        or match.group(2).lower() != str(settings.CATALYST_MAIL_DOMAIN).lower()
+    ):
         return None
     return uuid.UUID(match.group(1))
 
 
 def candidate_refs(derived) -> list:
-    ids = derived.embedded_message_ids if derived.is_bounce else [*derived.in_reply_to, *reversed(derived.references)]
+    ids = (
+        derived.embedded_message_ids
+        if derived.is_bounce
+        else [*derived.in_reply_to, *reversed(derived.references)]
+    )
     refs = []
     for message_id in ids:
         ref = send_ref_of(message_id)
@@ -64,7 +85,11 @@ def candidate_refs(derived) -> list:
 def foreign_message_ids(derived) -> list[str]:
     """The Message-IDs a reply points at that v2 did not issue, in C1 order (In-Reply-To, then References newest
     first; for a bounce, the ones it embeds), each once."""
-    ids = derived.embedded_message_ids if derived.is_bounce else [*derived.in_reply_to, *reversed(derived.references)]
+    ids = (
+        derived.embedded_message_ids
+        if derived.is_bounce
+        else [*derived.in_reply_to, *reversed(derived.references)]
+    )
     found = []
     for message_id in ids:
         if message_id and send_ref_of(message_id) is None and message_id not in found:
@@ -79,17 +104,25 @@ def foreign_resolver():
     return import_module(path) if path else None
 
 
-def foreign_application_id(derived) -> int | None:
+def foreign_match(derived) -> tuple[int | None, bool]:
     """The application a reply to a first-generation thread belongs to, or None (no resolver, no match, or an
-    ambiguous one: the resolver answers None when its match names more than one application)."""
+    ambiguous one: the resolver answers None when its match names more than one application), and whether a
+    Message-ID matched. A `[CAT-...]` subject reference associates but is not a thread match: it is printed in
+    every applicant subject, so it never stands in for the Message-ID when trust is decided (C3)."""
     resolver = foreign_resolver()
     if resolver is None:
-        return None
+        return None, False
     ids = foreign_message_ids(derived)
     found = resolver.application_for_message_ids(ids) if ids else None
-    if found is None and not derived.is_bounce and derived.subject:
-        found = resolver.application_for_subject(derived.subject)
-    return found
+    if found is not None:
+        return found, True
+    if not derived.is_bounce and derived.subject:
+        return resolver.application_for_subject(derived.subject), False
+    return None, False
+
+
+def foreign_application_id(derived) -> int | None:
+    return foreign_match(derived)[0]
 
 
 def _ascii_form(address: str) -> str | None:
@@ -137,19 +170,32 @@ def auth_evidence(results: list) -> str:
         authserv = head[0].lower() if head else ""
         if not trusted_id or authserv != trusted_id:
             continue
-        found = {m.group(1).lower() for m in (re.match(r"(?i)dmarc\s*=\s*([a-z]+)\b", p) for p in parts[1:]) if m}
+        found = {
+            m.group(1).lower()
+            for m in (re.match(r"(?i)dmarc\s*=\s*([a-z]+)\b", p) for p in parts[1:])
+            if m
+        }
         if not found:
             return "none"
         return found.pop() if len(found) == 1 else "conflict"
     return "untrusted"
 
 
-def trust_decision(evidence: str, sender_ok: bool) -> str:
-    """016 C3 trust table."""
+def reply_trust_rule() -> str:
+    """The rule in force. config/settings.py always sets it (default `sender_and_thread`); a settings object without
+    it reads as the stricter table."""
+    return getattr(settings, "CATALYST_REPLY_TRUST", PROVIDER_DMARC)
+
+
+def trust_decision(evidence: str, sender_ok: bool, threaded: bool = False) -> str:
+    """016 C3 trust table. `threaded`: the reply answers a Message-ID we know (one of ours, or an imported
+    first-generation one), not merely a subject reference."""
     if not sender_ok:
         return SENDER_MISMATCH
-    if evidence == "pass":
-        return TRUSTED
     if evidence == "fail":
         return AUTH_FAILED
-    return UNVERIFIED  # missing, none, temperror, permerror, untrusted, or anything unrecognized
+    if evidence == "pass":
+        return TRUSTED
+    if threaded and evidence != "conflict" and reply_trust_rule() == SENDER_AND_THREAD:
+        return TRUSTED  # missing, none, temperror, permerror, untrusted, or anything unrecognized
+    return UNVERIFIED

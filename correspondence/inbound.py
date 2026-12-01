@@ -200,7 +200,7 @@ def _associate(message: InboundMessage, derived) -> None:
     if approved is None:
         # bgl.6: a reply to a first-generation thread (an imported case) associates through the optional resolver; it
         # links no v2 question and is otherwise processed like any reply to that application, trust rules unchanged.
-        foreign = association.foreign_application_id(derived)
+        foreign, threaded = association.foreign_match(derived)
         application = (
             Application.objects.select_for_update(of=("self",))
             .filter(pk=foreign)
@@ -224,6 +224,7 @@ def _associate(message: InboundMessage, derived) -> None:
             .filter(message_links__approved_message=approved)
             .order_by("id")
         )
+        threaded = True  # answers one of our own Message-IDs
         InboundMessage.objects.filter(pk=message.pk).update(
             application_id=application.pk, approved_message_id=approved.pk
         )
@@ -257,7 +258,7 @@ def _associate(message: InboundMessage, derived) -> None:
         derived.from_addresses, verified_address(application)
     )
     evidence = association.auth_evidence(derived.authentication_results)
-    decision = association.trust_decision(evidence, sender_ok)
+    decision = association.trust_decision(evidence, sender_ok, threaded)
     InboundMessage.objects.filter(pk=message.pk).update(
         from_matches_verified_address=sender_ok,
         auth_evidence=evidence[:24],
@@ -271,6 +272,13 @@ def _associate(message: InboundMessage, derived) -> None:
         }[decision]
         _exception(message, reason, application)
         return
+    admit_trusted_reply(message, application, questions)
+
+
+def admit_trusted_reply(message, application, questions) -> None:
+    """What a trusted person's reply does (016 C3), inside the caller's transaction with the application, then these
+    questions, then the message locked. One function for the collector and for the re-check of replies held under the
+    earlier trust table (`correspondence_retrust`), so both do exactly the same thing."""
     # bgl.7: a trusted reply reopens a lapsed application to the stage it lapsed from, before the reply is linked.
     lapse.reopen(
         application,
@@ -280,8 +288,10 @@ def _associate(message: InboundMessage, derived) -> None:
     )
     for question in questions:
         if question.status in ANSWERABLE:
-            QuestionReplyLink.objects.create(
-                question=question, inbound_message=message, state="pending"
+            QuestionReplyLink.objects.get_or_create(
+                question=question,
+                inbound_message=message,
+                defaults={"state": "pending"},
             )
             refresh_question_status(question)
     InboundMessage.objects.filter(pk=message.pk).update(

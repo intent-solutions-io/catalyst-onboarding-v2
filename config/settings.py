@@ -503,10 +503,21 @@ CATALYST_ANSWERS_CONFIRMED_HOOK = "assessments.clarification.answers_settled"
 CATALYST_FOREIGN_THREAD_RESOLVER = (
     "firstgen.threads" if "firstgen" in INSTALLED_APPS else ""
 )
-# The activation version of message-level reply interpretation (018 5.4). 0: off; process_reply creates no
-# `interpret_message` row. The owner turns it on by changing this value in code, then releases earlier replies
-# with `activate_reply_interpretation`. Even when on, no model runs outside tests (CATALYST_ASSESSMENT_MODEL).
+# The activation level of message-level reply interpretation (018 5.4). 0: off; process_reply creates no
+# `interpret_message` row. 1: advisory; the reading is stored for staff, who confirm every outcome. 2 (9kg.99, owner
+# decision 2026-12-01, 037): a reading that satisfies every question of a trusted reply, with nothing flagged, is
+# applied by the policy and the case continues; every other reading stays advisory. Never from the environment: the
+# value here, or the production profile. Earlier replies are released with `activate_reply_interpretation`. Even
+# when on, no model runs outside tests (CATALYST_ASSESSMENT_MODEL).
 CATALYST_REPLY_INTERPRETATION_ACTIVATION = 0
+# 9kg.99: the question the reply path asks before the policy applies a reading: may this case continue without a
+# person? Answered by the routine-advance side (its own exclusions, not restated in correspondence), through a fixed
+# path like the two seams above.
+CATALYST_REPLY_APPLY_GATE = "assessments.routine.reply_apply_refusal"
+# 9kg.99: how many replies the reply policy may apply for one application before a person looks. The bound on the
+# loop "reply, reassessment, next question, reply" at level 2, where no staff act interrupts it; not a usage quota.
+# Fixed here or in the production profile, never from the environment; level 2 refuses to start without it.
+CATALYST_REPLY_POLICY_MAX_APPLIED = 3
 
 # P2 outbound mail (016 A3 to A6, section 6; owner decisions D-27, D-28). Synthetic only: real MXroute is
 # prohibited (D-28, A-4). The host must be a literal loopback address, or in `test` the one named
@@ -539,10 +550,18 @@ CATALYST_MAIL_COLLECT_FOLDER = os.environ.get("CATALYST_MAIL_COLLECT_FOLDER", "I
 # collected folder (checked at start-up).
 CATALYST_MAIL_SENT_FOLDER = os.environ.get("CATALYST_MAIL_SENT_FOLDER", "")
 # The receiving MTA's authserv-id whose Authentication-Results header is trusted (016 C3). Empty: none is,
-# so every reply is `unverified` until staff associate it. The production value is unknown (8.3).
+# so under CATALYST_REPLY_TRUST "provider_dmarc" every reply is `unverified` until staff associate it; under the
+# default rule below a threaded reply from the verified address is trusted without it. The production value is
+# unknown (8.3).
 CATALYST_MAIL_TRUSTED_AUTHSERV_ID = os.environ.get(
     "CATALYST_MAIL_TRUSTED_AUTHSERV_ID", ""
 )
+# 9kg.98 (owner decision 2026-12-01, 037): which C3 trust table decides a person's reply. "sender_and_thread" (the
+# first generation's rule): a reply that answers a Message-ID we know, from the verified address, is trusted unless
+# the provider reported a DMARC fail. "provider_dmarc": only a provider pass trusts (the table before 037), which
+# held every production reply because the mail host stamps no result. The production profile may set it, so the
+# rule can be rolled back without a release; config.guards refuses any other value.
+CATALYST_REPLY_TRUST = os.environ.get("CATALYST_REPLY_TRUST", "sender_and_thread")
 # Synthetic collection limits (POL-06 and POL-10 values are not decided).
 CATALYST_MAIL_POLL_SECONDS = number(
     "CATALYST_MAIL_POLL_SECONDS", "60", cast=float, minimum=0

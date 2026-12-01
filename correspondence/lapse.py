@@ -70,13 +70,20 @@ def trigger_of(input_ref: str) -> tuple[str, str]:
 
 
 def heard_from_since(application, since) -> bool:
-    """Whether a trusted human message from the applicant arrived after `since` (a reply is any sign of life)."""
-    return InboundMessage.objects.filter(
-        application=application,
-        classification="human",
-        trust_decision=association.TRUSTED,
-        received_at__gt=since,
-    ).exists()
+    """Whether a trusted human message from the applicant arrived after `since` (a reply is any sign of life). A reply
+    that was held and released later (9kg.100) counts from its release: its `received_at` is when it was collected,
+    which may be before `since`, yet the system only learned it could be believed afterwards."""
+    return (
+        InboundMessage.objects.filter(
+            application=application,
+            classification="human",
+            trust_decision=association.TRUSTED,
+            received_at__gt=since,
+        ).exists()
+        or application.events.filter(
+            kind=association.RETRUSTED_EVENT, occurred_at__gt=since
+        ).exists()
+    )
 
 
 def reopen(

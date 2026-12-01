@@ -311,6 +311,9 @@ is superseded by the actual module).
 - **Authority:** proposals are stored on the run, never in `QuestionReplyLink`; staff still confirm through
   `confirm_question_outcome`, which requires a user and cannot be called by the handler. Turning on automatic
   application would need a new owner decision and new code, not a setting.
+  **That decision was taken on 2026-12-01 (`037`).** The handler still cannot call `confirm_question_outcome`; at
+  activation level 2 the correspondence side's reply policy applies a reading through the shared `_apply_outcomes`
+  under its own system actor, only under the conditions of `037` section 4.2.
 - **Eligibility default:** only `trusted` replies (not `staff_associated`, which `eligible()` admits) go to a
   model; the adapter adds this rule and a test proves it (pending the owner's decision P3-D-6).
 
@@ -459,7 +462,7 @@ These are numbered `P3-D-n` to avoid confusion with the recorded decisions `D-01
 | P3-D-3 | Real fetching | synthetic only through GATE-P3; real fetching at GATE-PILOT with a network egress allow-list | real public fetch in development | the guards already require it | GATE-PILOT |
 | P3-D-4 | POL-04 rubric shape | fixed criteria per rubric version, a rating per criterion, an advisory overall recommendation, no numeric score | criteria plus a score | a score invites thresholds and false precision | 3B.2 |
 | P3-D-5 | POL-04 model-proposed questions | never sent until staff approve each one | an approved question bank | fail-closed, matches J-06 and the existing constraints | 3B.3 |
-| P3-D-6 | Data-use boundary | synthetic only now; later, the minimized fields of 5.2, alias instead of name, only `trusted` replies, no stored raw outputs | wider content | minimum needed; staff-associated unverified mail is less trustworthy | 3B.2 (contract), live use (separate) |
+| P3-D-6 | Data-use boundary | synthetic only now; later, the minimized fields of 5.2, alias instead of name, only `trusted` replies, no stored raw outputs. Since `037` (2026-12-01) `trusted` includes a reply trusted by thread and sender without a provider result; a staff-associated reply is still never read by a model nor applied by the reply policy | wider content | minimum needed; staff-associated unverified mail is less trustworthy | 3B.2 (contract), live use (separate) |
 | P3-D-7 | Budgets | the table of section 6 for synthetic work; no live budget until prices are verified | other numbers | conservative, restart-proof | 3B.2 |
 | P3-D-8 | Model and SDK pin, output mode | pin one PydanticAI version and one MiniMax model (a generally available one, not the preview of F-10); tool output as the candidate, prompted as the fallback, both validated; the probe decides | native JSON-schema output | `response_format` is undocumented (F-12); "OpenAI-compatible" does not prove each feature | 3B.2 (pin), probe (B) |
 | P3-D-9 | POL-05 authority | one named decision group with the owner as its only member; one person may decide | two people for admit and decline | a one-person team; the schema keeps a nullable second actor | 3B.4 |
@@ -867,6 +870,11 @@ Released by the owner ("release 3B.3"). Test models only; no live model call, no
     derivative (coalesced). It covers `trusted` replies only (P3-D-6) and runs only when
     `CATALYST_REPLY_INTERPRETATION_ACTIVATION` (code-fixed, **0 by default**) is in force; earlier replies are
     released by the owner-run `activate_reply_interpretation`.
+  - **Levels (owner decision 2026-12-01, `037` section 4.2):** 1 is advisory, as described here. At 2 the reply
+    policy applies a completed, valid, unflagged reading in which every pending question is `satisfied`, on a
+    reply `trusted` by rule, when the routine-advance gate (`CATALYST_REPLY_APPLY_GATE`) says the case may
+    continue without a person. It has the effects of a staff confirmation under the actor
+    `policy:reply_interpretation:v1`. Every other reading stays advice for staff.
   - **Pre-call:** the message must still be undecided and eligible; the derivative digest must match; the
     interpreter's `admit` checks that the model is available and the shared daily budget allows an attempt; a
     `ReplyInterpretation` is recorded before the call.
