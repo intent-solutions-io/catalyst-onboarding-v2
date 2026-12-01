@@ -2012,6 +2012,12 @@ P6_SUPPORTING = {
         "test_processing::test_9kg100_a_held_reply_to_a_first_generation_thread_is_released_only_on_its_message_id",
         "test_processing::test_9kg100_a_reply_is_judged_against_the_address_verified_now",
     ],
+    "9kg.104 a rejected assessment answer is asked for once more before a person is, every request counted, and a schema refusal names its fields and never the model's words": [
+        "test_assessment::test_9kg104_a_rejected_answer_is_retried_once_and_a_good_second_attempt_succeeds",
+        "test_assessment::test_9kg104_a_second_rejection_ends_the_run_for_staff_and_nothing_is_asked_a_fifth_time",
+        "test_assessment::test_9kg104_an_answer_the_schema_refuses_says_which_fields_and_never_what_the_model_wrote",
+        "test_assessment::test_9kg104_schema_codes_use_only_the_schemas_own_names_and_are_bounded",
+    ],
     "9kg.70 the custody key store's faults page under their own codes, an erased document's absent key never (026)": [
         "test_custody_health::test_9kg_70_a_healthy_store_raises_nothing_and_an_erased_document_is_counted_never_paged",
         "test_custody_health::test_9kg_70_each_fault_pages_under_its_own_code",
