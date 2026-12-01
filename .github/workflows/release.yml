@@ -3,7 +3,7 @@ name: Release
 # Bead catalyst-v2-oyu. A release publishes an already-tested, already-merged commit and writes nothing to the
 # repository's history. The version and changelog change is an ordinary reviewed pull request
 # (scripts/prepare_release.py). This workflow only checks that commit and asks GitHub to create the release with the
-# tag created server-side on exactly that commit: it never commits, tags locally or pushes.
+# annotated tag created server-side on exactly that commit: it never commits, tags locally or pushes.
 
 on:
   workflow_dispatch:
@@ -19,7 +19,7 @@ on:
         type: boolean
 
 permissions:
-  contents: write  # gh release create, which also creates the tag on the given commit
+  contents: write  # annotated tag object, tag reference and GitHub release
   checks: read  # the release gate reads the commit's CI check runs
 
 concurrency:
@@ -31,8 +31,8 @@ jobs:
     name: Release
     # Only main's own workflow file and scripts may release (an older ref could carry an older workflow).
     if: github.ref == 'refs/heads/main'
-    # The protected release environment (009 section 5.5, P6-D-5): its reviewer and main-only branch policy are
-    # applied by the owner with scripts/apply-github-protections.sh; until then the environment carries no rule.
+    # Protected release environment (009 section 5.5, P6-D-5): owner reviewer, five-minute wait and main-only
+    # branch policy verified 2026-11-03. scripts/apply-github-protections.sh is the owner-run setup tool.
     environment: release
     runs-on: ubuntu-latest
     env:
@@ -78,7 +78,15 @@ jobs:
           # --exit-code returns 2 only when the tag is absent; 0 means it exists and anything else is an error.
           rc=0; git ls-remote --exit-code --tags origin "refs/tags/$VERSION" >/dev/null || rc=$?
           [ "$rc" = 2 ] || { echo "::error::tag $VERSION exists on the server, or the check failed (exit $rc)"; exit 1; }
-          gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+          # Create an annotated object, then a new reference. Creating (not updating) the reference refuses
+          # a concurrent publisher; a failure leaves any created object/ref intact for investigation.
+          tag_sha=$(gh api --method POST "repos/$GITHUB_REPOSITORY/git/tags" \
+            -f tag="$VERSION" -f object="$GITHUB_SHA" -f type=commit \
+            -f message="catalyst-onboarding-v2 $VERSION" --jq '.sha')
+          [[ "$tag_sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::invalid annotated tag object"; exit 1; }
+          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+            -f ref="refs/tags/$VERSION" -f sha="$tag_sha" >/dev/null
+          gh release create "$VERSION" --verify-tag --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "catalyst-onboarding-v2 $VERSION" --notes-file "$RUNNER_TEMP/notes.md"
 
       - name: Dry run summary

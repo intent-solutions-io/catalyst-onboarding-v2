@@ -1,6 +1,9 @@
 # The image carries the application only (026 section 4, TEST-P6-37): no tests, history, tracker or local state.
 *
 !manage.py
+!version.txt
+!CHANGELOG.md
+!LICENSE
 !requirements/base.txt
 !accounts/
 !agreements/

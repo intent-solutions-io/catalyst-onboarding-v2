@@ -21,10 +21,11 @@ import re
 import subprocess
 import sys
 
-# The job names in .github/workflows/ci.yml; tests/test_release_gate.py keeps the two in step.
+# Required job names in ci.yml and image.yml; tests/test_release_gate.py keeps them in step.
 REQUIRED = (
     "Runtime checks (Python 3.14.8, PostgreSQL 16.15)",
     "Markdown lint and doc index check",
+    "Build and scan the image",
 )
 
 
@@ -35,8 +36,17 @@ def check_runs(sha: str) -> list[dict]:
             return json.load(f)["check_runs"]
     repo = os.environ["GITHUB_REPOSITORY"]
     out = subprocess.run(
-        ["gh", "api", "--paginate", f"repos/{repo}/commits/{sha}/check-runs?per_page=100", "--jq", ".check_runs[]"],
-        check=True, capture_output=True, text=True,
+        [
+            "gh",
+            "api",
+            "--paginate",
+            f"repos/{repo}/commits/{sha}/check-runs?per_page=100",
+            "--jq",
+            ".check_runs[]",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
     ).stdout
     return [json.loads(line) for line in out.splitlines() if line.strip()]
 
@@ -45,7 +55,12 @@ def problems(runs: list[dict], sha: str) -> list[str]:
     found = []
     for name in REQUIRED:
         # Only GitHub Actions' own runs count: a same-named check posted by another app proves nothing.
-        matching = [r for r in runs if r.get("name") == name and (r.get("app") or {}).get("slug") == "github-actions"]
+        matching = [
+            r
+            for r in runs
+            if r.get("name") == name
+            and (r.get("app") or {}).get("slug") == "github-actions"
+        ]
         if not matching:
             found.append(f"required check '{name}' did not run on {sha}")
             continue
@@ -59,14 +74,18 @@ def problems(runs: list[dict], sha: str) -> list[str]:
 
 def main(argv: list[str]) -> int:
     if len(argv) != 2 or not re.fullmatch(r"[0-9a-f]{40}", argv[1]):
-        print("::error::release gate: usage: require_green_ci.py <full 40-character commit SHA>")
+        print(
+            "::error::release gate: usage: require_green_ci.py <full 40-character commit SHA>"
+        )
         return 2
     sha = argv[1]
     found = problems(check_runs(sha), sha)
     for problem in found:
         print(f"::error::release gate: {problem}")
     if found:
-        print("::error::release refused: every required CI check must succeed on the release commit first")
+        print(
+            "::error::release refused: every required CI check must succeed on the release commit first"
+        )
         return 1
     print(f"release gate: all {len(REQUIRED)} required checks succeeded on {sha}")
     return 0

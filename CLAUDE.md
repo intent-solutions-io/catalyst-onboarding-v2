@@ -30,8 +30,8 @@ A proposal is not an approval, and a synthetic gate pass is not authorization fo
   Background work uses one PostgreSQL-backed job system. Staff use Django admin and focused views.
 - MXroute, Documenso and MiniMax through PydanticAI are external integrations. Use local fakes or
   test models for ordinary development; live provider actions need separate authorization.
-- The first-generation service remains live. Preserve one writer per case, mailbox, envelope,
-  callback and timer. Describe legacy behaviour from sanitized evidence; do not copy legacy code
+- V2 owns live intake and correspondence after the 2026-11-03 cutover; V1 is stopped and archived
+  (`000-docs/006`). Preserve one writer per case, mailbox, envelope, callback and timer. Describe legacy behaviour from sanitized evidence; do not copy legacy code
   or read the private implementation without its separately authorized task.
 - No applicant data, agreement text, credentials, private paths, brain content or transcripts in
   this public repository, PRs or Beads history.

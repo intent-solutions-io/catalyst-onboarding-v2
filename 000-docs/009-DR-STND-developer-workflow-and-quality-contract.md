@@ -143,7 +143,7 @@ in one place, is proposal P4. Until then "same version as CI" holds only while t
 
 **Python lint and dependency audit (added 2026-10-23, bead `catalyst-v2-9kg.46`).** One step in the documentation job, so
 every pull request reports it under the existing required check and no job or check name changed (section 5.5; the
-release gate's two names are unchanged). Scope: ruff's default rule set (`E4`, `E7`, `E9`, `F`) over every tracked Python
+original two CI names are unchanged; the post-cutover release gate also requires the protected image check). Scope: ruff's default rule set (`E4`, `E7`, `E9`, `F`) over every tracked Python
 file, with `F811` ignored under `tests/` because test modules import fixtures from other test modules and then name them as
 test parameters; `pip-audit` over the hash-locked requirement files (four then; five since `browser.txt`, bead `catalyst-v2-9kg.68`), reading them without installing anything and
 failing on any known vulnerability, fixed or not (a waiver is an explicit `--ignore-vuln` with its reason in the
@@ -160,8 +160,7 @@ needing the owner (proposal P11): `ruff format` (234 of 286 files would change),
 
 **Targeted iteration lane (added 2026-10-23, bead `catalyst-v2-9kg.45`).** Fast feedback on a task without omitting a
 test from the merge gate. The pull request's required check "Runtime checks (Python 3.14.8, PostgreSQL 16.15)" stays
-the complete suite, and so does the release-candidate gate (`scripts/require_green_ci.py` reads only the two required
-names); a targeted run is reported, never gated (`tests/acceptance.py` marks a selected subset "not gated").
+the complete suite, and so does the release-candidate gate (`scripts/require_green_ci.py` requires runtime, documentation and image build/scan checks); a targeted run is reported, never gated (`tests/acceptance.py` marks a selected subset "not gated").
 
 - *Selection rule.* `scripts/select_tests.py` maps changed paths to test modules and prints pytest arguments:
   `git diff --name-only origin/main... | xargs python3 scripts/select_tests.py`. The map is derived from the code each
@@ -204,7 +203,7 @@ sharding; paid runners and reduced PR test selection were not adopted.
   from an earlier attempt cannot be mixed into a new proof. Artifacts include the attempt in their name.
 - The existing required documentation check starts in parallel and retains Markdown, index, agent-definition,
   Ruff, dependency-audit and full-history secret checks. Both existing required check names remain unchanged;
-  neither branch protection nor the release gate needs a name change. No new deployment automation is added.
+  the later protected image check is also enforced by the post-cutover release gate. No new deployment automation is added.
 - The image scan restores Grype's database cache and still checks for updates. The audit measured median database
   preparation of 83.34 s versus 1.25 s vulnerability matching; warm-cache savings must be measured after a hit.
   Shards print the slowest 25 tests so balance can be assessed from the first hosted run.

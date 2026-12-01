@@ -3,8 +3,8 @@
 | Field | Value |
 |---|---|
 | Document | `011-PP-PLAN-master-blueprint` (the only master blueprint for this repository) |
-| Version | 1.5.0 (D-54 mirrored from the owner decision notes in `bgl.1`, status reconciled 2026-10-31; 1.4.0 recorded D-51, the council record `030` adopting the `029` section 14 decisions provisionally, 2026-10-23; 1.3.0 recorded D-50, the gate boundaries for one internal production launch and the PL-A task table, 2026-10-23; 1.2.0 corrected the status and added the selection-quality contract, section 11, 2026-10-14; 1.1.0 recorded the ADR decisions of 2026-10-10) |
-| Status | **APPROVED IN SCOPE** (section 10 and dated decisions in section 4). P1-P5 and staging have their recorded synthetic sign-offs. D-53 authorized bounded wave-one production on 2026-10-29; D-54 mirrors the owner's nine parity decisions recorded in Beads on 2026-10-31, effective at activation under the swap plan and provider canaries. The full replacement workflow is not verified live. Current evidence is in `006`; open policies retain their recorded limits. |
+| Version | 1.5.1 (status reconciled after the owner-authorized 2026-11-03 cutover; 1.5.0: D-54 mirrored from the owner decision notes in `bgl.1`, status reconciled 2026-10-31; 1.4.0 recorded D-51, the council record `030` adopting the `029` section 14 decisions provisionally, 2026-10-23; 1.3.0 recorded D-50, the gate boundaries for one internal production launch and the PL-A task table, 2026-10-23; 1.2.0 corrected the status and added the selection-quality contract, section 11, 2026-10-14; 1.1.0 recorded the ADR decisions of 2026-10-10) |
+| Status | **APPROVED IN SCOPE** (section 10 and dated decisions in section 4). P1-P5 and staging have their recorded synthetic sign-offs. D-53 authorized bounded wave-one production on 2026-10-29; D-54 mirrors the owner's nine parity decisions recorded in Beads on 2026-10-31, effective at activation under the swap plan and provider canaries. The native provider journey passed a controlled canary and public V2 cutover completed on 2026-11-03. V1 is stopped and archived. Current evidence and outstanding legacy continuation/recovery work are in `006`; open policies retain their recorded limits. |
 | Owner | Jeremy Longshore (product owner and approver) |
 | Reviewers | `catalyst-django-architect` (build design), `catalyst-independent-qa` (independent review); results in section 9 |
 | Date | 2026-10-09 |
@@ -12,11 +12,11 @@
 | Conventions | Intent Blueprint Docs 3.0.0 (stable IDs, evidence status, lifecycle links); doc-filing v4.5 |
 | Supersedes | nothing; the earlier planning drafts named in section 2 were not available |
 
-> **Status reconciled 2026-11-01:** the combined parity implementation is deployed on the US host; live provider
-> activation and the full first-generation cutover remain unverified. Read `006` for the
-> dated evidence snapshot and Beads for current task state. Earlier synthetic-only statements describe their
-> original scopes; later owner decisions apply only as recorded. D-54 mirrors existing owner answers, not new
-> agent-created approvals.
+> **Status reconciled 2026-11-03:** Existing — V2 owns public Learn intake and the onboarding mailbox;
+> V1's web, worker and database are stopped and archived. Read `006` for the canary and final import evidence,
+> remaining imported-case continuation, and owner-deferred offline recovery copies and journal shipping.
+> Earlier synthetic-only statements describe their original scopes; later owner decisions apply as recorded.
+> This status update does not amend legal policies or claim every imported case has completed onboarding.
 
 ## 1. How to read the build contract
 

@@ -5,30 +5,80 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [v0.1.0] - 2026-10-09
-
-- feat: initial project setup with governance, filed planning docs and beads (planning phase, no code) (d0f6719)
-- bd init: initialize beads issue tracking (e585d2e)
-- bd init: initialize beads issue tracking (8dc5045)
-
 ## [Unreleased]
 
-Phases P1 to P5 are implemented and accepted for synthetic work: GATE-S1 (2026-10-11, D-26), GATE-P2 (2026-10-13,
-D-33), GATE-P3 (2026-10-17, D-36) and GATE-P4 (2026-10-18, D-45), each recorded in `000-docs/011` section 4. P5 is
-built against a local fake of the documented MXroute operations (PRs #53 to #56). GATE-P5 was signed off for synthetic
-work on 2026-10-18 (D-48), with the after-action report `000-docs/000-aars/025`. P6 staging (PRs #58 to #80: the
-`staging` environment and guards, secure cookies and sessions, health endpoints, a worker heartbeat and health
-command, the image and per-secret files, role provisioning, backup and restore with a restore hold and a post-restore
-step, the generated Caddyfile, staff two-factor, the deploy adapters and attested image, the rotation runbook `027`,
-the live staging cases, the egress proxy, alerts to Buzz, the measured restore drill, the dark deploy and cutover
-rehearsal, and the GATE-STAGING evidence map with the after-action report `028`) is built and drilled on the dev
-box; GATE-STAGING was signed off on 2026-10-22 (D-50). The internal production launch is planned in `000-docs/029`
-(handoff PL-A) with its work graph in Beads; nothing in it is authorized by the plan. On 2026-10-23 the plan was merged (PR #81), its decision brief was adopted provisionally by the council record `000-docs/030` (D-51) and the repo-only batch of `029` section 13.3 and the erasure chain started. Nothing is deployed and only synthetic data is used. No release
-has been cut since `v0.1.0`, which the templated workflow tagged automatically on the first push to `main`; it was
-not a planned release. The release workflow was corrected in PR #41: it is manual, dry-run by default, and publishes
-only an already-merged, CI-green commit of `main` without committing or pushing to it.
+## [v0.2.0] - 2026-11-03
+
+First feature release after the initial scaffold. V2 took over public Learn intake and the onboarding mailbox on
+November 3; V1 is stopped and archived. Operational cutover evidence and limitations are recorded in `000-docs/006`.
+This release retains the existing pre-1.0 version series.
 
 ### Added
+
+- Django/PostgreSQL intake, single-use contact verification, progressive staff dossier and a durable worker queue;
+  applicant correspondence, evidence and assessment, NDA then User Agreement, mailbox provisioning, credential setup
+  and activation (P1–P5; PRs #9–#57).
+- Production adapters for MXroute, Documenso, MiniMax through PydanticAI and Twenty; the first-generation parity
+  workflow, automatic routine advance, public intake fields/URLs, CAT references, submission receipts, reminders and
+  lapse/reopen handling (PRs #100, #118–#122, #148, #151, #161, #164, #196–#199).
+- Legacy import and native continuation with mailbox ownership/cursor reconciliation, existing-envelope adoption,
+  preserved signing cadence and retained account/revocation history (PRs #165–#175, #183, #201).
+- Staff talent search, geographic-review holds before model use, selection scorecards and printable owner reports;
+  reviewed community-access implementation, still unconfigured/default-off (PRs #180, #181, #184, #193).
+- Pinned images, generated deployment configuration, health checks, staff two-factor, backups and restore holds,
+  encrypted document custody, erasure replay, effect journals and restricted export tooling (PRs #58–#80,
+  #84–#89, #99–#107, #117–#122, #175, #177, #178, #182, #188, #191, #192).
+- Version, changelog and license metadata in the production image.
+
+### Changed
+
+- MiniMax research and correspondence use shared request-rate pacing and provider Retry-After handling, without
+  application-imposed input/output/cumulative token caps. Finite retries, timeouts and duplicate protection remain.
+- Onboarding email uses approved company branding and Select partner artwork; public intake and welcome/legal
+  flows distinguish privacy from the separate data-retention policy. Production legal-template configuration is
+  tracked separately from application releases.
+- CI executes the complete test suite across four shards, validates their combined evidence, caches downloads and
+  scan data, and runs fast checks in parallel. Local staged-file checks and bounded test database storage reduce
+  repeat setup; no paid runners or reduced PR test coverage are introduced (PRs #92, #167, #190).
+- Grouped dependency updates and pinned Python 3.14.10 images; the runtime check retains its existing protected
+  display name for compatibility (PRs #142–#146).
+- Release publication is manual, protected and dry-run by default. It requires the exact merged commit's runtime,
+  documentation and image build/scan checks, creates an annotated tag without replacing existing references, and
+  publishes the matching changelog. The README, status and blueprint now distinguish completed cutover from
+  remaining operational follow-up.
+
+### Fixed
+
+- Production worker/provider activation, public evidence reads, automatic NDA handoffs, signing configuration and
+  closed-response handling; valid assessment narratives no longer fail on length alone (PRs #195–#200).
+- Legacy handover remains independent of concurrent CRM work, preserves progress and original envelopes, and refuses
+  conflicting onboarding activity (PRs #165–#174, #183, #201).
+- Restore/erasure reconciliation, key-rotation verification, orphan correspondence and recurring transaction-ID
+  handling; cancellation of held evidence work on closure (PRs #119, #141, #177–#179, #182).
+- The release gate now requires the already-protected image build/scan check in addition to runtime and documentation.
+
+### Security
+
+- Dependency and image vulnerability checks, full-history secret scanning, strict database roles, audited history,
+  controlled egress, verified provider TLS, contact-link protections and bounded staff sessions.
+- Main rules require review through a pull request and all three protected checks; release uses the protected
+  environment. No force update, protection bypass or replacement of an existing release tag is permitted.
+
+### Operational limits
+
+Imported unfinished cases still require actual contact confirmation and applicable staff continuation. The owner
+explicitly deferred offline recovery-key copies and production journal shipping. Retirement-archive decryption and
+catalog checks passed; a full restore of that archive was not run. Community access remains unconfigured.
+These limits remain tracked work; neither the cutover nor this version label represents their completion.
+
+<details>
+<summary>Historical implementation notes from development</summary>
+
+The entries below retain their original implementation scope. References to synthetic-only paths, absent live
+providers, old version metadata or pending activation describe those development steps; the release summary above
+and dated status record describe the current release.
+
+#### Added
 
 - Initial project setup with full governance
 - README, LICENSE, CODE_OF_CONDUCT, CONTRIBUTING, SECURITY, SUPPORT
@@ -281,14 +331,14 @@ only an already-merged, CI-green commit of `main` without committing or pushing 
   staging carry synthetic names only (`tests/egress-deny.example`, `deploy/staging/egress-deny`, mounted into the
   proxy alone); the real list is a host-preparation item of `9kg.28`
 
-### Changed
+#### Changed
 
 - Dependabot no longer proposes Django major-version bumps (#29)
 - The release workflow publishes only an already-merged, CI-green commit of `main` and never commits or pushes to it
   (#41)
 - The Intent Solutions Select partner badge is shown (#31)
 
-### Fixed
+#### Fixed
 
 - Legacy handover no longer depends on the CRM projection queued by import or staff audit events.
   Review, envelope adoption, release and mailbox reconciliation preserve CRM work and its independent
@@ -313,4 +363,16 @@ only an already-merged, CI-green commit of `main` without committing or pushing 
   corrected (the worker's help line, "in this slice", test-only where staging is allowed, "outside production", the
   `016` line on a paused staff-send reconcile)
 
-[Unreleased]: https://github.com/intent-solutions-io/catalyst-onboarding-v2/commits/main
+</details>
+
+## [v0.1.0] - 2026-10-09
+
+### Added
+
+- feat: initial project setup with governance, filed planning docs and beads (planning phase, no code) (d0f6719)
+- bd init: initialize beads issue tracking (e585d2e)
+- bd init: initialize beads issue tracking (8dc5045)
+
+[Unreleased]: https://github.com/intent-solutions-io/catalyst-onboarding-v2/compare/v0.2.0...HEAD
+[v0.2.0]: https://github.com/intent-solutions-io/catalyst-onboarding-v2/compare/v0.1.0...v0.2.0
+[v0.1.0]: https://github.com/intent-solutions-io/catalyst-onboarding-v2/releases/tag/v0.1.0

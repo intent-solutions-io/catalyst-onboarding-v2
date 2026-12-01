@@ -1,7 +1,7 @@
 [project]
 name = "catalyst-onboarding-v2"
-version = "0.1.0"
-description = "Catalyst v2 onboarding platform (Django). Planning-stage skeleton; see 000-docs/011."
+version = "0.2.0"
+description = "Django onboarding platform for applicant verification, assessment, agreements and account activation."
 requires-python = "==3.14.*"
 license = "Apache-2.0"
 

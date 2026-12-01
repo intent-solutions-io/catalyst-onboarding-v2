@@ -3,17 +3,45 @@
 | Field | Value |
 |---|---|
 | Document | `006-LS-STAT-status` |
-| Last updated | 2026-11-01 |
-| Source revision | Repository `fdf5b5d` (PR #188); deployed `3fbbd34`; deployment receipt and current Beads/GitHub/host readbacks of 2026-11-01 |
+| Last updated | 2026-11-03 |
+| Source revision | Serving `4b30e428171818640d6570a9583c4c4283400c41`; completed cutover, retirement and final readback receipts of 2026-11-03; release preparation follows separately |
 | Classification | Public |
 
-> **Current evidence snapshot (2026-11-01): the combined implementation is deployed; the full replacement is not activated or cut over.**
+> **Current evidence snapshot (2026-11-03): Existing — V2 is live; V1 is retired.**
+> Public Learn intake switched at 22:33:41 UTC. V1 web, worker and database were stopped by 22:36:58 UTC,
+> with restart disabled and the old automation timers disabled. Encrypted recovery archives and original
+> data/images are retained. This is a completed operational cutover, separate from the formal SemVer release.
+
+## Current workflow evidence (2026-11-03)
+
+| Boundary | Verified result | Remaining limit |
+|---|---|---|
+| Serving revision | `4b30e428171818640d6570a9583c4c4283400c41`; [required CI](https://github.com/intent-solutions-io/catalyst-onboarding-v2/actions/runs/41577457303) and [image scan](https://github.com/intent-solutions-io/catalyst-onboarding-v2/actions/runs/41577457283) succeeded | The prepared `v0.2.0` version/documentation changes are not yet a published release. |
+| Public intake | Learn request-access aliases serve V2; start-page aliases include privacy and separate data-retention links. Post-cutover smoke received real verification mail and opened the delivered confirmation page | The smoke did not submit confirmation or issue legal agreements; its synthetic case was withdrawn. |
+| Native provider journey | Controlled live canary passed signing, countersignature, encrypted custody, mailbox/password access, welcome delivery and CRM projection | Used controlled identities and nonlegal test templates; approved production NDA and User Agreement templates were restored before public cutover. |
+| Research and correspondence | Production MiniMax profile activated at 10 requests/minute, shared pacing and provider Retry-After honoured, no application-imposed token caps | Human exceptions remain human decisions; activation does not prove every assessment will succeed. |
+| Final import and ownership | Frozen-source import reconciled all legacy applications with zero unaccounted rows. V2 is the only mailbox collector. Existing active accounts, withdrawals and owner holds were preserved | Unfinished active cases received contact-verification requests. Their confirmation and any staff continuation remain separate work (`bgl.18.13`). |
+| Existing agreement continuation | A confirmed imported case adopted its original provider envelope and signing cadence into native processing without issuing a duplicate | This bounded proof is not an all-cases-completed claim. |
+| V1 retirement | Web, worker and database stopped cleanly with restart disabled; old timers disabled; encrypted database and recovery metadata archived and copied off the source host | Full authenticated decryption and database catalog inspection passed; a full archive restore was NOT RUN. Never restart V1 writers alongside V2. |
+| Recovery follow-up | Owner explicitly deferred offline recovery-key copies and production effect-journal shipping on 2026-11-03 | `211.7.9` and `bgl.18.14` remain open. No independent escrow or journal-shipping receipt is claimed. |
+| Health | Final readback: intake open, collector and worker current, no signing/custody/provisioning anomalies | Never-shipped journal alert remains; historical internal canary exceptions are not erased or described as globally green. |
+| Community access | Code merged | Provider remains unconfigured/default-off; tracked separately in `9kg.82`. |
+
+The source evidence is retained privately; this public summary contains no applicant identities, envelope identifiers,
+credentials or internal access paths. Bead `bgl.18.11` records cutover completion; `bgl.18.15` tracks the formal release.
+
+## Historical deployment snapshot (2026-11-01)
+
+The November 1 snapshot below is retained as dated evidence. Its pending activation, v1 ownership and cutover
+statements are superseded by the November 3 evidence above.
+
+> **Historical evidence snapshot (2026-11-01): the combined implementation is deployed; the full replacement is not activated or cut over.**
 > The US stack serves revision `3fbbd34` with a matching deployment receipt, passing smoke checks and no pending
 > migrations. Learn still routes to healthy v1 services. The owner's D-54 parity decisions remain recorded;
 > provider approval/activation, independent recovery custody, staff-device proof and final case handover remain
 > separate prerequisites. Repository completion is not proof of live applicant continuation.
 
-## Current workflow evidence (2026-11-01)
+### Workflow evidence (2026-11-01)
 
 | Workflow boundary | Verified implementation/deployment | Remaining production work |
 |---|---|---|
@@ -29,7 +57,7 @@
 | Recovery and journal | Restored erasure/transaction protections and key-history recovery are deployed. PR #188 adds chained segments and constant-size steady request-count reads on `main` | PR #188 is not deployed; no journal rotation or archival has occurred. Independent backup/journal custody, shipping and live restore/alert drills remain open. |
 | Full cutover | The prepared route and compatible recovery image have bounded verification | No public Learn switch or v1 retirement has occurred. Final import, provider continuation and recovery/observation evidence remain mandatory (`bgl.17`, `bgl.18`). |
 
-## Current verification and launch limits (2026-11-01)
+### Verification and launch limits (2026-11-01)
 
 - Integration PR #161 merged after 2,308 tests and 300 acceptance groups passed; the older failed integration
   runs below are historical. Its superseded component PRs were closed with branches retained.

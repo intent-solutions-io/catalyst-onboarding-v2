@@ -11,6 +11,7 @@ WORKDIR /app
 COPY requirements/base.txt requirements/base.txt
 RUN pip install --require-hashes --no-deps --only-binary=:all: -r requirements/base.txt
 COPY manage.py ./
+COPY version.txt CHANGELOG.md LICENSE ./
 COPY accounts/ accounts/
 COPY agreements/ agreements/
 COPY applications/ applications/
