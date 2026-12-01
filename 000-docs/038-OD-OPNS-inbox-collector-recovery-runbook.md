@@ -110,8 +110,12 @@ changing the stored validity, so the next pass blocks again.
 
 **There is no supported correction once a pass has read mail under `V`.** Prove `N` before running it.
 
-- Run it **only** when the cursor is `blocked` with `takeover_uidvalidity_mismatch`. On a cursor that is
-  still running, a pass in flight could write its own position over the new one.
+- Run it **only** when the cursor is `blocked` with `takeover_uidvalidity_mismatch` or
+  `takeover_cursor_not_set`. On a cursor that is still running, a pass in flight could write its own position
+  over the new one.
+- For `takeover_cursor_not_set` the position is proved the same way when Catalyst already holds mail from
+  this mailbox. When it holds none, there is no stored run to anchor in: that is the first takeover, and its
+  boundary is the handover procedure of `035` section 8.1, a separate act with its own go, not this runbook.
 - `V` is the mailbox's new UIDVALIDITY. `N` is the first UID, under `V`, that Catalyst should read.
 - The command makes **no connection**. It does not check `V` or `N` against the server. A wrong `V` blocks
   the next pass with nothing read, which is recoverable. **A wrong `N` cannot be detected by the code.**
@@ -190,7 +194,7 @@ on the **first** occurrence and queue no further pass:
 | `peer_refused` | The host resolves to an address outside the allowed set | Owner: host configuration change (WRITE) |
 | `auth_failed` | The mailbox password or login changed | Owner: credential change (WRITE, secret rotation per `027`) |
 | `not_configured` | Mail configuration missing after a redeploy | Owner: configuration (WRITE) |
-| `takeover_cursor_not_set` | The takeover setting is on but the cursor was not started by `catalyst_mail_cursor_start` | Owner: section 5; the restart action only blocks again |
+| `takeover_cursor_not_set` | The takeover setting is on but the cursor was not started by `catalyst_mail_cursor_start` (for example a cursor recreated after a restore) | Owner: section 5 when Catalyst already holds mail from the mailbox, otherwise the first-takeover procedure of `035` section 8.1; the restart action only blocks again |
 
 `protocol_error` and `folder_missing` block after five failures in a row.
 
