@@ -1036,8 +1036,10 @@ class InterpretMessage:
                 # Anything else (the reassessment could not be queued, a stage moved) is rolled back to the savepoint
                 # and the reading is kept as advice with the open review item, instead of failing the whole record,
                 # losing the reading and paying for a second model call on redelivery. The class name is the record.
-                logger.exception(
-                    "reply policy: applying a reading failed; left for staff"
+                # The class name only: mail code never logs a traceback (the reply text could ride in one).
+                logger.warning(
+                    "reply policy: applying a reading failed (%s); left for staff",
+                    type(exc).__name__,
                 )
                 reason = f"apply_error:{type(exc).__name__}"
         event(
