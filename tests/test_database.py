@@ -195,6 +195,10 @@ APPROVED_MIGRATIONS = {
     ("agreements", "0015_adopted_countersign_claim"),
     ("correspondence", "0027_hold_notice"),  # bgl.24: the hold_notice kind and template
     ("correspondence", "0028_retry_transient_outages"),
+    (
+        "workflow",
+        "0008_provider_retry_attempt_bound",
+    ),  # t1x.4: provider retries may raise the attempt bound
     ("correspondence", "0029_agent_reply"),
     ("correspondence", "0030_address_change"),
     (
