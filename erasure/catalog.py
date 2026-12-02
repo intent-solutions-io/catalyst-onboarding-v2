@@ -411,6 +411,12 @@ TABLES = {
         staff="actor_ref",
         other=("id state outcome created_at updated_at inbound_message_id question_id"),
     ),
+    "correspondence_agentreply": Table(  # 039 slice F: codes, entry references and identifiers only
+        other=(
+            "id public_id attempt text_sha256 status intent code reserved_requests entries staff_item_id provenance"
+            " started_at finished_at application_id approved_message_id message_id"
+        ),
+    ),
     "correspondence_replyinterpretation": Table(
         selector=APP,
         subject={"proposals": S("mail_derivatives", ARRAY)},

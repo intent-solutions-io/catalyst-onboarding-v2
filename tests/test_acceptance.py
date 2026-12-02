@@ -467,6 +467,8 @@ DATABASE_CONSTRAINTS = {
     "reply_interpretation_one_per_attempt",
     "reply_interpretation_status_valid",
     "reply_interpretation_finished_has_time",
+    "agent_reply_one_per_attempt",  # 039 slice F
+    "agent_reply_status_valid",
     "decision_outcome_valid",
     "decision_basis_valid",
     "decision_basis_matches_run",

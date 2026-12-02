@@ -44,6 +44,11 @@ PURPOSES = (
     "interpretation",
     "clarification_draft",
     "clarification_check",
+    # 039 slice F (assessments.respond): the onboarding agent's reading of an email, its drafted answer from established
+    # knowledge entries, and the check of that answer. Each needs its own recorded approval.
+    "agent_interpretation",
+    "knowledge_answer_draft",
+    "knowledge_answer_check",
 )
 
 # The exact fields that may leave Catalyst for each purpose (018 section 5.2), as the request builders send them:
@@ -85,6 +90,19 @@ FIELDS = {
         "proposed_questions[].alternative_route",
         "rubric.criteria[].definition",
         "questions[].text",
+        "draft.body",
+    ),
+    "agent_interpretation": (
+        "questions[].text",
+        "reply.derived_text_outside_quoted_and_own_text",
+    ),
+    "knowledge_answer_draft": (
+        "applicant_questions[].quote",
+        "knowledge[].answer",
+    ),
+    "knowledge_answer_check": (
+        "applicant_questions[].quote",
+        "knowledge[].answer",
         "draft.body",
     ),
 }
@@ -146,6 +164,14 @@ class Use:
 
             draft, check = uses(*packs_for())
             return draft if purpose == "clarification_draft" else check
+        if purpose in (
+            "agent_interpretation",
+            "knowledge_answer_draft",
+            "knowledge_answer_check",
+        ):
+            from .respond import current_use
+
+            return current_use(purpose)
         if purpose != "interpretation":
             raise NotApproved("model_use_purpose_unknown")
         pack = packs.load_text()

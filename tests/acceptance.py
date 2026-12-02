@@ -2648,6 +2648,22 @@ P6_SUPPORTING = {
         "test_authority::test_039_check_reports_a_usable_password_and_a_missing_role",
         "test_authority::test_039_an_event_may_carry_the_agent_actor_type",
     ],
+    "t1x.7 Bob answers applicant email from the approved knowledge base and escalates what it may not answer (039 slice F)": [
+        "test_agent_correspondence::test_t1x7_only_established_entries_answer_and_prices_go_to_a_person",
+        "test_agent_correspondence::test_t1x7_a_malformed_entry_refuses_the_whole_base",
+        "test_agent_correspondence::test_t1x7_the_answer_screen_refuses_foreign_links_contacts_and_credentials",
+        "test_agent_correspondence::test_t1x7_a_covered_question_gets_a_checked_answer_signed_as_bob",
+        "test_agent_correspondence::test_t1x7_a_question_no_established_entry_covers_goes_to_a_person",
+        "test_agent_correspondence::test_t1x7_a_legal_question_is_escalated_and_never_answered",
+        "test_agent_correspondence::test_t1x7_a_withdrawal_is_handed_to_a_person_until_slice_e",
+        "test_agent_correspondence::test_t1x7_words_in_the_email_never_steer_the_agent",
+        "test_agent_correspondence::test_t1x7_off_creates_nothing_and_shadow_only_records",
+        "test_agent_correspondence::test_t1x7_the_daily_cap_hands_a_further_answer_to_a_person",
+        "test_agent_correspondence::test_t1x7_under_the_agent_a_partial_answer_is_applied_and_the_reassessment_judges_it",
+        "test_agent_correspondence::test_t1x7_without_the_agent_or_with_no_answer_the_reply_stays_with_staff",
+        "test_agent_correspondence::test_t1x7_the_activation_is_fixed_in_code_bounded_and_gated_by_the_authority_matrix",
+        "test_agent_correspondence::test_t1x7_each_pass_needs_its_own_approval_purpose_and_sends_only_its_fields",
+    ],
 }
 
 # Cases with no pytest evidence of their own: shown only by a live script (026 section 16).
