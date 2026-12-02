@@ -24,13 +24,17 @@ class PendingAction(models.Model):
     subject_id = models.UUIDField()
     input_ref = models.CharField(max_length=200, blank=True, default="")
     idempotency_key = models.CharField(max_length=200, unique=True)
-    status = models.CharField(max_length=16, choices=Status.choices, default=Status.QUEUED)
+    status = models.CharField(
+        max_length=16, choices=Status.choices, default=Status.QUEUED
+    )
     due_at = models.DateTimeField(db_default=Now())
     attempts = models.PositiveIntegerField(default=0)
     max_attempts = models.PositiveIntegerField(default=3)
     lease_token = models.UUIDField(null=True, blank=True)
     lease_expires_at = models.DateTimeField(null=True, blank=True)
-    last_error = models.TextField(blank=True, default="")  # sanitized; never secrets or tokens
+    last_error = models.TextField(
+        blank=True, default=""
+    )  # sanitized; never secrets or tokens
     created_at = models.DateTimeField(db_default=Now())
     updated_at = models.DateTimeField(db_default=Now())
     completed_at = models.DateTimeField(null=True, blank=True)
@@ -38,17 +42,41 @@ class PendingAction(models.Model):
     class Meta:
         indexes = [
             models.Index(fields=["status", "due_at"], name="pending_action_status_due"),
-            models.Index(fields=["subject_type", "subject_id"], name="pending_action_subject"),
+            models.Index(
+                fields=["subject_type", "subject_id"], name="pending_action_subject"
+            ),
             # Claim path (005 S1.4 rule 1): due queued rows and expired leases.
-            models.Index(fields=["due_at"], condition=Q(status="queued"), name="pending_action_queued_due"),
-            models.Index(fields=["lease_expires_at"], condition=Q(status="running"), name="pending_action_running_lease"),
+            models.Index(
+                fields=["due_at"],
+                condition=Q(status="queued"),
+                name="pending_action_queued_due",
+            ),
+            models.Index(
+                fields=["lease_expires_at"],
+                condition=Q(status="running"),
+                name="pending_action_running_lease",
+            ),
         ]
         constraints = [
-            models.CheckConstraint(condition=Q(status__in=STATUSES), name="pending_action_status_valid"),
-            models.CheckConstraint(condition=Q(max_attempts__gte=1), name="pending_action_max_attempts_positive"),
-            models.CheckConstraint(condition=Q(attempts__lte=models.F("max_attempts")), name="pending_action_attempts_bounded"),
             models.CheckConstraint(
-                condition=~Q(status="running") | Q(lease_token__isnull=False, lease_expires_at__isnull=False),
+                condition=Q(status__in=STATUSES), name="pending_action_status_valid"
+            ),
+            models.CheckConstraint(
+                condition=Q(max_attempts__gte=1),
+                name="pending_action_max_attempts_positive",
+            ),
+            # t1x.4: provider retries may raise an action's attempt bound, never past this ceiling.
+            models.CheckConstraint(
+                condition=Q(max_attempts__lte=64),
+                name="pending_action_max_attempts_ceiling",
+            ),
+            models.CheckConstraint(
+                condition=Q(attempts__lte=models.F("max_attempts")),
+                name="pending_action_attempts_bounded",
+            ),
+            models.CheckConstraint(
+                condition=~Q(status="running")
+                | Q(lease_token__isnull=False, lease_expires_at__isnull=False),
                 name="pending_action_running_has_lease",
             ),
         ]
@@ -63,5 +91,7 @@ class AutomationPause(models.Model):
 
     class Meta:
         constraints = [
-            models.UniqueConstraint(fields=["subject_type", "subject_id"], name="pause_one_per_subject"),
+            models.UniqueConstraint(
+                fields=["subject_type", "subject_id"], name="pause_one_per_subject"
+            ),
         ]

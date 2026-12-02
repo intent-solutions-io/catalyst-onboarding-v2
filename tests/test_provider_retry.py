@@ -1,0 +1,230 @@
+"""t1x.4 (decision 039 slice C): a failed provider call is retried on a widening schedule for up to 24 h before any
+staff item, for assessments and reply readings alike, and it is never an assessment outcome. The request timeout is
+120 s inside a 480 s lease, and the guard keeps one attempt inside half the lease and the window bounded."""
+
+from datetime import timedelta
+from types import SimpleNamespace
+
+import pytest
+from django.utils import timezone
+
+from applications.models import ApplicationEvent
+from assessments.models import QualificationDecision
+from config import guards
+from correspondence.models import ReplyInterpretation
+from tests.test_assessment import a, again, assessed, open_items, valid  # noqa: F401  (fixtures and helpers)
+from tests.test_clarification import (  # noqa: F401  (fixtures and helpers)
+    answer,
+    delivered,
+    interpretation,
+    m,
+    read_again_now,
+    readings,
+    script,
+)
+from tests.test_evidence import ev  # noqa: F401
+from tests.test_inbound import mailbox, tls  # noqa: F401
+from tests.test_outbound import p2, ready  # noqa: F401
+from workflow import provider_retry
+from workflow.models import PendingAction
+
+TIMEOUT = TimeoutError("synthetic timeout")
+
+
+def retries(app):
+    return list(
+        ApplicationEvent.objects.filter(application=app, kind=provider_retry.EVENT)
+        .order_by("pk")
+        .values_list("data", flat=True)
+    )
+
+
+# --- assessments ---------------------------------------------------------------------------------------------
+
+
+def test_t1x4_assessment_provider_failures_retry_on_a_widening_schedule_without_a_staff_item(
+    a, monkeypatch, settings
+):
+    settings.CATALYST_ASSESSMENT_REQUESTS_PER_SNAPSHOT = (
+        None  # production has no cumulative quota
+    )
+    settings.CATALYST_ASSESSMENT_TOKENS_PER_APPLICATION = None  # nor a token cap
+    app, run, seen = assessed(
+        a, monkeypatch, TIMEOUT, TIMEOUT, TIMEOUT, TIMEOUT, valid()
+    )
+    for _ in range(4):
+        assert open_items(app, "assessment_failed") == 0
+        again()
+    run.refresh_from_db()
+    # four failed calls, each retried, then the fifth attempt succeeds: past the action's original two attempts
+    assert seen["calls"] == 5 and run.status == "succeeded"
+    assert [d["delay_seconds"] for d in retries(app)] == [300, 900, 2700, 7200]
+    assert {d["code"] for d in retries(app)} == {"provider_TimeoutError"}
+    assert {d["subject"] for d in retries(app)} == {f"run:{run.public_id}"}
+    assert open_items(app, "assessment_failed") == 0
+    action = PendingAction.objects.get(
+        kind="run_assessment", input_ref=str(run.public_id)
+    )
+    assert action.status == "done" and action.attempts == 5 <= action.max_attempts
+
+
+def test_t1x4_a_provider_failure_is_never_an_assessment_outcome(
+    a, monkeypatch, settings
+):
+    settings.CATALYST_PROVIDER_RETRY_WINDOW_SECONDS = (
+        0  # the second failure ends the run
+    )
+    app, run, seen = assessed(a, monkeypatch, OSError("synthetic 503"))
+    again()
+    app.refresh_from_db()
+    run.refresh_from_db()
+    assert (
+        run.status == "failed"
+        and run.error_code == "provider_OSError"
+        and not run.output
+    )
+    assert app.stage == "assessing" and open_items(app, "assessment_failed") == 1
+    assert not QualificationDecision.objects.filter(
+        application=app
+    ).exists()  # no decline, no hold
+    assert not ApplicationEvent.objects.filter(
+        application=app, kind="routine_policy_evaluated"
+    ).exists()
+
+
+def test_t1x4_the_window_is_anchored_on_the_first_failure_and_retry_after_only_lengthens(
+    a, monkeypatch
+):
+    app, run, seen = assessed(a, monkeypatch, TIMEOUT)
+    subject = f"run:{run.public_id}"
+    first = provider_retry.history(app, subject).get().occurred_at
+    assert provider_retry.next_retry(
+        app, subject, now=first + timedelta(hours=23)
+    ) == timedelta(minutes=15)
+    assert (
+        provider_retry.next_retry(app, subject, now=first + timedelta(hours=24)) is None
+    )
+    assert provider_retry.next_retry(
+        app, subject, retry_after=3600, now=timezone.now()
+    ) == timedelta(hours=1)
+    assert provider_retry.next_retry(
+        app, subject, retry_after=1, now=timezone.now()
+    ) == timedelta(minutes=15)
+
+
+def test_t1x4_the_schedule_widens_then_caps_at_six_hours(a, monkeypatch):
+    app, run, seen = assessed(a, monkeypatch, TIMEOUT)
+    subject = "run:synthetic-schedule"
+    now = timezone.now()
+    delays = []
+    for _ in range(7):
+        delay = provider_retry.next_retry(app, subject, now=now)
+        delays.append(delay)
+        provider_retry.record(
+            app, subject, code="provider_TimeoutError", delay=delay, attempt=1
+        )
+    assert delays == [
+        timedelta(minutes=5),
+        timedelta(minutes=15),
+        timedelta(minutes=45),
+        timedelta(hours=2),
+        timedelta(hours=6),
+        timedelta(hours=6),
+        timedelta(hours=6),
+    ]
+
+
+# --- reply readings -------------------------------------------------------------------------------------------
+
+
+def test_t1x4_a_reply_reading_retries_provider_failures_past_its_two_attempts(
+    m, monkeypatch
+):
+    seen = script(monkeypatch, TIMEOUT, TIMEOUT, TIMEOUT, interpretation(answer()))
+    _, received = delivered(m)
+    for _ in range(3):
+        read_again_now()
+    assert seen["calls"] == 4
+    assert [status for status, _, _ in readings(received)] == ["abandoned"] * 3 + [
+        "completed"
+    ]
+    assert [d["delay_seconds"] for d in retries(received.application)] == [
+        300,
+        900,
+        2700,
+    ]
+    # the reading arrived with its proposal (advisory at activation 1, so the reply's own review item stays for staff)
+    assert (
+        ReplyInterpretation.objects.filter(message=received, status="completed")
+        .exclude(proposals=[])
+        .exists()
+    )
+    assert PendingAction.objects.get(kind="interpret_message").status == "done"
+
+
+def test_t1x4_a_reply_reading_goes_to_a_person_once_the_window_closes(
+    m, monkeypatch, settings
+):
+    settings.CATALYST_PROVIDER_RETRY_WINDOW_SECONDS = 0
+    seen = script(monkeypatch, TIMEOUT)
+    _, received = delivered(m)
+    read_again_now()
+    read_again_now()
+    assert seen["calls"] == 2
+    statuses = [status for status, _, _ in readings(received)]
+    assert statuses[0] == "abandoned" and statuses[-1] != "completed"
+    assert ReplyInterpretation.objects.filter(message=received).count() == 2
+    assert PendingAction.objects.get(kind="interpret_message").status == "done"
+
+
+# --- settings and guard ---------------------------------------------------------------------------------------
+
+
+def test_t1x4_defaults_are_a_120_second_request_inside_a_480_second_lease():
+    from pathlib import Path
+
+    source = (
+        Path(__file__).resolve().parents[1] / "config" / "settings.py"
+    ).read_text()
+    assert 'number("CATALYST_WORKER_LEASE_SECONDS", "480")' in source
+    assert "str(min(120.0, CATALYST_WORKER_LEASE_SECONDS / 4))" in source
+    fake = SimpleNamespace(
+        CATALYST_ASSESSMENT_REQUEST_TIMEOUT_SECONDS=120,
+        CATALYST_WORKER_LEASE_SECONDS=480,
+        CATALYST_PROVIDER_RETRY_WINDOW_SECONDS=86400,
+    )
+    assert guards.attempt_lease_problems(fake) == []
+
+
+@pytest.mark.parametrize(
+    "over, problem",
+    [
+        (
+            {"CATALYST_WORKER_LEASE_SECONDS": 479},
+            "must fit in half of CATALYST_WORKER_LEASE_SECONDS",
+        ),
+        (
+            {"CATALYST_ASSESSMENT_REQUEST_TIMEOUT_SECONDS": 121},
+            "must fit in half of CATALYST_WORKER_LEASE_SECONDS",
+        ),
+        (
+            {"CATALYST_PROVIDER_RETRY_WINDOW_SECONDS": 8 * 86400},
+            "CATALYST_PROVIDER_RETRY_WINDOW_SECONDS",
+        ),
+        (
+            {"CATALYST_PROVIDER_RETRY_WINDOW_SECONDS": -1},
+            "CATALYST_PROVIDER_RETRY_WINDOW_SECONDS",
+        ),
+    ],
+)
+def test_t1x4_the_guard_refuses_a_timeout_outside_half_the_lease_and_an_unbounded_window(
+    over, problem
+):
+    values = {
+        "CATALYST_ASSESSMENT_REQUEST_TIMEOUT_SECONDS": 120,
+        "CATALYST_WORKER_LEASE_SECONDS": 480,
+        "CATALYST_PROVIDER_RETRY_WINDOW_SECONDS": 86400,
+        **over,
+    }
+    problems = guards.attempt_lease_problems(SimpleNamespace(**values))
+    assert problems and problem in problems[0]

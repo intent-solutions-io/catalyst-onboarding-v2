@@ -35,7 +35,7 @@ from django.db.models.functions import Now
 from django.utils.module_loading import import_string
 
 from applications.models import TERMINAL_STAGES, Application, ApplicationEvent
-from workflow import journal, ledger
+from workflow import journal, ledger, provider_retry
 from workflow.keeper import LeaseKeeper
 from workflow.models import AutomationPause, PendingAction
 
@@ -821,7 +821,48 @@ class InterpretMessage:
                 outcome = interpreter.interpret(request)  # outside any transaction
         except ledger.LeaseLost:
             return  # another claim owns the action: nothing further is requested or recorded here
-        if (
+        if isinstance(
+            outcome, InterpretUnavailable
+        ) and provider_retry.is_provider_failure(outcome.code):
+            # t1x.4: a failed provider call says nothing about the reply. It is read again on a widening schedule for
+            # up to 24 h from the first such failure before the reply goes to a person.
+            application = interpretation.application
+            subject = f"inbound:{interpretation.message.public_id}"
+            delay = provider_retry.next_retry(application, subject, outcome.retry_after)
+            if delay is not None:
+                code = (
+                    "provider_rate_limited"
+                    if outcome.retry_after
+                    else outcome.code[:64]
+                )
+
+                def write():
+                    ReplyInterpretation.objects.filter(pk=interpretation.pk).update(
+                        status=ReplyInterpretation.Status.ABANDONED,
+                        code=code,
+                        problems=list(outcome.problems),
+                        finished_at=Now(),
+                    )
+                    provider_retry.extend_attempts(claim)
+                    provider_retry.record(
+                        application,
+                        subject,
+                        code=code,
+                        delay=delay,
+                        attempt=claim.attempt,
+                        actor_ref=f"pending_action:{claim.id}",
+                    )
+
+                ledger.finish(
+                    claim,
+                    self,
+                    status=Status.QUEUED,
+                    error=code,
+                    due_in=delay,
+                    write=write,
+                )
+                return
+        elif (
             isinstance(outcome, InterpretUnavailable)
             and not claim.final
             and (outcome.retry_after or read_again(outcome.code))

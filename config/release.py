@@ -93,6 +93,11 @@ BASELINE: dict[str, str] = {
 }
 # Later migrations that contracting() flags but a reviewer found safe for the previous image, with the reason.
 EXPAND_SAFE: dict[str, str] = {
+    "workflow.0008_provider_retry_attempt_bound": (
+        "t1x.4: adds a max_attempts ceiling of 64 that every existing row and every caller already meets (the "
+        "largest configured bound is 8) and grants the application role UPDATE on max_attempts only; the previous "
+        "release never writes that column, so it keeps working, and the reverse drops the check and the grant"
+    ),
     "assessments.0013_clarification_approval_purposes": (
         "widens the existing purpose constraint to the draft and checking callers; previous assessment and "
         "interpretation writes remain valid and previous readers filter their own purpose; "

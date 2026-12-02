@@ -33,7 +33,7 @@ from applications.models import Application, ApplicationEvent, Stage
 from applications.stages import StageConflict, transition
 from correspondence.models import StaffItem
 from correspondence.staff_items import open_item, resolve_item
-from workflow import ledger
+from workflow import ledger, provider_retry
 from workflow.keeper import LeaseKeeper
 from workflow.models import AutomationPause, PendingAction
 
@@ -296,7 +296,38 @@ class RunAssessment:
         except agent.BudgetStop as exc:
             self._end(claim, run, Run.CAPPED, str(exc), staff="assessment_capped")
         except agent.ProviderError as exc:
-            if claim.final:
+            # t1x.4: a provider failure is retried on a widening schedule for up to 24 h before any staff item; it is
+            # never an assessment outcome. Only a closed window ends the run (the existing failed path below).
+            subject, code = f"run:{run.public_id}", f"provider_{exc}"
+            delay = provider_retry.next_retry(run.application, subject, exc.retry_after)
+            if delay is not None:
+
+                def write():  # counted; the run waits as queued, holding no concurrency slot
+                    AssessmentInvocation.objects.filter(
+                        run=run, attempt=claim.attempt
+                    ).update(status="completed", finished_at=Now())
+                    AssessmentRun.objects.filter(pk=run.pk, status=Run.RESERVED).update(
+                        status=Run.QUEUED
+                    )
+                    provider_retry.extend_attempts(claim)
+                    provider_retry.record(
+                        run.application,
+                        subject,
+                        code=code,
+                        delay=delay,
+                        attempt=claim.attempt,
+                        actor_ref=f"pending_action:{claim.id}",
+                    )
+
+                ledger.finish(
+                    claim,
+                    self,
+                    status=Status.QUEUED,
+                    error=code,
+                    write=write,
+                    due_in=delay,
+                )
+            else:  # the window since the first provider failure closed: the run fails and a person is told
                 self._end(
                     claim,
                     run,
@@ -304,27 +335,6 @@ class RunAssessment:
                     f"provider_{exc}",
                     staff="assessment_failed",
                     ledger_status=Status.FAILED,
-                )
-            else:
-
-                def write():  # counted; the run waits out the backoff as queued, holding no concurrency slot
-                    AssessmentInvocation.objects.filter(
-                        run=run, attempt=claim.attempt
-                    ).update(status="completed", finished_at=Now())
-                    AssessmentRun.objects.filter(pk=run.pk, status=Run.RESERVED).update(
-                        status=Run.QUEUED
-                    )
-
-                ledger.finish(
-                    claim,
-                    self,
-                    status=Status.QUEUED,
-                    error=f"provider_{exc}",
-                    write=write,
-                    due_in=max(
-                        ledger.retry_delay(claim.attempt),
-                        timedelta(seconds=exc.retry_after),
-                    ),
                 )
         else:
             self._succeed(claim, run, request, outcome)

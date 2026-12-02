@@ -22,6 +22,7 @@ import httpx2
 import pytest
 from django.conf import settings as django_settings
 from django.db import connection, transaction
+from django.db.models.functions import Now
 from psycopg import errors
 from pydantic import BaseModel
 from pydantic_ai.messages import ModelResponse, ToolCallPart
@@ -322,6 +323,9 @@ def test_oc4_9_a_timed_out_attempt_is_retried_then_ends_failed_with_no_stage_cha
     a, monkeypatch, settings
 ):
     settings.CATALYST_ASSESSMENT_REQUEST_TIMEOUT_SECONDS = 0.3
+    settings.CATALYST_PROVIDER_RETRY_WINDOW_SECONDS = (
+        0  # t1x.4: one provider retry, then the window is closed
+    )
 
     async def hangs(messages, info):
         await asyncio.sleep(30)
@@ -332,7 +336,10 @@ def test_oc4_9_a_timed_out_attempt_is_retried_then_ends_failed_with_no_stage_cha
     run.refresh_from_db()
     assert (
         run.status == "queued"
-    )  # the first timeout waits out the backoff (0 s here), holding no slot
+    )  # the first timeout waits out the provider schedule, holding no slot
+    PendingAction.objects.filter(kind="run_assessment", status="queued").update(
+        due_at=Now()
+    )
     runs.RunAssessment().run(claim_run())
     run.refresh_from_db()
     app.refresh_from_db()
