@@ -2679,6 +2679,24 @@ P6_SUPPORTING = {
         "test_legacy_review::test_t1x5_continue_assessment_sends_a_reviewed_import_to_a_fresh_assessment",
         "test_legacy_review::test_t1x5_continue_assessment_needs_the_rerun_permission",
     ],
+    "t1x.9 Bob's coordinator, the reconciler, the case timeline, the owner digest and the record checks (039 slice H)": [
+        "test_coordinator::test_t1x9_the_classification_table",
+        "test_coordinator::test_t1x9_dry_run_exits_1_for_an_unowned_case_and_0_once_it_has_an_owner",
+        "test_coordinator::test_t1x9_the_coordinator_escalates_an_unowned_case_once_as_the_agent",
+        "test_coordinator::test_t1x9_a_pause_stops_the_coordinator",
+        "test_coordinator::test_t1x9_an_unpermitted_next_action_is_escalated_not_taken",
+        "test_coordinator::test_t1x9_the_daily_cap_holds_the_coordinator",
+        "test_coordinator::test_t1x9_the_sweep_is_scheduled_once",
+        "test_coordinator::test_t1x9_the_timeline_is_time_ordered_and_carries_no_personal_data",
+        "test_coordinator::test_t1x9_the_digest_lists_counts_and_tier3_items_only",
+        "test_coordinator::test_t1x9_a_processed_reply_with_no_recorded_outcome_is_a_record_gap",
+        "test_coordinator::test_t1x9_the_conversation_side_stage_waits_are_counted_without_paging",
+        "test_coordinator::test_t1x9_a_persistently_refused_action_escalates_once_and_stops_requeuing",
+        "test_coordinator::test_t1x9_one_attempt_per_verdict_per_day",
+        "test_coordinator::test_t1x9_a_native_case_awaiting_a_decision_is_waiting_not_unowned",
+        "test_coordinator::test_t1x9_dry_run_and_schedule_are_mutually_exclusive",
+        "test_coordinator::test_t1x9_one_failing_case_never_aborts_the_sweep",
+    ],
 }
 
 # Cases with no pytest evidence of their own: shown only by a live script (026 section 16).

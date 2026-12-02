@@ -18,4 +18,7 @@ urlpatterns = [
     path("applications/<uuid:public_ref>/decision/", v.decision, name="decision"),
     path("applications/<uuid:public_ref>/decision/record/", v.decide, name="decide"),
     path("items/<uuid:public_id>/refetch/", v.refetch, name="refetch"),
+    path(
+        "applications/<uuid:public_ref>/timeline/", v.timeline, name="timeline"
+    ),  # 039 slice H
 ]
