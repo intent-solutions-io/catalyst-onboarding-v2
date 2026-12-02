@@ -2648,6 +2648,14 @@ P6_SUPPORTING = {
         "test_authority::test_039_check_reports_a_usable_password_and_a_missing_role",
         "test_authority::test_039_an_event_may_carry_the_agent_actor_type",
     ],
+    "t1x.8 an address change is trusted only when the verified address and the new address both confirm (039 slice G)": [
+        "test_address_change::test_t1x8_both_confirmations_move_the_case_and_release_the_held_reply",
+        "test_address_change::test_t1x8_a_forged_sender_that_never_received_the_message_is_never_trusted",
+        "test_address_change::test_t1x8_a_denial_from_the_verified_address_is_a_tier_3_conflict",
+        "test_address_change::test_t1x8_contradictory_words_are_a_conflict",
+        "test_address_change::test_t1x8_no_confirmation_in_time_is_a_conflict",
+        "test_address_change::test_t1x8_one_change_per_held_reply_and_one_pending_per_application",
+    ],
 }
 
 # Cases with no pytest evidence of their own: shown only by a live script (026 section 16).

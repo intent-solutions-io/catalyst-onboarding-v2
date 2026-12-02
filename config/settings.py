@@ -232,6 +232,8 @@ if (
     CATALYST_VERIFICATION_RESEND_LIMIT > 10
 ):  # security review of PR #87: a resend is a send to an unverified address
     raise ImproperlyConfigured("CATALYST_VERIFICATION_RESEND_LIMIT must be at most 10")
+# 039 slice G: days an address change waits for both confirmations before it becomes a Tier 3 identity conflict.
+CATALYST_ADDRESS_CHANGE_DAYS = number("CATALYST_ADDRESS_CHANGE_DAYS", "14", minimum=1)
 
 # Verification links (ADR-16, D-24). Built from this base URL, never from a request's Host header (the
 # worker has no request). The signing key is dedicated: independent of SECRET_KEY, with fallback keys for

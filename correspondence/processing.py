@@ -105,6 +105,8 @@ RESOLUTIONS = {
         "mark_spoof": "resolve_identity_exception",
         "dismiss": "resolve_identity_exception",
     },
+    # 039 slice G: an address change denied, contradictory or not confirmed in time; a person decides (Tier 3).
+    "identity_conflict": {"acknowledge": "resolve_identity_exception"},
     "repeat_after_verification": {"acknowledge": "resolve_identity_exception"},
     "repeat_after_decline": {
         "acknowledge": "resolve_identity_exception"

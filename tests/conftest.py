@@ -659,6 +659,7 @@ EXPECTED_TRIGGERS = {
     ("correspondence_staffitemresolution", "catalyst_no_truncate"),
     ("correspondence_inboundmessagelocation", "catalyst_append_only"),
     ("correspondence_inboundmessagelocation", "catalyst_no_truncate"),
+    ("correspondence_addresschange", "catalyst_no_truncate"),  # 039 slice G
     ("correspondence_approvedmessagequestion", "catalyst_append_only"),
     ("correspondence_approvedmessagequestion", "catalyst_no_truncate"),
     ("correspondence_approvedmessage", "catalyst_approved_message_frozen"),

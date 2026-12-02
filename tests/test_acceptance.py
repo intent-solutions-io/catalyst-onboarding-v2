@@ -436,6 +436,10 @@ DATABASE_CONSTRAINTS = {
     "reply_link_outcome_valid",
     "approved_message_staff_draft_iff_staff_message",
     "staff_draft_complete",
+    # 039 slice G (t1x.8)
+    "address_change_one_pending_per_application",
+    "address_change_state_valid",
+    "address_change_confirmed_needs_both_sides",
     "evidence_source_version_unique",
     "evidence_source_one_approved_version",
     "evidence_source_version_positive",

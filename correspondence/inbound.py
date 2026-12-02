@@ -264,6 +264,14 @@ def _associate(message: InboundMessage, derived) -> None:
         auth_evidence=evidence[:24],
         trust_decision=decision,
     )
+    from . import address_change  # 039 slice G
+
+    if address_change.observe(
+        message, application, trusted=decision == association.TRUSTED
+    ):
+        # the new address's threaded confirmation: filed, no review item (the change records it)
+        _exception(message, "address_change_reply", application, item=False)
+        return
     if decision != association.TRUSTED:
         reason = {
             association.AUTH_FAILED: "reply_auth_failed",
@@ -271,6 +279,8 @@ def _associate(message: InboundMessage, derived) -> None:
             association.SENDER_MISMATCH: "sender_mismatch",
         }[decision]
         _exception(message, reason, application)
+        if decision == association.SENDER_MISMATCH:
+            address_change.start(message, application)
         return
     admit_trusted_reply(message, application, questions)
 
