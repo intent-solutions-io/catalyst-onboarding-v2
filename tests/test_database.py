@@ -183,6 +183,7 @@ APPROVED_MIGRATIONS = {
     ("assessments", "0012_restore_transaction_time"),
     ("assessments", "0013_clarification_approval_purposes"),
     ("assessments", "0014_run_marker_version"),
+    ("assessments", "0015_agent_approval_purposes"),
     ("agreements", "0013_restore_transaction_time"),
     (
         "erasure",

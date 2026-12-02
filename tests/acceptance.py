@@ -2687,6 +2687,7 @@ P6_SUPPORTING = {
         "test_address_change::test_t1x8_only_a_conservative_ascii_address_is_accepted",
     ],
     "t1x.7 Bob answers applicant email from the approved knowledge base and escalates what it may not answer (039 slice F)": [
+        "test_live_safety::test_t1x7_every_model_use_purpose_can_be_recorded",
         "test_agent_correspondence::test_t1x7_only_established_entries_answer_and_prices_go_to_a_person",
         "test_agent_correspondence::test_t1x7_a_malformed_entry_refuses_the_whole_base",
         "test_agent_correspondence::test_t1x7_the_answer_screen_refuses_foreign_links_contacts_and_credentials",
