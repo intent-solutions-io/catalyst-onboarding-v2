@@ -1136,3 +1136,21 @@ def test_oc4_9_only_the_agent_module_builds_a_pydantic_ai_agent():
         and pattern.search(p.read_text())
     )  # tests included: none builds an Agent of its own
     assert found == ["assessments/agent.py"]
+
+
+def test_t1x7_every_model_use_purpose_can_be_recorded():
+    """t1x.7 follow-up: each purpose in approval.PURPOSES fits the record and passes its purpose check, so the owner's
+    approval of a new purpose is never refused at deploy (the slice F purposes once were)."""
+    from assessments import approval
+    from assessments.models import ModelUseApproval
+
+    field = ModelUseApproval._meta.get_field("purpose")
+    check = next(
+        c
+        for c in ModelUseApproval._meta.constraints
+        if c.name == "model_use_purpose_valid"
+    )
+    allowed = set(dict(check.condition.children)["purpose__in"])
+    for purpose in approval.PURPOSES:
+        assert len(purpose) <= field.max_length, purpose
+        assert purpose in allowed, purpose

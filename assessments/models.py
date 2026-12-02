@@ -510,7 +510,7 @@ class ModelUseApproval(models.Model):
         APPROVE = "approve"
         REVOKE = "revoke"
 
-    purpose = models.CharField(max_length=20)
+    purpose = models.CharField(max_length=32)
     action = models.CharField(max_length=8, choices=Action.choices)
     provider = models.CharField(max_length=40)
     model_id = models.CharField(max_length=100)
@@ -529,6 +529,9 @@ class ModelUseApproval(models.Model):
                         "interpretation",
                         "clarification_draft",
                         "clarification_check",
+                        "agent_interpretation",
+                        "knowledge_answer_draft",
+                        "knowledge_answer_check",
                     ]
                 ),
                 name="model_use_purpose_valid",

@@ -118,6 +118,10 @@ EXPAND_SAFE: dict[str, str] = {
         "agent-reply table with its grants and result-once trigger, which the previous image never reads or writes; "
         "no existing column, grant or trigger changes."
     ),
+    "assessments.0015_agent_approval_purposes": (
+        "widens the approval purpose column to 32 characters and the purpose check to a superset (the three slice F "
+        "purposes); every row a previous image writes still satisfies both, and nothing is removed or renamed."
+    ),
     "assessments.0014_run_marker_version": (
         "adds marker_version with a database default of 1 and widens the one-success-per-snapshot constraint to include "
         "it; a previous image never names the column and never creates a second success for a snapshot, so its writes "
