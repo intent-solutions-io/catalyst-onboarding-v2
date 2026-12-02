@@ -33,7 +33,7 @@ from applications.models import Application, ApplicationEvent, Stage
 from applications.stages import StageConflict, transition
 from correspondence.models import StaffItem
 from correspondence.staff_items import open_item, resolve_item
-from workflow import ledger
+from workflow import ledger, provider_retry
 from workflow.keeper import LeaseKeeper
 from workflow.models import AutomationPause, PendingAction
 
@@ -320,35 +320,59 @@ class RunAssessment:
         except agent.BudgetStop as exc:
             self._end(claim, run, Run.CAPPED, str(exc), staff="assessment_capped")
         except agent.ProviderError as exc:
-            if claim.final:
-                self._end(
-                    claim,
-                    run,
-                    Run.FAILED,
-                    f"provider_{exc}",
-                    staff="assessment_failed",
-                    ledger_status=Status.FAILED,
-                )
-            else:
+            # t1x.4: a failure waiting can fix (429, 5xx, timeout, connection) is retried on a widening schedule for up
+            # to 24 h before any staff item. Anything else (a refused key, a wrong model name, a malformed request)
+            # keeps the bounded two-attempt path. Neither is ever an assessment outcome.
+            subject, code = f"run:{run.public_id}", f"provider_{exc}"
+            delay = (
+                provider_retry.next_retry(run.application, subject, exc.retry_after)
+                if exc.retryable
+                else None
+            )
+            if delay is not None or (not exc.retryable and not claim.final):
+                if (
+                    delay is None
+                ):  # not retryable: the one bounded retry, as before t1x.4
+                    delay = max(
+                        ledger.retry_delay(claim.attempt),
+                        timedelta(seconds=exc.retry_after),
+                    )
+                retried = exc.retryable
 
-                def write():  # counted; the run waits out the backoff as queued, holding no concurrency slot
+                def write():  # counted; the run waits as queued, holding no concurrency slot
                     AssessmentInvocation.objects.filter(
                         run=run, attempt=claim.attempt
                     ).update(status="completed", finished_at=Now())
                     AssessmentRun.objects.filter(pk=run.pk, status=Run.RESERVED).update(
                         status=Run.QUEUED
                     )
+                    if retried:
+                        provider_retry.extend_attempts(claim)
+                        provider_retry.record(
+                            run.application,
+                            subject,
+                            code=code,
+                            delay=delay,
+                            attempt=claim.attempt,
+                            actor_ref=f"pending_action:{claim.id}",
+                        )
 
                 ledger.finish(
                     claim,
                     self,
                     status=Status.QUEUED,
-                    error=f"provider_{exc}",
+                    error=code,
                     write=write,
-                    due_in=max(
-                        ledger.retry_delay(claim.attempt),
-                        timedelta(seconds=exc.retry_after),
-                    ),
+                    due_in=delay,
+                )
+            else:  # the retry window closed, or the bounded attempts of a non-retryable failure are spent
+                self._end(
+                    claim,
+                    run,
+                    Run.FAILED,
+                    code,
+                    staff="assessment_failed",
+                    ledger_status=Status.FAILED,
                 )
         else:
             self._succeed(claim, run, request, outcome)

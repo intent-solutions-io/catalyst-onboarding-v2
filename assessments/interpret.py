@@ -271,7 +271,9 @@ class Interpreter:
         except agent.BudgetStop as exc:
             return InterpretUnavailable(str(exc))
         except agent.ProviderError as exc:
-            return InterpretUnavailable(f"provider_{exc}", retry_after=exc.retry_after)
+            return InterpretUnavailable(
+                f"provider_{exc}", retry_after=exc.retry_after, retryable=exc.retryable
+            )
         proposals = tuple(
             QuestionProposal(
                 question_id=aliases[a.question_alias].id,

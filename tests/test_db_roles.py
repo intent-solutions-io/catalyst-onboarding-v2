@@ -902,7 +902,6 @@ def test_6hl10_the_probe_login_is_read_by_the_test_support_module_only():
         "UPDATE applications_application SET public_ref = gen_random_uuid() WHERE false",
         "UPDATE applications_contactchallenge SET expires_at = now() WHERE false",
         "UPDATE workflow_pendingaction SET idempotency_key = 'x' WHERE false",
-        "UPDATE workflow_pendingaction SET max_attempts = 99 WHERE false",
         "UPDATE correspondence_outboundmessage SET recipient = 'x@example.test' WHERE false",
     ],
     ids=[
@@ -911,12 +910,34 @@ def test_6hl10_the_probe_login_is_read_by_the_test_support_module_only():
         "app-public-ref",
         "challenge-expiry",
         "action-key",
-        "action-max-attempts",
         "outbound-recipient",
     ],
 )
 def test_application_role_updates_only_the_columns_its_services_need(connect, sql):
     refused(connect("app"), sql)
+
+
+def test_application_role_may_raise_an_attempt_bound_only_up_to_the_ceiling(connect):
+    """t1x.4 (workflow 0008): provider retries raise an action's max_attempts inside the fenced ledger write, so the
+    application role may update that one column; the database ceiling of 64 still refuses anything larger."""
+    app = connect("app")
+    key = f"sv:{uuid.uuid4()}"
+    row = app.execute(
+        "INSERT INTO workflow_pendingaction (kind, subject_type, subject_id, input_ref, idempotency_key, status, attempts,"
+        " max_attempts, last_error) VALUES ('send_verification', 'application', %s, '', %s, 'queued', 0, 3, '')"
+        " RETURNING id",
+        [uuid.uuid4(), key],
+    ).fetchone()[0]
+    app.execute(
+        "UPDATE workflow_pendingaction SET max_attempts = 4 WHERE id = %s", [row]
+    )
+    with pytest.raises(
+        errors.CheckViolation, match="pending_action_max_attempts_ceiling"
+    ):
+        app.execute(
+            "UPDATE workflow_pendingaction SET max_attempts = 99 WHERE id = %s", [row]
+        )
+    app.rollback()
 
 
 def test_application_role_cannot_switch_off_triggers_for_its_session(connect):

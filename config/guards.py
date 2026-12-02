@@ -728,7 +728,16 @@ def attempt_lease_problems(settings) -> list[str]:
             "one assessment attempt (2 x CATALYST_ASSESSMENT_REQUEST_TIMEOUT_SECONDS) must fit in half of "
             "CATALYST_WORKER_LEASE_SECONDS"
         ]
+    # t1x.4: provider failures retry for a bounded window, never indefinitely; a person hears within a week at most.
+    window = getattr(settings, "CATALYST_PROVIDER_RETRY_WINDOW_SECONDS", 86400)
+    if window is None or not 0 <= window <= PROVIDER_RETRY_WINDOW_MAX:
+        return [
+            f"CATALYST_PROVIDER_RETRY_WINDOW_SECONDS must be between 0 and {PROVIDER_RETRY_WINDOW_MAX}"
+        ]
     return []
+
+
+PROVIDER_RETRY_WINDOW_MAX = 7 * 86400
 
 
 def decision_problems(settings, environ: Mapping[str, str]) -> list[str]:

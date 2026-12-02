@@ -283,9 +283,18 @@ def test_p3_22_a_fabricated_alias_is_repaired_once(a, monkeypatch):
     ids=["error", "timeout"],
 )
 def test_p3_02_27_provider_errors_are_bounded_then_staff_with_no_stage_change(
-    a, monkeypatch, error
+    a, monkeypatch, settings, error
 ):
     app, run, seen = assessed(a, monkeypatch, error)
+    if isinstance(error, TimeoutError):
+        # t1x.4: a timeout waits on the provider schedule with no staff item; once the 24 h window has closed (here:
+        # set to zero) the next failure ends the run. A local OS error keeps the bounded two-attempt path.
+        run.refresh_from_db()
+        assert run.status == "queued" and open_items(app, "assessment_failed") == 0
+        settings.CATALYST_PROVIDER_RETRY_WINDOW_SECONDS = 0
+        again()
+        run.refresh_from_db()
+        app.refresh_from_db()
     assert (
         run.status == "failed" and seen["calls"] == 2
     )  # two ledger attempts, one request each

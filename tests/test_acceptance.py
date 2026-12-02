@@ -391,6 +391,7 @@ DATABASE_CONSTRAINTS = {
     "event_actor_type_valid",
     "pending_action_status_valid",
     "pending_action_max_attempts_positive",
+    "pending_action_max_attempts_ceiling",  # t1x.4
     "pending_action_attempts_bounded",
     "pending_action_running_has_lease",
     "pause_one_per_subject",

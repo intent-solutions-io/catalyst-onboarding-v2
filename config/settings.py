@@ -275,8 +275,9 @@ if SECRET_KEY in [
     )
 
 # Worker (ADR-03, D-16; 005 S1.4). Times are compared with the database clock; these are only lengths.
-# The mail timeout must stay well below the lease, so a slow send cannot outlive its claim.
-CATALYST_WORKER_LEASE_SECONDS = number("CATALYST_WORKER_LEASE_SECONDS", "300")
+# The mail timeout must stay well below the lease, so a slow send cannot outlive its claim. t1x.4: 480 s, so one
+# assessment attempt at the 120 s request timeout (two requests) still fits in half the lease (config.guards).
+CATALYST_WORKER_LEASE_SECONDS = number("CATALYST_WORKER_LEASE_SECONDS", "480")
 # 6B.4 (026 section 7): the worker's heartbeat file (empty: none) and the health command's thresholds, placeholders
 # until POL-16 (P6-D-9). A stale heartbeat is twice the lease: one action may legitimately run that long.
 CATALYST_WORKER_HEARTBEAT_FILE = os.environ.get(
@@ -744,12 +745,17 @@ CATALYST_MINIMAX_REQUESTS_PER_MINUTE = number(
 # oc4.9 / oc4.10 item 7: the wall time of one model request, enforced by Catalyst around the call (agent.run_checked)
 # and passed to the provider client. One attempt (the call and the repair) must fit in half the worker lease
 # (config.guards.assessment_problems), so a lease is never reclaimed while an attempt is in flight.
-# Unset: a quarter of the lease, at most 60 s (018 section 6).
+# Unset: a quarter of the lease, at most 120 s (018 section 6; t1x.4 raised it from 60 s after production timeouts).
 CATALYST_ASSESSMENT_REQUEST_TIMEOUT_SECONDS = number(
     "CATALYST_ASSESSMENT_REQUEST_TIMEOUT_SECONDS",
-    str(min(60.0, CATALYST_WORKER_LEASE_SECONDS / 4)),
+    str(min(120.0, CATALYST_WORKER_LEASE_SECONDS / 4)),
     cast=float,
     minimum=0.1,
+)
+# t1x.4: how long a failed provider call (timeout, network, 5xx, throttle) is retried on the widening schedule in
+# workflow.provider_retry, from the first such failure of a run or reply, before a staff item opens.
+CATALYST_PROVIDER_RETRY_WINDOW_SECONDS = number(
+    "CATALYST_PROVIDER_RETRY_WINDOW_SECONDS", "86400", minimum=0
 )
 # Production usage is uncapped by owner instruction; activation and per-minute rate checks still apply.
 CATALYST_ASSESSMENT_DAILY_REQUESTS = usage_quota(
