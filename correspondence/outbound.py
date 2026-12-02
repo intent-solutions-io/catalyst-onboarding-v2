@@ -599,6 +599,14 @@ class SendMessage:
                 return Stop(
                     Status.QUEUED, "automation_paused"
                 )  # a staff message is not automated (J-09)
+            if (
+                message.authorized_by.startswith("agent:")
+                and AutomationPause.objects.filter(
+                    subject_type="application", subject_id=application.public_ref
+                ).exists()
+            ):
+                # 039: an agent's message (slice G's address-change pair) is automated: a pause holds it
+                return Stop(Status.QUEUED, "automation_paused")
             if message.disposition != Disposition.ACTIVE:
                 return skip("message_not_active")
             if application.stage in TERMINAL_STAGES and not declined_notice(

@@ -340,7 +340,9 @@ TABLES = {
             " application_id supersedes_id template_version_id staff_draft_id"
         ),
     ),
-    "correspondence_addresschange": Table(  # 039 slice G: the new address is the held message's own sender
+    "correspondence_addresschange": Table(  # 039 slice G
+        selector=APP,
+        subject={"new_address": S("mail_derivatives")},
         other=(
             "id public_id state conflict_reason created_at expires_at verified_confirmed_at new_confirmed_at"
             " resolved_at application_id held_message_id verified_request_id new_address_challenge_id"

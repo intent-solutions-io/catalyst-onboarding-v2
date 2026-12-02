@@ -2655,6 +2655,13 @@ P6_SUPPORTING = {
         "test_address_change::test_t1x8_contradictory_words_are_a_conflict",
         "test_address_change::test_t1x8_no_confirmation_in_time_is_a_conflict",
         "test_address_change::test_t1x8_one_change_per_held_reply_and_one_pending_per_application",
+        "test_address_change::test_t1x8_a_forged_verified_yes_threaded_to_the_challenge_is_not_a_confirmation",
+        "test_address_change::test_t1x8_an_unrelated_yes_from_the_verified_address_is_not_a_confirmation",
+        "test_address_change::test_t1x8_a_negated_confirmation_confirms_nothing_and_is_not_a_conflict",
+        "test_address_change::test_t1x8_an_unthreaded_subject_only_reply_never_starts_a_change",
+        "test_address_change::test_t1x8_a_pause_holds_bobs_messages",
+        "test_address_change::test_t1x8_a_late_stage_mismatch_escalates_instead_of_starting",
+        "test_address_change::test_t1x8_only_a_conservative_ascii_address_is_accepted",
     ],
     "t1x.5 imported first-generation cases continue on the normal path after their review (039 slice D)": [
         "test_legacy_review::test_legacy_review_routine_admit_is_refused_only_for_provider_history",

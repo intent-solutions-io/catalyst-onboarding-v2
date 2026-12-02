@@ -195,6 +195,10 @@ APPROVED_MIGRATIONS = {
     ("correspondence", "0027_hold_notice"),  # bgl.24: the hold_notice kind and template
     ("correspondence", "0028_retry_transient_outages"),
     ("correspondence", "0029_address_change"),
+    (
+        "erasure",
+        "0009_address_change",
+    ),  # 039 slice G: the address change's new address is tombstoned
 }
 
 

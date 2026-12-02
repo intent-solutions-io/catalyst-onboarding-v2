@@ -1,6 +1,6 @@
-# 039 slice G (t1x.8): the two-sided address-change confirmation. Every column is non-personal (the new address is the
-# held message's own `from_address`), so the erasure functions need no rebuild; the table is classified in
-# erasure.catalog. The application role inserts a change and updates only its progress columns.
+# 039 slice G (t1x.8): the two-sided address-change confirmation. `new_address` is personal (mail derivatives); erasure
+# 0009 rebuilds the erasure functions from erasure.catalog to tombstone it. The application role inserts a change and
+# updates only its progress columns.
 import uuid
 
 import django.db.models.deletion
@@ -73,6 +73,7 @@ class Migration(migrations.Migration):
                         max_length=16,
                     ),
                 ),
+                ("new_address", models.CharField(max_length=254)),
                 (
                     "conflict_reason",
                     models.CharField(blank=True, default="", max_length=32),

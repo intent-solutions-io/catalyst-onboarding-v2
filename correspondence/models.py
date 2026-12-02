@@ -908,9 +908,9 @@ class ReplyInterpretation(models.Model):
 class AddressChange(models.Model):
     """039 slice G (t1x.8): a reply from an address other than the verified one starts a two-sided confirmation.
     Bob asks the verified address to confirm and sends the new address a message whose Message-ID only that mailbox
-    receives. The case trusts the new address only when both confirm: a trusted reply from the verified address with
-    confirming words, and a reply from the new address threaded to that message. The new address itself is never
-    stored here: it is the held message's own `from_address` (already erasable with the mail derivatives)."""
+    receives. The case trusts the new address only when both confirm, each by a reply threaded to the message sent to
+    that side. `new_address` is the conservative ASCII form of the held reply's sender, checked before the change
+    starts; it is personal data (mail derivatives) and is tombstoned on erasure."""
 
     class State(models.TextChoices):
         PENDING = "pending"
@@ -932,6 +932,7 @@ class AddressChange(models.Model):
     new_address_challenge = models.ForeignKey(
         ApprovedMessage, on_delete=models.PROTECT, related_name="+"
     )
+    new_address = models.CharField(max_length=254)
     state = models.CharField(
         max_length=16, choices=State.choices, default=State.PENDING
     )

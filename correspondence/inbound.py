@@ -269,8 +269,10 @@ def _associate(message: InboundMessage, derived) -> None:
     if address_change.observe(
         message, application, trusted=decision == association.TRUSTED
     ):
-        # the new address's threaded confirmation: filed, no review item (the change records it)
-        _exception(message, "address_change_reply", application, item=False)
+        # the new address's threaded confirmation: held without a review item until the change completes, then
+        # released to normal processing with the original reply (its content is never swallowed)
+        _exception(message, address_change.CONFIRMATION_REPLY, application, item=False)
+        address_change.complete_if_ready(application)
         return
     if decision != association.TRUSTED:
         reason = {
