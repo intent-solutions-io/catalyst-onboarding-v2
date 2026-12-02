@@ -2021,6 +2021,14 @@ P6_SUPPORTING = {
         "test_assessment::test_9kg104_an_answer_refused_with_no_validation_error_still_gets_a_reason",
         "test_assessment::test_9kg104_a_plain_text_answer_is_recorded_as_rejected_before_checks",
     ],
+    "9kg.110 a mail-host outage costs a mailbox setup no password and no round: the round waits, a bounded wait ends with staff, and the owner's command reopens only what the outage stopped": [
+        "test_parity_mxroute::test_9kg110_a_login_host_that_does_not_answer_sets_no_password_and_the_round_waits_then_finishes",
+        "test_parity_mxroute::test_9kg110_a_round_that_waited_the_limit_is_cancelled_and_staff_are_told",
+        "test_parity_mxroute::test_9kg110_a_login_host_whose_certificate_does_not_verify_is_not_an_outage",
+        "test_parity_mxroute::test_9kg110_the_resume_command_reopens_a_setup_the_outage_stopped_and_the_round_finishes",
+        "test_parity_mxroute::test_9kg110_the_resume_command_leaves_every_other_stopped_setup_alone",
+        "test_parity_mxroute::test_9kg110_a_paused_application_is_not_resumed",
+    ],
     "9kg.70 the custody key store's faults page under their own codes, an erased document's absent key never (026)": [
         "test_custody_health::test_9kg_70_a_healthy_store_raises_nothing_and_an_erased_document_is_counted_never_paged",
         "test_custody_health::test_9kg_70_each_fault_pages_under_its_own_code",

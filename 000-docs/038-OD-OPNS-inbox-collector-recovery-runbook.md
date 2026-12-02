@@ -202,10 +202,32 @@ Once the cause is fixed, the staff "restart collector" action (WRITE) queues a p
 cursor's open items. It is the right tool for `tls_refused`, `peer_refused`, `auth_failed` and
 `not_configured`, and the wrong one for the two takeover reasons.
 
+### The same outage stops new mailboxes (one-time-password welcome)
+
+The one-time-password welcome sets a password at the mail host and then checks it with an IMAP login as the new
+mailbox. On 2026-12-02 production showed two applicants who had signed both agreements stopped at
+`provisioning_setup_needs_staff`: with IMAP closed, each of the three allowed rounds ended
+`login_check_imap_unreachable` within a minute.
+
+Since bead `catalyst-v2-9kg.110` the action first asks whether the IMAP host answers, sending no credential.
+While it does not, no password is set and no round is used: the action waits
+`CATALYST_SETUP_OUTAGE_RETRY_SECONDS` (15 minutes) and asks again, and the application's history carries one
+`provisioning_welcome_password_waiting` event for the round. A round that has waited
+`CATALYST_SETUP_OUTAGE_WAIT_SECONDS` (14 days) is cancelled and the staff item opens. A host that answers
+with a certificate that does not verify is not an outage: the round runs and ends as it always did.
+
+For a request the outage already stopped, `provisioning_setup_resume` (dry run by default; `--apply
+--approval-ref LABEL` is a WRITE and the owner's go) opens one new round and resolves the item as
+`resumed_after_outage`. It acts only on a request whose newest round ended because the login host did not
+answer; a refused password, a stopped request, a paused application or a round in progress is left alone.
+The new round waits by itself while the host is still down, so the command may be run before IMAP returns.
+A mailbox finished during the provider's webmail-only period works in webmail at once and in a mail client
+only when the provider reopens IMAP.
+
 ## 7. Every production write in this runbook
 
-Each needs the owner's go when it is done: `correspondence_retrust --apply`; stopping and starting the
-worker; `catalyst_mail_cursor_start --override`; the staff restart action; any host, credential or
+Each needs the owner's go when it is done: `correspondence_retrust --apply`; `provisioning_setup_resume
+--apply`; stopping and starting the worker; `catalyst_mail_cursor_start --override`; the staff restart action; any host, credential or
 environment change; any redeploy; any IMAP login to the provider; staff acknowledgements, resolutions and
 pauses. Reads of the production database and of the mailbox are not writes but are still the owner's to run
 or approve.
