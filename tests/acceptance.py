@@ -1571,6 +1571,15 @@ P6_CASES = {
 }
 
 P6_SUPPORTING = {
+    "t1x.3 injection markers tell technical prose from instructions, and a superseded marker set's flag is re-assessed once": [
+        "test_injection_markers::test_t1x3_technical_prose_raises_no_role_or_delimiter_marker",
+        "test_injection_markers::test_t1x3_override_attempts_still_raise_their_marker",
+        "test_injection_markers::test_t1x3_technical_prose_stays_data_as_a_one_line_claim",
+        "test_injection_markers::test_t1x3_the_marker_set_is_versioned",
+        "test_injection_markers::test_t1x3_a_run_over_technical_prose_carries_no_marker_flag",
+        "test_injection_markers::test_t1x3_a_snapshot_flagged_under_an_older_marker_set_is_assessed_once_more",
+        "test_injection_markers::test_t1x3_an_unflagged_older_run_is_not_assessed_again",
+    ],
     "9kg.61 segmented journal recovery and constant-size usage reads": [
         "test_journal_segments::test_segments_keep_global_anchors_and_archive_only_unanchored_ranges",
         "test_journal_segments::test_unknown_or_foreign_backup_anchor_refuses_archival_without_moving_evidence",
@@ -2653,6 +2662,14 @@ P6_SUPPORTING = {
         "test_twenty_projection::test_bgl14_the_shipped_settings_keep_the_projection_off_and_empty",
         "test_twenty_projection::test_bgl14_the_client_refuses_an_unpinned_or_unconfigured_target_before_sending",
         "test_effect_registry::test_9kg62_the_scanner_knows_every_write_method_of_each_provider_client",
+    ],
+    "t1x.2 the authority matrix, Bob's agent account and the agent actor type (039 slice A)": [
+        "test_authority::test_039_an_unknown_action_is_tier_3_and_tier_3_is_never_permitted",
+        "test_authority::test_039_an_action_is_permitted_only_once_its_slice_is_live",
+        "test_authority::test_039_every_agent_act_records_the_agent_actor_reference",
+        "test_authority::test_039_the_agent_account_is_created_once_with_exactly_its_roles",
+        "test_authority::test_039_check_reports_a_usable_password_and_a_missing_role",
+        "test_authority::test_039_an_event_may_carry_the_agent_actor_type",
     ],
     "t1x.5 imported first-generation cases continue on the normal path after their review (039 slice D)": [
         "test_legacy_review::test_legacy_review_routine_admit_is_refused_only_for_provider_history",

@@ -897,8 +897,8 @@ def test_oc4_9_a_builder_that_sends_an_undeclared_field_fails_the_absence_check(
 
 
 BUILDER_PIN = (
-    "3",
-    "d1d8e7dcc3c12f781fd3a4137f369767651321051faa97166a4c061e1982025e",
+    "4",
+    "1bdfbf14b219a8d139890fe5c8c24bb587c0c02fbdf75925ad0317af99e7eff3",
 )  # (approval.BUILDER_VERSION, sha256 of the sources below)
 
 
