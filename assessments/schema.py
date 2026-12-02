@@ -40,7 +40,10 @@ def as_list(value):
     if isinstance(value, str) and value.lstrip().startswith("["):
         try:
             parsed = json.loads(value)
-        except ValueError:
+        except (
+            ValueError,
+            RecursionError,
+        ):  # not JSON, or nested past what the parser will follow
             return value
         return parsed if isinstance(parsed, list) else value
     return value

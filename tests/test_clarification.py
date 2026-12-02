@@ -633,6 +633,36 @@ def test_9kg109_a_failed_provider_call_is_asked_for_once_more(m, monkeypatch):
     ]
 
 
+def test_9kg109_a_provider_timeout_is_asked_for_once_more_and_a_reply_too_long_to_send_is_not(
+    m, monkeypatch
+):
+    seen = script(monkeypatch, TimeoutError("synthetic"), interpretation(answer()))
+    _, received = delivered(m)
+    read_again_now()
+    assert seen["calls"] == 2
+    assert [(status, code) for status, code, _ in readings(received)] == [
+        ("abandoned", "provider_TimeoutError"),  # what production showed
+        ("completed", ""),
+    ]
+    # each attempt reserved its requests from the shared budget: nothing is asked for free
+    assert [
+        r.reserved_requests
+        for r in ReplyInterpretation.objects.filter(message=received).order_by(
+            "attempt"
+        )
+    ] == [2, 2]
+    seen["calls"] = 0
+    _, long_reply = delivered(m, body="A long synthetic answer. " * 400)
+    read_again_now()
+    assert (
+        seen["calls"] == 0
+    )  # too long to send: no call, no second attempt, staff read it
+    assert readings(long_reply) == [("unavailable", "reply_too_long", [])]
+    assert not PendingAction.objects.filter(
+        kind="interpret_message", status="queued"
+    ).exists()
+
+
 def test_9kg109_the_owner_can_ask_again_for_a_reading_that_did_not_arrive_and_for_no_other(
     m, monkeypatch, settings
 ):

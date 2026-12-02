@@ -134,6 +134,11 @@ PART_KINDS = (
 )
 
 
+def _answers(messages) -> int:
+    """How many model answers an exchange holds."""
+    return sum(1 for message in messages if getattr(message, "kind", "") == "response")
+
+
 def answer_shape(messages) -> list:
     """9kg.109: how the model's last answer ended and what it was made of, as `finish:<reason>` (when the provider
     gave one) and `answer:<part kinds>`. A cut-off answer (`finish:length`) and an answer with no tool call read
@@ -404,11 +409,15 @@ def run_checked(
     )
 
     last = []
+    # 9kg.109: the exchange so far, and how many answers it held when `check` last ran. An answer that arrived after
+    # that never reached our checks, and the codes in `last` are then an earlier answer's.
+    exchange = {"messages": [], "checked": 0}
 
     @agent.output_validator
     def validate(output):
         found = check(output)
         last[:] = found
+        exchange["checked"] = _answers(exchange["messages"])
         if found:
             raise ModelRetry(
                 "The output broke these rules; fix them and answer again: "
@@ -419,6 +428,7 @@ def run_checked(
     limits = usage_limits()
     # 9kg.109: the library's own record of the exchange, still readable after a run that failed.
     with capture_run_messages() as exchanged:
+        exchange["messages"] = exchanged
         try:
             result = agent.run_sync(
                 prompt,
@@ -444,9 +454,10 @@ def run_checked(
             found = last
             if code == "invalid_output_after_repair":
                 refused = schema_problems(exc, output_type)
-                if refused or not last:
-                    # 9kg.109: the answer never reached our checks. Say also how it ended (cut off, no tool call),
-                    # after the schema codes so a full list never loses them.
+                unchecked = exchange["checked"] < _answers(exchanged)
+                if refused or unchecked or not last:
+                    # 9kg.109: the last answer never reached our checks. Say also how it ended (cut off, no tool
+                    # call), after the schema codes so a full list never loses them.
                     found = [
                         *(refused or [NO_DETAIL]),
                         *answer_shape(exchanged),

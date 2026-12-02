@@ -735,16 +735,20 @@ boundary. Their findings were applied before merge; the dispositions are below.
   - **Amended 2026-12 (`9kg.109`):** the reason codes recorded after the 2026-12-02 release named the cause of
     most rejections. The live model wrote "no citations" as `null` (`schema:list_type:criteria.N.citations`),
     which the typed schema refused on the call and on its repair. The output types now read a list in three
-    further ways and no other: a missing list is empty, a list written as a JSON string is that list, and one
-    object where a list of objects belongs is a list of one. The schema shown to the model is unchanged, and
+    further ways and no other: a list written as `null` is empty, a list written as a JSON string is that list,
+    and one object where a list of objects belongs is a list of one. A required list that is absent or empty is
+    refused as before. The schema shown to the model is unchanged, and
     every item rule and every check of 5.3 applies to the result (a rating above `insufficient_evidence` with
     nothing cited is still refused by our own check). The other rejection seen (`schema:json_invalid`) is not
-    explained yet, so a refused answer now also records how it ended: `finish:<reason>` when the provider gives
-    one and `answer:<part kinds>`, from the library's fixed vocabularies.
+    explained yet, so an answer that never reached our checks (the schema refused it, or it carried no tool
+    call) now also records how it ended: `finish:<reason>` when the provider gives one and `answer:<part
+    kinds>`, from the library's fixed vocabularies. An earlier answer's codes are no longer stored for it.
   - **Amended 2026-12 (`9kg.109`), reply reading:** the message-level reading of 5.4 had no second attempt. A
-    reading whose typed answer was refused after its repair, or whose provider call failed, is now asked for
-    once more under the action's two attempts; the attempt that failed is kept as `abandoned` with its reason
-    codes. `activate_reply_interpretation --again` (owner-run, with an approval reference) queues one new
+    reading whose answer was refused after its repair (by the typed schema or by our own checks), or whose
+    provider call failed, is now asked for once more under the action's two attempts, as an assessment already
+    is; the attempt that failed is kept as `abandoned` with its reason codes, so `abandoned` no longer means only
+    "never finished". Each attempt reserves its requests from the shared daily budget. In the same production
+    release one assessment rejected on its first attempt succeeded on its second, at temperature 0. `activate_reply_interpretation --again` (owner-run, with an approval reference) queues one new
     reading for a reply whose newest reading ended that way before this change. A reply too long to send, a
     spent budget and a model that may not be used are not asked for again.
 - **Live models.** They are refused in three layers:

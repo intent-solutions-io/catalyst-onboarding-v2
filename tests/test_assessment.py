@@ -1350,7 +1350,15 @@ def test_9kg109_a_missing_a_string_encoded_and_a_single_object_list_are_read_as_
         parsed = AssessmentOutput.model_validate(out)
         assert [c.model_dump() for c in parsed.criteria[0].citations] == meant
         assert parsed.limitations == []
-    for junk in ("none", "[not json", 5, True, "{}"):  # nothing else is repaired
+    for junk in (
+        "none",
+        "[not json",
+        5,
+        True,
+        "{}",
+        "["
+        * 100_000,  # nested past what the parser follows: left for the schema, never a crash
+    ):  # nothing else is repaired
         out = valid()
         out["criteria"][0]["citations"] = junk
         with pytest.raises(ValidationError) as refused:
@@ -1363,7 +1371,44 @@ def test_9kg109_a_missing_a_string_encoded_and_a_single_object_list_are_read_as_
     )  # the item bound still applies
     with pytest.raises(ValidationError):
         AssessmentOutput.model_validate(too_many)
+    for required in (
+        "criteria",
+        "basis_criteria",
+    ):  # a required list written as null is still refused
+        out = valid()
+        out[required] = None
+        with pytest.raises(ValidationError) as refused:
+            AssessmentOutput.model_validate(out)
+        assert refused.value.errors()[0]["type"] == "too_short"
+    flagged = valid()
+    flagged["injection_suspected"], flagged["injection_citations"] = True, None
+    assert (
+        AssessmentOutput.model_validate(flagged).injection_citations == []
+    )  # and our own check then refuses it
+    with pytest.raises(
+        ValidationError
+    ):  # the item bound applies to a string-encoded list of strings too
+        InterpretOutput.model_validate(
+            {
+                "schema_version": "1",
+                "answers": [
+                    {
+                        "question_alias": "Q1",
+                        "outcome": "satisfied",
+                        "quotes": json.dumps(["a quote"] * 11),
+                    }
+                ],
+            }
+        )
     # the schema the model is shown is what it was: only the reading of the answer changed
+    for shown in (
+        AssessmentOutput.model_json_schema(),
+        InterpretOutput.model_json_schema(),
+    ):
+        text = json.dumps(shown)
+        assert (
+            "anyOf" not in text and '"null"' not in text
+        )  # no list became optional or nullable for the model
     finding = AssessmentOutput.model_json_schema()["$defs"]["Finding"]["properties"][
         "citations"
     ]
@@ -1440,3 +1485,27 @@ def test_9kg109_a_refused_answer_says_how_it_ended_in_fixed_words_only():
     odd = ModelResponse(parts=[TextPart("x")])
     object.__setattr__(odd, "finish_reason", "SECRET-CANARY")
     assert agent.answer_shape([odd]) == ["finish:other", "answer:text"]
+
+
+def test_9kg109_a_repair_that_never_reached_the_checks_does_not_carry_the_first_answers_codes(
+    a, monkeypatch, settings
+):
+    from pydantic_ai.messages import TextPart
+
+    settings.CATALYST_ASSESSMENT_ATTEMPTS = 1
+    seen = {"calls": 0}
+    bad = valid(quote="A quote that appears nowhere in the evidence")
+
+    def respond(messages, info):
+        seen["calls"] += 1
+        if seen["calls"] == 1:  # reaches our checks and fails one
+            return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, bad)])
+        return ModelResponse(parts=[TextPart("I would rather answer in prose.")])
+
+    monkeypatch.setattr(agent, "TEST_MODEL", FunctionModel(respond))
+    app = collect(a, work_url_1=url(a, "/w"), contribution="I wrote the parser.")
+    run_worker()
+    run = AssessmentRun.objects.get(application=app)
+    assert run.status == "invalid_output" and seen["calls"] == 2
+    # the last answer is what ended the run: not "quote_not_found_verbatim", which was the first answer's
+    assert run.validation_codes == ["rejected_before_checks", "answer:text"]

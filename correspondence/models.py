@@ -849,7 +849,7 @@ class ReplyInterpretation(models.Model):
         UNAVAILABLE = "unavailable"  # no model, budget, or a refusal: the reply goes to staff without a proposal
         SUPERSEDED = "superseded"  # staff decided the reply first
         TEXT_CHANGED = "text_changed"  # the reply was re-derived meanwhile
-        ABANDONED = "abandoned"  # the attempt never finished
+        ABANDONED = "abandoned"  # the attempt never finished, or (9kg.109) it failed and is being asked for again
 
     public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     message = models.ForeignKey(
