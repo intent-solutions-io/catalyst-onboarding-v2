@@ -2648,6 +2648,15 @@ P6_SUPPORTING = {
         "test_authority::test_039_check_reports_a_usable_password_and_a_missing_role",
         "test_authority::test_039_an_event_may_carry_the_agent_actor_type",
     ],
+    "t1x.6 the agent re-sends expired links, closes unverified and inactive cases administratively and acts on a stated withdrawal (039 slice E)": [
+        "test_lifecycle::test_t1x6_an_expired_link_is_resent_by_the_agent_up_to_the_limit_then_opens_the_item",
+        "test_lifecycle::test_t1x6_a_pause_or_slice_e_not_live_keeps_the_staff_item",
+        "test_lifecycle::test_t1x6_an_unverified_case_closes_as_verification_incomplete_never_declined_and_may_reapply",
+        "test_lifecycle::test_t1x6_resends_left_or_a_pause_keep_an_unverified_case_open",
+        "test_lifecycle::test_t1x6_a_lapsed_case_quiet_past_the_second_period_closes_as_inactive",
+        "test_lifecycle::test_t1x6_the_withdrawal_matcher_reads_the_applicants_own_words",
+        "test_lifecycle::test_t1x6_a_trusted_withdrawal_reply_queues_one_confirmation_link_and_closes_nothing",
+    ],
 }
 
 # Cases with no pytest evidence of their own: shown only by a live script (026 section 16).
