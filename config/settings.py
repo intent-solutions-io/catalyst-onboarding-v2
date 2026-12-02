@@ -456,6 +456,10 @@ CATALYST_SETUP_SET_ATTEMPTS = (
 CATALYST_SETUP_SET_TIMEOUT_SECONDS = (
     60  # a set_pending older than this is set_uncertain (023 11.5)
 )
+# 9kg.110: a one-time-password round asks first whether the login host answers. While it does not, the round waits
+# and asks again after the first value; a series that has waited the second is cancelled and staff are told.
+CATALYST_SETUP_OUTAGE_RETRY_SECONDS = 900
+CATALYST_SETUP_OUTAGE_WAIT_SECONDS = 14 * 86400
 # First-generation parity (034 rows 37 to 39; bead catalyst-v2-bgl.10). Every value is fixed in code, never read from
 # the environment; the live-host values are empty by default and refused outside the test and staging environments
 # (config.guards), where the adapter must still name a test fake. Nothing here activates a live mail host: the live

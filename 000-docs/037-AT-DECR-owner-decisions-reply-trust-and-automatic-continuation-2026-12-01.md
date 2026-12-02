@@ -158,3 +158,19 @@ the held replies in front of staff. The same holds for `activate_reply_interpret
   (`test_9kg100_*`), mapped in `tests/acceptance.py`.
 - Synthetic only. No production write was made for this record. Section 2 comes from one read-only, counts-only
   query of 2026-12-01.
+
+## 8. Additions of 2026-12-02 (owner, in session)
+
+Recorded the day after, from the owner's answers in the working session. Counts only.
+
+1. **Go for the production release with the agent continuing.** The owner chose "deploy, level 2, release the
+   held replies, re-run the failed assessments" over releasing at level 1 first. Carried out the same day:
+   deploy `20261202T015740Z-4d4a9c1-reply-continue` with the bound profile changed in one setting
+   (`CATALYST_REPLY_INTERPRETATION_ACTIVATION` 1 to 2); `correspondence_retrust --apply` released 9 of 12 held
+   replies (3 stay held: associated by subject reference only); `activate_assessment` queued 12 assessments.
+2. **Mailbox setups stopped by the provider outage finish by themselves when IMAP returns.** The owner chose
+   this over a fallback that would verify the new password over SMTP, and over resending by hand. Built as bead
+   `catalyst-v2-9kg.110`; `038` section 6 describes the behaviour and the owner-run command.
+
+What the first released cases showed, and what follows from it, is on beads `catalyst-v2-9kg.109` (the model's
+answers that the typed schema refused) and `catalyst-v2-9kg.110`.
