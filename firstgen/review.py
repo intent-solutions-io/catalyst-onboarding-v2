@@ -67,22 +67,48 @@ def source_state(application):
             "trust_decision",
         )
     )
+    legacy = {
+        "case": case.pk,
+        "source_state": case.v1_state,
+        "resume_state": case.v1_resume_state,
+        "run": case.run_ref,
+        "version": version,
+        "records": records,
+    }
     return {
         "case": case,
         "records": records,
         "version": version,
-        "sha256": digest(
-            {
-                "case": case.pk,
-                "source_state": case.v1_state,
-                "resume_state": case.v1_resume_state,
-                "run": case.run_ref,
-                "version": version,
-                "records": records,
-                "inbox": inbox,
-            }
-        ),
+        "sha256": digest({**legacy, "inbox": inbox}),
+        # 039 slice D: the first-generation part alone, so a v2-native change (a new reply) is told apart from a
+        # late first-generation record.
+        "legacy_sha256": digest(legacy),
     }
+
+
+PROVIDER_TABLES = ("agreement", "mailbox_account", "case_release")
+
+
+def continuable(state) -> bool:
+    """039 slice D: an imported case with no first-generation agreement, mailbox or release record may continue on
+    the normal path; one with any of them stays with a person (`legacy_provider_operations_require_reconciliation`)."""
+    return not any(r["v1_table"] in PROVIDER_TABLES for r in state["records"])
+
+
+def native_changes_only(application, receipt, state) -> bool:
+    """The review is still current although the full checksum changed: no late first-generation record (same record
+    count and, when the receipt has it, the same first-generation digest), the same adopted version, nothing provider-
+    side in the history, and no reply still being processed."""
+    data = receipt.data
+    return (
+        continuable(state)
+        and data.get("record_count") == len(state["records"])
+        and data.get("legacy_sha256", state["legacy_sha256"]) == state["legacy_sha256"]
+        and data.get("version") == state["version"]
+        and not application.inbound_messages.filter(
+            status__in=("received", "awaiting_processing")
+        ).exists()
+    )
 
 
 def assessment_context(application):
@@ -91,13 +117,34 @@ def assessment_context(application):
     if state is None:
         return None
     receipt = application.events.filter(kind=REVIEWED).order_by("-pk").first()
-    if receipt is None or receipt.data.get("source_sha256") != state["sha256"]:
+    if receipt is None:
         return False
-    return {
-        "review_event": receipt.pk,
-        "source_sha256": state["sha256"],
-        "version": state["version"],
-    }
+    if receipt.data.get("source_sha256") == state["sha256"]:
+        return {
+            "review_event": receipt.pk,
+            "source_sha256": state["sha256"],
+            "version": state["version"],
+        }
+    if native_changes_only(application, receipt, state):
+        # 039 slice D: only v2-native items changed the checksum; the reviewed first-generation history stands.
+        return {
+            "review_event": receipt.pk,
+            "source_sha256": receipt.data["source_sha256"],
+            "version": state["version"],
+            "legacy_sha256": state["legacy_sha256"],
+            "native_changes_since_review": True,
+        }
+    return False
+
+
+def stale_reason(application) -> str:
+    """Why an imported case has no assessable snapshot: `legacy_review_stale` (a review exists but no longer
+    holds) or `legacy_review_missing`; "" for a native case or a current review."""
+    if assessment_context(application) is not False:
+        return ""
+    if application.events.filter(kind=REVIEWED).exists():
+        return "legacy_review_stale"
+    return "legacy_review_missing"
 
 
 def can_review(user):
@@ -229,10 +276,7 @@ def prepare(
         if prior is None and not has_import_pause(state):
             raise Refused("import_pause_required")
         # An earlier envelope/account remains consequential even when its historical status says closed.
-        if any(
-            r["v1_table"] in ("agreement", "mailbox_account", "case_release")
-            for r in state["records"]
-        ):
+        if not continuable(state):
             raise Refused("legacy_provider_operations_require_reconciliation")
         if (
             application.agreements.exists()
@@ -278,6 +322,7 @@ def prepare(
                 "source_sha256": state["sha256"],
                 "version": state["version"],
                 "record_count": len(state["records"]),
+                "legacy_sha256": state["legacy_sha256"],
                 "source_stopped_attested": True,
                 "import_resume_event": state["import_resume"].pk
                 if state["import_resume"]
@@ -290,3 +335,55 @@ def prepare(
         return ApplicationEvent.objects.filter(
             application=application, kind=REVIEWED
         ).latest("pk")
+
+
+def continue_assessment(application_id, user, *, note):
+    """039 slice D: send a reviewed, continuable imported case awaiting a decision to a fresh assessment on its
+    adopted version, so it joins the normal path (the routine policy, then a decision) instead of waiting for a
+    human-only decision. Refused with a reason code when the review no longer holds (`legacy_review_stale` or
+    `legacy_review_missing`), when first-generation provider records exist, while the case is paused, after native
+    progress, or when the assessment cannot be queued (the run's own reason). Nothing changes on a refusal."""
+    from assessments.runs import enqueue_assessment
+    from assessments.services import actor_ref, require
+
+    require(user, "rerun_assessment")
+    note = clean_note(note)
+    if len(note) < 10:
+        raise Refused("review_note_required")
+    with transaction.atomic():
+        application = Application.objects.select_for_update().get(pk=application_id)
+        state = source_state(application)
+        if state is None:
+            raise Refused("not_an_imported_case")
+        if application.stage != Stage.AWAITING_DECISION:
+            raise Refused("stage_not_awaiting_decision")
+        reason = stale_reason(application)
+        if reason:
+            raise Refused(reason)
+        if not continuable(state):
+            raise Refused("legacy_provider_operations_require_reconciliation")
+        if AutomationPause.objects.filter(
+            subject_type="application", subject_id=application.public_ref
+        ).exists():
+            raise Refused("continue_refused_while_paused")
+        if (
+            application.agreements.exists()
+            or application.qualification_decisions.exclude(outcome="hold").exists()
+        ):
+            raise Refused("native_progress_requires_separate_review")
+        transition(
+            application.pk,
+            (Stage.AWAITING_DECISION,),
+            Stage.ASSESSING,
+            event_kind="legacy_assessment_continued",
+            actor_type=ApplicationEvent.ActorType.STAFF,
+            actor_ref=actor_ref(user),
+            data={"version": state["version"], "note": note},
+        )
+        why = []
+        run = enqueue_assessment(
+            Application.objects.get(pk=application.pk), "legacy_review_current", why=why
+        )
+        if run is None:
+            raise Refused(why[0] if why else "nothing_to_assess")
+    return run
