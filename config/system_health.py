@@ -128,6 +128,7 @@ PROVISIONING_ROUTINE_ITEMS = (
 def provisioning_health() -> dict:
     from correspondence.models import StaffItem
     from provisioning.models import AccessRevocation, ProvisioningRequest
+    from workflow.models import PendingAction
 
     cutoff = timezone.now() - timedelta(
         seconds=settings.CATALYST_HEALTH_PENDING_AGE_SECONDS
@@ -145,12 +146,22 @@ def provisioning_health() -> dict:
     stalled = AccessRevocation.objects.filter(
         state="requested", created_at__lt=cutoff
     ).count()
+    # 9kg.110: a mailbox password round that is waiting for the login host to answer opens no staff item while it
+    # waits, so one that has waited past the backlog target is reported here. The two words are the action kind and
+    # the waiting reason of `provisioning.password_welcome`, written out so this module imports no handler.
+    login_host = PendingAction.objects.filter(
+        kind="provision_welcome_password",
+        status=PendingAction.Status.QUEUED,
+        last_error="waiting_for_login_host",
+        created_at__lt=cutoff,
+    ).count()
     anomalies = [
         name
         for name, count in (
             ("provisioning_settling", settling),
             ("provisioning_problem", problems),
             ("provisioning_waiting_too_long", waiting),
+            ("setup_waiting_for_login_host", login_host),
             ("revocation_stalled", stalled),
         )
         if count
@@ -159,6 +170,7 @@ def provisioning_health() -> dict:
         "requests_settling": settling,
         "problem_items": problems,
         "routine_items_overdue": waiting,
+        "setups_waiting_for_login_host": login_host,
         "revocations_stalled": stalled,
         "anomalies": anomalies,
     }

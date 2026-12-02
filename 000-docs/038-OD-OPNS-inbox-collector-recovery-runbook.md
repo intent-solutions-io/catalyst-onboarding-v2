@@ -202,10 +202,42 @@ Once the cause is fixed, the staff "restart collector" action (WRITE) queues a p
 cursor's open items. It is the right tool for `tls_refused`, `peer_refused`, `auth_failed` and
 `not_configured`, and the wrong one for the two takeover reasons.
 
+### The same outage stops new mailboxes (one-time-password welcome)
+
+The one-time-password welcome sets a password at the mail host and then checks it with an IMAP login as the new
+mailbox. A production read on 2026-12-02 (codes and counts only) showed requests of applicants who had signed
+both agreements stopped at `provisioning_setup_needs_staff`: with IMAP closed, each of the three allowed rounds
+ended `login_check_imap_unreachable` within a minute.
+
+Since bead `catalyst-v2-9kg.110` the action first asks whether the IMAP host answers: one connection, no
+credential, every 15 minutes while a round waits. While the host does not answer, no password is set and no
+round is used: the action waits `CATALYST_SETUP_OUTAGE_RETRY_SECONDS` (15 minutes) and asks again, and the
+application's history carries one `provisioning_welcome_password_waiting` event for the round. Two limits:
+
+- A round still waiting `CATALYST_SETUP_OUTAGE_WAIT_SECONDS` (14 days) after it was opened is cancelled and the
+  staff item opens. Before that, a round waiting longer than the backlog target raises the health signal
+  `provisioning.setup_waiting_for_login_host`; no staff item is open while it waits.
+- The probe only shows that the host accepts a session. A host that answers it and then drops the login ends
+  the round as before (a password was set, one round is used).
+
+A host that answers with a certificate that does not verify is not an outage: the round runs and ends as it
+always did. A host that accepts the connection and ends the handshake is treated as not answering.
+
+For a request the outage already stopped, `provisioning_setup_resume` (dry run by default; `--apply
+--approval-ref LABEL` is a WRITE and the owner's go) opens one new round and resolves the item as
+`resumed_after_outage`. It acts only on a request whose newest round ended because the login host did not
+answer (superseded with that code, or cancelled at the waiting limit). It leaves alone: a request not awaiting
+setup, one on the checklist method, one staff stopped, one with a round in progress, one with no open item, one
+that stopped for any other reason, a paused or closed application, one with an open hard bounce or changed
+prerequisites, and one whose verified address is no longer usable. The round it opens is one beyond the bounded
+rounds, once per run. That round waits by itself while the host is still down, so the command may be run before
+IMAP returns. A mailbox finished while the provider serves webmail only works in webmail at once and in a mail
+client when the provider reopens IMAP.
+
 ## 7. Every production write in this runbook
 
-Each needs the owner's go when it is done: `correspondence_retrust --apply`; stopping and starting the
-worker; `catalyst_mail_cursor_start --override`; the staff restart action; any host, credential or
+Each needs the owner's go when it is done: `correspondence_retrust --apply`; `provisioning_setup_resume
+--apply`; stopping and starting the worker; `catalyst_mail_cursor_start --override`; the staff restart action; any host, credential or
 environment change; any redeploy; any IMAP login to the provider; staff acknowledgements, resolutions and
 pauses. Reads of the production database and of the mailbox are not writes but are still the owner's to run
 or approve.
