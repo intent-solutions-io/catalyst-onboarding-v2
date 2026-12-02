@@ -599,6 +599,14 @@ class SendMessage:
                 return Stop(
                     Status.QUEUED, "automation_paused"
                 )  # a staff message is not automated (J-09)
+            if (
+                message.authorized_by.startswith("agent:")
+                and AutomationPause.objects.filter(
+                    subject_type="application", subject_id=application.public_ref
+                ).exists()
+            ):
+                # 039: an agent's message (slice G's address-change pair) is automated: a pause holds it
+                return Stop(Status.QUEUED, "automation_paused")
             if message.disposition != Disposition.ACTIVE:
                 return skip("message_not_active")
             if application.stage in TERMINAL_STAGES and not declined_notice(
@@ -626,7 +634,12 @@ class SendMessage:
                         settings.CATALYST_REMINDER_STALE_RETRY_SECONDS,
                     )
             if verified_address(application) != message.recipient:
-                return refuse("recipient_changed")
+                from .address_change import (
+                    challenge_allows,
+                )  # 039 slice G: the one message to a new address
+
+                if not challenge_allows(message):
+                    return refuse("recipient_changed")
             pending = list(
                 OutboundMessage.objects.filter(
                     approved_message=message,

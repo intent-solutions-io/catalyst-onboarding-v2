@@ -200,6 +200,11 @@ APPROVED_MIGRATIONS = {
         "0008_provider_retry_attempt_bound",
     ),  # t1x.4: provider retries may raise the attempt bound
     ("correspondence", "0029_agent_reply"),
+    ("correspondence", "0030_address_change"),
+    (
+        "erasure",
+        "0009_address_change",
+    ),  # 039 slice G: the address change's new address is tombstoned
 }
 
 

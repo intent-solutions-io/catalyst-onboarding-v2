@@ -574,6 +574,11 @@ class SweepExpiredVerification:
             )
 
     def run(self, claim) -> None:
+        from .address_change import (
+            expire_due,
+        )  # 039 slice G: unconfirmed address changes become Tier 3
+
+        expire_due()
         opened = open_expired_link_items()
         if opened:
             logger.info("verification expiry sweep: %s staff item(s) opened", opened)

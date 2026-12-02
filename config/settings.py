@@ -232,6 +232,8 @@ if (
     CATALYST_VERIFICATION_RESEND_LIMIT > 10
 ):  # security review of PR #87: a resend is a send to an unverified address
     raise ImproperlyConfigured("CATALYST_VERIFICATION_RESEND_LIMIT must be at most 10")
+# 039 slice G: days an address change waits for both confirmations before it becomes a Tier 3 identity conflict.
+CATALYST_ADDRESS_CHANGE_DAYS = number("CATALYST_ADDRESS_CHANGE_DAYS", "14", minimum=1)
 # 039 slice E (P5-D-11 amended): the agent closes an unverified case this many days after its last permitted link
 # expired (`verification_incomplete`), and a lapsed case this many days after it lapsed (`inactive`). Never a decline;
 # the person may apply again.

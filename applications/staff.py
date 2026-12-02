@@ -44,6 +44,7 @@ REASONS = {
     "reply_unverified": "a reply could not be authenticated",
     "reply_auth_failed": "a reply failed authentication",
     "sender_mismatch": "a reply came from an address other than the verified one",
+    "identity_conflict": "an address change was denied, contradictory or not confirmed in time",
     "unmatched": "a message matched no sent message",
     "application_closed": "a reply arrived for a closed application",
     "hard_bounce": "a message bounced permanently; automation is paused",

@@ -911,6 +911,65 @@ class ReplyInterpretation(models.Model):
         ]
 
 
+class AddressChange(models.Model):
+    """039 slice G (t1x.8): a reply from an address other than the verified one starts a two-sided confirmation.
+    Bob asks the verified address to confirm and sends the new address a message whose Message-ID only that mailbox
+    receives. The case trusts the new address only when both confirm, each by a reply threaded to the message sent to
+    that side. `new_address` is the conservative ASCII form of the held reply's sender, checked before the change
+    starts; it is personal data (mail derivatives) and is tombstoned on erasure."""
+
+    class State(models.TextChoices):
+        PENDING = "pending"
+        CONFIRMED = "confirmed"
+        CONFLICT = "conflict"  # denied, expired or contradictory: a Tier 3 `identity_conflict` item is open
+
+    public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    application = models.ForeignKey(
+        "applications.Application",
+        on_delete=models.PROTECT,
+        related_name="address_changes",
+    )
+    held_message = models.OneToOneField(
+        InboundMessage, on_delete=models.PROTECT, related_name="address_change"
+    )
+    verified_request = models.ForeignKey(
+        ApprovedMessage, on_delete=models.PROTECT, related_name="+"
+    )
+    new_address_challenge = models.ForeignKey(
+        ApprovedMessage, on_delete=models.PROTECT, related_name="+"
+    )
+    new_address = models.CharField(max_length=254)
+    state = models.CharField(
+        max_length=16, choices=State.choices, default=State.PENDING
+    )
+    conflict_reason = models.CharField(max_length=32, blank=True, default="")
+    created_at = models.DateTimeField(db_default=Now())
+    expires_at = models.DateTimeField()
+    verified_confirmed_at = models.DateTimeField(null=True, blank=True)
+    new_confirmed_at = models.DateTimeField(null=True, blank=True)
+    resolved_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["application"],
+                condition=Q(state="pending"),
+                name="address_change_one_pending_per_application",
+            ),
+            models.CheckConstraint(
+                condition=Q(state__in=["pending", "confirmed", "conflict"]),
+                name="address_change_state_valid",
+            ),
+            models.CheckConstraint(
+                condition=~Q(state="confirmed")
+                | Q(
+                    verified_confirmed_at__isnull=False, new_confirmed_at__isnull=False
+                ),
+                name="address_change_confirmed_needs_both_sides",
+            ),
+        ]
+
+
 class AgentReply(models.Model):
     """One reading of an applicant's email by the onboarding agent (039 slice F; assessments.agent_reply). Recorded
     **before** the first model call, so its requests count against the shared daily budget even if the worker dies.
