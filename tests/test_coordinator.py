@@ -250,3 +250,113 @@ def test_t1x9_the_conversation_side_stage_waits_are_counted_without_paging(case)
         report["awaiting_answers"]["waiting"] >= 1
         and report["awaiting_answers"]["pages"] is False
     )
+
+
+def test_t1x9_a_persistently_refused_action_escalates_once_and_stops_requeuing(
+    case, monkeypatch
+):
+    env, app = case
+    set_stage(env, app, "assessing")
+    monkeypatch.setitem(
+        coordinator.CAPABILITIES,
+        "requeue_missing_assessment",
+        lambda application: "snapshot_already_assessed",
+    )
+    with transaction.atomic():
+        coordinator.coordinate(app)
+    assert (
+        StaffItem.objects.filter(
+            application=app, reason_code="agent_operational_blocker", status="open"
+        ).count()
+        == 1
+    )
+    facts = ApplicationEvent.objects.get(
+        application=app, kind="needs_staff_attention", actor_type="agent"
+    ).data
+    assert facts["facts"]["refusal"] == "snapshot_already_assessed"
+    assert coordinator.classify(app).kind == coordinator.TIER3
+    rows = coordinator.reconcile(dry_run=False)
+    assert not [r for r in rows if r["reference"] == app.reference and r["queued"]]
+    with transaction.atomic():
+        coordinator.coordinate(app)
+    assert (
+        ApplicationEvent.objects.filter(application=app, kind=coordinator.EVENT).count()
+        == 1
+    )
+    assert (
+        StaffItem.objects.filter(
+            application=app, reason_code__startswith="agent_"
+        ).count()
+        == 1
+    )
+
+
+def test_t1x9_one_attempt_per_verdict_per_day(case, monkeypatch):
+    env, app = case
+    set_stage(env, app, "assessing")
+    calls = []
+    monkeypatch.setitem(
+        coordinator.CAPABILITIES,
+        "requeue_missing_assessment",
+        lambda application: calls.append(1) or "queued",
+    )
+    with transaction.atomic():
+        coordinator.coordinate(app)
+        coordinator.coordinate(
+            app
+        )  # the case still reads as assessment_missing: not tried twice today
+    assert len(calls) == 1
+    assert (
+        ApplicationEvent.objects.filter(application=app, kind=coordinator.EVENT).count()
+        == 1
+    )
+
+
+def test_t1x9_a_native_case_awaiting_a_decision_is_waiting_not_unowned(case):
+    env, app = case
+    set_stage(env, app, "awaiting_decision")
+    verdict = coordinator.classify(app)
+    assert (verdict.code, verdict.kind) == (
+        "awaiting_qualification_decision",
+        coordinator.WAITING,
+    )
+    out = StringIO()
+    call_command("catalyst_reconcile", "--dry-run", stdout=out)
+    assert "0 with no owner" in out.getvalue()
+    text = StringIO()
+    call_command("catalyst_owner_digest", stdout=text)
+    assert (
+        "Awaiting your qualification decision: 1" in text.getvalue()
+        and app.reference in text.getvalue()
+    )
+
+
+def test_t1x9_dry_run_and_schedule_are_mutually_exclusive(p2):
+    with pytest.raises(CommandError):
+        call_command(
+            "catalyst_reconcile",
+            "--dry-run",
+            "--schedule",
+            stdout=StringIO(),
+            stderr=StringIO(),
+        )
+    assert not PendingAction.objects.filter(kind=coordinator.SWEEP).exists()
+
+
+def test_t1x9_one_failing_case_never_aborts_the_sweep(case, monkeypatch):
+    env, app = case
+    other = quiet(verified_application("grace@example.test"))
+    open_item("processing_error", "sweep-other", application=other)
+    real = coordinator.classify
+
+    def flaky(application, **kwargs):
+        if application.pk == app.pk:
+            raise RuntimeError("synthetic")
+        return real(application, **kwargs)
+
+    monkeypatch.setattr(coordinator, "classify", flaky)
+    rows = {r["reference"]: r for r in coordinator.reconcile(dry_run=True)}
+    assert rows[app.reference]["kind"] == coordinator.CHECK_FAILED
+    assert rows[other.reference]["kind"] == coordinator.STAFF
+    with pytest.raises(CommandError, match=app.reference):
+        call_command("catalyst_reconcile", "--dry-run", stdout=StringIO())

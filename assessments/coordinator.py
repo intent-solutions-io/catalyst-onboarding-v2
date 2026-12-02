@@ -45,6 +45,8 @@ ACTOR = authority.actor_ref("coordinator")
 EVENT = "agent_coordinated"
 DONE_STAGES = (*TERMINAL_STAGES, Stage.ACTIVE)
 TIER3_PREFIX = "agent_"
+HUMAN_DECISION = "awaiting_qualification_decision"
+CHECK_FAILED = "check_failed"
 # Verdict kinds: the first five mean the case has an owner; "none" means it has none.
 NEXT, QUEUED, WAITING, STAFF, TIER3, NONE = (
     "next_action",
@@ -167,6 +169,9 @@ def classify(application, *, mail_down: bool | None = None) -> Verdict:
             )
     if items:
         return Verdict(sorted(items)[0], STAFF, detail={"items": sorted(items)})
+    if stage == Stage.AWAITING_DECISION:
+        # A native case the routine policy left for a person (needs_human): owned by the decision queue.
+        return Verdict(HUMAN_DECISION, WAITING)
     return Verdict(f"unowned_{stage}", NONE)
 
 
@@ -274,6 +279,22 @@ def record(application, verdict, *, action="", outcome="", after=None, attempts=
     )
 
 
+def attempted_today(application, verdict) -> bool:
+    """Whether the coordinator already tried this action for this verdict today: one attempt per verdict per day."""
+    return (
+        ApplicationEvent.objects.filter(
+            application=application,
+            kind=EVENT,
+            actor_ref=ACTOR,
+            data__classification=verdict.code,
+            data__action=verdict.action,
+        )
+        .annotate(day=TruncDate("occurred_at"))
+        .filter(day=TruncDate(Now()))
+        .exists()
+    )
+
+
 def escalate(application, verdict, *, tried: list, recommendation: str):
     """One Tier 3 item per case and code, with the facts a person needs to decide."""
     code = "outside_authority" if verdict.kind == NONE else "operational_blocker"
@@ -297,6 +318,7 @@ def escalate(application, verdict, *, tried: list, recommendation: str):
                 "stage": application.stage,
                 "classification": verdict.code,
                 **verdict.detail,
+                **({"refusal": tried[-1].get("outcome", "")} if tried else {}),
             },
             "policy": f"039 matrix v{authority.VERSION}",
             "attempts": tried,
@@ -323,6 +345,8 @@ def coordinate(application) -> Verdict:
                 recommendation=f"Take the step '{verdict.action}' by hand, or ship the slice that authorises it.",
             )
             return verdict
+        if attempted_today(application, verdict):
+            return verdict  # nothing changed since today's attempt: no new event, no second try
         outcome = CAPABILITIES[verdict.action](application)
         application.refresh_from_db()
         after = classify(application)
@@ -334,13 +358,21 @@ def coordinate(application) -> Verdict:
             after=after,
             attempts=1,
         )
-        if outcome not in ("queued", "capability_not_deployed") and not after.owned:
+        stuck = after.kind == NEXT and after.code == verdict.code
+        if outcome != "queued" and (stuck or not after.owned):
+            # A refusal (or a permitted capability that is not deployed) that leaves the case where it was would be
+            # retried every sweep forever; hand it to a person once instead.
             escalate(
                 application,
                 verdict,
-                tried=[{"action": verdict.action, "outcome": outcome}],
-                recommendation="Read the refusal code and correct the blocking condition.",
+                tried=[
+                    {"action": verdict.action, "outcome": outcome, "refusal": outcome}
+                ],
+                recommendation=f"The step '{verdict.action}' was refused ({outcome}); correct that condition "
+                "or decide the case by hand.",
             )
+            application.refresh_from_db()
+            return classify(application)
         return after
     if verdict.kind == NONE:
         record(application, verdict, outcome="escalated")
@@ -422,10 +454,23 @@ def reconcile(*, dry_run: bool) -> list:
     mail_down = collector_down()
     rows = []
     for application in open_cases():
-        verdict = classify(application, mail_down=mail_down)
         queued = False
-        if not dry_run and verdict.kind in (NEXT, NONE):
-            queued = queue(application)
+        try:
+            with (
+                transaction.atomic()
+            ):  # a savepoint: one bad case never aborts the sweep
+                verdict = classify(application, mail_down=mail_down)
+                if not dry_run and verdict.kind in (NEXT, NONE):
+                    queued = queue(application)
+        except Exception as exc:  # recorded per case and the sweep continues
+            logger.error(
+                "reconcile: case %s failed: %s",
+                application.reference,
+                type(exc).__name__,
+            )
+            verdict = Verdict(
+                CHECK_FAILED, CHECK_FAILED, detail={"error": type(exc).__name__}
+            )
         rows.append(
             {
                 "reference": application.reference,
@@ -577,6 +622,13 @@ def digest() -> str:
     unowned = [r["reference"] for r in rows if r["kind"] == NONE]
     if unowned:
         lines.append("Unowned (defect): " + ", ".join(unowned))
+    failed = [r["reference"] for r in rows if r["kind"] == CHECK_FAILED]
+    if failed:
+        lines.append("Check failed (defect): " + ", ".join(failed))
+    decisions = [r["reference"] for r in rows if r["code"] == HUMAN_DECISION]
+    lines.append(f"Awaiting your qualification decision: {len(decisions)}")
+    if decisions:
+        lines.append("  " + ", ".join(decisions))
     gaps = completeness()
     for name, refs in gaps.items():
         if refs:

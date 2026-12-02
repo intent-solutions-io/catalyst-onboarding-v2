@@ -2668,6 +2668,11 @@ P6_SUPPORTING = {
         "test_coordinator::test_t1x9_the_digest_lists_counts_and_tier3_items_only",
         "test_coordinator::test_t1x9_a_processed_reply_with_no_recorded_outcome_is_a_record_gap",
         "test_coordinator::test_t1x9_the_conversation_side_stage_waits_are_counted_without_paging",
+        "test_coordinator::test_t1x9_a_persistently_refused_action_escalates_once_and_stops_requeuing",
+        "test_coordinator::test_t1x9_one_attempt_per_verdict_per_day",
+        "test_coordinator::test_t1x9_a_native_case_awaiting_a_decision_is_waiting_not_unowned",
+        "test_coordinator::test_t1x9_dry_run_and_schedule_are_mutually_exclusive",
+        "test_coordinator::test_t1x9_one_failing_case_never_aborts_the_sweep",
     ],
 }
 

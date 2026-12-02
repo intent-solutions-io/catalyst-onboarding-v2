@@ -19,8 +19,9 @@ class Command(BaseCommand):
     help = "Classify every open case; queue Bob's coordinator for those that need it (or --dry-run, read-only)."
 
     def add_arguments(self, parser):
-        parser.add_argument("--dry-run", action="store_true")
-        parser.add_argument("--schedule", action="store_true")
+        mode = parser.add_mutually_exclusive_group()
+        mode.add_argument("--dry-run", action="store_true")
+        mode.add_argument("--schedule", action="store_true")
         parser.add_argument("--json", action="store_true", dest="as_json")
 
     def handle(self, dry_run=False, schedule=False, as_json=False, **options):
@@ -44,7 +45,12 @@ class Command(BaseCommand):
                 self.stdout.write(
                     f"{r['reference']}  {r['stage']:<20} {r['kind']:<12} {step}{mark}"
                 )
-        unowned = [r["reference"] for r in rows if r["kind"] == coordinator.NONE]
+        # A case whose check failed counts as unowned: the dry run must not report green over it.
+        unowned = [
+            r["reference"]
+            for r in rows
+            if r["kind"] in (coordinator.NONE, coordinator.CHECK_FAILED)
+        ]
         for name, refs in coordinator.completeness().items():
             self.stdout.write(
                 f"record gap {name}: {len(refs)}"
