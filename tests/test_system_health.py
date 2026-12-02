@@ -383,7 +383,12 @@ def test_9kg_51_each_aged_wait_raises_its_code_and_clears_when_resolved(
     from tests.test_evidence import collect, url
     from workflow.models import AutomationPause
 
-    classes = settings.CATALYST_HEALTH_AGED_WAIT_CLASSES
+    # The conversation-side stage waits (039 slice H) have their own test; this one covers the original classes.
+    classes = tuple(
+        c
+        for c in settings.CATALYST_HEALTH_AGED_WAIT_CLASSES
+        if c not in ("awaiting_answers", "contact_verified", "submitted", "lapsed")
+    )
     signed = issued(k, monkeypatch)  # an NDA sent to sign, awaiting the applicant
     scripted(monkeypatch, valid())
     waiting = collect(
@@ -447,7 +452,10 @@ def test_9kg_51_each_aged_wait_raises_its_code_and_clears_when_resolved(
     report = health()[1][
         "aged_waits"
     ]  # under the default thresholds (the pending-age target): every wait is fresh
-    assert aged_codes() == [] and set(report) == {*classes, "anomalies"}
+    assert aged_codes() == [] and set(report) == {
+        *settings.CATALYST_HEALTH_AGED_WAIT_CLASSES,
+        "anomalies",
+    }
     assert all(
         report[name]["waiting"] >= 1 and report[name]["oldest_seconds"] >= 0
         for name in classes
@@ -466,7 +474,10 @@ def test_9kg_51_each_aged_wait_raises_its_code_and_clears_when_resolved(
     settings.CATALYST_HEALTH_AGED_WAITS_PAGE = list(
         classes
     )  # every class pages here; the default is the three bad ones
-    settings.CATALYST_HEALTH_AGED_WAIT_SECONDS = {name: 3 for name in classes}
+    settings.CATALYST_HEALTH_AGED_WAIT_SECONDS = {
+        **settings.CATALYST_HEALTH_AGED_WAIT_SECONDS,
+        **{name: 3 for name in classes},
+    }
     time.sleep(
         6
     )  # twice the threshold: a slow database never makes a wait look fresh, and the resolutions below

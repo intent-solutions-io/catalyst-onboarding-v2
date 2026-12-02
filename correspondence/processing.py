@@ -655,6 +655,11 @@ class ProcessReply:
                 except IntegrityError:
                     pass  # already held by an earlier run of this idempotent action
             create_interpretation(application, message)
+        from .lifecycle import act_on_withdrawal_intent
+
+        act_on_withdrawal_intent(
+            application, message
+        )  # 039 slice E: the link only; the click confirms
         open_item(
             "reply_needs_review",
             f"inbound:{message.public_id}",

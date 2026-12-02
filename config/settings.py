@@ -232,6 +232,15 @@ if (
     CATALYST_VERIFICATION_RESEND_LIMIT > 10
 ):  # security review of PR #87: a resend is a send to an unverified address
     raise ImproperlyConfigured("CATALYST_VERIFICATION_RESEND_LIMIT must be at most 10")
+# 039 slice E (P5-D-11 amended): the agent closes an unverified case this many days after its last permitted link
+# expired (`verification_incomplete`), and a lapsed case this many days after it lapsed (`inactive`). Never a decline;
+# the person may apply again.
+CATALYST_VERIFICATION_CLOSE_QUIET_DAYS = number(
+    "CATALYST_VERIFICATION_CLOSE_QUIET_DAYS", "7", minimum=1
+)
+CATALYST_INACTIVE_CLOSE_QUIET_DAYS = number(
+    "CATALYST_INACTIVE_CLOSE_QUIET_DAYS", "30", minimum=1
+)
 
 # Verification links (ADR-16, D-24). Built from this base URL, never from a request's Host header (the
 # worker has no request). The signing key is dedicated: independent of SECRET_KEY, with fallback keys for
@@ -295,7 +304,11 @@ CATALYST_HEALTH_AGED_WAIT_CLASSES = (
     "issued_agreements",
     "provisioning_activation",
     "held_followons",
-)  # 9kg.57
+    "awaiting_answers",
+    "contact_verified",
+    "submitted",
+    "lapsed",
+)  # 9kg.57; the last four: 039 slice H (counted and printed; they page only when listed)
 CATALYST_HEALTH_AGED_WAIT_SECONDS = {
     name: number(
         f"CATALYST_HEALTH_AGED_WAIT_{name.upper()}_SECONDS",
@@ -429,7 +442,14 @@ CATALYST_ACTION_HANDLERS = {
     # CATALYST_TWENTY_PROJECTION is on; a queued one finds the switch off and does nothing.
     "twenty_project": "crm.projection.ProjectApplication",
     "twenty_details_fill": "crm.projection.FillDetails",
+    # 039 slice H: Bob's coordinator and the reconciler sweep that queues it.
+    "coordinate_case": "assessments.coordinator.CoordinateCase",
+    "reconcile_sweep": "assessments.coordinator.ReconcileSweep",
 }
+CATALYST_RECONCILE_SECONDS = number("CATALYST_RECONCILE_SECONDS", "900", minimum=60)
+CATALYST_COORDINATOR_DAILY_CAP = number(
+    "CATALYST_COORDINATOR_DAILY_CAP", "200", minimum=1
+)
 # P5 provisioning (023; D-47). Synthetic only: the adapter is a local fake set by tests, the domain a `.test` domain
 # (P5-D-1), and the limits labelled synthetic defaults (P5-D-2), never unlimited. A live adapter, a provider key and
 # the production domain are pre-live gates; the guards refuse them outside the test and staging environments.
