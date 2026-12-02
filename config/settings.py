@@ -402,6 +402,7 @@ CATALYST_ACTION_HANDLERS = {
     "run_assessment": "assessments.runs.RunAssessment",  # 018 4 step 4 (P3 3B.2); test models only
     "routine_advance": "assessments.routine.RoutineAdvance",  # bgl.12: queued only under CATALYST_ROUTINE_ADVANCE_ACTIVATION
     "interpret_message": "correspondence.processing.InterpretMessage",  # 018 5.4 (P3 3B.3); test models only
+    "agent_reply": "assessments.agent_reply.AgentReplyAction",  # 039 slice F: only under its activation
     # oc4.11: a recorded decline queues `send_decline`, which freezes the decline notice and hands it to send_message.
     "send_decline": "assessments.decline.SendDecline",
     # bgl.24: a recorded hold queues `send_hold_notice` (only under CATALYST_HOLD_NOTICE_ENABLED), the still-in-review note.
@@ -542,6 +543,18 @@ CATALYST_REPLY_APPLY_GATE = "assessments.routine.reply_apply_refusal"
 # loop "reply, reassessment, next question, reply" at level 2, where no staff act interrupts it; not a usage quota.
 # Fixed here or in the production profile, never from the environment; level 2 refuses to start without it.
 CATALYST_REPLY_POLICY_MAX_APPLIED = 3
+# 039 slice F: Bob answers applicant email from the approved knowledge base (assessments.agent_reply). 0: off (no
+# `agent_reply` action is created); 1: shadow (the email is read and the reading recorded; nothing is sent or opened);
+# 2: act (a checked answer is sent; legal, withdrawal and uncovered questions become Tier 3 items; a partial answer
+# is applied as partial and judged by the reassessment). Never from the environment: the value here, or the production
+# profile. Each live pass also needs its own recorded model-use approval (agent_interpretation,
+# knowledge_answer_draft, knowledge_answer_check).
+CATALYST_AGENT_CORRESPONDENCE_ACTIVATION = 0
+# 039 slice F: the seam reply processing calls for each trusted human reply (correspondence never imports assessments);
+# fixed in code and pinned to assessments like the interpreter seam.
+CATALYST_AGENT_REPLY_ENQUEUE = "assessments.agent_reply.enqueue"
+# 039 slice F: how many answers the agent may send one application per UTC day; more go to a person.
+CATALYST_AGENT_REPLIES_PER_APPLICATION_DAILY = 2
 
 # P2 outbound mail (016 A3 to A6, section 6; owner decisions D-27, D-28). Synthetic only: real MXroute is
 # prohibited (D-28, A-4). The host must be a literal loopback address, or in `test` the one named
@@ -774,6 +787,11 @@ CATALYST_QUESTIONS_PER_ROUND = number("CATALYST_QUESTIONS_PER_ROUND", "3")
 # Reply interpretation may use at most this many of the shared daily requests per application (3B.3 review).
 CATALYST_INTERPRETATION_DAILY_REQUESTS_PER_APPLICATION = usage_quota(
     "CATALYST_INTERPRETATION_DAILY_REQUESTS_PER_APPLICATION", "10"
+)
+# 039 slice F (security review F1): the agent's readings may reserve at most this many of the shared daily requests per
+# application, checked before any model call at every level, like the interpreter's per-application cap.
+CATALYST_AGENT_DAILY_REQUESTS_PER_APPLICATION = usage_quota(
+    "CATALYST_AGENT_DAILY_REQUESTS_PER_APPLICATION", "18"
 )
 # bgl.12 (034 section 2.2 rows 15 to 19): the live model branch and the routine-advance policy, both OFF in code and
 # refused in a live environment (config.guards.assessment_problems). Nothing below changes what production does:

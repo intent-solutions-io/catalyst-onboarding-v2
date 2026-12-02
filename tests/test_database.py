@@ -195,6 +195,7 @@ APPROVED_MIGRATIONS = {
     ("agreements", "0015_adopted_countersign_claim"),
     ("correspondence", "0027_hold_notice"),  # bgl.24: the hold_notice kind and template
     ("correspondence", "0028_retry_transient_outages"),
+    ("correspondence", "0029_agent_reply"),
 }
 
 
