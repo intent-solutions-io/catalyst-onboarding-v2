@@ -105,7 +105,10 @@ def enqueue_assessment(
         return None
     value = snapshot.manifest(application, pack)
     if value is None:
-        why.append("no_adopted_version")
+        from firstgen.review import stale_reason
+
+        # 039 slice D: an imported case whose legacy review no longer holds is not "no adopted version".
+        why.append(stale_reason(application) or "no_adopted_version")
         return None
     digest = snapshot.snapshot_sha256(value)
     runs = AssessmentRun.objects.filter(application=application)
