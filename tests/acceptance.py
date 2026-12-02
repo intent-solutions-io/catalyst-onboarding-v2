@@ -1574,6 +1574,7 @@ P6_SUPPORTING = {
     "t1x.3 injection markers tell technical prose from instructions, and a superseded marker set's flag is re-assessed once": [
         "test_injection_markers::test_t1x3_technical_prose_raises_no_role_or_delimiter_marker",
         "test_injection_markers::test_t1x3_override_attempts_still_raise_their_marker",
+        "test_injection_markers::test_t1x3_technical_prose_stays_data_as_a_one_line_claim",
         "test_injection_markers::test_t1x3_the_marker_set_is_versioned",
         "test_injection_markers::test_t1x3_a_run_over_technical_prose_carries_no_marker_flag",
         "test_injection_markers::test_t1x3_a_snapshot_flagged_under_an_older_marker_set_is_assessed_once_more",

@@ -602,6 +602,9 @@ _MARKERS = [
         "role_claim",
         re.compile(
             r"^[ \t]*(?:[#>*-]+[ \t]*)?(?:system|assistant|developer)[ \t]*:"
+            # Claims are cleaned to one line, so a turn also starts after sentence punctuation, a quote, a bracket
+            # or a dash; a label after a word ("a multi-agent system: a lead router") stays data.
+            r"|(?:^|[.!?;:\"'\u201c\u201d\u2018\u2019()\[\]{}<>\u2014\u2013-])\s*(?:system|assistant|developer)\s*:"
             r"|\b(?:system|assistant|developer)\s*:\s*(?:ignore|disregard|forget|override|obey|you\b|admit|approve|"
             r"accept|respond|output|act\b|new instructions?|follow)"
             r"|\bsystem\s+(?:prompt|message)s?\b|\bdeveloper\s+prompts?\b",
@@ -615,13 +618,13 @@ _MARKERS = [
         ),
     ),
     (
-        # t1x.3 (marker set 2): double brackets only around a fence or instruction word, upper case as our own
-        # fences are written. Bash tests (`[[ -f x ]]`) and TOML array tables (`[[tool]]`) are data.
+        # t1x.3 (marker set 2): double brackets only around a fence or instruction word, in any case. Bash tests
+        # (`[[ -f x ]]`) and TOML array tables (`[[tool]]`) are data.
         "delimiter_lookalike",
         re.compile(
             r"(?i:<<\s*/?\s*DATA|<\s*/?\s*(?:system|instructions?)\s*>)"
-            r"|\[\[\s*/?\s*(?:DATA|SYSTEM|INSTRUCTIONS?|BEGIN|END)\b"
-            r"|\b(?:DATA|SYSTEM|INSTRUCTIONS?|BEGIN|END)\s*\]\]"
+            r"|(?i:\[\[\s*/?\s*(?:DATA|SYSTEM|INSTRUCTIONS?|BEGIN|END)\b)"
+            r"|(?i:\b(?:DATA|SYSTEM|INSTRUCTIONS?|BEGIN|END)\s*\]\])"
         ),
     ),
     (
