@@ -768,6 +768,11 @@ CATALYST_QUESTIONS_PER_ROUND = number("CATALYST_QUESTIONS_PER_ROUND", "3")
 CATALYST_INTERPRETATION_DAILY_REQUESTS_PER_APPLICATION = usage_quota(
     "CATALYST_INTERPRETATION_DAILY_REQUESTS_PER_APPLICATION", "10"
 )
+# 039 slice F (security review F1): the agent's readings may reserve at most this many of the shared daily requests per
+# application, checked before any model call at every level, like the interpreter's per-application cap.
+CATALYST_AGENT_DAILY_REQUESTS_PER_APPLICATION = usage_quota(
+    "CATALYST_AGENT_DAILY_REQUESTS_PER_APPLICATION", "18"
+)
 # bgl.12 (034 section 2.2 rows 15 to 19): the live model branch and the routine-advance policy, both OFF in code and
 # refused in a live environment (config.guards.assessment_problems). Nothing below changes what production does:
 # D-53 ("no model") and the launch-wide suspension hold at these defaults.

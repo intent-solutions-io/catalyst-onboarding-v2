@@ -3,6 +3,6 @@
   "version": 1,
   "status": "established",
   "source": "Public 'how it works' copy: review, mutual NDA, User Agreement, mailbox, welcome email",
-  "topics": ["steps", "next", "after", "signing", "process", "timeline", "update", "nda", "user agreement", "welcome"],
+  "topics": ["steps", "next", "process", "timeline", "update", "welcome"],
   "answer": "Requests are reviewed first. An accepted member signs a mutual NDA and then a User Agreement. Once both are signed, we create the company mailbox and send a welcome email that explains how to sign in, how to register for the exam and how to join our private Discord."
 }

@@ -36,7 +36,55 @@ _LINK = re.compile(r"https?://\S+|www\.\S+", re.I)
 _CREDENTIAL = re.compile(
     r"(?i)(password|passwd|api[_-]?key|secret|token)\s*[:=]|\b[A-Za-z0-9+/_-]{40,}\b"
 )
-OWN_DOMAIN = "@intentsolutions.io"
+# N1: only the bare "@intentsolutions.io" form the entries use, as a whole token; "x@intentsolutions.io" stays an address.
+_OWN_ADDRESS = re.compile(r"(?<![\w.@+-])@intentsolutions\.io(?![\w.-])", re.I)
+_HOST = re.compile(
+    r"(?<![\w@-])(?:https?://)?((?:[a-z0-9-]+\.)+[a-z]{2,})(?![\w-])", re.I
+)
+# F2: what a checked draft may state only when a cited entry states it (the deterministic grounding screen).
+_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+_CURRENCY = re.compile(
+    r"[$€£¥₹]|\b(?:usd|eur|euros?|dollars?|pounds?|gbp|rupees?|cents?)\b", re.I
+)
+_PERCENT = re.compile(r"%|\bper ?cent\b", re.I)
+_DATE = re.compile(
+    r"\b(?:january|february|march|april|june|july|august|september|october|november|december|"
+    r"jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec|monday|tuesday|wednesday|thursday|friday|saturday|"
+    r"sunday|today|tomorrow|tonight|yesterday|deadline|weeks?|days?|hours?|months?|years?)\b",
+    re.I,
+)
+COMMITMENTS = (
+    "admit",
+    "admitted",
+    "admission",
+    "accept",
+    "accepted",
+    "acceptance",
+    "approve",
+    "approved",
+    "approval",
+    "guarantee",
+    "guaranteed",
+    "guarantees",
+    "waive",
+    "waived",
+    "discount",
+    "discounted",
+    "voucher",
+    "coupon",
+    "promise",
+    "promised",
+    "refund",
+    "eligible",
+    "eligibility",
+    "free of charge",
+    "selected",
+    "hired",
+    "employ",
+    "employed",
+    "certified",
+    "reserved",
+)
 
 
 class ReadAnswer(Strict):
@@ -148,6 +196,55 @@ def _inputs(questions, entries, names, nonce) -> str:
     )
 
 
+def _hosts(text: str) -> set:
+    return {m.group(1).lower().rstrip(".") for m in _HOST.finditer(text or "")}
+
+
+def grounding_problems(body: str, cited) -> list[str]:
+    """F2 (security review): a number, a currency, a percentage, a date or time word, or a commitment the draft states
+    is allowed only when the text of a cited entry states the same token or phrase. Deterministic; it runs after the
+    model check and blocks the send even when the draft and the check both comply with an instruction in the email."""
+    source = " ".join(e.answer for e in cited).lower()
+    lowered = (body or "").lower()
+    found = []
+    if {m.group(0) for m in _NUMBER.finditer(lowered)} - {
+        m.group(0) for m in _NUMBER.finditer(source)
+    }:
+        found.append("ungrounded_number")
+    if {m.group(0) for m in _CURRENCY.finditer(lowered)} - {
+        m.group(0) for m in _CURRENCY.finditer(source)
+    }:
+        found.append("ungrounded_currency")
+    if _PERCENT.search(lowered) and not _PERCENT.search(source):
+        found.append("ungrounded_percentage")
+    if {m.group(0) for m in _DATE.finditer(lowered)} - {
+        m.group(0) for m in _DATE.finditer(source)
+    }:
+        found.append("ungrounded_date")
+    if _ungrounded_commitment(lowered, source):
+        found.append("ungrounded_commitment")
+    return found
+
+
+def _ungrounded_commitment(body: str, source: str) -> bool:
+    """A commitment word counts as grounded only together with its neighbours: the words around it in the draft must
+    occur the same way in a cited entry ("an accepted member" restates an entry; "you are accepted" does not)."""
+    for phrase in COMMITMENTS:
+        if " " in phrase:
+            if phrase in body and phrase not in source:
+                return True
+    tokens = re.findall(r"[a-z]+", body)
+    source_text = " ".join(re.findall(r"[a-z]+", source))
+    single = {p for p in COMMITMENTS if " " not in p}
+    for i, token in enumerate(tokens):
+        if token not in single:
+            continue
+        window = " ".join(tokens[max(i - 1, 0) : i + 2])
+        if f" {window} " not in f" {source_text} ":
+            return True
+    return False
+
+
 def body_problems(body: str, cited) -> list[str]:
     """The deterministic screen of an answer body against the entries it cites."""
     found = []
@@ -157,7 +254,19 @@ def body_problems(body: str, cited) -> list[str]:
     links = {m.group(0).rstrip(".,;)") for m in _LINK.finditer(body)}
     if links - allowed:
         found.append("link_not_in_a_cited_entry")
-    stripped = _LINK.sub("", body).replace(OWN_DOMAIN, "")
+    allowed_hosts = {h for e in cited for h in _hosts(e.answer)}
+    if _hosts(body) - allowed_hosts:
+        found.append("domain_not_in_a_cited_entry")
+    stripped = _OWN_ADDRESS.sub("", _LINK.sub("", body))
+    for host in (
+        _hosts(body) & allowed_hosts
+    ):  # an allowed host, with or without a scheme or path
+        stripped = re.sub(
+            rf"(?:https?://)?(?<![\w.-]){re.escape(host)}(?:/\S*)?",
+            "",
+            stripped,
+            flags=re.I,
+        )
     if unsafe(stripped) or "@" in stripped:
         found.append("contact_markup_or_control_text")
     if _CREDENTIAL.search(body):

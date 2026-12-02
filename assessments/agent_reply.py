@@ -17,9 +17,12 @@
      signed as Bob with the disclosure line, the cited entry ids and versions and the knowledge digest in its
      reproducible inputs) and queued on the normal sender, within the per-application daily cap; the reply's review
      item is resolved when the reply answers no question of ours (otherwise the interpretation path still owns it);
-   - a legal question, a withdrawal, a question no established entry covers, a draft the model could not ground or
-     the check did not pass becomes a Tier 3 staff item `agent_<code>` (039 section 4) with an `agent_escalated`
-     event that states the facts, the policy, what was attempted, the recommendation and the decision required;
+   - a legal question, a withdrawal (the model's label or a deterministic keyword in the applicant's own text), a
+     question no established entry covers or that also touches an unapproved topic, a draft the model could not
+     ground, a check that did not pass, or a checked draft that states a number, price, date or commitment no cited
+     entry states (`respond.grounding_problems`) becomes a Tier 3 staff item `agent_<code>` (039 section 4) with an
+     `agent_escalated` event that states the facts, the policy, what was attempted, the recommendation and the
+     decision required; the reply and its review item stay open for the person;
    - an answer, a correction or anything else is recorded; the existing paths handle it.
 
 Nothing the model wrote leaves without the check, the activation and the authority matrix. A failure of the model or
@@ -65,6 +68,41 @@ DISCLOSURE = (
 SIGNATURE = "Kind regards,\nBob\nOnboarding agent, Intent Solutions"
 TERMINAL = ("declined", "withdrawn", "closed")
 ANSWER_INTENTS = ("question", "help")
+# N2 (security review): words that send an email to a person before any draft, whatever the model labelled it.
+LEGAL_WORDS = (
+    "indemn",
+    "liabil",
+    "liable",
+    "clause",
+    "terms",
+    "negotiat",
+    "amend",
+    "contract",
+    "lawyer",
+    "attorney",
+    "legal",
+)
+WITHDRAWAL_WORDS = (
+    "withdraw",
+    "not proceed",
+    "not continue",
+    "delete my data",
+    "delete my information",
+    "remove my data",
+    "unsubscribe",
+)
+
+
+def keyword_escalation(text: str) -> str:
+    """The Tier 3 code a word in the applicant's own text forces, or ""."""
+    lowered = " ".join((text or "").lower().split())
+    if any(w in lowered for w in WITHDRAWAL_WORDS):
+        return "withdrawal"
+    if any(w in lowered for w in LEGAL_WORDS):
+        return "legal_interpretation"
+    return ""
+
+
 # 039 section 4: what each hand-off asks of a person. Codes and fixed sentences only; never applicant text.
 ESCALATIONS = {
     "legal_interpretation": (
@@ -84,7 +122,8 @@ ESCALATIONS = {
         "The answer to the questions the agent could not answer.",
     ),
     "operational_blocker": (
-        "The agent could not send its checked answer (no verified address, a hard bounce, or the daily cap).",
+        "The agent did not send its checked answer: it stated something no cited entry states (a number, a price, "
+        "a date or a commitment), or there was no verified address, a hard bounce, a pause or the daily cap.",
         "Send the answer personally or clear the blocker.",
         "How the applicant gets their answer.",
     ),
@@ -343,6 +382,12 @@ class AgentReplyAction:
                 settings.CATALYST_ASSESSMENT_DAILY_REQUESTS,
             ):
                 refusal = "daily_request_budget"
+            elif exceeds(
+                interpret._today(AgentReply, application) + requests,
+                settings.CATALYST_AGENT_DAILY_REQUESTS_PER_APPLICATION,
+            ):
+                # one applicant's mail cannot spend everyone else's budget (the interpreter's rule, 3B.3 review)
+                refusal = "application_daily_request_budget"
         if refusal:
             AgentReply.objects.create(
                 message=message,
@@ -405,7 +450,7 @@ class AgentReplyAction:
 
     def passes(self, request, names) -> dict:
         """The model passes; outside any transaction. Returns what the record step needs."""
-        from . import respond
+        from . import interpret, respond
 
         reading = respond.read(request, names)
         out = {
@@ -417,7 +462,15 @@ class AgentReplyAction:
         }
         intent = reading.output.intent
         questions = list(reading.output.applicant_questions)
-        if activation() < 2 or intent not in ANSWER_INTENTS or not questions:
+        out["keyword"] = keyword_escalation(
+            " ".join([interpret._visible(request), *questions])
+        )
+        if (
+            activation() < 2
+            or out["keyword"]
+            or intent not in ANSWER_INTENTS
+            or not questions
+        ):
             return (
                 out  # shadow reads only: no draft is paid for that could never be sent
             )
@@ -482,7 +535,10 @@ class AgentReplyAction:
             return finish(AgentReply.Status.SHADOW, "shadow")
         attempted = ["read"]
         code = ""
-        if intent == "legal":
+        if result.get("keyword"):  # N2: the words decide, not the model's label
+            attempted.append("keyword_screen")
+            code = result["keyword"]
+        elif intent == "legal":
             code = "legal_interpretation"
         elif intent == "withdrawal":
             code = "withdrawal"
@@ -502,10 +558,16 @@ class AgentReplyAction:
                 cited = [
                     e for e in result["entries"] if e.id in set(draft.output.cites)
                 ]
+                from .respond import grounding_problems
+
+                ungrounded = grounding_problems(draft.output.body, cited)
                 limit = getattr(
                     settings, "CATALYST_AGENT_REPLIES_PER_APPLICATION_DAILY", 0
                 )
-                if (
+                if ungrounded:
+                    attempted.append("grounding_screen")
+                    approved = None
+                elif (
                     AutomationPause.objects.filter(
                         subject_type="application", subject_id=application.public_ref
                     ).exists()
@@ -542,7 +604,7 @@ class AgentReplyAction:
         if code:
             item = escalate(application, message, row, code, attempted)
             finish(AgentReply.Status.ESCALATED, code, staff_item_id=item.pk)
-            self._settle_review(message, f"escalated_{code}"[:64])
+            # The reply stays undecided and its review item open: a person answers it, the Tier 3 item says why.
             return None
         return finish(AgentReply.Status.RECORDED, "nothing_to_send")
 

@@ -2663,6 +2663,14 @@ P6_SUPPORTING = {
         "test_agent_correspondence::test_t1x7_without_the_agent_or_with_no_answer_the_reply_stays_with_staff",
         "test_agent_correspondence::test_t1x7_the_activation_is_fixed_in_code_bounded_and_gated_by_the_authority_matrix",
         "test_agent_correspondence::test_t1x7_each_pass_needs_its_own_approval_purpose_and_sends_only_its_fields",
+        # security review of slice F: F1, F2 (with the injection eval set), N1, N2, N3
+        "test_agent_correspondence::test_t1x7_f1_one_applicant_cannot_spend_more_than_its_daily_request_cap",
+        "test_agent_correspondence::test_t1x7_f2_the_grounding_screen_allows_only_what_a_cited_entry_states",
+        "test_agent_correspondence::test_t1x7_f2_eval_a_complying_draft_and_check_still_cannot_promise_anything",
+        "test_agent_correspondence::test_t1x7_n1_own_addresses_and_domains_are_matched_whole",
+        "test_agent_correspondence::test_t1x7_n2_agreement_and_withdrawal_words_escalate_whatever_the_model_says",
+        "test_agent_correspondence::test_t1x7_n2_agreement_topics_no_longer_select_an_answer",
+        "test_agent_correspondence::test_t1x7_n3_a_question_that_also_touches_an_unapproved_topic_is_not_answered",
     ],
     "t1x.5 imported first-generation cases continue on the normal path after their review (039 slice D)": [
         "test_legacy_review::test_legacy_review_routine_admit_is_refused_only_for_provider_history",
