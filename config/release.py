@@ -107,6 +107,11 @@ EXPAND_SAFE: dict[str, str] = {
         "widens the event actor-type check to admit 'agent' (039); the previous image writes only system, applicant "
         "or staff, which the wider check still accepts, and the choices change is Python-only."
     ),
+    "assessments.0014_run_marker_version": (
+        "adds marker_version with a database default of 1 and widens the one-success-per-snapshot constraint to include "
+        "it; a previous image never names the column and never creates a second success for a snapshot, so its writes "
+        "remain valid."
+    ),
     "applications.0011_application_reference": (
         "adds the reference nullable, preserves imported labels and backfills other existing rows before adding "
         "uniqueness and format constraints; an empty database default plus a non-elevating BEFORE INSERT trigger "

@@ -1193,7 +1193,7 @@ P5_CASES = {
         "test_closure::test_p5_21_get_shows_post_commits_and_the_link_works_once",
         "test_closure::test_p5_21_a_new_link_supersedes_the_old_one_and_a_changed_contact_closes_it",
         "test_closure::test_review_a_new_withdrawal_link_supersedes_one_still_sending",
-        "test_p5_journey::test_p5_21_an_emailed_withdraw_only_creates_a_review_item",
+        "test_p5_journey::test_p5_21_an_emailed_withdraw_creates_a_review_item_and_one_confirmation_link_never_a_closure",
     ],
     "TEST-P5-22": [
         "test_closure::test_p5_22_a_closed_application_is_never_closed_again_or_reopened",
@@ -1571,6 +1571,15 @@ P6_CASES = {
 }
 
 P6_SUPPORTING = {
+    "t1x.3 injection markers tell technical prose from instructions, and a superseded marker set's flag is re-assessed once": [
+        "test_injection_markers::test_t1x3_technical_prose_raises_no_role_or_delimiter_marker",
+        "test_injection_markers::test_t1x3_override_attempts_still_raise_their_marker",
+        "test_injection_markers::test_t1x3_technical_prose_stays_data_as_a_one_line_claim",
+        "test_injection_markers::test_t1x3_the_marker_set_is_versioned",
+        "test_injection_markers::test_t1x3_a_run_over_technical_prose_carries_no_marker_flag",
+        "test_injection_markers::test_t1x3_a_snapshot_flagged_under_an_older_marker_set_is_assessed_once_more",
+        "test_injection_markers::test_t1x3_an_unflagged_older_run_is_not_assessed_again",
+    ],
     "9kg.61 segmented journal recovery and constant-size usage reads": [
         "test_journal_segments::test_segments_keep_global_anchors_and_archive_only_unanchored_ranges",
         "test_journal_segments::test_unknown_or_foreign_backup_anchor_refuses_archival_without_moving_evidence",
@@ -2647,6 +2656,20 @@ P6_SUPPORTING = {
         "test_authority::test_039_the_agent_account_is_created_once_with_exactly_its_roles",
         "test_authority::test_039_check_reports_a_usable_password_and_a_missing_role",
         "test_authority::test_039_an_event_may_carry_the_agent_actor_type",
+    ],
+    "t1x.6 the agent re-sends expired links, closes unverified and inactive cases administratively and acts on a stated withdrawal (039 slice E)": [
+        "test_lifecycle::test_t1x6_an_expired_link_is_resent_by_the_agent_up_to_the_limit_then_opens_the_item",
+        "test_lifecycle::test_t1x6_a_pause_or_slice_e_not_live_keeps_the_staff_item",
+        "test_lifecycle::test_t1x6_an_unverified_case_closes_as_verification_incomplete_never_declined_and_may_reapply",
+        "test_lifecycle::test_t1x6_resends_left_or_a_pause_keep_an_unverified_case_open",
+        "test_lifecycle::test_t1x6_a_lapsed_case_quiet_past_the_second_period_closes_as_inactive",
+        "test_lifecycle::test_t1x6_the_withdrawal_matcher_reads_the_applicants_own_words",
+        "test_lifecycle::test_t1x6_a_trusted_withdrawal_reply_queues_one_confirmation_link_and_closes_nothing",
+        "test_lifecycle::test_t1x6_an_imported_case_in_agreements_with_expired_links_is_never_resent_or_closed",
+        "test_lifecycle::test_t1x6_a_native_case_past_intake_or_with_a_pending_reply_is_not_closed",
+        "test_lifecycle::test_t1x6_a_hard_bounce_keeps_an_unverified_case_open",
+        "test_lifecycle::test_t1x6_a_case_lapsed_from_agreements_with_an_agreement_instance_is_left_to_a_person",
+        "test_lifecycle::test_t1x6_an_unmarked_outlook_top_quote_is_not_the_applicants_words",
     ],
     "t1x.5 imported first-generation cases continue on the normal path after their review (039 slice D)": [
         "test_legacy_review::test_legacy_review_routine_admit_is_refused_only_for_provider_history",

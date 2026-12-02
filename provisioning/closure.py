@@ -640,34 +640,45 @@ def request_withdrawal_link(
         )
         if application.stage in TERMINAL_STAGES:
             raise services.Refused("already_closed")
-        recipient = verified_address(application)
-        if not recipient:
-            raise services.Refused("contact_not_verified")
-        WithdrawalConfirmation.objects.filter(
-            application=application, state__in=("pending", "sent", "uncertain")
-        ).update(
-            state="superseded", updated_at=Now()
-        )  # an in-flight send's late result then matches nothing
-        row = WithdrawalConfirmation.objects.create(
-            application=application,
-            recipient=recipient,
-            requested_by=services.actor(user),
+        return withdrawal_link_locked(
+            application, services.actor(user), note, ApplicationEvent.ActorType.STAFF
         )
-        core.record(
-            application,
-            "provisioning_withdrawal_link_requested",
-            {"confirmation": str(row.public_id), "reason": note},
-            services.actor(user),
-            actor_type=ApplicationEvent.ActorType.STAFF,
-        )
-        PendingAction.objects.create(
-            kind=WITHDRAW_SEND,
-            subject_type="application",
-            subject_id=application.public_ref,
-            input_ref=str(row.public_id),
-            idempotency_key=f"withdraw_send:{row.public_id}",
-            max_attempts=settings.CATALYST_PROVISIONING_ATTEMPTS,
-        )
+
+
+def withdrawal_link_locked(
+    application, actor_ref: str, note: str, actor_type, data: dict | None = None
+) -> WithdrawalConfirmation:
+    """Inside the caller's transaction with the application locked and open: supersede any link in flight and queue
+    one new one-time link to the verified address. Shared by staff (`request_withdrawal_link`) and the agent acting on
+    a withdrawal intent in a trusted reply (039 slice E, correspondence.lifecycle)."""
+    recipient = verified_address(application)
+    if not recipient:
+        raise services.Refused("contact_not_verified")
+    WithdrawalConfirmation.objects.filter(
+        application=application, state__in=("pending", "sent", "uncertain")
+    ).update(
+        state="superseded", updated_at=Now()
+    )  # an in-flight send's late result then matches nothing
+    row = WithdrawalConfirmation.objects.create(
+        application=application,
+        recipient=recipient,
+        requested_by=actor_ref,
+    )
+    core.record(
+        application,
+        "provisioning_withdrawal_link_requested",
+        {"confirmation": str(row.public_id), "reason": note, **(data or {})},
+        actor_ref,
+        actor_type=actor_type,
+    )
+    PendingAction.objects.create(
+        kind=WITHDRAW_SEND,
+        subject_type="application",
+        subject_id=application.public_ref,
+        input_ref=str(row.public_id),
+        idempotency_key=f"withdraw_send:{row.public_id}",
+        max_attempts=settings.CATALYST_PROVISIONING_ATTEMPTS,
+    )
     return row
 
 
