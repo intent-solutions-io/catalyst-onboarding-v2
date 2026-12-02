@@ -153,6 +153,7 @@ APPROVED_MIGRATIONS = {
     ),  # 9kg.25: the replay variant of the erase function, under the restore hold only
     # bgl.5: the CAT- reference on every application, the subject-reference flag on a template version, the receipt templates
     ("applications", "0011_application_reference"),
+    ("applications", "0012_event_agent_actor"),
     ("correspondence", "0025_subject_reference"),
     ("correspondence", "0026_intake_receipt_templates"),
     # bgl.16 (035): the first-generation import's provenance tables, their protection and the reinstalled erasure functions

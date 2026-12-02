@@ -2640,6 +2640,14 @@ P6_SUPPORTING = {
         "test_twenty_projection::test_bgl14_the_client_refuses_an_unpinned_or_unconfigured_target_before_sending",
         "test_effect_registry::test_9kg62_the_scanner_knows_every_write_method_of_each_provider_client",
     ],
+    "t1x.2 the authority matrix, Bob's agent account and the agent actor type (039 slice A)": [
+        "test_authority::test_039_an_unknown_action_is_tier_3_and_tier_3_is_never_permitted",
+        "test_authority::test_039_an_action_is_permitted_only_once_its_slice_is_live",
+        "test_authority::test_039_every_agent_act_records_the_agent_actor_reference",
+        "test_authority::test_039_the_agent_account_is_created_once_with_exactly_its_roles",
+        "test_authority::test_039_check_reports_a_usable_password_and_a_missing_role",
+        "test_authority::test_039_an_event_may_carry_the_agent_actor_type",
+    ],
 }
 
 # Cases with no pytest evidence of their own: shown only by a live script (026 section 16).
