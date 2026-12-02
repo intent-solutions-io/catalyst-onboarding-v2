@@ -181,6 +181,7 @@ APPROVED_MIGRATIONS = {
     ("workflow", "0007_restore_transaction_time"),
     ("assessments", "0012_restore_transaction_time"),
     ("assessments", "0013_clarification_approval_purposes"),
+    ("assessments", "0014_run_marker_version"),
     ("agreements", "0013_restore_transaction_time"),
     (
         "erasure",
