@@ -1193,7 +1193,7 @@ P5_CASES = {
         "test_closure::test_p5_21_get_shows_post_commits_and_the_link_works_once",
         "test_closure::test_p5_21_a_new_link_supersedes_the_old_one_and_a_changed_contact_closes_it",
         "test_closure::test_review_a_new_withdrawal_link_supersedes_one_still_sending",
-        "test_p5_journey::test_p5_21_an_emailed_withdraw_only_creates_a_review_item",
+        "test_p5_journey::test_p5_21_an_emailed_withdraw_creates_a_review_item_and_one_confirmation_link_never_a_closure",
     ],
     "TEST-P5-22": [
         "test_closure::test_p5_22_a_closed_application_is_never_closed_again_or_reopened",
