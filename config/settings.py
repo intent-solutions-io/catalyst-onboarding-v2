@@ -232,6 +232,15 @@ if (
     CATALYST_VERIFICATION_RESEND_LIMIT > 10
 ):  # security review of PR #87: a resend is a send to an unverified address
     raise ImproperlyConfigured("CATALYST_VERIFICATION_RESEND_LIMIT must be at most 10")
+# 039 slice E (P5-D-11 amended): the agent closes an unverified case this many days after its last permitted link
+# expired (`verification_incomplete`), and a lapsed case this many days after it lapsed (`inactive`). Never a decline;
+# the person may apply again.
+CATALYST_VERIFICATION_CLOSE_QUIET_DAYS = number(
+    "CATALYST_VERIFICATION_CLOSE_QUIET_DAYS", "7", minimum=1
+)
+CATALYST_INACTIVE_CLOSE_QUIET_DAYS = number(
+    "CATALYST_INACTIVE_CLOSE_QUIET_DAYS", "30", minimum=1
+)
 
 # Verification links (ADR-16, D-24). Built from this base URL, never from a request's Host header (the
 # worker has no request). The signing key is dedicated: independent of SECRET_KEY, with fallback keys for

@@ -72,7 +72,7 @@ ACTIONS = {
 }
 
 # Slices that have shipped with tests. An action whose slice is not here stays with a person until it ships.
-LIVE = frozenset({"A", "D"})
+LIVE = frozenset({"A", "D", "E"})
 
 # Reason codes the agent uses when it hands a case to a person (039 section 4), from the first generation's
 # exception summary plus technical codes.
