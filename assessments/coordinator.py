@@ -1,0 +1,598 @@
+"""Bob's coordinator loop (decision record 039, slice H).
+
+Three pieces, all deterministic (no model call here):
+
+- `classify(application)` observes one open case and says what holds it: a next action Bob may take now, work already
+  queued, a waiting condition (the applicant, a signature, a provider outage), an open staff hand-off, or nothing at all.
+  Every open case should land in one of the first five; "nothing" is the defect the reconciler exists to catch.
+- `coordinate_case` (ledger action, one per application) re-classifies under the application lock, takes the action only
+  when `config.authority.permitted` allows it, verifies the result by classifying again, and records an application event
+  with actor type `agent`. When nothing permitted applies to an orphaned case, it opens one Tier 3 staff item and records
+  the facts, the policy, what was tried, a recommendation and the decision required. Automation pauses and a daily cap
+  bind it like every automated path.
+- `reconcile_sweep` (ledger action, every CATALYST_RECONCILE_SECONDS) classifies every open case and queues
+  `coordinate_case` for those with a next action or nothing; `catalyst_reconcile --dry-run` prints the same table.
+
+Actions owned by sibling slices are reached through `CAPABILITIES`: a missing module is recorded as
+`capability_not_deployed` and changes nothing, so this loop works before those slices ship and uses them once they do.
+"""
+
+import importlib
+import logging
+from dataclasses import asdict, dataclass, field
+from datetime import timedelta
+
+from django.conf import settings
+from django.contrib.auth import get_user_model
+from django.db import IntegrityError, transaction
+from django.db.models.functions import Now, TruncDate
+
+from applications.models import TERMINAL_STAGES, Application, ApplicationEvent, Stage
+from config import authority
+from correspondence.models import MailboxCursor, Question, StaffItem
+from correspondence.staff_items import open_item
+from workflow import ledger
+from workflow.models import AutomationPause, PendingAction
+
+logger = logging.getLogger(__name__)
+Status = PendingAction.Status
+
+KIND = "coordinate_case"
+SWEEP = "reconcile_sweep"
+SWEEP_SUBJECT = ("system", "00000000-0000-0000-0000-000000000039")
+POLICY_VERSION = 1
+ACTOR = authority.actor_ref("coordinator")
+EVENT = "agent_coordinated"
+DONE_STAGES = (*TERMINAL_STAGES, Stage.ACTIVE)
+TIER3_PREFIX = "agent_"
+# Verdict kinds: the first five mean the case has an owner; "none" means it has none.
+NEXT, QUEUED, WAITING, STAFF, TIER3, NONE = (
+    "next_action",
+    "work_queued",
+    "waiting",
+    "staff_item",
+    "tier3",
+    "none",
+)
+
+
+@dataclass
+class Verdict:
+    code: str
+    kind: str
+    action: str = ""
+    detail: dict = field(default_factory=dict)
+
+    @property
+    def owned(self) -> bool:
+        return self.kind != NONE
+
+
+def collector_down() -> bool:
+    return (
+        MailboxCursor.objects.filter(state=MailboxCursor.State.BLOCKED).exists()
+        or MailboxCursor.objects.filter(consecutive_failures__gte=3).exists()
+    )
+
+
+def _pending(application):
+    return PendingAction.objects.filter(
+        subject_type="application",
+        subject_id=application.public_ref,
+        status__in=(Status.QUEUED, Status.RUNNING),
+    ).exclude(kind__in=(KIND, "twenty_project"))
+
+
+def _open_items(application):
+    return StaffItem.objects.filter(
+        application=application, status=StaffItem.Status.OPEN
+    )
+
+
+def classify(application, *, mail_down: bool | None = None) -> Verdict:
+    """What holds this case, by fixed rules in a fixed order. Read-only."""
+    from agreements.models import AgreementInstance
+
+    from .models import AssessmentRun
+
+    stage = application.stage
+    if stage in DONE_STAGES:
+        return Verdict("done", WAITING)
+    mail_down = collector_down() if mail_down is None else mail_down
+    if AutomationPause.objects.filter(
+        subject_type="application", subject_id=application.public_ref
+    ).exists():
+        return Verdict("paused", WAITING)
+    items = list(_open_items(application).values_list("reason_code", flat=True))
+    tier3 = sorted(c for c in items if c.startswith(TIER3_PREFIX))
+    if tier3:
+        return Verdict(tier3[0], TIER3, detail={"items": tier3})
+    pending = sorted(set(_pending(application).values_list("kind", flat=True)))
+    if pending:
+        return Verdict("work_queued", QUEUED, detail={"kinds": pending})
+    held = sorted(
+        set(
+            PendingAction.objects.filter(
+                subject_type="application",
+                subject_id=application.public_ref,
+                status=Status.HELD,
+            ).values_list("kind", flat=True)
+        )
+    )
+    if held:  # held for an owner activation or release: a recorded waiting condition, not a stall
+        return Verdict("held_for_activation", WAITING, detail={"kinds": held})
+    if stage == Stage.LAPSED:
+        return Verdict("lapsed_waiting_on_applicant", WAITING)
+    if stage == Stage.ON_HOLD:
+        return Verdict("on_hold", WAITING)
+    if stage == Stage.SUBMITTED:
+        from applications.staff import active_challenge
+
+        challenge = active_challenge(application)
+        if challenge is not None and challenge.expires_at > _now():
+            return Verdict("waiting_on_applicant_verification", WAITING)
+    if stage == Stage.AWAITING_ANSWERS:
+        open_q = Question.objects.filter(
+            application=application,
+            approval_state=Question.Approval.APPROVED,
+            status__in=(Question.Status.OPEN, Question.Status.REPLY_PENDING),
+        )
+        if open_q.filter(status=Question.Status.REPLY_PENDING).exists() and mail_down:
+            return Verdict("collector_down", WAITING)
+        if open_q.exists():
+            return Verdict(
+                "collector_down" if mail_down else "waiting_on_applicant", WAITING
+            )
+    if stage in (Stage.AGREEMENTS, Stage.ADMITTED):
+        if AgreementInstance.objects.filter(
+            application=application,
+            replaced_at__isnull=True,
+            issue_status="issued",
+            signing_status__in=(
+                "not_started",
+                "partially_signed",
+                "signing_complete_observed",
+            ),
+        ).exists():
+            return Verdict("waiting_on_signature", WAITING)
+    if stage in (Stage.AGREEMENTS_COMPLETE, Stage.PROVISIONING) and mail_down:
+        return Verdict("provider_outage", WAITING)
+    if (
+        stage == Stage.ASSESSING
+        and not AssessmentRun.objects.filter(
+            application=application,
+            status__in=(AssessmentRun.Status.QUEUED, AssessmentRun.Status.RESERVED),
+        ).exists()
+    ):
+        return Verdict("assessment_missing", NEXT, action="requeue_missing_assessment")
+    if stage == Stage.AWAITING_DECISION and hasattr(application, "first_generation"):
+        stale = _legacy_stale(application)
+        if stale:
+            return Verdict(stale, NEXT, action="reprepare_legacy_review")
+        if not AssessmentRun.objects.filter(
+            application=application, status=AssessmentRun.Status.SUCCEEDED
+        ).exists():
+            return Verdict(
+                "legacy_assessment_missing", NEXT, action="continue_imported_assessment"
+            )
+    if items:
+        return Verdict(sorted(items)[0], STAFF, detail={"items": sorted(items)})
+    return Verdict(f"unowned_{stage}", NONE)
+
+
+def _now():
+    from django.utils import timezone
+
+    return timezone.now()
+
+
+def _legacy_stale(application) -> str:
+    try:
+        review = importlib.import_module("firstgen.review")
+    except (
+        ImportError
+    ):  # pragma: no cover - firstgen is installed everywhere it is used
+        return ""
+    reason = getattr(review, "stale_reason", None)  # slice D (#222)
+    if reason is not None:
+        return reason(application)
+    return (
+        "legacy_review_stale" if review.assessment_context(application) is False else ""
+    )
+
+
+# --- actions ----------------------------------------------------------------------------------------------------------
+
+
+def agent_user():
+    return get_user_model().objects.filter(username=authority.AGENT_USERNAME).first()
+
+
+def _requeue_assessment(application) -> str:
+    from .runs import enqueue_assessment
+
+    why = []
+    run = enqueue_assessment(application, "coordinator", why=why)
+    return "queued" if run is not None else (why[0] if why else "nothing_to_queue")
+
+
+def _sibling(module, function):
+    def call(application) -> str:
+        try:
+            target = getattr(importlib.import_module(module), function)
+        except ImportError, AttributeError:
+            return "capability_not_deployed"
+        user = agent_user()
+        if user is None:
+            return "agent_account_missing"
+        try:
+            target(
+                application.pk,
+                user,
+                note="Agent coordinator: imported case continues on the normal path.",
+            )
+        except Exception as exc:  # a refusal names its reason; nothing is changed by a refused service call
+            return str(exc)[:64] or type(exc).__name__
+        return "queued"
+
+    return call
+
+
+# action -> callable(application) -> outcome code. Each action's authority comes from config.authority.
+CAPABILITIES = {
+    "requeue_missing_assessment": _requeue_assessment,
+    "continue_imported_assessment": _sibling(
+        "firstgen.review", "continue_assessment"
+    ),  # slice D (#222)
+    "reprepare_legacy_review": lambda application: (
+        "capability_not_deployed"
+    ),  # needs a reviewed note (slice D)
+}
+# The authority entry each coordinator action is checked against.
+AUTHORITY_FOR = {
+    "requeue_missing_assessment": "requeue_missing_assessment",
+    "continue_imported_assessment": "routine_admit",
+    "reprepare_legacy_review": "reprepare_legacy_review",
+}
+
+
+def coordinated_today() -> int:
+    return (
+        ApplicationEvent.objects.filter(kind=EVENT, actor_ref=ACTOR)
+        .annotate(day=TruncDate("occurred_at"))
+        .filter(day=TruncDate(Now()))
+        .count()
+    )
+
+
+def record(application, verdict, *, action="", outcome="", after=None, attempts=0):
+    ApplicationEvent.objects.create(
+        application=application,
+        kind=EVENT,
+        actor_type=ApplicationEvent.ActorType.AGENT,
+        actor_ref=ACTOR,
+        data={
+            "classification": verdict.code,
+            "kind": verdict.kind,
+            "action": action,
+            "outcome": outcome,
+            "after": after.code if after else "",
+            "attempts": attempts,
+            "policy_version": POLICY_VERSION,
+            "matrix_version": authority.VERSION,
+        },
+    )
+
+
+def escalate(application, verdict, *, tried: list, recommendation: str):
+    """One Tier 3 item per case and code, with the facts a person needs to decide."""
+    code = "outside_authority" if verdict.kind == NONE else "operational_blocker"
+    reason = f"{TIER3_PREFIX}{code}"
+    existing = StaffItem.objects.filter(
+        application=application, reason_code=reason, status=StaffItem.Status.OPEN
+    ).first()
+    if existing:
+        return existing
+    item = open_item(
+        reason, f"coordinator:{application.public_ref}", application=application
+    )
+    ApplicationEvent.objects.create(
+        application=application,
+        kind="needs_staff_attention",
+        actor_type=ApplicationEvent.ActorType.AGENT,
+        actor_ref=ACTOR,
+        data={
+            "reason": reason,
+            "facts": {
+                "stage": application.stage,
+                "classification": verdict.code,
+                **verdict.detail,
+            },
+            "policy": f"039 matrix v{authority.VERSION}",
+            "attempts": tried,
+            "recommendation": recommendation,
+            "decision_required": "Choose the next step for this case; no authorised automatic action applies.",
+        },
+    )
+    return item
+
+
+def coordinate(application) -> Verdict:
+    """Inside the caller's transaction with the application locked."""
+    verdict = classify(application)
+    if verdict.kind == WAITING and verdict.code == "paused":
+        return verdict
+    if verdict.kind == NEXT:
+        permission = AUTHORITY_FOR.get(verdict.action, verdict.action)
+        if not authority.permitted(permission):
+            record(application, verdict, action=verdict.action, outcome="not_permitted")
+            escalate(
+                application,
+                verdict,
+                tried=[{"action": verdict.action, "outcome": "not_permitted"}],
+                recommendation=f"Take the step '{verdict.action}' by hand, or ship the slice that authorises it.",
+            )
+            return verdict
+        outcome = CAPABILITIES[verdict.action](application)
+        application.refresh_from_db()
+        after = classify(application)
+        record(
+            application,
+            verdict,
+            action=verdict.action,
+            outcome=outcome,
+            after=after,
+            attempts=1,
+        )
+        if outcome not in ("queued", "capability_not_deployed") and not after.owned:
+            escalate(
+                application,
+                verdict,
+                tried=[{"action": verdict.action, "outcome": outcome}],
+                recommendation="Read the refusal code and correct the blocking condition.",
+            )
+        return after
+    if verdict.kind == NONE:
+        record(application, verdict, outcome="escalated")
+        escalate(
+            application,
+            verdict,
+            tried=[],
+            recommendation=f"Decide the next step for a case in {application.stage} with nothing pending.",
+        )
+    return verdict
+
+
+def queue(application) -> bool:
+    """Queue one coordinate_case for this case unless one is already queued or running."""
+    if PendingAction.objects.filter(
+        kind=KIND,
+        subject_id=application.public_ref,
+        status__in=(Status.QUEUED, Status.RUNNING),
+    ).exists():
+        return False
+    n = (
+        PendingAction.objects.filter(
+            kind=KIND, subject_id=application.public_ref
+        ).count()
+        + 1
+    )
+    try:
+        with transaction.atomic():
+            PendingAction.objects.create(
+                kind=KIND,
+                subject_type="application",
+                subject_id=application.public_ref,
+                input_ref="",
+                idempotency_key=f"{KIND}:{application.public_ref}:{n}",
+            )
+    except IntegrityError:
+        return False
+    return True
+
+
+class CoordinateCase:
+    kind = KIND
+    redeliverable = (
+        True  # idempotent: a repeat re-classifies and finds the work already done
+    )
+    automated = True  # the ledger skips a paused application
+
+    def lock_subject(self, claim) -> None:
+        Application.objects.select_for_update().filter(
+            public_ref=claim.subject_id
+        ).first()
+
+    def record(self, claim, kind, data) -> None:
+        pass
+
+    def run(self, claim) -> None:
+        if coordinated_today() >= settings.CATALYST_COORDINATOR_DAILY_CAP:
+            ledger.finish(claim, self, status=Status.DONE, error="daily_cap_reached")
+            return
+
+        def write():
+            application = Application.objects.select_for_update().get(
+                public_ref=claim.subject_id
+            )
+            coordinate(application)
+
+        ledger.finish(claim, self, status=Status.DONE, write=write)
+
+
+# --- the sweep ----------------------------------------------------------------------------------------------------------
+
+
+def open_cases():
+    return Application.objects.exclude(stage__in=DONE_STAGES).order_by("pk")
+
+
+def reconcile(*, dry_run: bool) -> list:
+    """Classify every open case; queue coordinate_case for a next action or an unowned case unless `dry_run`."""
+    mail_down = collector_down()
+    rows = []
+    for application in open_cases():
+        verdict = classify(application, mail_down=mail_down)
+        queued = False
+        if not dry_run and verdict.kind in (NEXT, NONE):
+            queued = queue(application)
+        rows.append(
+            {
+                "reference": application.reference,
+                "stage": application.stage,
+                **asdict(verdict),
+                "queued": queued,
+            }
+        )
+    return rows
+
+
+def schedule_sweep(n: int | None = None, delay: float = 0.0) -> bool:
+    active = PendingAction.objects.filter(
+        kind=SWEEP, status__in=(Status.QUEUED, Status.RUNNING)
+    )
+    if n is None and active.exists():
+        return False
+    n = n if n is not None else PendingAction.objects.filter(kind=SWEEP).count() + 1
+    try:
+        with transaction.atomic():
+            PendingAction.objects.create(
+                kind=SWEEP,
+                subject_type=SWEEP_SUBJECT[0],
+                subject_id=SWEEP_SUBJECT[1],
+                input_ref="",
+                idempotency_key=f"{SWEEP}:{n}",
+                due_at=Now() + timedelta(seconds=delay),
+            )
+    except IntegrityError:
+        return False
+    return True
+
+
+def _sweep_number(claim) -> int:
+    key = (
+        PendingAction.objects.filter(pk=claim.id)
+        .values_list("idempotency_key", flat=True)
+        .first()
+        or ""
+    )
+    try:
+        return int(key.rsplit(":", 1)[1])
+    except IndexError, ValueError:
+        return 0
+
+
+class ReconcileSweep:
+    kind = SWEEP
+    redeliverable = True
+    automated = False  # it only classifies and queues; each coordinate_case honours the case's pause itself
+
+    def lock_subject(self, claim) -> None:
+        pass
+
+    def record(self, claim, kind, data) -> None:
+        if kind == "action_attempts_exhausted" or (
+            kind == "action_failed" and data.get("final")
+        ):
+            schedule_sweep(
+                _sweep_number(claim) + 1, settings.CATALYST_RECONCILE_SECONDS
+            )
+
+    def run(self, claim) -> None:
+        rows = reconcile(dry_run=False)
+        n = _sweep_number(claim)
+        logger.info(
+            "reconcile sweep: %s open case(s), %s queued",
+            len(rows),
+            sum(r["queued"] for r in rows),
+        )
+        ledger.finish(
+            claim,
+            self,
+            status=Status.DONE,
+            write=lambda: schedule_sweep(n + 1, settings.CATALYST_RECONCILE_SECONDS),
+        )
+
+
+# --- completeness -------------------------------------------------------------------------------------------------------
+
+
+def completeness() -> dict:
+    """Record gaps the reconciler reports (counts and references only):
+
+    - `unfiled_without_item`: a message the server accepted whose filed copy failed, with no `filed_copy_failed` item;
+    - `reply_without_outcome`: a human reply processed on a case with no reading, no question link and no exception
+      reason, so nothing records why it needed none.
+    """
+    from correspondence.models import (
+        InboundMessage,
+        OutboundMessage,
+        QuestionReplyLink,
+        ReplyInterpretation,
+    )
+
+    flagged = StaffItem.objects.filter(reason_code="filed_copy_failed").values(
+        "approved_message_id"
+    )
+    unfiled = (
+        OutboundMessage.objects.filter(
+            status=OutboundMessage.Status.ACCEPTED_BY_SERVER, filed_copy_state="failed"
+        )
+        .exclude(approved_message_id__in=flagged)
+        .select_related("application")
+    )
+    linked = QuestionReplyLink.objects.values("inbound_message_id")
+    read = ReplyInterpretation.objects.values("message_id")
+    silent = (
+        InboundMessage.objects.filter(
+            application__isnull=False,
+            classification="human",
+            status=InboundMessage.Status.PROCESSED,
+            exception_reason="",
+        )
+        .exclude(pk__in=linked)
+        .exclude(pk__in=read)
+        .select_related("application")
+    )
+    return {
+        "unfiled_without_item": sorted(
+            {m.application.reference for m in unfiled if m.application}
+        ),
+        "reply_without_outcome": sorted({m.application.reference for m in silent}),
+    }
+
+
+# --- the owner digest ---------------------------------------------------------------------------------------------------
+
+
+def digest() -> str:
+    """Counts by stage and classification, then Tier 3 items only. No names, addresses or message text."""
+    from collections import Counter
+
+    rows = reconcile(dry_run=True)
+    stages = Counter(r["stage"] for r in rows)
+    kinds = Counter(r["kind"] for r in rows)
+    tier3 = list(
+        StaffItem.objects.filter(
+            status=StaffItem.Status.OPEN, reason_code__startswith=TIER3_PREFIX
+        )
+        .select_related("application")
+        .order_by("opened_at")
+    )
+    lines = [f"Catalyst daily digest: {len(rows)} open case(s)"]
+    lines.append(
+        "By stage: " + ", ".join(f"{k} {v}" for k, v in sorted(stages.items()))
+    )
+    lines.append("By state: " + ", ".join(f"{k} {v}" for k, v in sorted(kinds.items())))
+    unowned = [r["reference"] for r in rows if r["kind"] == NONE]
+    if unowned:
+        lines.append("Unowned (defect): " + ", ".join(unowned))
+    gaps = completeness()
+    for name, refs in gaps.items():
+        if refs:
+            lines.append(f"Record gap {name}: " + ", ".join(refs))
+    lines.append(f"Needs you (Tier 3): {len(tier3)}")
+    for item in tier3:
+        ref = item.application.reference if item.application else "-"
+        lines.append(f"  {ref}  {item.reason_code}  since {item.opened_at:%Y-%m-%d}")
+    return "\n".join(lines)
