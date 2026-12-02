@@ -6,6 +6,7 @@ quality of a real model's assessment (018 9 A versus B). No network and no key: 
 for the whole process (`pydantic_ai.models.ALLOW_MODEL_REQUESTS = False`).
 """
 
+import json
 import threading
 import time
 from io import StringIO
@@ -1235,7 +1236,9 @@ def test_9kg104_an_answer_the_schema_refuses_says_which_fields_and_never_what_th
         "schema:missing:recommendation",
         "schema:literal_error:confidence",
         "schema:literal_error:criteria.0.rating",
+        "answer:tool-call",  # 9kg.109: and what the refused answer was made of
     }
+    assert run.validation_codes[-1] == "answer:tool-call"  # after the schema codes
     assert "canary" not in str(run.validation_codes).lower() and "@" not in str(
         run.validation_codes
     )
@@ -1321,5 +1324,119 @@ def test_9kg104_a_plain_text_answer_is_recorded_as_rejected_before_checks(
     run = AssessmentRun.objects.get(application=app)
     assert run.status == "invalid_output" and seen["calls"] == 2
     assert run.validation_codes == [
-        "rejected_before_checks"
+        "rejected_before_checks",
+        "answer:text",  # 9kg.109: prose where a tool call belongs
     ]  # a reason, and none of the model's words
+
+
+# --- 9kg.109: a list the model wrote another way, and how a refused answer ended -----------------------------------
+
+
+def test_9kg109_a_missing_a_string_encoded_and_a_single_object_list_are_read_as_the_list_they_mean():
+    from assessments.interpret import InterpretOutput
+    from assessments.schema import AssessmentOutput, as_list
+    from pydantic import ValidationError
+
+    citation = {"evidence_alias": "E1", "quote": QUOTE}
+    for written, meant in (
+        (None, []),  # what production showed: "no citations" as null
+        (json.dumps([citation]), [citation]),  # a nested list encoded as a string
+        (citation, [citation]),  # one object where a list of objects belongs
+        ([citation], [citation]),  # a list stays a list
+    ):
+        out = valid()
+        out["criteria"][0]["citations"] = written
+        out["limitations"] = None
+        parsed = AssessmentOutput.model_validate(out)
+        assert [c.model_dump() for c in parsed.criteria[0].citations] == meant
+        assert parsed.limitations == []
+    for junk in ("none", "[not json", 5, True, "{}"):  # nothing else is repaired
+        out = valid()
+        out["criteria"][0]["citations"] = junk
+        with pytest.raises(ValidationError) as refused:
+            AssessmentOutput.model_validate(out)
+        assert refused.value.errors()[0]["type"] == "list_type"
+    assert as_list("[1, 2") == "[1, 2" and as_list('"[]"') == '"[]"'
+    too_many = valid()
+    too_many["criteria"][0]["citations"] = json.dumps(
+        [citation] * 4
+    )  # the item bound still applies
+    with pytest.raises(ValidationError):
+        AssessmentOutput.model_validate(too_many)
+    # the schema the model is shown is what it was: only the reading of the answer changed
+    finding = AssessmentOutput.model_json_schema()["$defs"]["Finding"]["properties"][
+        "citations"
+    ]
+    assert finding["type"] == "array" and finding["maxItems"] == 3
+    reading = InterpretOutput.model_validate(
+        {
+            "schema_version": "1",
+            "answers": {
+                "question_alias": "Q1",
+                "outcome": "not_addressed",
+                "quotes": None,
+            },
+        }
+    )
+    assert reading.answers[0].quotes == []
+
+
+def test_9kg109_an_assessment_whose_model_writes_null_for_no_citations_succeeds(
+    a, monkeypatch
+):
+    out = valid()
+    for finding in out["criteria"][1:]:
+        finding["citations"] = None
+    out["proposed_questions"] = None
+    app, run, seen = assessed(a, monkeypatch, out)
+    assert (
+        run.status == "succeeded" and seen["calls"] == 1 and run.validation_codes == []
+    )
+    assert all(
+        f["citations"] == [] for f in run.output["criteria"][1:]
+    )  # stored as the list it meant
+
+
+def test_9kg109_a_rating_without_a_citation_is_still_refused_however_the_empty_list_was_written(
+    a, monkeypatch, settings
+):
+    settings.CATALYST_ASSESSMENT_ATTEMPTS = 1
+    out = valid()
+    out["criteria"][0]["citations"] = (
+        None  # "supported" with nothing cited: our own check, not the schema's
+    )
+    app, run, seen = assessed(a, monkeypatch, out)
+    assert run.status == "invalid_output" and run.validation_codes == [
+        "rating_without_citation"
+    ]
+
+
+def test_9kg109_a_refused_answer_says_how_it_ended_in_fixed_words_only():
+    from pydantic_ai.messages import (
+        ModelRequest,
+        TextPart,
+        ThinkingPart,
+        ToolCallPart,
+        UserPromptPart,
+    )
+
+    asked = ModelRequest(parts=[UserPromptPart("synthetic")])
+    cut = ModelResponse(
+        parts=[ThinkingPart("ada@example.test"), ToolCallPart("final_result", "{")],
+        finish_reason="length",
+    )
+    assert agent.answer_shape([asked, cut]) == [
+        "finish:length",
+        "answer:thinking+tool-call",
+    ]
+    prose = ModelResponse(parts=[TextPart("SECRET-CANARY")])
+    assert agent.answer_shape([asked, cut, asked, prose]) == [
+        "answer:text"
+    ]  # the last answer; no reason given
+    assert agent.answer_shape([asked, ModelResponse(parts=[])]) == ["answer:empty"]
+    assert (
+        agent.answer_shape([asked]) == [] and agent.answer_shape(object()) == []
+    )  # a diagnostic never raises
+    odd = ModelResponse(parts=[TextPart("x")])
+    object.__setattr__(odd, "finish_reason", "SECRET-CANARY")
+    assert agent.answer_shape([odd]) == ["finish:other", "answer:text"]

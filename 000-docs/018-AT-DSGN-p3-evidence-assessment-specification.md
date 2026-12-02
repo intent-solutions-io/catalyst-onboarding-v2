@@ -732,6 +732,21 @@ boundary. Their findings were applied before merge; the dispositions are below.
     `schema:<error type>:<field path>` codes built from the schema's own field names, never from model text.
     Production read of 2026-12-01 (a dated snapshot): 14 of 67 runs had ended rejected with no retry, 10 of them
     with no reason recorded.
+  - **Amended 2026-12 (`9kg.109`):** the reason codes recorded after the 2026-12-02 release named the cause of
+    most rejections. The live model wrote "no citations" as `null` (`schema:list_type:criteria.N.citations`),
+    which the typed schema refused on the call and on its repair. The output types now read a list in three
+    further ways and no other: a missing list is empty, a list written as a JSON string is that list, and one
+    object where a list of objects belongs is a list of one. The schema shown to the model is unchanged, and
+    every item rule and every check of 5.3 applies to the result (a rating above `insufficient_evidence` with
+    nothing cited is still refused by our own check). The other rejection seen (`schema:json_invalid`) is not
+    explained yet, so a refused answer now also records how it ended: `finish:<reason>` when the provider gives
+    one and `answer:<part kinds>`, from the library's fixed vocabularies.
+  - **Amended 2026-12 (`9kg.109`), reply reading:** the message-level reading of 5.4 had no second attempt. A
+    reading whose typed answer was refused after its repair, or whose provider call failed, is now asked for
+    once more under the action's two attempts; the attempt that failed is kept as `abandoned` with its reason
+    codes. `activate_reply_interpretation --again` (owner-run, with an approval reference) queues one new
+    reading for a reply whose newest reading ended that way before this change. A reply too long to send, a
+    spent budget and a model that may not be used are not asked for again.
 - **Live models.** They are refused in three layers:
   1. `ALLOW_MODEL_REQUESTS = False` is set when `assessments/agent.py` is imported, which is the only path to a
      model. **Deviation from 5.5:** it is not set in `ready()`, because importing PydanticAI costs about 2 s in

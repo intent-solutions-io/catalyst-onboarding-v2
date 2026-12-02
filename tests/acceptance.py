@@ -2021,6 +2021,17 @@ P6_SUPPORTING = {
         "test_assessment::test_9kg104_an_answer_refused_with_no_validation_error_still_gets_a_reason",
         "test_assessment::test_9kg104_a_plain_text_answer_is_recorded_as_rejected_before_checks",
     ],
+    "9kg.109 a list the model wrote another way is read as the list it means, a refused answer says how it ended, and a reading that did not arrive is asked for once more before a person is": [
+        "test_assessment::test_9kg109_a_missing_a_string_encoded_and_a_single_object_list_are_read_as_the_list_they_mean",
+        "test_assessment::test_9kg109_an_assessment_whose_model_writes_null_for_no_citations_succeeds",
+        "test_assessment::test_9kg109_a_rating_without_a_citation_is_still_refused_however_the_empty_list_was_written",
+        "test_assessment::test_9kg109_a_refused_answer_says_how_it_ended_in_fixed_words_only",
+        "test_clarification::test_9kg109_a_refused_reading_is_asked_for_once_more_and_a_good_second_reading_completes",
+        "test_clarification::test_9kg109_a_reading_the_schema_refused_records_which_fields_and_never_the_models_words",
+        "test_clarification::test_9kg109_a_failed_provider_call_is_asked_for_once_more",
+        "test_clarification::test_9kg109_the_owner_can_ask_again_for_a_reading_that_did_not_arrive_and_for_no_other",
+        "test_clarification::test_9kg109_a_reading_that_ended_for_another_reason_is_not_asked_for_again",
+    ],
     "9kg.70 the custody key store's faults page under their own codes, an erased document's absent key never (026)": [
         "test_custody_health::test_9kg_70_a_healthy_store_raises_nothing_and_an_erased_document_is_counted_never_paged",
         "test_custody_health::test_9kg_70_each_fault_pages_under_its_own_code",
