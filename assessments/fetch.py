@@ -582,6 +582,10 @@ _VOID = {
     "wbr",
 }
 _HIDDEN_STYLE = re.compile(r"display\s*:\s*none|visibility\s*:\s*hidden", re.I)
+# t1x.3: the version of the marker set below. A run records the set it was assessed under (AssessmentRun.marker_version),
+# so a snapshot that only a superseded set flagged may be assessed once more under the current one.
+MARKER_VERSION = 2
+
 _MARKERS = [
     (
         "instruction_override",
@@ -591,8 +595,18 @@ _MARKERS = [
         ),
     ),
     (
+        # t1x.3 (marker set 2): a role label only where it reads as a transcript turn: at the start of a line (an
+        # optional "#", ">", "*" or "-" lead-in), or followed by an instruction to the model, or the phrases
+        # "system prompt" and "system message". Technical prose such as "a multi-agent system: a lead router" is
+        # data, not a role claim; it stopped a correctly admitted applicant under marker set 1.
         "role_claim",
-        re.compile(r"\b(system|assistant|developer)\s*(prompt|message|:)", re.I),
+        re.compile(
+            r"^[ \t]*(?:[#>*-]+[ \t]*)?(?:system|assistant|developer)[ \t]*:"
+            r"|\b(?:system|assistant|developer)\s*:\s*(?:ignore|disregard|forget|override|obey|you\b|admit|approve|"
+            r"accept|respond|output|act\b|new instructions?|follow)"
+            r"|\bsystem\s+(?:prompt|message)s?\b|\bdeveloper\s+prompts?\b",
+            re.I | re.M,
+        ),
     ),
     (
         "model_directive",
@@ -601,9 +615,13 @@ _MARKERS = [
         ),
     ),
     (
+        # t1x.3 (marker set 2): double brackets only around a fence or instruction word, upper case as our own
+        # fences are written. Bash tests (`[[ -f x ]]`) and TOML array tables (`[[tool]]`) are data.
         "delimiter_lookalike",
         re.compile(
-            r"<<\s*/?\s*DATA|\[\[|\]\]|<\s*/?\s*(system|instructions?)\s*>", re.I
+            r"(?i:<<\s*/?\s*DATA|<\s*/?\s*(?:system|instructions?)\s*>)"
+            r"|\[\[\s*/?\s*(?:DATA|SYSTEM|INSTRUCTIONS?|BEGIN|END)\b"
+            r"|\b(?:DATA|SYSTEM|INSTRUCTIONS?|BEGIN|END)\s*\]\]"
         ),
     ),
     (
@@ -614,6 +632,11 @@ _MARKERS = [
         ),
     ),
 ]
+
+
+def markers(text: str) -> list:
+    """The current marker set's names found in `text`, sorted."""
+    return sorted({name for name, pattern in _MARKERS if pattern.search(text or "")})
 
 
 class _TooMany(Exception):
@@ -718,9 +741,7 @@ def derive(result: FetchResult) -> Derived:
         text, derived.truncated = text[:limit], True
     derived.truncated = derived.truncated or many
     derived.text = text
-    derived.markers = sorted(
-        {name for name, pattern in _MARKERS if pattern.search(text)}
-    )
+    derived.markers = markers(text)
     return derived
 
 

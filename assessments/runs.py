@@ -39,7 +39,7 @@ from workflow.models import AutomationPause, PendingAction
 
 from .quotas import exceeds
 from . import rate_limits
-from . import agent, approval, clarification, pack as packs, routine, snapshot
+from . import agent, approval, clarification, fetch, pack as packs, routine, snapshot
 from .models import AssessmentInvocation, AssessmentRun
 from .schema import SCHEMA_VERSION, flags
 
@@ -60,6 +60,25 @@ def event(application, kind, data, actor_ref=""):
         actor_type=ApplicationEvent.ActorType.SYSTEM,
         actor_ref=actor_ref,
         data=data,
+    )
+
+
+# t1x.3: the run flags an injection marker raises; a succeeded run carrying one may be assessed again once under a newer
+# marker set, because the older set may have flagged technical prose rather than an instruction.
+MARKER_FLAGS = frozenset(
+    {"injection_markers_in_evidence", "citation_overlaps_an_injection_marker"}
+)
+
+
+def reassess_under_new_markers(succeeded) -> bool:
+    """Whether a snapshot already assessed (`succeeded`: its succeeded runs) may run again: every one of them was
+    assessed under an older marker set and at least one carries a marker flag. A run under the current set ends it,
+    so the relaxation applies once per marker set and never loops."""
+    if succeeded.filter(marker_version__gte=fetch.MARKER_VERSION).exists():
+        return False
+    return any(
+        MARKER_FLAGS & set(flags or ())
+        for flags in succeeded.values_list("flags", flat=True)
     )
 
 
@@ -90,7 +109,8 @@ def enqueue_assessment(
         return None
     digest = snapshot.snapshot_sha256(value)
     runs = AssessmentRun.objects.filter(application=application)
-    if runs.filter(snapshot_sha256=digest, status=Run.SUCCEEDED).exists():
+    done = runs.filter(snapshot_sha256=digest, status=Run.SUCCEEDED)
+    if done.exists() and not reassess_under_new_markers(done):
         why.append("snapshot_already_assessed")
         return None
     if runs.filter(status__in=(Run.QUEUED, Run.RESERVED)).exists():
@@ -120,6 +140,7 @@ def enqueue_assessment(
         prompt_pack_sha256=pack.sha256,
         rubric_version=pack.rubric_version,
         schema_version=SCHEMA_VERSION,
+        marker_version=fetch.MARKER_VERSION,
     )
     PendingAction.objects.create(
         kind=KIND,
@@ -549,8 +570,10 @@ class RunAssessment:
             cursor.execute("SELECT pg_advisory_xact_lock(%s)", [_GLOBAL_LOCK])
         invocations = AssessmentInvocation.objects
         spent = (
-            invocations.filter(
-                application=application, snapshot_sha256=run.snapshot_sha256
+            invocations.filter(  # t1x.3: per snapshot and marker set, so a re-assessment has its own budget
+                application=application,
+                snapshot_sha256=run.snapshot_sha256,
+                run__marker_version=run.marker_version,
             ).aggregate(n=Sum("reserved_requests"))["n"]
             or 0
         )
