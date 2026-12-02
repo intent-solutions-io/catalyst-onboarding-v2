@@ -686,7 +686,7 @@ class SendMessage:
                 application=application,
                 pending_action_id=claim.id,
                 attempt_number=number,
-                template_key=version.template.key if version else "staff_message",
+                template_key=version.template.key if version else str(message.kind),
                 template_version=str(version.version) if version else "",
                 recipient=message.recipient,
                 message_id=message_id(message.send_ref),

@@ -53,7 +53,7 @@ TRIGGER_COUNT = 61  # 8 from S1, 2 on evidence captures (P3 3B.1), 2 on qualific
 # 2 on model-use approvals (oc4.9; assessments 0011),
 # 2 on the custody envelope (9kg.34; agreements 0010),
 # 6 on the first-generation import's provenance tables (bgl.16; firstgen 0002, brought back by erasure 0005),
-# 1 no-truncate on address changes (039 slice G; correspondence 0029)
+# 1 no-truncate on address changes (039 slice G; correspondence 0030)
 SLICE_TABLES = [
     "applications_application",
     "applications_submissionversion",

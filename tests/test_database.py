@@ -182,6 +182,7 @@ APPROVED_MIGRATIONS = {
     ("workflow", "0007_restore_transaction_time"),
     ("assessments", "0012_restore_transaction_time"),
     ("assessments", "0013_clarification_approval_purposes"),
+    ("assessments", "0014_run_marker_version"),
     ("agreements", "0013_restore_transaction_time"),
     (
         "erasure",
@@ -194,7 +195,8 @@ APPROVED_MIGRATIONS = {
     ("agreements", "0015_adopted_countersign_claim"),
     ("correspondence", "0027_hold_notice"),  # bgl.24: the hold_notice kind and template
     ("correspondence", "0028_retry_transient_outages"),
-    ("correspondence", "0029_address_change"),
+    ("correspondence", "0029_agent_reply"),
+    ("correspondence", "0030_address_change"),
     (
         "erasure",
         "0009_address_change",

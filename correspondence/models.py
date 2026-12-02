@@ -328,10 +328,14 @@ class ApprovedMessage(models.Model):
         DECLINE = "decline"  # oc4.11: frozen by assessments.decline, sent by the P2 sender to a declined applicant
         LAPSE_NOTE = "lapse_note"  # bgl.7: the one closing note of a lapse (correspondence.lapse), sent by the P2 sender
         HOLD_NOTICE = "hold_notice"  # bgl.24: the one still-in-review note of a hold (assessments.hold), by the P2 sender
+        # 039 slice F: Bob's checked answer from established knowledge entries (assessments.agent_reply); no
+        # template and no staff draft, automated (a pause holds it), marked Auto-Submitted like every automated mail
+        AGENT_ANSWER = "agent_answer"
 
     class Authority(models.TextChoices):
         SYSTEM_POLICY = "system_policy"
         STAFF = "staff"
+        AGENT = "agent"  # 039: authorized by the onboarding agent under config.authority, never a person
 
     class Disposition(models.TextChoices):
         ACTIVE = "active"
@@ -409,12 +413,13 @@ class ApprovedMessage(models.Model):
                         "decline",
                         "lapse_note",
                         "hold_notice",
+                        "agent_answer",
                     ]
                 ),
                 name="approved_message_kind_valid",
             ),
             models.CheckConstraint(
-                condition=Q(authority__in=["system_policy", "staff"]),
+                condition=Q(authority__in=["system_policy", "staff", "agent"]),
                 name="approved_message_authority_valid",
             ),
             models.CheckConstraint(
@@ -422,7 +427,8 @@ class ApprovedMessage(models.Model):
                 name="approved_message_disposition_valid",
             ),
             models.CheckConstraint(
-                condition=Q(kind="staff_message") | Q(template_version__isnull=False),
+                condition=Q(kind__in=["staff_message", "agent_answer"])
+                | Q(template_version__isnull=False),
                 name="approved_message_template_required",
             ),
             models.CheckConstraint(
@@ -960,5 +966,76 @@ class AddressChange(models.Model):
                     verified_confirmed_at__isnull=False, new_confirmed_at__isnull=False
                 ),
                 name="address_change_confirmed_needs_both_sides",
+            ),
+        ]
+
+
+class AgentReply(models.Model):
+    """One reading of an applicant's email by the onboarding agent (039 slice F; assessments.agent_reply). Recorded
+    **before** the first model call, so its requests count against the shared daily budget even if the worker dies.
+    It holds codes, entry references and identifiers only: the answer text is the `ApprovedMessage` it sent, and the
+    applicant's text stays on the `InboundMessage`."""
+
+    class Status(models.TextChoices):
+        STARTED = "started"
+        ANSWERED = (
+            "answered"  # a checked answer was frozen and queued (approved_message)
+        )
+        ESCALATED = (
+            "escalated"  # Tier 3 or uncovered: a staff item says why (staff_item_id)
+        )
+        RECORDED = "recorded"  # read and recorded; nothing for the agent to send (an answer, a correction, other)
+        UNAVAILABLE = "unavailable"  # no model, budget, a refused output or a provider failure: left for staff
+        SHADOW = (
+            "shadow"  # activation level 1: read and recorded, nothing sent or opened
+        )
+
+    public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    message = models.ForeignKey(
+        InboundMessage, on_delete=models.PROTECT, related_name="agent_replies"
+    )
+    application = models.ForeignKey(
+        "applications.Application",
+        on_delete=models.PROTECT,
+        related_name="agent_replies",
+    )
+    attempt = models.PositiveIntegerField()
+    text_sha256 = models.CharField(max_length=64)
+    status = models.CharField(
+        max_length=16, choices=Status.choices, default=Status.STARTED
+    )
+    intent = models.CharField(max_length=16, blank=True, default="")
+    code = models.CharField(max_length=64, blank=True, default="")
+    reserved_requests = models.PositiveIntegerField(default=0)
+    entries = models.JSONField(
+        default=list
+    )  # [{id, version}] of the knowledge entries the answer cited
+    approved_message = models.ForeignKey(
+        ApprovedMessage, null=True, blank=True, on_delete=models.PROTECT
+    )
+    staff_item_id = models.BigIntegerField(null=True, blank=True)
+    provenance = models.JSONField(
+        default=dict
+    )  # model, packs, usage, authority version; never text
+    started_at = models.DateTimeField(db_default=Now())
+    finished_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["message", "attempt"], name="agent_reply_one_per_attempt"
+            ),
+            models.CheckConstraint(
+                condition=Q(
+                    status__in=[
+                        "started",
+                        "answered",
+                        "escalated",
+                        "recorded",
+                        "unavailable",
+                        "shadow",
+                    ]
+                ),
+                name="agent_reply_status_valid",
             ),
         ]

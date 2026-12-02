@@ -603,6 +603,7 @@ EXPECTED_TRIGGERS = {
         "correspondence_replyinterpretation",
         "catalyst_interpretation_result_once",
     ),  # P3 3B.3
+    ("correspondence_agentreply", "catalyst_agent_reply_result_once"),  # 039 slice F
     ("assessments_qualificationdecision", "catalyst_append_only"),
     ("assessments_qualificationdecision", "catalyst_no_truncate"),
     (

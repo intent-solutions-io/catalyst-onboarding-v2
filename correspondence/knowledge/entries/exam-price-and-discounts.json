@@ -1,0 +1,8 @@
+{
+  "id": "exam-price-and-discounts",
+  "version": 1,
+  "status": "proposal",
+  "source": "No approved wording: Intent Solutions states no exam prices, regional pricing, discounts, vouchers or country eligibility",
+  "topics": ["price", "discount", "voucher", "coupon", "checkout", "country", "eligibility"],
+  "answer": "Not approved for use: a person answers questions about exam prices, discounts, vouchers or country eligibility."
+}

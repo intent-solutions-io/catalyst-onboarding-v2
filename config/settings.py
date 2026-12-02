@@ -234,6 +234,15 @@ if (
     raise ImproperlyConfigured("CATALYST_VERIFICATION_RESEND_LIMIT must be at most 10")
 # 039 slice G: days an address change waits for both confirmations before it becomes a Tier 3 identity conflict.
 CATALYST_ADDRESS_CHANGE_DAYS = number("CATALYST_ADDRESS_CHANGE_DAYS", "14", minimum=1)
+# 039 slice E (P5-D-11 amended): the agent closes an unverified case this many days after its last permitted link
+# expired (`verification_incomplete`), and a lapsed case this many days after it lapsed (`inactive`). Never a decline;
+# the person may apply again.
+CATALYST_VERIFICATION_CLOSE_QUIET_DAYS = number(
+    "CATALYST_VERIFICATION_CLOSE_QUIET_DAYS", "7", minimum=1
+)
+CATALYST_INACTIVE_CLOSE_QUIET_DAYS = number(
+    "CATALYST_INACTIVE_CLOSE_QUIET_DAYS", "30", minimum=1
+)
 
 # Verification links (ADR-16, D-24). Built from this base URL, never from a request's Host header (the
 # worker has no request). The signing key is dedicated: independent of SECRET_KEY, with fallback keys for
@@ -297,7 +306,11 @@ CATALYST_HEALTH_AGED_WAIT_CLASSES = (
     "issued_agreements",
     "provisioning_activation",
     "held_followons",
-)  # 9kg.57
+    "awaiting_answers",
+    "contact_verified",
+    "submitted",
+    "lapsed",
+)  # 9kg.57; the last four: 039 slice H (counted and printed; they page only when listed)
 CATALYST_HEALTH_AGED_WAIT_SECONDS = {
     name: number(
         f"CATALYST_HEALTH_AGED_WAIT_{name.upper()}_SECONDS",
@@ -391,6 +404,7 @@ CATALYST_ACTION_HANDLERS = {
     "run_assessment": "assessments.runs.RunAssessment",  # 018 4 step 4 (P3 3B.2); test models only
     "routine_advance": "assessments.routine.RoutineAdvance",  # bgl.12: queued only under CATALYST_ROUTINE_ADVANCE_ACTIVATION
     "interpret_message": "correspondence.processing.InterpretMessage",  # 018 5.4 (P3 3B.3); test models only
+    "agent_reply": "assessments.agent_reply.AgentReplyAction",  # 039 slice F: only under its activation
     # oc4.11: a recorded decline queues `send_decline`, which freezes the decline notice and hands it to send_message.
     "send_decline": "assessments.decline.SendDecline",
     # bgl.24: a recorded hold queues `send_hold_notice` (only under CATALYST_HOLD_NOTICE_ENABLED), the still-in-review note.
@@ -430,7 +444,14 @@ CATALYST_ACTION_HANDLERS = {
     # CATALYST_TWENTY_PROJECTION is on; a queued one finds the switch off and does nothing.
     "twenty_project": "crm.projection.ProjectApplication",
     "twenty_details_fill": "crm.projection.FillDetails",
+    # 039 slice H: Bob's coordinator and the reconciler sweep that queues it.
+    "coordinate_case": "assessments.coordinator.CoordinateCase",
+    "reconcile_sweep": "assessments.coordinator.ReconcileSweep",
 }
+CATALYST_RECONCILE_SECONDS = number("CATALYST_RECONCILE_SECONDS", "900", minimum=60)
+CATALYST_COORDINATOR_DAILY_CAP = number(
+    "CATALYST_COORDINATOR_DAILY_CAP", "200", minimum=1
+)
 # P5 provisioning (023; D-47). Synthetic only: the adapter is a local fake set by tests, the domain a `.test` domain
 # (P5-D-1), and the limits labelled synthetic defaults (P5-D-2), never unlimited. A live adapter, a provider key and
 # the production domain are pre-live gates; the guards refuse them outside the test and staging environments.
@@ -524,6 +545,18 @@ CATALYST_REPLY_APPLY_GATE = "assessments.routine.reply_apply_refusal"
 # loop "reply, reassessment, next question, reply" at level 2, where no staff act interrupts it; not a usage quota.
 # Fixed here or in the production profile, never from the environment; level 2 refuses to start without it.
 CATALYST_REPLY_POLICY_MAX_APPLIED = 3
+# 039 slice F: Bob answers applicant email from the approved knowledge base (assessments.agent_reply). 0: off (no
+# `agent_reply` action is created); 1: shadow (the email is read and the reading recorded; nothing is sent or opened);
+# 2: act (a checked answer is sent; legal, withdrawal and uncovered questions become Tier 3 items; a partial answer
+# is applied as partial and judged by the reassessment). Never from the environment: the value here, or the production
+# profile. Each live pass also needs its own recorded model-use approval (agent_interpretation,
+# knowledge_answer_draft, knowledge_answer_check).
+CATALYST_AGENT_CORRESPONDENCE_ACTIVATION = 0
+# 039 slice F: the seam reply processing calls for each trusted human reply (correspondence never imports assessments);
+# fixed in code and pinned to assessments like the interpreter seam.
+CATALYST_AGENT_REPLY_ENQUEUE = "assessments.agent_reply.enqueue"
+# 039 slice F: how many answers the agent may send one application per UTC day; more go to a person.
+CATALYST_AGENT_REPLIES_PER_APPLICATION_DAILY = 2
 
 # P2 outbound mail (016 A3 to A6, section 6; owner decisions D-27, D-28). Synthetic only: real MXroute is
 # prohibited (D-28, A-4). The host must be a literal loopback address, or in `test` the one named
@@ -756,6 +789,11 @@ CATALYST_QUESTIONS_PER_ROUND = number("CATALYST_QUESTIONS_PER_ROUND", "3")
 # Reply interpretation may use at most this many of the shared daily requests per application (3B.3 review).
 CATALYST_INTERPRETATION_DAILY_REQUESTS_PER_APPLICATION = usage_quota(
     "CATALYST_INTERPRETATION_DAILY_REQUESTS_PER_APPLICATION", "10"
+)
+# 039 slice F (security review F1): the agent's readings may reserve at most this many of the shared daily requests per
+# application, checked before any model call at every level, like the interpreter's per-application cap.
+CATALYST_AGENT_DAILY_REQUESTS_PER_APPLICATION = usage_quota(
+    "CATALYST_AGENT_DAILY_REQUESTS_PER_APPLICATION", "18"
 )
 # bgl.12 (034 section 2.2 rows 15 to 19): the live model branch and the routine-advance policy, both OFF in code and
 # refused in a live environment (config.guards.assessment_problems). Nothing below changes what production does:

@@ -13,11 +13,20 @@ CURRENT = "assessment_v3"
 INTERPRET = "interpret_v1"  # 3B.3: the reply-interpretation pack (system prompt only, no rubric)
 CLARIFY = "clarify_v1"  # bgl.12: the clarification draft pack (system prompt only), used only under the routine activation
 CHECK = "check_v1"  # bgl.12: the second pass that checks a draft before it may be sent
+# 039 slice F: the onboarding agent's three passes, used only under CATALYST_AGENT_CORRESPONDENCE_ACTIVATION.
+AGENT_INTERPRET = "interpret_v2"  # intent, the applicant's own questions, and the outcomes interpret_v1 gives
+ANSWER = "answer_v1"  # a reply drafted only from established knowledge entries
+ANSWER_CHECK = (
+    "answercheck_v1"  # the second pass that checks that reply before it may be sent
+)
 # The digest of each pack version as reviewed. Recomputed at every load; a mismatch refuses the run (TEST-P3-33).
 PINNED = {
     "assessment_v4": "a029eb9120b63af43e5592310fad1cf01713efced3df31bf71bc84f2eb7d8f28",
     "assessment_v3": "75e5859c746e62f14d1c99a4bdbb75a4dec1eecdedefe035c24291847ead931f",
     "interpret_v1": "e375064b56dfa787c628dbc6822b65f76edfaa1373a92ce312ef6e0c79250592",
+    "interpret_v2": "8e058ff744020c83d8fb6fdd9b358025fcb278f458dba92865bcda85fe2739c6",
+    "answer_v1": "5fc43cac477c59ca7e91033dc4e5b3ce7f00bc91dc66d702245dfb2e17a646e3",
+    "answercheck_v1": "bd372350720f726dc4ad4e1e36fdbbe1c2dd90f3dff0252d9b800c512f126b66",
     "clarify_v1": "d851f7b591a0037e8f02e40299085a96616c396ce738cb4292f6ab595631efb2",
     "check_v1": "197adc0d76d4aedd1dc0f5605e1d2728628611406378d1e8a78b4e31d9136970",
     "assessment_v2": "6ac79ac9cbc34c8e0b824f4127c5b4975bc2a803e5320fe47531369b68499dd5",
@@ -45,7 +54,9 @@ class Pack:
         return self.rubric["rubric_version"]
 
 
-_NAME = re.compile(r"^(assessment|interpret|clarify|check)_v[0-9]{1,3}$")
+_NAME = re.compile(
+    r"^(assessment|interpret|clarify|check|answer|answercheck)_v[0-9]{1,3}$"
+)
 
 
 def _files(name: str) -> dict:

@@ -41,7 +41,7 @@ def unprotect(apps, schema_editor):
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("correspondence", "0028_retry_transient_outages"),
+        ("correspondence", "0029_agent_reply"),
     ]
 
     operations = [

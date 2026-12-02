@@ -1,0 +1,8 @@
+{
+  "id": "exam-registration",
+  "version": 1,
+  "status": "established",
+  "source": "Certification next-steps message: register on Partner Academy with the company mailbox, book with Pearson VUE; official links on the start page",
+  "topics": ["exam", "book", "booking", "pearson", "certification", "cca", "start page"],
+  "answer": "Once you have the company mailbox, you register for the exam on Anthropic's Partner Academy, then book and pay for it with Pearson VUE. Our start page, https://learn.intentsolutions.io/start, links the official Anthropic pages with the exam fees and registration steps."
+}

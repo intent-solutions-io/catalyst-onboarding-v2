@@ -1,5 +1,5 @@
 """039 slice G (t1x.8): rebuild the erasure checker and erase functions from the catalog so an erasure tombstones the
-personal `new_address` of correspondence_addresschange (correspondence 0029). Reversing rebuilds them without it."""
+personal `new_address` of correspondence_addresschange (correspondence 0030). Reversing rebuilds them without it."""
 
 from django.conf import settings
 from django.db import migrations
@@ -40,6 +40,6 @@ def backwards(apps, schema_editor):
 class Migration(migrations.Migration):
     dependencies = [
         ("erasure", "0008_model_handoff_evidence"),
-        ("correspondence", "0029_address_change"),
+        ("correspondence", "0030_address_change"),
     ]
     operations = [migrations.RunPython(forwards, backwards)]

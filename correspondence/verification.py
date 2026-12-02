@@ -500,6 +500,10 @@ def open_expired_link_items(limit: int = EXPIRY_SWEEP_BATCH) -> int:
                 ).exists()
             ):
                 continue  # confirmed, reissued or closed meanwhile, or another sweep opened it
+            from .lifecycle import try_resend
+
+            if try_resend(application) is not None:
+                continue  # 039 slice E: the agent sent a new link; no item while a resend is left
             open_item(EXPIRED_ITEM, key, application=application)
             opened += 1
     return opened
@@ -578,6 +582,16 @@ class SweepExpiredVerification:
         opened = open_expired_link_items()
         if opened:
             logger.info("verification expiry sweep: %s staff item(s) opened", opened)
+        from .lifecycle import close_inactive, close_unverified
+
+        closed = (
+            close_unverified() + close_inactive()
+        )  # 039 slice E; each gated on the authority matrix
+        if closed:
+            logger.info(
+                "verification expiry sweep: %s application(s) closed administratively",
+                closed,
+            )
         n = _sweep_number(claim)
         ledger.finish(
             claim,
