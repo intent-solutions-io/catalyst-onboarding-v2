@@ -37,7 +37,6 @@ interpreter and the clarification draft and check share:
 
 import asyncio
 import re
-import socket
 from dataclasses import dataclass
 
 from django.conf import settings
@@ -507,9 +506,9 @@ def run_checked(
             # t1x.4: only a timeout or a connection failure is worth waiting for; any other OS error is local
             raise ProviderError(
                 type(exc).__name__,
-                retryable=isinstance(
-                    exc, (TimeoutError, ConnectionError, socket.gaierror)
-                ),
+                # a failed DNS lookup (gaierror) is matched by name: this module stays off the network modules (9kg.62)
+                retryable=isinstance(exc, (TimeoutError, ConnectionError))
+                or type(exc).__name__ == "gaierror",
             ) from None
     requests, input_tokens, output_tokens = _usage(result)
     provider = (
