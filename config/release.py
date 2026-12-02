@@ -103,6 +103,10 @@ EXPAND_SAFE: dict[str, str] = {
         "additionally allows imported identities only with a matching source and recorded adoption; "
         "the previous image ignores non-native claims and no existing column or grant changes"
     ),
+    "applications.0012_event_agent_actor": (
+        "widens the event actor-type check to admit 'agent' (039); the previous image writes only system, applicant "
+        "or staff, which the wider check still accepts, and the choices change is Python-only."
+    ),
     "applications.0011_application_reference": (
         "adds the reference nullable, preserves imported labels and backfills other existing rows before adding "
         "uniqueness and format constraints; an empty database default plus a non-elevating BEFORE INSERT trigger "
