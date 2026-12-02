@@ -285,18 +285,16 @@ def test_p3_22_a_fabricated_alias_is_repaired_once(a, monkeypatch):
 def test_p3_02_27_provider_errors_are_bounded_then_staff_with_no_stage_change(
     a, monkeypatch, settings, error
 ):
-    """t1x.4: a provider failure waits on the widening schedule instead of going to staff; once the retry window
-    since the first failure has closed, the run fails and the staff item opens. The stage never changes."""
-    settings.CATALYST_PROVIDER_RETRY_WINDOW_SECONDS = (
-        0  # the window closes at the second failure
-    )
     app, run, seen = assessed(a, monkeypatch, error)
-    run.refresh_from_db()
-    assert run.status == "queued" and seen["calls"] == 1
-    assert open_items(app, "assessment_failed") == 0
-    again()
-    run.refresh_from_db()
-    app.refresh_from_db()
+    if isinstance(error, TimeoutError):
+        # t1x.4: a timeout waits on the provider schedule with no staff item; once the 24 h window has closed (here:
+        # set to zero) the next failure ends the run. A local OS error keeps the bounded two-attempt path.
+        run.refresh_from_db()
+        assert run.status == "queued" and open_items(app, "assessment_failed") == 0
+        settings.CATALYST_PROVIDER_RETRY_WINDOW_SECONDS = 0
+        again()
+        run.refresh_from_db()
+        app.refresh_from_db()
     assert (
         run.status == "failed" and seen["calls"] == 2
     )  # two ledger attempts, one request each
@@ -610,8 +608,6 @@ def test_p3_26_the_per_snapshot_budget_counts_every_recorded_invocation(
 ):
     settings.CATALYST_ASSESSMENT_REQUESTS_PER_SNAPSHOT = 2
     app, run, seen = assessed(a, monkeypatch, OSError("synthetic 503"))
-    again()  # t1x.4: the provider retry waits on its schedule
-    run.refresh_from_db()
     assert (
         run.status == "capped"
         and run.error_code == "snapshot_request_budget"
@@ -626,8 +622,6 @@ def test_p3_26_unknown_usage_counts_at_its_full_reservation_against_the_applicat
         agent.attempt_tokens() + 1
     )  # one attempt fits, not two
     app, run, seen = assessed(a, monkeypatch, OSError("synthetic 503"))
-    again()  # t1x.4: the provider retry waits on its schedule
-    run.refresh_from_db()
     assert (run.status, run.error_code, seen["calls"]) == (
         "capped",
         "application_token_budget",
@@ -1288,22 +1282,17 @@ def test_9kg104_schema_codes_use_only_the_schemas_own_names_and_are_bounded():
 
 
 def test_9kg104_an_ending_without_requests_keeps_what_a_rejected_attempt_already_counted(
-    a, monkeypatch, settings
+    a, monkeypatch
 ):
-    """A rejected first attempt, then provider failures: the run ends failed once the retry window closes, and the
-    two requests the rejected attempt made are still on it."""
-    settings.CATALYST_PROVIDER_RETRY_WINDOW_SECONDS = (
-        0  # t1x.4: one provider retry, then the window is closed
-    )
-    settings.CATALYST_ASSESSMENT_REQUESTS_PER_SNAPSHOT = None  # as in production
+    """A rejected first attempt, then a provider failure on the last attempt: the run ends failed, and the two
+    requests the rejected attempt made are still on it."""
     bad = valid(quote="A quote that appears nowhere in the evidence")
     app, run, seen = assessed(
         a, monkeypatch, bad, bad, RuntimeError("synthetic provider failure")
     )
     again()
-    again()
     run.refresh_from_db()
-    assert seen["calls"] == 4 and run.status == "failed"
+    assert seen["calls"] == 3 and run.status == "failed"
     assert run.error_code == "provider_RuntimeError" and run.requests_used == 2
     assert open_items(app, "assessment_failed") == 1
 

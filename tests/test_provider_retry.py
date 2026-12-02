@@ -71,16 +71,14 @@ def test_t1x4_assessment_provider_failures_retry_on_a_widening_schedule_without_
 def test_t1x4_a_provider_failure_is_never_an_assessment_outcome(
     a, monkeypatch, settings
 ):
-    settings.CATALYST_PROVIDER_RETRY_WINDOW_SECONDS = (
-        0  # the second failure ends the run
-    )
-    app, run, seen = assessed(a, monkeypatch, OSError("synthetic 503"))
+    app, run, seen = assessed(a, monkeypatch, ConnectionError("synthetic reset"))
+    settings.CATALYST_PROVIDER_RETRY_WINDOW_SECONDS = 0  # the window has closed
     again()
     app.refresh_from_db()
     run.refresh_from_db()
     assert (
         run.status == "failed"
-        and run.error_code == "provider_OSError"
+        and run.error_code == "provider_ConnectionError"
         and not run.output
     )
     assert app.stage == "assessing" and open_items(app, "assessment_failed") == 1
@@ -110,6 +108,13 @@ def test_t1x4_the_window_is_anchored_on_the_first_failure_and_retry_after_only_l
     assert provider_retry.next_retry(
         app, subject, retry_after=1, now=timezone.now()
     ) == timedelta(minutes=15)
+    # a huge Retry-After is clamped to what is left of the window, so nothing sleeps past it without a staff item
+    assert provider_retry.next_retry(
+        app, subject, retry_after=7200, now=first + timedelta(hours=23)
+    ) == timedelta(hours=1)
+    assert provider_retry.next_retry(
+        app, subject, retry_after=10 * 86400, now=first
+    ) == timedelta(hours=24)
 
 
 def test_t1x4_the_schedule_widens_then_caps_at_six_hours(a, monkeypatch):
@@ -132,6 +137,54 @@ def test_t1x4_the_schedule_widens_then_caps_at_six_hours(a, monkeypatch):
         timedelta(hours=6),
         timedelta(hours=6),
     ]
+
+
+def http_error(status):
+    from pydantic_ai.exceptions import ModelHTTPError
+
+    return ModelHTTPError(status_code=status, model_name="synthetic", body=None)
+
+
+def test_t1x4_a_refused_credential_keeps_the_bounded_path_to_staff(a, monkeypatch):
+    """A 401 (a revoked key, a wrong model name, a malformed request) is not worth waiting for: the action's two
+    attempts, then the staff item, and no retry schedule."""
+    app, run, seen = assessed(a, monkeypatch, http_error(401))
+    again()
+    run.refresh_from_db()
+    app.refresh_from_db()
+    assert run.status == "failed" and seen["calls"] == 2
+    assert open_items(app, "assessment_failed") == 1 and app.stage == "assessing"
+    assert retries(app) == []
+
+
+def test_t1x4_a_provider_fault_waits_on_the_retry_schedule(a, monkeypatch):
+    app, run, seen = assessed(a, monkeypatch, http_error(503), valid())
+    run.refresh_from_db()
+    assert run.status == "queued" and seen["calls"] == 1
+    assert [d["delay_seconds"] for d in retries(app)] == [300]
+    assert open_items(app, "assessment_failed") == 0
+    again()
+    run.refresh_from_db()
+    assert run.status == "succeeded" and seen["calls"] == 2
+
+
+def test_t1x4_only_429_5xx_timeouts_and_connection_errors_are_retryable():
+    from assessments import agent
+
+    for status, expected in (
+        (400, False),
+        (401, False),
+        (403, False),
+        (404, False),
+        (422, False),
+        (429, True),
+        (500, True),
+        (503, True),
+    ):
+        assert agent.retryable_transport(http_error(status)) is expected, status
+    assert (
+        agent.retryable_transport(TimeoutError()) is True
+    )  # no status: a timeout or a dropped connection
 
 
 # --- reply readings -------------------------------------------------------------------------------------------
@@ -162,12 +215,24 @@ def test_t1x4_a_reply_reading_retries_provider_failures_past_its_two_attempts(
     assert PendingAction.objects.get(kind="interpret_message").status == "done"
 
 
+def test_t1x4_a_reply_reading_with_a_refused_credential_keeps_the_bounded_path(
+    m, monkeypatch
+):
+    seen = script(monkeypatch, http_error(401))
+    _, received = delivered(m)
+    read_again_now()
+    read_again_now()
+    assert seen["calls"] == 2  # asked once more (9kg.109), then staff; no 24 h schedule
+    assert retries(received.application) == []
+    assert PendingAction.objects.get(kind="interpret_message").status == "done"
+
+
 def test_t1x4_a_reply_reading_goes_to_a_person_once_the_window_closes(
     m, monkeypatch, settings
 ):
-    settings.CATALYST_PROVIDER_RETRY_WINDOW_SECONDS = 0
     seen = script(monkeypatch, TIMEOUT)
     _, received = delivered(m)
+    settings.CATALYST_PROVIDER_RETRY_WINDOW_SECONDS = 0  # the window has closed
     read_again_now()
     read_again_now()
     assert seen["calls"] == 2

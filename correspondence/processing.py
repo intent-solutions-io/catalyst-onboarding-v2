@@ -278,6 +278,9 @@ class InterpretUnavailable:
         0  # provider throttling delays the job without recording a staff-only outcome
     )
     problems: tuple = ()  # 9kg.109: why the typed answer was refused, as reason codes
+    # t1x.4: a provider failure waiting can fix (429, 5xx, timeout, connection); set only by the interpreter from
+    # the typed provider error, never inferred from the code's text
+    retryable: bool = False
 
 
 class ReplyInterpreter(Protocol):
@@ -821,9 +824,11 @@ class InterpretMessage:
                 outcome = interpreter.interpret(request)  # outside any transaction
         except ledger.LeaseLost:
             return  # another claim owns the action: nothing further is requested or recorded here
-        if isinstance(
-            outcome, InterpretUnavailable
-        ) and provider_retry.is_provider_failure(outcome.code):
+        if (
+            isinstance(outcome, InterpretUnavailable)
+            and outcome.retryable
+            and provider_retry.is_provider_failure(outcome.code)
+        ):
             # t1x.4: a failed provider call says nothing about the reply. It is read again on a widening schedule for
             # up to 24 h from the first such failure before the reply goes to a person.
             application = interpretation.application

@@ -61,11 +61,14 @@ def next_retry(application, subject: str, retry_after: float = 0, now=None):
         .values_list("occurred_at", flat=True)
         .first()
     )
-    if first is not None and now - first >= window():
+    remaining = window() - (now - first) if first is not None else window()
+    if remaining <= timedelta(0):
         return None
     n = events.count()
     delay = SCHEDULE[min(n, len(SCHEDULE) - 1)]
-    return max(delay, timedelta(seconds=float(retry_after or 0)))
+    # A provider Retry-After may lengthen the wait but never past the window: the retry then runs at the window's
+    # end, and a failure there goes to a person instead of the action sleeping past the 24 h promise.
+    return min(max(delay, timedelta(seconds=float(retry_after or 0))), remaining)
 
 
 def record(

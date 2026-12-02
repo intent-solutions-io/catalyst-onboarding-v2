@@ -323,9 +323,6 @@ def test_oc4_9_a_timed_out_attempt_is_retried_then_ends_failed_with_no_stage_cha
     a, monkeypatch, settings
 ):
     settings.CATALYST_ASSESSMENT_REQUEST_TIMEOUT_SECONDS = 0.3
-    settings.CATALYST_PROVIDER_RETRY_WINDOW_SECONDS = (
-        0  # t1x.4: one provider retry, then the window is closed
-    )
 
     async def hangs(messages, info):
         await asyncio.sleep(30)
@@ -337,6 +334,7 @@ def test_oc4_9_a_timed_out_attempt_is_retried_then_ends_failed_with_no_stage_cha
     assert (
         run.status == "queued"
     )  # the first timeout waits out the provider schedule, holding no slot
+    settings.CATALYST_PROVIDER_RETRY_WINDOW_SECONDS = 0  # t1x.4: the window has closed
     PendingAction.objects.filter(kind="run_assessment", status="queued").update(
         due_at=Now()
     )

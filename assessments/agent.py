@@ -37,6 +37,7 @@ interpreter and the clarification draft and check share:
 
 import asyncio
 import re
+import socket
 from dataclasses import dataclass
 
 from django.conf import settings
@@ -172,11 +173,35 @@ class BudgetStop(Exception):
 
 
 class ProviderError(Exception):
-    """A failure of the model call itself (transient by default)."""
+    """A failure of the model call itself (transient by default). `retryable` (t1x.4) says whether waiting can help:
+    a throttle (429), a provider fault (5xx), a timeout or a connection error. A refused credential, a wrong model
+    name or a malformed request (400, 401, 403, 404, 422) and any other local error are not, and keep the bounded
+    two-attempt path to a staff item."""
 
-    def __init__(self, code, retry_after=0):
+    def __init__(self, code, retry_after=0, retryable=True):
         super().__init__(code)
         self.retry_after = retry_after
+        self.retryable = retryable
+
+
+def status_of(exc) -> int | None:
+    """The HTTP status a provider client error carries, on itself or on the error it wraps."""
+    seen = 0
+    while exc is not None and seen < 5:
+        status = getattr(exc, "status_code", None)
+        if isinstance(status, int):
+            return status
+        exc, seen = exc.__cause__ or exc.__context__, seen + 1
+    return None
+
+
+def retryable_transport(exc) -> bool:
+    """t1x.4: retry only what waiting can fix. A status error retries on 429 and 5xx; a connection or timeout error
+    (no status) always retries."""
+    status = status_of(exc)
+    if status is None:
+        return True
+    return status == 429 or status >= 500
 
 
 @dataclass(frozen=True)
@@ -467,17 +492,25 @@ def run_checked(
             raise
         except live.transport_errors() as exc:  # the provider client failed (connection, timeout, status): never adverse
             raise ProviderError(
-                type(exc).__name__, retry_after=rate_limits.record_throttle(exc)
+                type(exc).__name__,
+                retry_after=rate_limits.record_throttle(exc),
+                retryable=retryable_transport(exc),
             ) from None
         except RuntimeError as exc:
             if "ALLOW_MODEL_REQUESTS" in str(exc):
                 raise ModelUnavailable("model_requests_disabled") from None
-            raise ProviderError(type(exc).__name__) from None
+            raise ProviderError(type(exc).__name__, retryable=False) from None
         except (
             OSError,
             TimeoutError,
         ) as exc:  # the provider call itself failed; never an adverse result
-            raise ProviderError(type(exc).__name__) from None
+            # t1x.4: only a timeout or a connection failure is worth waiting for; any other OS error is local
+            raise ProviderError(
+                type(exc).__name__,
+                retryable=isinstance(
+                    exc, (TimeoutError, ConnectionError, socket.gaierror)
+                ),
+            ) from None
     requests, input_tokens, output_tokens = _usage(result)
     provider = (
         approval.parse_model(settings.CATALYST_ASSESSMENT_MODEL)[0]
