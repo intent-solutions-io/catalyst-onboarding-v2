@@ -2433,7 +2433,7 @@ P6_SUPPORTING = {
         "test_legacy_review::test_legacy_review_requires_authority_current_state_verification_and_attestations",
         "test_legacy_review::test_legacy_review_refuses_provider_states_and_native_work_in_flight",
         "test_legacy_review::test_legacy_review_refuses_open_identity_items_and_keeps_the_pause",
-        "test_legacy_review::test_legacy_review_cannot_be_used_for_a_routine_model_admit",
+        "test_legacy_review::test_legacy_review_routine_admit_is_refused_only_for_provider_history",
         "test_legacy_review::test_legacy_review_screen_requires_post_csrf_and_authority_and_preserves_refused_notes",
         "test_legacy_review::test_a_new_v2_reply_invalidates_review_and_must_finish_processing",
         "test_legacy_review::test_late_v1_withdrawal_and_signing_states_cannot_reuse_the_initial_case_label",
@@ -2663,6 +2663,14 @@ P6_SUPPORTING = {
         "test_agent_correspondence::test_t1x7_without_the_agent_or_with_no_answer_the_reply_stays_with_staff",
         "test_agent_correspondence::test_t1x7_the_activation_is_fixed_in_code_bounded_and_gated_by_the_authority_matrix",
         "test_agent_correspondence::test_t1x7_each_pass_needs_its_own_approval_purpose_and_sends_only_its_fields",
+    ],
+    "t1x.5 imported first-generation cases continue on the normal path after their review (039 slice D)": [
+        "test_legacy_review::test_legacy_review_routine_admit_is_refused_only_for_provider_history",
+        "test_legacy_review::test_t1x5_a_processed_v2_reply_keeps_the_review_current",
+        "test_legacy_review::test_t1x5_an_old_receipt_without_the_legacy_digest_continues_on_the_record_count",
+        "test_legacy_review::test_t1x5_a_late_first_generation_record_still_makes_the_review_stale",
+        "test_legacy_review::test_t1x5_continue_assessment_sends_a_reviewed_import_to_a_fresh_assessment",
+        "test_legacy_review::test_t1x5_continue_assessment_needs_the_rerun_permission",
     ],
 }
 
