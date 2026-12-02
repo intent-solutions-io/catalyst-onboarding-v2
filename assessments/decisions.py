@@ -661,7 +661,13 @@ def record_routine_admit(
     if state["pack"] is None or state["manifest"] is None:
         raise Refused("no_snapshot")
     if state["manifest"].get("first_generation"):
-        raise Refused("legacy_history_requires_human_decision")
+        # 039 slice D: a reviewed imported case with no first-generation agreement, mailbox or release record is
+        # admitted on the same path as a native case; anything provider-side stays with a person.
+        from firstgen.review import continuable, source_state
+
+        legacy = source_state(application)
+        if legacy is None or not continuable(legacy):
+            raise Refused("legacy_history_requires_human_decision")
     if settings.CATALYST_SELECTION_POLICY and state["pack"].name != bound_pack():
         raise Refused("policy_not_bound_to_pack")
     if state["run"] is None or state["run"].pk != run.pk:
