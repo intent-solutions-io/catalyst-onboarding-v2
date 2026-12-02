@@ -18,7 +18,10 @@ from config import authority
 from correspondence import lifecycle, staff_actions
 from correspondence.models import InboundMessage
 from provisioning.models import WithdrawalConfirmation
+from tests.test_first_generation_import import v1  # noqa: F401  (fixture chain)
 from tests.test_hold_and_resend import challenges, expire, expired_items, submit, sweep
+from tests.test_legacy_review import app as legacy_app
+from tests.test_legacy_review import legacy  # noqa: F401  (fixture)
 from tests.test_outbound import FORM, VALID, p2, run_worker, staff, verified_application  # noqa: F401
 from workflow.models import PendingAction
 
@@ -197,8 +200,28 @@ def test_t1x6_the_withdrawal_matcher_reads_the_applicants_own_words():
         "Here is my project account.",
         "Can I withdraw the old attachment and send a new one?",
         "The withdrawal limit on the API was the hard part.",
+        # independent review: negations, questions and conditionals never count
+        "I don't want to withdraw my application.",
+        "Can I withdraw my application?",
+        "I will not proceed until I hear back about the liability terms.",
+        "Should I withdraw my application if the exam is not available?",
+        "I would never want to withdraw.",
     ):
         assert not lifecycle.withdrawal_intent(text), text
+
+
+def test_t1x6_an_unmarked_outlook_top_quote_is_not_the_applicants_words():
+    reply = (
+        "Thanks, here is the project account you asked for.\n\n"
+        "From: Intent Solutions <agreements@example.test>\n"
+        "Sent: Friday\n"
+        "Subject: A question\n\n"
+        "If you no longer wish to proceed, I would like to withdraw is all you need to say.\n"
+    )
+    assert not lifecycle.withdrawal_intent(reply)
+    assert lifecycle.withdrawal_intent(
+        "Please withdraw my application.\n\nFrom: Intent Solutions\nSent: Friday"
+    )
 
 
 def trusted_reply(app, text):
@@ -252,3 +275,136 @@ def test_t1x6_a_trusted_withdrawal_reply_queues_one_confirmation_link_and_closes
         assert not lifecycle.act_on_withdrawal_intent(locked, other)
         assert not lifecycle.act_on_withdrawal_intent(locked, unverified)
     assert WithdrawalConfirmation.objects.filter(application=app).count() == 1
+
+
+@pytest.mark.parametrize("legacy", ["unverified"], indirect=True)
+def test_t1x6_an_imported_case_in_agreements_with_expired_links_is_never_resent_or_closed(
+    legacy, settings
+):
+    """Production dry count, 2026-12-02: imported cases can be contact-unverified while they are signing. The agent
+    neither re-sends nor closes them; they keep the staff item."""
+    from applications.models import ContactChallenge
+    from applications.stages import transition
+
+    settings.CATALYST_VERIFICATION_RESEND_LIMIT = 0
+    app = legacy_app()
+    assert app.contact_verified_at is None
+    with transaction.atomic():
+        transition(
+            app.pk,
+            (app.stage,),
+            "agreements",
+            event_kind="synthetic_signing",
+            actor_ref="test",
+        )
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    ContactChallenge.objects.create(
+        application=app,
+        email_at_issue=app.email,
+        expires_at=timezone.now() + timedelta(hours=1),
+    )
+    age_challenges(legacy, app, 30)
+    app.refresh_from_db()
+    assert not lifecycle.native_unstarted(app)
+    with transaction.atomic():
+        assert (
+            lifecycle.try_resend(Application.objects.select_for_update().get(pk=app.pk))
+            is None
+        )
+    assert lifecycle.close_unverified() == 0
+    assert Application.objects.get(pk=app.pk).stage == "agreements"
+    assert not app.events.filter(kind="verification_resent").exists()
+    # A native case still at intake has the right shape, but its last link was never delivered: not closed either.
+    native = submit("native-quiet@example.test")
+    age_challenges(legacy, native, 30)
+    assert lifecycle.native_unstarted(native) and not lifecycle.last_link_delivered(
+        native
+    )
+    assert lifecycle.close_unverified() == 0
+    assert Application.objects.get(pk=native.pk).stage == "submitted"
+
+
+def test_t1x6_a_hard_bounce_keeps_an_unverified_case_open(p2, settings):
+    from correspondence.staff_items import open_item
+
+    settings.CATALYST_VERIFICATION_RESEND_LIMIT = 0
+    app = submit("bounced@example.test")
+    run_worker()
+    assert lifecycle.last_link_delivered(app)
+    age_challenges(p2, app, 30)
+    with transaction.atomic():
+        open_item("hard_bounce", f"bounce:{app.public_ref}", application=app)
+    assert lifecycle.close_unverified() == 0
+    assert Application.objects.get(pk=app.pk).stage == "submitted"
+
+
+def test_t1x6_a_native_case_past_intake_or_with_a_pending_reply_is_not_closed(
+    p2, settings
+):
+    from applications.stages import transition
+    from correspondence.lapse import LAPSED_EVENT
+    from correspondence.models import Question
+
+    settings.CATALYST_INACTIVE_CLOSE_QUIET_DAYS = 30
+    waiting = verified_application("waiting@example.test")
+    Question.objects.create(
+        application=waiting, text="Which project?", status=Question.Status.REPLY_PENDING
+    )
+    with transaction.atomic():
+        transition(
+            waiting.pk,
+            (waiting.stage,),
+            "lapsed",
+            event_kind=LAPSED_EVENT,
+            actor_ref="test",
+        )
+    age_events(p2, waiting, LAPSED_EVENT, 31)
+    assert lifecycle.close_inactive() == 0
+    assert Application.objects.get(pk=waiting.pk).stage == "lapsed"
+
+
+def test_t1x6_a_case_lapsed_from_agreements_with_an_agreement_instance_is_left_to_a_person(
+    p2, settings
+):
+    """Independent review (blocking): close_locked stops agreements only from the `agreements` stage, so a case lapsed
+    from signing would keep a live envelope after closure. It is never closed automatically."""
+    from agreements.models import (
+        AgreementInstance,
+        AgreementTemplateVersion,
+        AgreementType,
+    )
+    from applications.stages import transition
+    from correspondence.lapse import LAPSED_EVENT
+
+    settings.CATALYST_INACTIVE_CLOSE_QUIET_DAYS = 30
+    app = verified_application("signing@example.test")
+    template = AgreementTemplateVersion.objects.create(
+        agreement_type=AgreementType.objects.get(key="nda"),
+        version=91,
+        provider_template_ref="synthetic-template",
+        provider_template_number=91,
+        recipient_slots={"SIGNER:1": 1},
+        pdf_sha256="0" * 64,
+    )
+    from django.utils import timezone
+
+    AgreementTemplateVersion.objects.filter(pk=template.pk).update(
+        status="approved", approved_by="user:synthetic", approved_at=timezone.now()
+    )
+    AgreementInstance.objects.create(
+        application=app,
+        agreement_type=template.agreement_type,
+        template_version=template,
+        external_key="synthetic-lapsed-signing",
+        issue_status="create_pending",
+    )
+    with transaction.atomic():
+        transition(
+            app.pk, (app.stage,), "lapsed", event_kind=LAPSED_EVENT, actor_ref="test"
+        )
+    age_events(p2, app, LAPSED_EVENT, 31)
+    assert lifecycle.close_inactive() == 0
+    assert Application.objects.get(pk=app.pk).stage == "lapsed"

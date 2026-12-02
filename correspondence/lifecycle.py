@@ -36,6 +36,7 @@ from applications.models import (
     Stage,
 )
 from config import authority
+from firstgen.models import ImportedCase
 from workflow.models import AutomationPause
 
 logger = logging.getLogger(__name__)
@@ -47,15 +48,35 @@ INACTIVE = "inactive"
 WITHDRAWAL_INTENT_EVENT = "withdrawal_intent_detected"
 BATCH = 200
 
-_WITHDRAWAL = re.compile(
-    r"\b(?:withdraw(?:ing|n)?\s+(?:my|the)\s+(?:application|request)"
-    r"|(?:please\s+)?withdraw\s+me"
-    r"|i\s+(?:would\s+like|want|wish)\s+to\s+withdraw"
-    r"|(?:not|no\s+longer)\s+(?:going\s+to\s+)?proceed(?:ing)?"
-    r"|decided\s+not\s+to\s+(?:proceed|continue|join|sign)"
-    r"|no\s+longer\s+interested)\b",
+# First-person, declarative statements of intent only (independent review, 2026-12-02). Each sentence is tested on its
+# own; a question, a conditional ("until", "unless", "if") or a negated withdrawal ("I don't want to withdraw") never
+# counts.
+_I = r"\bi(?:'m|\s+am|'ve|\s+have|'d|\s+would)?\s+"
+_INTENT = re.compile(
+    r"\bplease\s+withdraw\s+(?:me|my\s+(?:application|request))\b"
+    rf"|{_I}(?:hereby\s+)?withdraw(?:ing)?\s+my\s+(?:application|request)\b"
+    rf"|{_I}(?:like|want|wish)\s+to\s+withdraw\b"
+    rf"|{_I}(?:now\s+)?decided\s+not\s+to\s+(?:proceed|continue|join|sign)\b"
+    rf"|{_I}no\s+longer\s+interested\b"
+    r"|\bi\s+(?:will|shall)\s+not\s+(?:be\s+)?proceed(?:ing)?\b"
+    r"|\bi\s+won't\s+(?:be\s+)?proceed(?:ing)?\b"
+    rf"|{_I}not\s+(?:going\s+to\s+)?proceed(?:ing)?\b",
     re.IGNORECASE,
 )
+_NEGATED_WITHDRAW = re.compile(
+    r"\b(?:don't|do\s+not|doesn't|never|not)\s+(?:\w+\s+){0,3}withdraw", re.IGNORECASE
+)
+_CONDITIONAL = re.compile(r"\b(?:until|unless|if|before|whether)\b", re.IGNORECASE)
+_QUESTION_START = re.compile(
+    r"^\s*(?:can|could|may|might|should|shall|how|what|when|where|why|is|are|do|does|would|will)\b",
+    re.IGNORECASE,
+)
+# An unmarked top-quote (Outlook and similar): everything from a "From:" header, an "Original Message" rule or a
+# long underscore rule onward is the quoted thread, not the applicant's words.
+_QUOTE_START = re.compile(
+    r"^\s*(?:From:\s|-{2,}\s*Original Message|_{5,})", re.IGNORECASE | re.MULTILINE
+)
+_SENTENCE = re.compile(r"[^.!?\n]+[.!?]?")
 
 
 def paused(application) -> bool:
@@ -64,9 +85,34 @@ def paused(application) -> bool:
     ).exists()
 
 
+def native_unstarted(application) -> bool:
+    """The only cases the agent re-sends links for or closes as `verification_incomplete`: native (no
+    first-generation import) and still `submitted`, never verified, nothing else started. An imported case can be
+    contact-unverified while it is midway through signing (its contact check came after the import), so it keeps the
+    staff item."""
+    return (
+        application.stage == Stage.SUBMITTED
+        and application.contact_verified_at is None
+        and not ImportedCase.objects.filter(application=application).exists()
+    )
+
+
 def withdrawal_intent(text: str) -> bool:
-    """Whether the applicant's own words (quotes already stripped) state that they withdraw or will not proceed."""
-    return bool(_WITHDRAWAL.search(text or ""))
+    """Whether the applicant's own words state, as a first-person declaration, that they withdraw or will not proceed.
+    `>` quotes are expected to be stripped already; an unmarked top-quote block is cut here."""
+    text = text or ""
+    cut = _QUOTE_START.search(text)
+    if cut:
+        text = text[: cut.start()]
+    for sentence in _SENTENCE.findall(text):
+        sentence = sentence.strip()
+        if not sentence or sentence.endswith("?") or _QUESTION_START.match(sentence):
+            continue
+        if _CONDITIONAL.search(sentence) or _NEGATED_WITHDRAW.search(sentence):
+            continue
+        if _INTENT.search(sentence):
+            return True
+    return False
 
 
 # --- verification re-send ------------------------------------------------------------------------------------------
@@ -84,11 +130,8 @@ def try_resend(application) -> int | None:
 
     if not authority.permitted("resend_verification") or paused(application):
         return None
-    if (
-        application.contact_verified_at is not None
-        or application.stage not in OPEN_STAGES
-    ):
-        return None
+    if not native_unstarted(application):
+        return None  # an import or a case past intake keeps the staff item (production dry count, 2026-12-02)
     if hard_bounce_open(application) or notices.verification_withheld():
         return None
     number = resends_used(application) + 1
@@ -142,7 +185,9 @@ def unverified_due():
     )
     return (
         Application.objects.filter(
-            stage__in=OPEN_STAGES, contact_verified_at__isnull=True
+            stage=Stage.SUBMITTED,
+            contact_verified_at__isnull=True,
+            first_generation__isnull=True,
         )
         .exclude(pk__in=live.values("application_id"))
         .annotate(last_expiry=Max("challenges__expires_at"))
@@ -150,9 +195,27 @@ def unverified_due():
     )
 
 
+def last_link_delivered(application) -> bool:
+    """The newest link's send was accepted by the mail server (its `send_verification` action is done; a failed or
+    cancelled send is not). A case whose last link never went out is not closed for silence."""
+    from applications.services import SEND_VERIFICATION
+    from workflow.models import PendingAction
+
+    newest = application.challenges.order_by("-created_at", "-id").first()
+    return (
+        newest is not None
+        and PendingAction.objects.filter(
+            kind=SEND_VERIFICATION,
+            input_ref=str(newest.public_id),
+            status=PendingAction.Status.DONE,
+        ).exists()
+    )
+
+
 def close_unverified(limit: int = BATCH) -> int:
     """Close each due unverified case as `verification_incomplete`, re-checked under the application lock."""
     from .staff_actions import resends_used
+    from .staff_items import hard_bounce_open
 
     if not authority.permitted("close_verification_incomplete"):
         return 0
@@ -166,6 +229,9 @@ def close_unverified(limit: int = BATCH) -> int:
             application = Application.objects.select_for_update(of=("self",)).get(pk=pk)
             if (
                 paused(application)
+                or not native_unstarted(application)
+                or not last_link_delivered(application)
+                or hard_bounce_open(application)
                 or not unverified_due().filter(pk=pk).exists()
                 or resends_used(application)
                 < settings.CATALYST_VERIFICATION_RESEND_LIMIT
@@ -180,11 +246,22 @@ def close_unverified(limit: int = BATCH) -> int:
 
 
 def inactive_due():
+    """Native lapsed cases quiet past the second period, with no agreement instance and no question whose reply is
+    pending; anything else stays with a person."""
     from .lapse import LAPSED_EVENT
+    from .models import Question
 
     cutoff = Now() - timedelta(days=settings.CATALYST_INACTIVE_CLOSE_QUIET_DAYS)
+    pending = Question.objects.filter(status=Question.Status.REPLY_PENDING).values(
+        "application_id"
+    )
     return (
-        Application.objects.filter(stage=Stage.LAPSED)
+        Application.objects.filter(
+            stage=Stage.LAPSED,
+            first_generation__isnull=True,
+            agreements__isnull=True,
+        )
+        .exclude(pk__in=pending)
         .annotate(
             lapsed_at=Max("events__occurred_at", filter=Q(events__kind=LAPSED_EVENT))
         )
