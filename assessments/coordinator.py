@@ -91,7 +91,7 @@ def _open_items(application):
 
 def classify(application, *, mail_down: bool | None = None) -> Verdict:
     """What holds this case, by fixed rules in a fixed order. Read-only."""
-    from agreements.models import AgreementInstance
+    from config.system_health import awaiting_signature
 
     from .models import AssessmentRun
 
@@ -143,18 +143,8 @@ def classify(application, *, mail_down: bool | None = None) -> Verdict:
             return Verdict(
                 "collector_down" if mail_down else "waiting_on_applicant", WAITING
             )
-    if stage in (Stage.AGREEMENTS, Stage.ADMITTED):
-        if AgreementInstance.objects.filter(
-            application=application,
-            replaced_at__isnull=True,
-            issue_status="issued",
-            signing_status__in=(
-                "not_started",
-                "partially_signed",
-                "signing_complete_observed",
-            ),
-        ).exists():
-            return Verdict("waiting_on_signature", WAITING)
+    if stage in (Stage.AGREEMENTS, Stage.ADMITTED) and awaiting_signature(application):
+        return Verdict("waiting_on_signature", WAITING)
     if stage in (Stage.AGREEMENTS_COMPLETE, Stage.PROVISIONING) and mail_down:
         return Verdict("provider_outage", WAITING)
     if (
