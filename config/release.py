@@ -107,6 +107,12 @@ EXPAND_SAFE: dict[str, str] = {
         "widens the event actor-type check to admit 'agent' (039); the previous image writes only system, applicant "
         "or staff, which the wider check still accepts, and the choices change is Python-only."
     ),
+    "correspondence.0029_agent_reply": (
+        "widens the approved-message kind, authority and template-required checks to admit 'agent_answer' and "
+        "'agent' (039 slice F), which every row the previous image writes still satisfies, and adds the new "
+        "agent-reply table with its grants and result-once trigger, which the previous image never reads or writes; "
+        "no existing column, grant or trigger changes."
+    ),
     "applications.0011_application_reference": (
         "adds the reference nullable, preserves imported labels and backfills other existing rows before adding "
         "uniqueness and format constraints; an empty database default plus a non-elevating BEFORE INSERT trigger "
