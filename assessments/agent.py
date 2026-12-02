@@ -41,7 +41,7 @@ from dataclasses import dataclass
 
 from django.conf import settings
 from django.db import connections
-from pydantic_ai import Agent, ModelRetry, UsageLimits
+from pydantic_ai import Agent, ModelRetry, UsageLimits, capture_run_messages
 from pydantic_ai import models as _models
 from pydantic_ai.exceptions import UnexpectedModelBehavior, UsageLimitExceeded
 from pydantic_ai.models.function import FunctionModel
@@ -119,6 +119,50 @@ def schema_problems(exc, output_type) -> list:
             if code not in found:
                 found.append(code)
         return found[:SCHEMA_CODES]
+    except Exception:  # noqa: BLE001  a diagnostic must never turn a rejected answer into a crash
+        return []
+
+
+FINISH_REASONS = ("stop", "length", "content_filter", "tool_call", "error")
+PART_KINDS = (
+    "text",
+    "thinking",
+    "tool-call",
+    "builtin-tool-call",
+    "builtin-tool-return",
+    "file",
+)
+
+
+def _answers(messages) -> int:
+    """How many model answers an exchange holds."""
+    return sum(1 for message in messages if getattr(message, "kind", "") == "response")
+
+
+def answer_shape(messages) -> list:
+    """9kg.109: how the model's last answer ended and what it was made of, as `finish:<reason>` (when the provider
+    gave one) and `answer:<part kinds>`. A cut-off answer (`finish:length`) and an answer with no tool call read
+    differently from a malformed one, and neither could be told apart from the schema codes alone. Fixed vocabulary
+    only: the library's own enumerations, anything else `other`; no model text is read."""
+    try:
+        last = next(
+            (m for m in reversed(messages) if getattr(m, "kind", "") == "response"),
+            None,
+        )
+        if last is None:
+            return []
+        found = []
+        reason = getattr(last, "finish_reason", None)
+        if reason is not None:
+            found.append(f"finish:{reason if reason in FINISH_REASONS else 'other'}")
+        kinds = sorted(
+            {
+                kind if kind in PART_KINDS else "other"
+                for kind in (getattr(part, "part_kind", "") for part in last.parts)
+            }
+        )
+        found.append("answer:" + ("+".join(kinds) or "empty"))
+        return found
     except Exception:  # noqa: BLE001  a diagnostic must never turn a rejected answer into a crash
         return []
 
@@ -365,11 +409,15 @@ def run_checked(
     )
 
     last = []
+    # 9kg.109: the exchange so far, and how many answers it held when `check` last ran. An answer that arrived after
+    # that never reached our checks, and the codes in `last` are then an earlier answer's.
+    exchange = {"messages": [], "checked": 0}
 
     @agent.output_validator
     def validate(output):
         found = check(output)
         last[:] = found
+        exchange["checked"] = _answers(exchange["messages"])
         if found:
             raise ModelRetry(
                 "The output broke these rules; fix them and answer again: "
@@ -378,51 +426,58 @@ def run_checked(
         return output
 
     limits = usage_limits()
-    try:
-        result = agent.run_sync(
-            prompt,
-            usage_limits=limits,
-            model_settings={**model_settings(), "timeout": timeout},
-        )
-    except ledger.LeaseLost:
-        raise
-    except approval.NotApproved as exc:
-        raise ModelUnavailable(str(exc)) from None
-    except UsageLimitExceeded:
-        raise BudgetStop("usage_limit_exceeded") from None
-    except UnexpectedModelBehavior as exc:
-        code = (
-            "invalid_output_after_repair"
-            if "retries" in str(exc).lower()
-            else "unexpected_model_behavior"
-        )
-        # 9kg.104: when the last answer never reached `check` because the typed schema refused it, say which fields
-        # failed and how, so a rejected run is not left without a reason (the earlier answer's codes would mislead).
-        # Neither a schema error nor one of our own checks: the answer was refused before either could speak
-        # (typically no tool call at all, or one that could not be parsed). Say so, instead of recording nothing.
-        found = (
-            (schema_problems(exc, output_type) or last or [NO_DETAIL])
-            if code == "invalid_output_after_repair"
-            else last
-        )
-        raise InvalidOutput(code, found) from None
-    except ModelUnavailable, InvalidOutput, BudgetStop:
-        raise
-    except (
-        live.transport_errors()
-    ) as exc:  # the provider client failed (connection, timeout, status): never adverse
-        raise ProviderError(
-            type(exc).__name__, retry_after=rate_limits.record_throttle(exc)
-        ) from None
-    except RuntimeError as exc:
-        if "ALLOW_MODEL_REQUESTS" in str(exc):
-            raise ModelUnavailable("model_requests_disabled") from None
-        raise ProviderError(type(exc).__name__) from None
-    except (
-        OSError,
-        TimeoutError,
-    ) as exc:  # the provider call itself failed; never an adverse result
-        raise ProviderError(type(exc).__name__) from None
+    # 9kg.109: the library's own record of the exchange, still readable after a run that failed.
+    with capture_run_messages() as exchanged:
+        exchange["messages"] = exchanged
+        try:
+            result = agent.run_sync(
+                prompt,
+                usage_limits=limits,
+                model_settings={**model_settings(), "timeout": timeout},
+            )
+        except ledger.LeaseLost:
+            raise
+        except approval.NotApproved as exc:
+            raise ModelUnavailable(str(exc)) from None
+        except UsageLimitExceeded:
+            raise BudgetStop("usage_limit_exceeded") from None
+        except UnexpectedModelBehavior as exc:
+            code = (
+                "invalid_output_after_repair"
+                if "retries" in str(exc).lower()
+                else "unexpected_model_behavior"
+            )
+            # 9kg.104: when the last answer never reached `check` because the typed schema refused it, say which fields
+            # failed and how, so a rejected run is not left without a reason (the earlier answer's codes would mislead).
+            # Neither a schema error nor one of our own checks: the answer was refused before either could speak
+            # (typically no tool call at all, or one that could not be parsed). Say so, instead of recording nothing.
+            found = last
+            if code == "invalid_output_after_repair":
+                refused = schema_problems(exc, output_type)
+                unchecked = exchange["checked"] < _answers(exchanged)
+                if refused or unchecked or not last:
+                    # 9kg.109: the last answer never reached our checks. Say also how it ended (cut off, no tool
+                    # call), after the schema codes so a full list never loses them.
+                    found = [
+                        *(refused or [NO_DETAIL]),
+                        *answer_shape(exchanged),
+                    ]
+            raise InvalidOutput(code, found) from None
+        except ModelUnavailable, InvalidOutput, BudgetStop:
+            raise
+        except live.transport_errors() as exc:  # the provider client failed (connection, timeout, status): never adverse
+            raise ProviderError(
+                type(exc).__name__, retry_after=rate_limits.record_throttle(exc)
+            ) from None
+        except RuntimeError as exc:
+            if "ALLOW_MODEL_REQUESTS" in str(exc):
+                raise ModelUnavailable("model_requests_disabled") from None
+            raise ProviderError(type(exc).__name__) from None
+        except (
+            OSError,
+            TimeoutError,
+        ) as exc:  # the provider call itself failed; never an adverse result
+            raise ProviderError(type(exc).__name__) from None
     requests, input_tokens, output_tokens = _usage(result)
     provider = (
         approval.parse_model(settings.CATALYST_ASSESSMENT_MODEL)[0]

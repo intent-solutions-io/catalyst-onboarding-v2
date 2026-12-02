@@ -277,6 +277,7 @@ class InterpretUnavailable:
     retry_after: int = (
         0  # provider throttling delays the job without recording a staff-only outcome
     )
+    problems: tuple = ()  # 9kg.109: why the typed answer was refused, as reason codes
 
 
 class ReplyInterpreter(Protocol):
@@ -668,9 +669,20 @@ def interpretation_key(message) -> str:
     return f"{INTERPRET_MESSAGE}:{message.public_id}:{message.derived_text_sha256[:16]}"
 
 
-def create_interpretation(application, message) -> bool:
+def read_again(code: str) -> bool:
+    """9kg.109: an ending that says nothing about the reply, only that this reading did not arrive: the typed answer
+    was refused after its repair, or the provider call itself failed. A reply too long to send, a model that may not
+    be used and a spent budget are not such endings."""
+    return code == "invalid_output_after_repair" or code.startswith("provider_")
+
+
+def create_interpretation(application, message, again: bool = False) -> bool:
     """Queue the message-level interpretation when the activation version is in force (a code-fixed setting);
-    earlier replies are released only by `activate_reply_interpretation`. Returns whether a row was created."""
+    earlier replies are released only by `activate_reply_interpretation`. Returns whether a row was created.
+
+    `again` (9kg.109; the owner's `activate_reply_interpretation --again`): a new action for a reply whose newest
+    reading ended `unavailable` for a reason `read_again` accepts, with no action for the reply still open. Its key
+    carries the number of readings so far, so each such request is one action and a repeat of it creates none."""
     if getattr(
         settings, "CATALYST_REPLY_INTERPRETATION_ACTIVATION", 0
     ) < 1 or not interpretable(message):
@@ -679,6 +691,25 @@ def create_interpretation(application, message) -> bool:
         inbound_message=message, state="pending"
     ).exists():
         return False
+    key = interpretation_key(message)
+    if again:
+        readings = ReplyInterpretation.objects.filter(message=message).order_by(
+            "-attempt"
+        )
+        newest = readings.first()
+        if (
+            newest is None
+            or newest.status != ReplyInterpretation.Status.UNAVAILABLE
+            or not read_again(newest.code)
+        ):
+            return False
+        if PendingAction.objects.filter(
+            kind=INTERPRET_MESSAGE,
+            input_ref__startswith=f"{message.public_id}:",
+            status__in=(Status.QUEUED, Status.RUNNING, Status.HELD),
+        ).exists():
+            return False
+        key = f"{key}:again:{readings.count()}"
     try:
         with transaction.atomic():
             PendingAction.objects.create(
@@ -686,7 +717,7 @@ def create_interpretation(application, message) -> bool:
                 subject_type="application",
                 subject_id=application.public_ref,
                 input_ref=f"{message.public_id}:{message.derived_text_sha256}",
-                idempotency_key=interpretation_key(message),
+                idempotency_key=key,
                 max_attempts=2,
             )
     except IntegrityError:
@@ -792,14 +823,17 @@ class InterpretMessage:
             return  # another claim owns the action: nothing further is requested or recorded here
         if (
             isinstance(outcome, InterpretUnavailable)
-            and outcome.retry_after
             and not claim.final
+            and (outcome.retry_after or read_again(outcome.code))
         ):
+            # A throttled call, and since 9kg.109 a refused answer or a failed provider call: the reading is asked
+            # for once more before a person is. The attempt that failed stays counted as abandoned, with its reason.
+            code = "provider_rate_limited" if outcome.retry_after else outcome.code[:64]
             ledger.finish(
                 claim,
                 self,
                 status=Status.QUEUED,
-                error="provider_rate_limited",
+                error=code,
                 due_in=max(
                     ledger.retry_delay(claim.attempt),
                     timedelta(seconds=outcome.retry_after),
@@ -808,7 +842,8 @@ class InterpretMessage:
                     pk=interpretation.pk
                 ).update(
                     status=ReplyInterpretation.Status.ABANDONED,
-                    code="provider_rate_limited",
+                    code=code,
+                    problems=list(outcome.problems),
                     finished_at=Now(),
                 ),
             )
@@ -954,7 +989,9 @@ class InterpretMessage:
             )
         if isinstance(outcome, InterpretUnavailable):
             return finish(
-                ReplyInterpretation.Status.UNAVAILABLE, code=outcome.code[:64]
+                ReplyInterpretation.Status.UNAVAILABLE,
+                code=outcome.code[:64],
+                problems=list(outcome.problems),
             )
         problems = validate_proposals(
             request, outcome.proposals, message.derived_text_sha256, outcome.provenance

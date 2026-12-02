@@ -15,6 +15,7 @@ import hashlib
 
 import pytest
 from django.db import connection, transaction
+from django.db.models.functions import Now
 from django.core.exceptions import PermissionDenied
 from django.core.management import CommandError, call_command
 from django.test import Client
@@ -540,19 +541,186 @@ def test_p3_40_evidence_required_but_absent_is_reported(m, monkeypatch):
     assert done.flags == [f"evidence_required_but_absent:{question.public_id}"]
 
 
+def read_again_now():
+    """9kg.109: a reading asked for once more waits out its backoff; make it due and run the worker again."""
+    PendingAction.objects.filter(kind="interpret_message", status="queued").update(
+        due_at=Now()
+    )
+    run_worker()
+
+
+def readings(received):
+    return list(
+        ReplyInterpretation.objects.filter(message=received)
+        .order_by("attempt")
+        .values_list("status", "code", "problems")
+    )
+
+
 def test_p3_39_a_quote_that_is_not_in_the_reply_gets_one_repair_then_no_proposal(
     m, monkeypatch
 ):
     bad = interpretation(answer(quotes=("I wrote everything",)))
     seen = script(monkeypatch, bad, bad, bad)
     _, received = delivered(m)
-    run_worker()
+    read_again_now()
+    read_again_now()  # nothing left to ask: the bound is the action's two attempts
+    # each attempt is the call and its one repair; the reading is asked for once more (9kg.109), then staff
+    assert seen["calls"] == 4
+    why = [
+        "quote_not_found_once_in_the_applicants_own_text",
+        "quote_too_short_or_only_placeholders",
+    ]
+    assert readings(received) == [
+        ("abandoned", "invalid_output_after_repair", why),
+        ("unavailable", "invalid_output_after_repair", why),
+    ]
+    assert (
+        not ReplyInterpretation.objects.filter(message=received)
+        .exclude(proposals=[])
+        .exists()
+    )
+    assert not PendingAction.objects.filter(
+        kind="interpret_message", status="queued"
+    ).exists()
+
+
+def test_9kg109_a_refused_reading_is_asked_for_once_more_and_a_good_second_reading_completes(
+    m, monkeypatch
+):
+    bad = interpretation(answer(quotes=("I wrote everything",)))
+    seen = script(monkeypatch, bad, bad, interpretation(answer()))
+    _, received = delivered(m)
+    read_again_now()
+    assert seen["calls"] == 3
+    assert [(status, code) for status, code, _ in readings(received)] == [
+        ("abandoned", "invalid_output_after_repair"),
+        ("completed", ""),
+    ]
+    assert PendingAction.objects.get(kind="interpret_message").status == "done"
+
+
+def test_9kg109_a_reading_the_schema_refused_records_which_fields_and_never_the_models_words(
+    m, monkeypatch
+):
+    broken = interpretation(answer())
+    broken["answers"][0]["outcome"] = "SECRET-CANARY ada@example.test"
+    seen = script(monkeypatch, broken)
+    _, received = delivered(m)
+    read_again_now()
+    assert seen["calls"] == 4
+    for status, code, problems in readings(received):
+        assert code == "invalid_output_after_repair"
+        assert problems == [
+            "schema:literal_error:answers.0.outcome",
+            "answer:tool-call",
+        ]
+    assert "canary" not in str(readings(received)).lower()
+
+
+def test_9kg109_a_failed_provider_call_is_asked_for_once_more(m, monkeypatch):
+    seen = script(
+        monkeypatch,
+        RuntimeError("synthetic provider failure"),
+        interpretation(answer()),
+    )
+    _, received = delivered(m)
+    read_again_now()
     assert seen["calls"] == 2
-    done = ReplyInterpretation.objects.get(message=received)
-    assert (done.status, done.code, done.proposals) == (
-        "unavailable",
-        "invalid_output_after_repair",
-        [],
+    assert [(status, code) for status, code, _ in readings(received)] == [
+        ("abandoned", "provider_RuntimeError"),
+        ("completed", ""),
+    ]
+
+
+def test_9kg109_a_provider_timeout_is_asked_for_once_more_and_a_reply_too_long_to_send_is_not(
+    m, monkeypatch
+):
+    seen = script(monkeypatch, TimeoutError("synthetic"), interpretation(answer()))
+    _, received = delivered(m)
+    read_again_now()
+    assert seen["calls"] == 2
+    assert [(status, code) for status, code, _ in readings(received)] == [
+        ("abandoned", "provider_TimeoutError"),  # what production showed
+        ("completed", ""),
+    ]
+    # each attempt reserved its requests from the shared budget: nothing is asked for free
+    assert [
+        r.reserved_requests
+        for r in ReplyInterpretation.objects.filter(message=received).order_by(
+            "attempt"
+        )
+    ] == [2, 2]
+    seen["calls"] = 0
+    _, long_reply = delivered(m, body="A long synthetic answer. " * 400)
+    read_again_now()
+    assert (
+        seen["calls"] == 0
+    )  # too long to send: no call, no second attempt, staff read it
+    assert readings(long_reply) == [("unavailable", "reply_too_long", [])]
+    assert not PendingAction.objects.filter(
+        kind="interpret_message", status="queued"
+    ).exists()
+
+
+def test_9kg109_the_owner_can_ask_again_for_a_reading_that_did_not_arrive_and_for_no_other(
+    m, monkeypatch, settings
+):
+    settings.CATALYST_REPLY_INTERPRETATION_ACTIVATION = 1
+    bad = interpretation(answer(quotes=("I wrote everything",)))
+    seen = script(monkeypatch, bad, bad, bad, bad, interpretation(answer()))
+    _, received = delivered(m)
+    read_again_now()
+    read_again_now()
+    assert seen["calls"] == 4 and readings(received)[-1][0] == "unavailable"
+
+    def again():
+        call_command(
+            "activate_reply_interpretation",
+            activation_version=1,
+            approval_ref="owner-go-synthetic",
+            again=True,
+        )
+
+    again()
+    again()  # the reading it queued is still open: nothing twice
+    assert PendingAction.objects.filter(kind="interpret_message").count() == 2
+    assert (
+        PendingAction.objects.filter(kind="interpret_message", status="queued").count()
+        == 1
+    )
+    activated = received.application.events.filter(
+        kind="reply_interpretation_activated"
+    )
+    assert activated.count() == 1 and activated.get().data["again"] is True
+    run_worker()
+    assert seen["calls"] == 5 and readings(received)[-1][:2] == ("completed", "")
+    again()  # a reading that arrived is never asked for again
+    assert PendingAction.objects.filter(kind="interpret_message").count() == 2
+
+
+def test_9kg109_a_reading_that_ended_for_another_reason_is_not_asked_for_again(
+    m, monkeypatch, settings
+):
+    settings.CATALYST_REPLY_INTERPRETATION_ACTIVATION = 1
+    seen = script(monkeypatch, interpretation(answer()))
+    settings.CATALYST_ASSESSMENT_DAILY_REQUESTS = (
+        1  # less than one attempt: no call is made
+    )
+    _, received = delivered(m)
+    assert seen["calls"] == 0 and readings(received) == [
+        ("unavailable", "daily_request_budget", [])
+    ]
+    settings.CATALYST_ASSESSMENT_DAILY_REQUESTS = 1000
+    call_command(
+        "activate_reply_interpretation",
+        activation_version=1,
+        approval_ref="owner-go-synthetic",
+        again=True,
+    )
+    assert (
+        PendingAction.objects.filter(kind="interpret_message").count() == 1
+        and seen["calls"] == 0
     )
 
 
@@ -770,15 +938,13 @@ def test_review_our_own_words_repeated_unquoted_are_never_the_applicants_answer(
     assert (
         "Which synthetic project best shows your work" not in reply_block
     )  # removed before it leaves
-    assert (
-        seen["calls"] == 2
-        and "quote_not_found_once_in_the_applicants_own_text" in seen["prompts"][1]
-    )
+    assert "quote_not_found_once_in_the_applicants_own_text" in seen["prompts"][1]
     received = InboundMessage.objects.order_by("-id").first()
-    assert (
-        ReplyInterpretation.objects.get(message=received).code
-        == "invalid_output_after_repair"
-    )
+    read_again_now()  # 9kg.109: asked for once more, refused the same way, then it is staff's
+    assert seen["calls"] == 4  # two attempts, each the call and its one repair
+    assert [code for _, code, _ in readings(received)] == [
+        "invalid_output_after_repair"
+    ] * 2 and readings(received)[-1][0] == "unavailable"
 
 
 def test_review_one_call_covers_every_pending_question_of_a_reply(
