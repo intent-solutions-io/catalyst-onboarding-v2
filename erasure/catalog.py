@@ -247,7 +247,7 @@ TABLES = {
             "id public_id round trigger snapshot_sha256 prompt_pack prompt_pack_sha256 rubric_version schema_version"
             " provider model_id output_mode library_version request_sha256 status error_code output_sha256"
             " validation_codes flags requests_used input_tokens output_tokens created_at finished_at"
-            " adopted_version_id application_id"
+            " adopted_version_id application_id marker_version"
         ),
     ),
     "assessments_evidencecapture": Table(

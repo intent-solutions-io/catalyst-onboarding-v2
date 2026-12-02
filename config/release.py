@@ -113,6 +113,11 @@ EXPAND_SAFE: dict[str, str] = {
         "agent-reply table with its grants and result-once trigger, which the previous image never reads or writes; "
         "no existing column, grant or trigger changes."
     ),
+    "assessments.0014_run_marker_version": (
+        "adds marker_version with a database default of 1 and widens the one-success-per-snapshot constraint to include "
+        "it; a previous image never names the column and never creates a second success for a snapshot, so its writes "
+        "remain valid."
+    ),
     "applications.0011_application_reference": (
         "adds the reference nullable, preserves imported labels and backfills other existing rows before adding "
         "uniqueness and format constraints; an empty database default plus a non-elevating BEFORE INSERT trigger "

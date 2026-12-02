@@ -767,6 +767,7 @@ def test_p3_31_56_a_crash_after_the_call_is_counted_and_yields_at_most_one_resul
             status="succeeded",
             output={"x": 1},
             finished_at=run.finished_at,
+            marker_version=run.marker_version,  # t1x.3: one success per snapshot and marker set
         )
 
 
