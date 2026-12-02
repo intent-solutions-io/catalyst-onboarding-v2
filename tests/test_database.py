@@ -199,6 +199,7 @@ APPROVED_MIGRATIONS = {
         "workflow",
         "0008_provider_retry_attempt_bound",
     ),  # t1x.4: provider retries may raise the attempt bound
+    ("correspondence", "0029_agent_reply"),
 }
 
 

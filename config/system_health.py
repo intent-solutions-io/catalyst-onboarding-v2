@@ -561,6 +561,11 @@ STAGE_WAITS = {
     "assessing": "assessing",
     "awaiting_decision": "awaiting_decision",
     "on_hold": "on_hold",
+    # 039 slice H: the conversation-side waits, counted and printed; they page only when the owner lists them.
+    "awaiting_answers": "awaiting_answers",
+    "contact_verified": "contact_verified",
+    "submitted": "submitted",
+    "lapsed": "lapsed",
 }
 # A sent agreement still awaiting the applicant's signature, or the countersignature once the applicant signed.
 AWAITING_SIGNATURE = ("not_started", "partially_signed", "signing_complete_observed")
@@ -585,6 +590,19 @@ def _stage_wait(stage: str):
     return Application.objects.filter(stage=stage).annotate(
         started_at=Coalesce(Subquery(entered.values("occurred_at")[:1]), "updated_at")
     )
+
+
+def awaiting_signature(application) -> bool:
+    """039 slice H: whether a current, issued agreement of this application awaits a signature (the same rule as the
+    `issued_agreements` wait). Kept here so the assessments app never names the signing app (test_p3_50)."""
+    from agreements.models import AgreementInstance
+
+    return AgreementInstance.objects.filter(
+        application=application,
+        replaced_at__isnull=True,
+        issue_status="issued",
+        signing_status__in=AWAITING_SIGNATURE,
+    ).exists()
 
 
 def _waits() -> dict:

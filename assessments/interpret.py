@@ -80,7 +80,13 @@ def daily_requests_used() -> int:
 
     from workflow import journal
 
-    restored = _today(AssessmentInvocation) + _today(ReplyInterpretation)
+    from correspondence.models import AgentReply
+
+    restored = (
+        _today(AssessmentInvocation)
+        + _today(ReplyInterpretation)
+        + _today(AgentReply)  # 039 slice F: the agent's three passes share the budget
+    )
     return max(
         restored, journal.usage_high_water(datetime.now(UTC).strftime("%Y-%m-%d"))
     )

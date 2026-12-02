@@ -453,6 +453,9 @@ DISPATCH_SETTINGS = (
     "CATALYST_REPLY_POLICY_MAX_APPLIED",
     "CATALYST_REPLY_INTERPRETATION_ACTIVATION",
     "CATALYST_FOREIGN_THREAD_RESOLVER",
+    "CATALYST_AGENT_CORRESPONDENCE_ACTIVATION",
+    "CATALYST_AGENT_REPLIES_PER_APPLICATION_DAILY",
+    "CATALYST_AGENT_REPLY_ENQUEUE",
 )
 REPLY_TRUST_RULES = (
     "sender_and_thread",
@@ -478,7 +481,8 @@ def dispatch_problems(settings, environ: Mapping[str, str]) -> list[str]:
         "CATALYST_REPLY_INTERPRETER",
         "CATALYST_ANSWERS_CONFIRMED_HOOK",
         "CATALYST_REPLY_APPLY_GATE",
-    ):  # P3 3B.3; 9kg.99
+        "CATALYST_AGENT_REPLY_ENQUEUE",
+    ):  # P3 3B.3; 9kg.99; 039 slice F
         path = getattr(settings, name, None)
         if path is not None and not str(path).startswith("assessments."):
             problems.append(f"{name} must name an assessments object")
@@ -498,6 +502,19 @@ def dispatch_problems(settings, environ: Mapping[str, str]) -> list[str]:
         if type(limit) is not int or not 1 <= limit <= 20:
             problems.append(
                 "CATALYST_REPLY_INTERPRETATION_ACTIVATION 2 needs CATALYST_REPLY_POLICY_MAX_APPLIED between 1 and 20"
+            )
+    # 039 slice F: 0 off, 1 shadow, 2 act; acting needs a positive per-application daily cap.
+    agent_level = getattr(settings, "CATALYST_AGENT_CORRESPONDENCE_ACTIVATION", 0)
+    if type(agent_level) is not int or agent_level not in (0, 1, 2):
+        problems.append(
+            "CATALYST_AGENT_CORRESPONDENCE_ACTIVATION must be 0 (off), 1 (shadow) or 2 (act)"
+        )
+    elif agent_level == 2:
+        cap = getattr(settings, "CATALYST_AGENT_REPLIES_PER_APPLICATION_DAILY", 0)
+        if type(cap) is not int or not 1 <= cap <= 10:
+            problems.append(
+                "CATALYST_AGENT_CORRESPONDENCE_ACTIVATION 2 needs "
+                "CATALYST_AGENT_REPLIES_PER_APPLICATION_DAILY between 1 and 10"
             )
     # 9kg.98: the reply trust rule is one of its two known values, so a typo can never read as the wider one.
     if (

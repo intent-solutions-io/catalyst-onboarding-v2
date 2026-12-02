@@ -31,6 +31,7 @@ from typing import Protocol
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.db.models.functions import Now
 from django.utils.module_loading import import_string
 
@@ -73,6 +74,9 @@ QUOTE_STRIP_VERSION = 1
 # 9kg.99: the actor recorded on everything the reply policy applies (links, the item resolution, the event).
 REPLY_POLICY_VERSION = "1"
 REPLY_POLICY_ACTOR = f"policy:reply_interpretation:v{REPLY_POLICY_VERSION}"
+MATERIALITY_ACTOR = (
+    "agent:bob:materiality"  # 039 slice F: config.authority.actor_ref("materiality")
+)
 
 # 016 F, reason-to-permission table (as amended in 2B.2 and 2B.3).
 HARD_BOUNCE_REASON_MIN = 10
@@ -184,6 +188,12 @@ ACKNOWLEDGE_ONLY = {
     "twenty_field_overwritten",
     "twenty_request_rejected",
     "twenty_projection_failed",
+    # 039 slice F: the onboarding agent's Tier 3 hand-offs; the `agent_escalated` event states the facts, the policy,
+    # what was attempted, the recommendation and the decision required, and a person acknowledges once they acted
+    "agent_legal_interpretation",
+    "agent_withdrawal",
+    "agent_outside_authority",
+    "agent_operational_blocker",
 }
 # 9kg.41 (owner decision on the PR #93 review): a suspended or capped snapshot closes only through the human-only
 # decision on the decision screen (which resolves it) or a later successful run, never by an acknowledgement that would
@@ -648,11 +658,19 @@ class ProcessReply:
                 except IntegrityError:
                     pass  # already held by an earlier run of this idempotent action
             create_interpretation(application, message)
+        from .lifecycle import act_on_withdrawal_intent
+
+        act_on_withdrawal_intent(
+            application, message
+        )  # 039 slice E: the link only; the click confirms
         open_item(
             "reply_needs_review",
             f"inbound:{message.public_id}",
             application=application,
         )
+        seam = getattr(settings, "CATALYST_AGENT_REPLY_ENQUEUE", None)
+        if seam:  # 039 slice F: the agent decides (its activation and the authority matrix); fixed in code
+            import_string(seam)(application, message)
 
 
 # --- P3 3B.3: coalesced, advisory reply interpretation (018 section 5.4) --------------------------------------
@@ -1101,13 +1119,16 @@ class InterpretMessage:
         if not reason:
             try:
                 with transaction.atomic():  # a failure leaves nothing half applied
+                    partial = any(p.outcome == "partial" for p in proposals)
                     _apply_outcomes(
                         application,
                         message,
                         links,
                         {by_ref[p.question_id]: p.outcome for p in proposals},
-                        actor=REPLY_POLICY_ACTOR,
-                        actor_type=ApplicationEvent.ActorType.SYSTEM,
+                        actor=MATERIALITY_ACTOR if partial else REPLY_POLICY_ACTOR,
+                        actor_type=ApplicationEvent.ActorType.AGENT
+                        if partial
+                        else ApplicationEvent.ActorType.SYSTEM,
                         resolution_code="confirmed_by_policy",
                         cancel_reason="decided_by_policy",
                         effects=ids,
@@ -1133,6 +1154,15 @@ class InterpretMessage:
         )
 
 
+def materiality_by_agent() -> bool:
+    """039 slice F: the agent may apply a partial answer (its activation at level 2 and the authority matrix)."""
+    from config import authority
+
+    return int(
+        getattr(settings, "CATALYST_AGENT_CORRESPONDENCE_ACTIVATION", 0) or 0
+    ) >= 2 and authority.permitted("judge_answer_materiality")
+
+
 def reply_policy_refusal(application, message, proposals, flags, questions=()) -> str:
     """9kg.99: why a completed, valid reading stays with staff, or "" when the policy may apply it. The reading's own
     conditions are checked here; whether the case may continue without a person is the routine-advance side's answer
@@ -1150,15 +1180,24 @@ def reply_policy_refusal(application, message, proposals, flags, questions=()) -
     if flags:
         return "flagged"
     if not proposals or any(p.outcome != "satisfied" for p in proposals):
-        return "not_every_question_satisfied"
+        # 039 slice F: under the agent's activation a partial answer is applied as partial; the reassessment it starts
+        # and the routine policy then judge whether the missing part matters (advance, or one focused follow-up
+        # inside the round cap). A question left unaddressed still stays with a person.
+        if not (
+            materiality_by_agent()
+            and proposals
+            and all(p.outcome in ("satisfied", "partial") for p in proposals)
+        ):
+            return "not_every_question_satisfied"
     if any(q.requires_evidence for q in questions):
         return "evidence_needs_a_person"
     limit = getattr(settings, "CATALYST_REPLY_POLICY_MAX_APPLIED", 0)
     applied = (
         QuestionReplyLink.objects.filter(
+            Q(actor_ref__startswith="policy:reply_interpretation:")
+            | Q(actor_ref__startswith=MATERIALITY_ACTOR),
             question__application=application,
             state="applied",
-            actor_ref__startswith="policy:reply_interpretation:",
         )
         .values("inbound_message_id")
         .distinct()
