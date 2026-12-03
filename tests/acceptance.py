@@ -1172,6 +1172,8 @@ P5_CASES = {
     "TEST-P5-19": [
         "test_provisioning_screen::test_p5_19_only_holders_of_a_provisioning_permission_open_the_screen_and_a_superuser_is_refused",
         "test_provisioning_screen::test_the_dossier_link_and_the_provisioning_screen_use_the_same_permissions",
+        "test_provisioning_screen::test_application_directory_shows_and_searches_reserved_company_email_only_for_authorized_staff",
+        "test_provisioning_screen::test_application_directory_omits_released_reservations",
         "test_provisioning_screen::test_p5_19_the_screen_shows_each_phase_the_next_action_and_its_owner",
         "test_provisioning_screen::test_p5_19_approving_through_the_screen_needs_csrf_and_the_digest_shown",
         "test_provisioning_screen::test_p5_19_a_refusal_keeps_what_was_typed_and_an_unknown_action_is_not_found",
@@ -2662,6 +2664,12 @@ P6_SUPPORTING = {
         "test_twenty_projection::test_bgl14_the_shipped_settings_keep_the_projection_off_and_empty",
         "test_twenty_projection::test_bgl14_the_client_refuses_an_unpinned_or_unconfigured_target_before_sending",
         "test_effect_registry::test_9kg62_the_scanner_knows_every_write_method_of_each_provider_client",
+    ],
+    "asa the worker deletes an erased person's mail copies for the mail_sent and mail_inbox handoffs": [
+        "test_erasure_mail::test_asa_the_worker_deletes_only_the_persons_copies_in_both_folders",
+        "test_erasure_mail::test_asa_a_rerun_is_idempotent_and_queueing_twice_makes_one_action",
+        "test_erasure_mail::test_asa_only_web_and_worker_may_open_the_mailbox_in_a_live_environment",
+        "test_erasure_mail::test_asa_the_command_queues_only_for_an_erased_person_and_never_prints_the_address",
     ],
     "t1x.2 the authority matrix, Bob's agent account and the agent actor type (039 slice A)": [
         "test_authority::test_039_an_unknown_action_is_tier_3_and_tier_3_is_never_permitted",
