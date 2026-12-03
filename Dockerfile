@@ -5,6 +5,8 @@
 FROM cgr.dev/chainguard/wolfi-base@sha256:28c39be5a5e1e9b85081c10740e8495f6518a865b23bc6a486637c4b21e74b43 AS runtime
 COPY scripts/install_python_runtime.sh /tmp/install_python_runtime.sh
 RUN sh /tmp/install_python_runtime.sh && rm /tmp/install_python_runtime.sh
+# Security floor (CVE-2026-124709, High): the pinned base carries openssl-4.0 4.0.3-r8; take 4.0.4-r0 or later.
+RUN apk add --no-cache 'openssl-4.0-libcrypto>=4.0.4-r0' 'openssl-4.0-libssl>=4.0.4-r0'
 
 FROM runtime AS test-runtime
 RUN apk add --no-cache openssl-4.0 bash git coreutils
