@@ -132,7 +132,8 @@ def classify(application, *, mail_down: bool | None = None) -> Verdict:
         from applications.staff import active_challenge
 
         challenge = active_challenge(application)
-        if challenge is not None and challenge.expires_at > _now():
+        if challenge is not None and challenge.expires_at > _now() and not items:
+            # An open staff item still shows (it is classified below): the wait never hides it (PR #230 review).
             return Verdict("waiting_on_applicant_verification", WAITING)
     if stage == Stage.AWAITING_ANSWERS:
         open_q = Question.objects.filter(

@@ -383,3 +383,6 @@ def test_t1x9_an_unverified_case_with_a_live_link_waits_on_the_applicant_in_any_
         "waiting_on_applicant_verification",
         coordinator.WAITING,
     )
+    # An open staff item is never hidden behind the applicant wait (PR #230 review).
+    open_item("processing_error", "coordinator-probe-wait", application=app)
+    assert coordinator.classify(app).kind == coordinator.STAFF
