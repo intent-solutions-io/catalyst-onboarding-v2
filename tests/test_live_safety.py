@@ -838,6 +838,7 @@ def populated(a, monkeypatch, settings):
                 ["Which part did you write?"],
                 ["satisfied"],
                 "I wrote the synthetic tokenizer.",
+                "staff",
             )
         ],
     )
@@ -897,8 +898,8 @@ def test_oc4_9_a_builder_that_sends_an_undeclared_field_fails_the_absence_check(
 
 
 BUILDER_PIN = (
-    "4",
-    "1bdfbf14b219a8d139890fe5c8c24bb587c0c02fbdf75925ad0317af99e7eff3",
+    "5",
+    "9cc68d84863dc5c1a2acb179d6192060adc561ea5c11a936737c3af408188560",
 )  # (approval.BUILDER_VERSION, sha256 of the sources below)
 
 
