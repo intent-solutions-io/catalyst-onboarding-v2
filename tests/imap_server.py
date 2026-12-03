@@ -2,7 +2,8 @@
 in-process: implicit TLS with run-time test certificates (tests/tls_certs.py), or plaintext only to prove the
 client refuses it. It implements the small IMAP4rev1 subset the collector uses: CAPABILITY, LOGIN, EXAMINE and
 SELECT (with UIDVALIDITY and UIDNEXT), UID SEARCH (UID ranges and a Message-ID header search), UID FETCH
-(RFC822.SIZE, INTERNALDATE, BODY.PEEK[], BODY.PEEK[HEADER]), APPEND, NOOP, LOGOUT.
+(RFC822.SIZE, INTERNALDATE, BODY.PEEK[], BODY.PEEK[HEADER]), UID STORE +FLAGS (\\Deleted), UID EXPUNGE (asa),
+APPEND, NOOP, LOGOUT.
 
 Mailbox state is a dict of folders, each with a UIDVALIDITY, a UIDNEXT and its messages, so tests can add
 mail, renumber a folder (a UIDVALIDITY change) and count what the client appended. Like RFC 9051 permits, a UID
@@ -26,6 +27,7 @@ class Folder:
         self.uidvalidity = uidvalidity
         self.uidnext = 1
         self.messages = []  # (uid, bytes, internaldate)
+        self.deleted = set()  # UIDs flagged \\Deleted, not yet expunged (asa)
 
     def add(self, data: bytes, internaldate='"13-Oct-2026 10:00:00 +0000"') -> int:
         uid = self.uidnext
@@ -38,7 +40,9 @@ class ScriptedIMAP:
     def __init__(self, tls=None, login_reply="OK", folders=("INBOX", "Sent")):
         self.tls = tls  # a tests.tls_certs.Pair; None serves plaintext (the client must refuse it)
         self.login_reply = login_reply
-        self.folders = {name: Folder(uidvalidity=1000 + i) for i, name in enumerate(folders)}
+        self.folders = {
+            name: Folder(uidvalidity=1000 + i) for i, name in enumerate(folders)
+        }
         self.commands = []
         self.fetches = []  # (uid, requested items, body bytes returned): the client/server boundary for TEST-P2-15
         self.logins = 0
@@ -53,8 +57,10 @@ class ScriptedIMAP:
                     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
                     context.load_cert_chain(outer.tls.cert, outer.tls.key)
                     try:
-                        self.request = context.wrap_socket(self.request, server_side=True)
-                    except (ssl.SSLError, OSError):
+                        self.request = context.wrap_socket(
+                            self.request, server_side=True
+                        )
+                    except ssl.SSLError, OSError:
                         self.request = None
                         return
                 super().setup()
@@ -94,7 +100,9 @@ class ScriptedIMAP:
                     with outer._lock:
                         outer.logins += 1
                     if outer.login_reply != "OK":
-                        self.send(f"{tag} NO [AUTHENTICATIONFAILED] synthetic refusal".encode())
+                        self.send(
+                            f"{tag} NO [AUTHENTICATIONFAILED] synthetic refusal".encode()
+                        )
                     else:
                         self.ok(tag, "LOGIN completed")
                 elif verb in ("SELECT", "EXAMINE"):
@@ -105,43 +113,82 @@ class ScriptedIMAP:
                         return True
                     self.selected = name
                     self.send(f"* {len(folder.messages)} EXISTS".encode())
-                    self.send(f"* OK [UIDVALIDITY {folder.uidvalidity}] UIDs valid".encode())
-                    self.send(f"* OK [UIDNEXT {folder.uidnext}] predicted next UID".encode())
-                    self.ok(tag, f"[{'READ-ONLY' if verb == 'EXAMINE' else 'READ-WRITE'}] {verb} completed")
+                    self.send(
+                        f"* OK [UIDVALIDITY {folder.uidvalidity}] UIDs valid".encode()
+                    )
+                    self.send(
+                        f"* OK [UIDNEXT {folder.uidnext}] predicted next UID".encode()
+                    )
+                    self.ok(
+                        tag,
+                        f"[{'READ-ONLY' if verb == 'EXAMINE' else 'READ-WRITE'}] {verb} completed",
+                    )
                 elif verb == "UID SEARCH":
                     folder = outer.folders[self.selected]
                     match = re.fullmatch(r"UID (\d+):\*", args.strip(), re.I)
-                    since = re.fullmatch(r"SINCE (\d{1,2}-[A-Za-z]{3}-\d{4})", args.strip(), re.I)
+                    since = re.fullmatch(
+                        r"SINCE (\d{1,2}-[A-Za-z]{3}-\d{4})", args.strip(), re.I
+                    )
                     if match:
                         start = int(match.group(1))
                         uids = [u for u, _, _ in folder.messages if u >= start]
                         if not uids and folder.messages:
-                            uids = [folder.messages[-1][0]]  # the n:* quirk: the highest UID even when below n
+                            uids = [
+                                folder.messages[-1][0]
+                            ]  # the n:* quirk: the highest UID even when below n
                     elif since:  # RFC 9051: the internal date is on or after the day (the Sent reader, 9kg.49)
                         floor = datetime.strptime(since.group(1), "%d-%b-%Y").date()
-                        uids = [u for u, _, date in folder.messages
-                                if datetime.strptime(date.strip('"').split(" ")[0], "%d-%b-%Y").date() >= floor]
+                        uids = [
+                            u
+                            for u, _, date in folder.messages
+                            if datetime.strptime(
+                                date.strip('"').split(" ")[0], "%d-%b-%Y"
+                            ).date()
+                            >= floor
+                        ]
                     else:
-                        header = re.fullmatch(r'HEADER (\S+) "?([^"]*)"?', args.strip(), re.I)
+                        header = re.fullmatch(
+                            r'HEADER (\S+) "?([^"]*)"?', args.strip(), re.I
+                        )
                         needle = header.group(2).lower().encode() if header else b"\x00"
-                        uids = [u for u, data, _ in folder.messages if needle in data.lower()]
-                    self.send(("* SEARCH " + " ".join(str(u) for u in uids)).strip().encode())
+                        uids = [
+                            u
+                            for u, data, _ in folder.messages
+                            if needle in data.lower()
+                        ]
+                    self.send(
+                        ("* SEARCH " + " ".join(str(u) for u in uids)).strip().encode()
+                    )
                     self.ok(tag)
                 elif verb == "UID FETCH":
                     folder = outer.folders[self.selected]
                     uid_text, _, items = args.partition(" ")
-                    found = [(i + 1, u, d, date) for i, (u, d, date) in enumerate(folder.messages) if str(u) == uid_text]
+                    found = [
+                        (i + 1, u, d, date)
+                        for i, (u, d, date) in enumerate(folder.messages)
+                        if str(u) == uid_text
+                    ]
                     for seq, uid, data, date in found:
                         upper = items.upper()
                         if "BODY.PEEK[]" in upper:
-                            self.wfile.write(f"* {seq} FETCH (UID {uid} BODY[] {{{len(data)}}}\r\n".encode() + data + b")\r\n")
+                            self.wfile.write(
+                                f"* {seq} FETCH (UID {uid} BODY[] {{{len(data)}}}\r\n".encode()
+                                + data
+                                + b")\r\n"
+                            )
                             returned = len(data)
                         elif "BODY.PEEK[HEADER]" in upper:
                             head = data.split(b"\r\n\r\n", 1)[0] + b"\r\n\r\n"
-                            self.wfile.write(f"* {seq} FETCH (UID {uid} BODY[HEADER] {{{len(head)}}}\r\n".encode() + head + b")\r\n")
+                            self.wfile.write(
+                                f"* {seq} FETCH (UID {uid} BODY[HEADER] {{{len(head)}}}\r\n".encode()
+                                + head
+                                + b")\r\n"
+                            )
                             returned = len(head)
                         else:
-                            self.send(f"* {seq} FETCH (UID {uid} RFC822.SIZE {len(data)} INTERNALDATE {date})".encode())
+                            self.send(
+                                f"* {seq} FETCH (UID {uid} RFC822.SIZE {len(data)} INTERNALDATE {date})".encode()
+                            )
                             returned = 0
                         with outer._lock:
                             outer.fetches.append((uid, upper.strip(), returned))
@@ -156,7 +203,31 @@ class ScriptedIMAP:
                     self.rfile.readline()
                     with outer._lock:
                         uid = outer.folders[match.group(1)].add(data)
-                    self.ok(tag, f"[APPENDUID {outer.folders[match.group(1)].uidvalidity} {uid}] APPEND completed")
+                    self.ok(
+                        tag,
+                        f"[APPENDUID {outer.folders[match.group(1)].uidvalidity} {uid}] APPEND completed",
+                    )
+                elif (
+                    verb == "UID STORE"
+                ):  # asa: only `+FLAGS[.SILENT] (\\Deleted)` on a UID set
+                    folder = outer.folders[self.selected]
+                    uid_text, _, _flags = args.partition(" ")
+                    wanted = {int(u) for u in uid_text.split(",") if u.isdigit()}
+                    with outer._lock:
+                        folder.deleted |= wanted & {u for u, _, _ in folder.messages}
+                    self.ok(tag)
+                elif (
+                    verb == "UID EXPUNGE"
+                ):  # RFC 4315: only the named UIDs that carry \\Deleted
+                    folder = outer.folders[self.selected]
+                    wanted = {int(u) for u in args.strip().split(",") if u.isdigit()}
+                    with outer._lock:
+                        gone = wanted & folder.deleted
+                        folder.messages = [
+                            m for m in folder.messages if m[0] not in gone
+                        ]
+                        folder.deleted -= gone
+                    self.ok(tag)
                 elif verb == "NOOP":
                     self.ok(tag)
                 elif verb == "LOGOUT":
@@ -173,7 +244,11 @@ class ScriptedIMAP:
 
         self._server = Server(("127.0.0.1", 0), Handler)
         self.port = self._server.server_address[1]
-        self._thread = threading.Thread(target=self._server.serve_forever, kwargs={"poll_interval": POLL}, daemon=True)
+        self._thread = threading.Thread(
+            target=self._server.serve_forever,
+            kwargs={"poll_interval": POLL},
+            daemon=True,
+        )
 
     def start(self):
         self._thread.start()
