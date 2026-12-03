@@ -705,6 +705,9 @@ def test_dy7_5_parse_checks_each_entry_without_the_database():
         ([], "entry_not_an_object"),
         ({**entry(), "email": 5}, "email_not_text"),
         (entry(email="a" * 330 + "@example.test"), "address_too_long"),
+        # #207 review: a typed address over the column limit whose normalized key is shorter (NFKC composes
+        # "e" + combining acute into one character) is refused before the insert, not by the database.
+        (entry(email="e\u0301" * 170 + "@example.test"), "address_too_long"),
         (
             entry(user_agreement_version="NDA 0123456789ABCDEFGHIJ"),
             "user_agreement_version_label_looks_like_an_identifier",
@@ -712,6 +715,53 @@ def test_dy7_5_parse_checks_each_entry_without_the_database():
     ):
         with pytest.raises(adoption.Refused, match=f"^{code}$"):
             adoption.parse(raw)
+
+
+def test_dy7_5_an_envelope_already_adopted_in_either_role_is_refused_in_both_gates(
+    snapshot, tmp_path
+):
+    """#207 review: an envelope used as one person's NDA cannot be another's User Agreement, and the reverse."""
+    first = entry(
+        *QUILL,
+        envelope=OUTSIDE[1],
+        nda_envelope_id=OUTSIDE[2],
+        nda_version="nda-v1.1",
+    )
+    assert adopt(write(tmp_path, [first]))[0].returncode == 0
+    result, report = adopt(
+        write(
+            tmp_path,
+            [
+                entry(email="role-ua@example.test", envelope=OUTSIDE[2]),
+                entry(
+                    email="role-nda@example.test",
+                    envelope=OUTSIDE[3],
+                    nda_envelope_id=OUTSIDE[1],
+                    nda_version="nda-v1.1",
+                ),
+            ],
+            "roles.json",
+        )
+    )
+    assert result.returncode == 1
+    assert [e.get("code") for e in report["entries"]] == [
+        "envelope_already_adopted",
+        "nda_envelope_already_adopted",
+    ]
+
+
+def test_dy7_5_the_proving_record_is_locked_before_the_adoption_check():
+    """#207 review: proof() locks the proving import record (SELECT ... FOR UPDATE) before it looks for an earlier
+    adoption, so a concurrent run waits and then sees the committed event. FOR UPDATE needs the owner role the command
+    runs as (the end-to-end adoption tests exercise it); the application role used here cannot take the lock, so the
+    order is checked in the source."""
+    import inspect
+
+    source = inspect.getsource(adoption.proof)
+    assert "select_for_update()" in source
+    assert source.index("select_for_update()") < source.index(
+        "ApplicationEvent.objects"
+    )
 
 
 # --- erasure ------------------------------------------------------------------------------------------------------

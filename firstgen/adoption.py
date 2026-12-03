@@ -127,6 +127,10 @@ def parse(raw) -> Entry:
         if not _text(raw, name):
             raise Refused(f"missing_{name}")
     email = _text(raw, "email")
+    if len(email) > EMAIL_MAX:
+        raise Refused(
+            "address_too_long"
+        )  # the typed address is stored as Application.email (320 characters)
     try:
         key = email_key(email)
     except ValueError:
@@ -186,9 +190,20 @@ def proof(envelope: str) -> ImportedRecord:
     )
     if found is None:
         raise Refused("envelope_not_in_first_generation_snapshot")
+    # Serialise concurrent adoptions of this envelope: the lock lasts until the caller's transaction ends, so a
+    # second run waits and then sees the first run's committed event.
+    ImportedRecord.objects.select_for_update().get(pk=found.pk)
     if AgreementInstance.objects.filter(envelope_id=envelope).exists():
         raise Refused("envelope_owned_by_a_v2_case")
-    if ApplicationEvent.objects.filter(kind=EVENT, data__ua_record=found.pk).exists():
+    if (
+        ApplicationEvent.objects.filter(kind=EVENT)
+        .filter(
+            Q(data__ua_record=found.pk)
+            | Q(data__ua_envelope_id=envelope)
+            | Q(data__nda_envelope_id=envelope)
+        )
+        .exists()
+    ):
         raise Refused("envelope_already_adopted")
     return found
 
@@ -202,9 +217,11 @@ def nda_record(envelope: str):
         raise Refused("nda_envelope_attached_to_a_case")
     if AgreementInstance.objects.filter(envelope_id=envelope).exists():
         raise Refused("nda_envelope_owned_by_a_v2_case")
-    if ApplicationEvent.objects.filter(
-        kind=EVENT, data__nda_envelope_id=envelope
-    ).exists():
+    if (
+        ApplicationEvent.objects.filter(kind=EVENT)
+        .filter(Q(data__nda_envelope_id=envelope) | Q(data__ua_envelope_id=envelope))
+        .exists()
+    ):
         raise Refused("nda_envelope_already_adopted")
     return records[0] if records else None
 
