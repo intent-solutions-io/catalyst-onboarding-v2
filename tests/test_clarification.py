@@ -337,8 +337,9 @@ def test_p3_07_42_a_confirmed_answer_starts_one_reassessment_on_a_new_snapshot_w
     run_worker()
     prompt = seen["prompts"][0]
     assert (
-        "CONFIRMED ANSWERS" in prompt
+        "ACCEPTED ANSWERS" in prompt
         and "A1 (answer to:" in prompt
+        and "accepted by: staff" in prompt  # 9kg.108: a person confirmed this one
         and "tokenizer and the error recovery" in prompt
     )
     assert Application.objects.get(pk=app.pk).stage == "awaiting_decision"
@@ -1139,7 +1140,7 @@ def test_review_a_confirmed_answer_leaves_as_one_scrubbed_block_without_our_word
     seen = script(monkeypatch, valid())
     processing.confirm_question_outcome(inbound.pk, {q.pk: "satisfied"}, c.author)
     run_worker()
-    block = seen["prompts"][0].split("CONFIRMED ANSWERS")[1].split("EVIDENCE ITEMS")[0]
+    block = seen["prompts"][0].split("ACCEPTED ANSWERS")[1].split("EVIDENCE ITEMS")[0]
     assert "I wrote the tokenizer" in block and block.count("<<DATA alias=A") == 1
     for canary in ("ada@example.test", "555 010 2030"):
         assert canary not in block

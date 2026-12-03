@@ -2781,6 +2781,13 @@ P6_SUPPORTING = {
         "test_agent_scenarios::test_t1x10_scenario_10a_a_mixed_set_leaves_no_case_ownerless",
         "test_agent_scenarios::test_t1x10_scenario_10b_a_refused_action_escalates_once",
     ],
+    "9kg.108 and 9kg.109 who accepted an answer is told to the model; refused and stopped model answers say why": [
+        "test_assessment_provenance::test_9kg108_the_acceptor_of_an_answer_is_named_from_the_links",
+        "test_assessment_provenance::test_9kg108_pack_v5_tells_the_model_an_automatic_acceptance_was_not_read_by_a_person",
+        "test_assessment_provenance::test_9kg109_parser_messages_reduce_to_a_fixed_vocabulary",
+        "test_assessment_provenance::test_9kg109_malformed_tool_arguments_record_the_parser_kind_and_position",
+        "test_assessment_provenance::test_9kg109_a_budget_stop_names_the_bound_that_was_reached",
+    ],
 }
 
 # Cases with no pytest evidence of their own: shown only by a live script (026 section 16).

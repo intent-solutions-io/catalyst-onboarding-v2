@@ -21,6 +21,7 @@ ANSWER_CHECK = (
 )
 # The digest of each pack version as reviewed. Recomputed at every load; a mismatch refuses the run (TEST-P3-33).
 PINNED = {
+    "assessment_v5": "e8d52ba5b0e030a1ae21e464c43468b1302254f048897c4fbb4f3e32c4a684db",  # 9kg.108: A blocks say who accepted the answer (staff or the reply policy)
     "assessment_v4": "a029eb9120b63af43e5592310fad1cf01713efced3df31bf71bc84f2eb7d8f28",
     "assessment_v3": "75e5859c746e62f14d1c99a4bdbb75a4dec1eecdedefe035c24291847ead931f",
     "interpret_v1": "e375064b56dfa787c628dbc6822b65f76edfaa1373a92ce312ef6e0c79250592",

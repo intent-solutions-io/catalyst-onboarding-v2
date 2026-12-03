@@ -93,6 +93,42 @@ def _field_names(schema) -> set:
     return names
 
 
+# 9kg.109: the JSON parser's own message for malformed tool-call arguments, as a fixed kind and a position bucket, so an
+# unescaped quote, a raw control character and a cut-off string read differently. The parser's message carries
+# positions only; it is matched against this fixed list and never stored.
+JSON_PARSER_KINDS = (
+    ("control_character", re.compile(r"control character", re.I)),
+    ("invalid_escape", re.compile(r"invalid (escape|unicode)", re.I)),
+    ("eof", re.compile(r"EOF while parsing", re.I)),
+    ("trailing", re.compile(r"trailing (characters|comma)", re.I)),
+    ("key_not_string", re.compile(r"key must be a string", re.I)),
+    ("expected_separator", re.compile(r"expected `?[,:\]}]", re.I)),
+    ("expected_value", re.compile(r"expected (value|ident|`?\w)", re.I)),
+)
+_COLUMN = re.compile(r"column (\d+)")
+
+
+def json_parser_code(message) -> str:
+    """`json:<kind>:<position bucket>` for one parser message; anything unrecognised is `other` / `unknown`."""
+    text = str(message or "")
+    kind = next(
+        (k for k, pattern in JSON_PARSER_KINDS if pattern.search(text)), "other"
+    )
+    found = _COLUMN.search(text)
+    column = int(found.group(1)) if found else -1
+    if column < 0:
+        bucket = "unknown"
+    elif column < 100:
+        bucket = "lt100"
+    elif column < 1000:
+        bucket = "lt1000"
+    elif column < 10000:
+        bucket = "lt10000"
+    else:
+        bucket = "ge10000"
+    return f"json:{kind}:{bucket}"
+
+
 def schema_problems(exc, output_type) -> list:
     """Reason codes for an answer the typed schema refused: `schema:<error type>:<field path>`, from the validation
     error the library chains to its retries-exhausted error (pinned by a test). Fixed vocabulary only, never model
@@ -118,6 +154,16 @@ def schema_problems(exc, output_type) -> list:
             code = f"schema:{kind}:{path}"[:100]
             if code not in found:
                 found.append(code)
+        if any(code.startswith("schema:json_invalid") for code in found):
+            # 9kg.109: say how the arguments were malformed. Context is read for the parser message only (positions,
+            # no model text), and only reduced to the fixed vocabulary above.
+            for error in errors(
+                include_url=False, include_context=True, include_input=False
+            ):
+                if error.get("type") == "json_invalid":
+                    code = json_parser_code((error.get("ctx") or {}).get("error", ""))
+                    if code not in found:
+                        found.append(code)
         return found[:SCHEMA_CODES]
     except Exception:  # noqa: BLE001  a diagnostic must never turn a rejected answer into a crash
         return []
@@ -168,7 +214,27 @@ def answer_shape(messages) -> list:
 
 
 class BudgetStop(Exception):
-    pass
+    """A request bound of the attempt was reached. 9kg.109: the code names which bound
+    (`usage_limit_exceeded:<limit>`), and `problems` says how the model's last answer ended."""
+
+    def __init__(self, code: str = "usage_limit_exceeded", problems=()):
+        super().__init__(code)
+        self.code, self.problems = code, list(problems)
+
+
+USAGE_LIMITS = (
+    "request_limit",
+    "tool_calls_limit",
+    "total_tokens_limit",
+    "output_tokens_limit",
+    "input_tokens_limit",
+)
+
+
+def limit_name(exc) -> str:
+    """Which usage bound the library says was reached, from its own fixed limit names; anything else `other`."""
+    text = str(exc)
+    return next((name for name in USAGE_LIMITS if name in text), "other")
 
 
 class ProviderError(Exception):
@@ -463,8 +529,10 @@ def run_checked(
             raise
         except approval.NotApproved as exc:
             raise ModelUnavailable(str(exc)) from None
-        except UsageLimitExceeded:
-            raise BudgetStop("usage_limit_exceeded") from None
+        except UsageLimitExceeded as exc:
+            raise BudgetStop(
+                f"usage_limit_exceeded:{limit_name(exc)}", answer_shape(exchanged)
+            ) from None
         except UnexpectedModelBehavior as exc:
             code = (
                 "invalid_output_after_repair"
