@@ -95,6 +95,11 @@ RESOLUTIONS = {
         "dismiss": "resolve_exception",
         "associate": "resolve_identity_exception",
     },
+    # 9kg.106: mail from the address of exactly one open application, attached to that case for review.
+    "unmatched_known_applicant": {
+        "dismiss": "resolve_exception",
+        "associate": "resolve_identity_exception",
+    },
     "reply_unverified": {
         "associate": "resolve_identity_exception",
         "dismiss": "resolve_identity_exception",
@@ -157,6 +162,8 @@ ACKNOWLEDGE_ONLY = {
     # P3 3B.1: acknowledged after staff act (a new submission with claims, or a re-fetch on /staff/p3/)
     "claims_missing",
     "adoption_changed",
+    # 9kg.106: one rolling item counting unmatched mail from unknown senders; acknowledged after review
+    "unmatched_mail_digest",
     "evidence_collection_failed",
     # P3 3B.2: acknowledged by staff; also resolved by the system when a later run succeeds or staff rerun
     "assessment_failed",
