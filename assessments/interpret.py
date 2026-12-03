@@ -269,7 +269,7 @@ class Interpreter:
         except agent.InvalidOutput as exc:
             return InterpretUnavailable(exc.code, problems=tuple(exc.problems))
         except agent.BudgetStop as exc:
-            return InterpretUnavailable(str(exc))
+            return InterpretUnavailable(str(exc), problems=tuple(exc.problems))
         except agent.ProviderError as exc:
             return InterpretUnavailable(
                 f"provider_{exc}", retry_after=exc.retry_after, retryable=exc.retryable

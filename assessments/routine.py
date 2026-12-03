@@ -299,6 +299,7 @@ class RoutineAdvance:
                 application,
                 run,
                 f"self_caused:{type(exc).__name__}:{code}"[:120],
+                problems=list(getattr(exc, "problems", []))[:16],
             )
             return
         usage = {
@@ -561,7 +562,9 @@ class RoutineAdvance:
 
         return (Status.DONE, reason, write, None)
 
-    def _hold_early(self, claim, application, run, reason: str):
+    def _hold_early(self, claim, application, run, reason: str, problems=()):
+        # 9kg.109: why the draft or the check was refused, as fixed reason codes (agent.InvalidOutput/BudgetStop).
+        detail = {"problems": list(problems)} if problems else {}
         if claim.final:
             return (
                 Status.DONE,
@@ -570,7 +573,7 @@ class RoutineAdvance:
                     event(
                         application,
                         "routine_hold_exhausted",
-                        {"run": str(run.public_id), "reason": reason},
+                        {"run": str(run.public_id), "reason": reason, **detail},
                     ),
                     open_item(
                         "routine_advance_failed",
@@ -586,12 +589,17 @@ class RoutineAdvance:
             lambda: event(
                 application,
                 "routine_held",
-                {"run": str(run.public_id), "reason": reason, "attempt": claim.attempt},
+                {
+                    "run": str(run.public_id),
+                    "reason": reason,
+                    "attempt": claim.attempt,
+                    **detail,
+                },
             ),
             timedelta(seconds=settings.CATALYST_ROUTINE_RETRY_AFTER_SECONDS),
         )
 
-    def _hold(self, claim, application, run, reason: str) -> None:
+    def _hold(self, claim, application, run, reason: str, problems=()) -> None:
         """A self-caused hold after the pre-call (the draft or the check failed): counted, then retried like a hold."""
 
         def write():
@@ -600,7 +608,7 @@ class RoutineAdvance:
             )
 
         status, error, early_write, due = self._hold_early(
-            claim, application, run, reason
+            claim, application, run, reason, problems
         )
 
         def both():
