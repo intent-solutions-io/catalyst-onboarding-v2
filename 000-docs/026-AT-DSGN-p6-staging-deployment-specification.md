@@ -75,7 +75,7 @@ record (P6-D-8).
 
 ## 4. The deployment unit (proposed)
 
-- **One image.** `python:3.14.10-slim` at the digest already pinned for the tests; dependencies installed
+- **One image.** the same digest-pinned Wolfi base and signed Python 3.14 runtime package used by the tests; dependencies installed
   `--require-hashes --no-deps`; non-root, read-only root filesystem, capabilities dropped, no new privileges; the
   commit as an OCI label and a read-only file; no secret in any layer.
 - **Processes from that image:**
@@ -2525,7 +2525,7 @@ production on a host, which stays the owner's go (`9kg.31.5`, `029` section 13).
   `mail_password` secret. The post-restore step (the reconcile kind: the Sent-folder read, never SMTP) runs in
   `post-restore` with the owner's login, and its lift runs in `restore` with the erasure key added for that run only,
   so the erasure key and the mail password are never in one process. `restore` keeps the administrator password and
-  has no route out. The trusted authserv-id is a required input too, or every inbound reply reads unverified. The
+  has no route out. The trusted authserv-id is a required input too; without it every inbound reply reads unverified under `CATALYST_REPLY_TRUST=provider_dmarc` (under the default `sender_and_thread`, `037`, a threaded reply from the verified address is trusted without it). The
   host firewall restricts the network's destinations to the mail host, and its readback is a deploy gate (`9kg.28`);
   Documenso's route is a separate decision with its canary (`9kg.31.2`). A test pins which services hold the route
   and the secret; the staging definition is unchanged.

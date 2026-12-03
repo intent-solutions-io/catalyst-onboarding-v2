@@ -257,10 +257,11 @@ REGISTRY = {
             JOURNALED_BEFORE, "the pause a reply places, prepared then recorded", PAUSE
         )
     },
-    "correspondence.processing:confirm_question_outcome": {
+    # 9kg.99: the staff confirmation and the reply policy share `_apply_outcomes`, where the entry is written.
+    "correspondence.processing:_apply_outcomes": {
         "journal": Site(
             JOURNALED_AFTER,
-            "a confirmed reply outcome, on commit",
+            "a confirmed reply outcome (by staff, or by the reply policy at level 2), on commit",
             ("reply_link_outcome",),
         )
     },

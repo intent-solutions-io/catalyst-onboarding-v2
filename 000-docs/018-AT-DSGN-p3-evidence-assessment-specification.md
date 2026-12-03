@@ -311,6 +311,9 @@ is superseded by the actual module).
 - **Authority:** proposals are stored on the run, never in `QuestionReplyLink`; staff still confirm through
   `confirm_question_outcome`, which requires a user and cannot be called by the handler. Turning on automatic
   application would need a new owner decision and new code, not a setting.
+  **That decision was taken on 2026-12-01 (`037`).** The handler still cannot call `confirm_question_outcome`; at
+  activation level 2 the correspondence side's reply policy applies a reading through the shared `_apply_outcomes`
+  under its own system actor, only under the conditions of `037` section 4.2.
 - **Eligibility default:** only `trusted` replies (not `staff_associated`, which `eligible()` admits) go to a
   model; the adapter adds this rule and a test proves it (pending the owner's decision P3-D-6).
 
@@ -459,7 +462,7 @@ These are numbered `P3-D-n` to avoid confusion with the recorded decisions `D-01
 | P3-D-3 | Real fetching | synthetic only through GATE-P3; real fetching at GATE-PILOT with a network egress allow-list | real public fetch in development | the guards already require it | GATE-PILOT |
 | P3-D-4 | POL-04 rubric shape | fixed criteria per rubric version, a rating per criterion, an advisory overall recommendation, no numeric score | criteria plus a score | a score invites thresholds and false precision | 3B.2 |
 | P3-D-5 | POL-04 model-proposed questions | never sent until staff approve each one | an approved question bank | fail-closed, matches J-06 and the existing constraints | 3B.3 |
-| P3-D-6 | Data-use boundary | synthetic only now; later, the minimized fields of 5.2, alias instead of name, only `trusted` replies, no stored raw outputs | wider content | minimum needed; staff-associated unverified mail is less trustworthy | 3B.2 (contract), live use (separate) |
+| P3-D-6 | Data-use boundary | synthetic only now; later, the minimized fields of 5.2, alias instead of name, only `trusted` replies, no stored raw outputs. Since `037` (2026-12-01) `trusted` includes a reply trusted by thread and sender without a provider result; a staff-associated reply is still never read by a model nor applied by the reply policy | wider content | minimum needed; staff-associated unverified mail is less trustworthy | 3B.2 (contract), live use (separate) |
 | P3-D-7 | Budgets | the table of section 6 for synthetic work; no live budget until prices are verified | other numbers | conservative, restart-proof | 3B.2 |
 | P3-D-8 | Model and SDK pin, output mode | pin one PydanticAI version and one MiniMax model (a generally available one, not the preview of F-10); tool output as the candidate, prompted as the fallback, both validated; the probe decides | native JSON-schema output | `response_format` is undocumented (F-12); "OpenAI-compatible" does not prove each feature | 3B.2 (pin), probe (B) |
 | P3-D-9 | POL-05 authority | one named decision group with the owner as its only member; one person may decide | two people for admit and decline | a one-person team; the schema keeps a nullable second actor | 3B.4 |
@@ -521,7 +524,7 @@ GATE-S1 and GATE-P2.
 | TEST-P3-22 | a fabricated alias or a quote not found verbatim fails validation, repairs once, then staff | 3B.2 |
 | TEST-P3-23 | `admit` with an unsupported required criterion is flagged, not altered | 3B.2 |
 | TEST-P3-24 | delimiter and role-marker injection is neutralized; the rendered request keeps its fencing | 3B.2 |
-| TEST-P3-25 | malformed output: one repair, never a third request; nothing partial stored | 3B.2 |
+| TEST-P3-25 | malformed output: one repair, never a third request in the attempt; nothing partial stored. Since 2026-12 (`9kg.104`) a rejected attempt is followed by one further attempt (the action's attempt bound, `CATALYST_ASSESSMENT_ATTEMPTS`) before the run ends for staff; every request stays counted | 3B.2 |
 | TEST-P3-26 | budgets per run and per application, including a race for the last unit on separate connections | 3B.2 |
 | TEST-P3-27 | provider timeout and server error: at most the stated attempts, then `failed` | 3B.2 |
 | TEST-P3-28 | input changed between freeze and call: `refused: input_changed`, no call | 3B.2 |
@@ -722,6 +725,32 @@ boundary. Their findings were applied before merge; the dispositions are below.
   - `result.usage` is a property;
   - `UsageLimits` has `total_tokens_limit` (F-4 corrected);
   - `retries=1` gives exactly one repair.
+  - **Amended 2026-12 (`9kg.104`):** an answer still rejected after its repair no longer ends the run at once. The
+    run is re-queued for one more attempt under the action's attempt bound, the bound a provider error already
+    retries under, and the pre-call checks every budget again. The rejected attempt is recorded as an
+    `assessment_output_rejected` event with reason codes only. An answer the typed schema refused is recorded as
+    `schema:<error type>:<field path>` codes built from the schema's own field names, never from model text.
+    Production read of 2026-12-01 (a dated snapshot): 14 of 67 runs had ended rejected with no retry, 10 of them
+    with no reason recorded.
+  - **Amended 2026-12 (`9kg.109`):** the reason codes recorded after the 2026-12-02 release named the cause of
+    most rejections. The live model wrote "no citations" as `null` (`schema:list_type:criteria.N.citations`),
+    which the typed schema refused on the call and on its repair. The output types now read a list in three
+    further ways and no other: a list written as `null` is empty, a list written as a JSON string is that list,
+    and one object where a list of objects belongs is a list of one. A required list that is absent or empty is
+    refused as before. The schema shown to the model is unchanged, and
+    every item rule and every check of 5.3 applies to the result (a rating above `insufficient_evidence` with
+    nothing cited is still refused by our own check). The other rejection seen (`schema:json_invalid`) is not
+    explained yet, so an answer that never reached our checks (the schema refused it, or it carried no tool
+    call) now also records how it ended: `finish:<reason>` when the provider gives one and `answer:<part
+    kinds>`, from the library's fixed vocabularies. An earlier answer's codes are no longer stored for it.
+  - **Amended 2026-12 (`9kg.109`), reply reading:** the message-level reading of 5.4 had no second attempt. A
+    reading whose answer was refused after its repair (by the typed schema or by our own checks), or whose
+    provider call failed, is now asked for once more under the action's two attempts, as an assessment already
+    is; the attempt that failed is kept as `abandoned` with its reason codes, so `abandoned` no longer means only
+    "never finished". Each attempt reserves its requests from the shared daily budget. In the same production
+    release one assessment rejected on its first attempt succeeded on its second, at temperature 0. `activate_reply_interpretation --again` (owner-run, with an approval reference) queues one new
+    reading for a reply whose newest reading ended that way before this change. A reply too long to send, a
+    spent budget and a model that may not be used are not asked for again.
 - **Live models.** They are refused in three layers:
   1. `ALLOW_MODEL_REQUESTS = False` is set when `assessments/agent.py` is imported, which is the only path to a
      model. **Deviation from 5.5:** it is not set in `ready()`, because importing PydanticAI costs about 2 s in
@@ -867,6 +896,11 @@ Released by the owner ("release 3B.3"). Test models only; no live model call, no
     derivative (coalesced). It covers `trusted` replies only (P3-D-6) and runs only when
     `CATALYST_REPLY_INTERPRETATION_ACTIVATION` (code-fixed, **0 by default**) is in force; earlier replies are
     released by the owner-run `activate_reply_interpretation`.
+  - **Levels (owner decision 2026-12-01, `037` section 4.2):** 1 is advisory, as described here. At 2 the reply
+    policy applies a completed, valid, unflagged reading in which every pending question is `satisfied`, on a
+    reply `trusted` by rule, when the routine-advance gate (`CATALYST_REPLY_APPLY_GATE`) says the case may
+    continue without a person. It has the effects of a staff confirmation under the actor
+    `policy:reply_interpretation:v1`. Every other reading stays advice for staff.
   - **Pre-call:** the message must still be undecided and eligible; the derivative digest must match; the
     interpreter's `admit` checks that the model is available and the shared daily budget allows an attempt; a
     `ReplyInterpretation` is recorded before the call.

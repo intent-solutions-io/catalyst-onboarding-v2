@@ -22,9 +22,17 @@
 
 Staff `reissue` opens a new round the same way: a resent welcome resets the password (the first-generation
 `--confirm-password-reset`), which the required reason records.
+
+A mail-host outage (bead catalyst-v2-9kg.110; owner decision 2026-12-02): before step 1 the action asks whether the
+IMAP host answers at all, sending no credential. When it does not, nothing is set and no round is used: the action
+returns to the queue for `CATALYST_SETUP_OUTAGE_RETRY_SECONDS` with its attempt refunded, and the series waits. A
+series that has waited `CATALYST_SETUP_OUTAGE_WAIT_SECONDS` is cancelled and staff are told. A host that answers
+with a certificate that does not verify is not an outage and runs the round as before. `resume_after_outage` (the
+owner-run `provisioning_setup_resume`) opens one new round for a request an outage already stopped.
 """
 
 import logging
+import re
 import secrets
 import string
 from datetime import timedelta
@@ -37,6 +45,7 @@ from django.db import transaction
 from django.db.models.functions import Now
 from django.views.decorators.debug import sensitive_variables
 
+from applications.models import ApplicationEvent
 from applications.reference import with_reference
 from config.mail import from_header, reply_to
 from correspondence.outbound import current_template_version
@@ -45,18 +54,38 @@ from workflow import ledger
 from workflow.models import PendingAction
 
 from . import adapter, core, mxroute
-from .credentials import ACTIVATE, ITEM_SETUP, ONE_TIME_PASSWORD, OTP_WELCOME, SWEEP, _supersede_and_reopen, recipient_problem
+from .credentials import (  # noqa: I001
+    ACTIVATE,
+    ITEM_SETUP,
+    ONE_TIME_PASSWORD,
+    OTP_WELCOME,
+    SWEEP,
+    _supersede_and_reopen,
+    open_setup,
+    recipient_problem,
+)
 from .handlers import _Action
-from .models import CredentialSetup
+from .models import LIVE_SETUP, CredentialSetup, ProvisioningRequest
 
 logger = logging.getLogger(__name__)
 Status = PendingAction.Status
 
 TEMPLATE = "provisioning_welcome_password"
-VARIABLES = frozenset({"display_name", "first_name", "mailbox_address", "mailbox_username", "password"})  # what a version may declare
+VARIABLES = frozenset(
+    {"display_name", "first_name", "mailbox_address", "mailbox_username", "password"}
+)  # what a version may declare
 PASSWORD_LENGTH = 20
 ALPHABET = string.ascii_letters + string.digits
 UNCERTAIN = ("password_set_uncertain", "welcome_send_uncertain")
+# 9kg.110: how a round ends when the login host does not answer, and what the waiting action and its limit are called.
+OUTAGE = "login_check_imap_unreachable"
+WAITING = "waiting_for_login_host"
+WAITED_TOO_LONG = "login_host_unreachable"
+RESUME_ACTOR = "owner_command:provisioning_setup_resume"
+RESUMED = "resumed_after_outage"
+APPROVAL_REF = re.compile(
+    r"[A-Za-z0-9][A-Za-z0-9._:#/-]{0,63}"
+)  # a plain label for the owner's go
 
 
 def generate_password() -> str:
@@ -64,7 +93,11 @@ def generate_password() -> str:
     letter and one digit (the classes a mail host commonly requires), within the documented 8 to 72 characters."""
     while True:
         candidate = "".join(secrets.choice(ALPHABET) for _ in range(PASSWORD_LENGTH))
-        if any(c.islower() for c in candidate) and any(c.isupper() for c in candidate) and any(c.isdigit() for c in candidate):
+        if (
+            any(c.islower() for c in candidate)
+            and any(c.isupper() for c in candidate)
+            and any(c.isdigit() for c in candidate)
+        ):
             return candidate
 
 
@@ -91,55 +124,199 @@ class SendPasswordWelcome(_Action):
     def _setup(self, claim):
         key = self._key(claim)
         setup_id = key.split(":")[1] if key.count(":") >= 2 else ""
-        return CredentialSetup.objects.select_related("request__application", "request__reservation").filter(
-            public_id=setup_id).first() if setup_id else None
+        return (
+            CredentialSetup.objects.select_related(
+                "request__application", "request__reservation"
+            )
+            .filter(public_id=setup_id)
+            .first()
+            if setup_id
+            else None
+        )
 
     def run(self, claim) -> None:
         setup = self._setup(claim)
         if setup is None:
             ledger.finish(claim, self, status=Status.DONE, error="no_setup")
             return
-        version = current_template_version(TEMPLATE)  # an approved version is final (9kg.1), so it is safe to read here
+        if self._waits_for_login_host(claim, setup):
+            return
+        version = current_template_version(
+            TEMPLATE
+        )  # an approved version is final (9kg.1), so it is safe to read here
         actor = f"pending_action:{claim.id}"
         try:
             with transaction.atomic():
-                application, request = core.lock(setup.request.application_id, setup.request_id)
-                setup = CredentialSetup.objects.select_for_update(of=("self",)).get(pk=setup.pk)
+                application, request = core.lock(
+                    setup.request.application_id, setup.request_id
+                )
+                setup = CredentialSetup.objects.select_for_update(of=("self",)).get(
+                    pk=setup.pk
+                )
                 ledger.fence(claim)
-                if setup.state == "set_pending":  # a crash during the exchange: the password may be set, the welcome gone
-                    CredentialSetup.objects.filter(pk=setup.pk).update(state="set_uncertain", updated_at=Now())
-                    _supersede_and_reopen(setup, request, actor, "earlier_exchange_unknown")
-                    ledger.finish(claim, self, status=Status.DONE, error="earlier_exchange_unknown")
+                if (
+                    setup.state == "set_pending"
+                ):  # a crash during the exchange: the password may be set, the welcome gone
+                    CredentialSetup.objects.filter(pk=setup.pk).update(
+                        state="set_uncertain", updated_at=Now()
+                    )
+                    _supersede_and_reopen(
+                        setup, request, actor, "earlier_exchange_unknown"
+                    )
+                    ledger.finish(
+                        claim,
+                        self,
+                        status=Status.DONE,
+                        error="earlier_exchange_unknown",
+                    )
                     return
-                if setup.mode != ONE_TIME_PASSWORD or setup.state != "invitation_pending" or request.status != "setup_pending":
-                    ledger.finish(claim, self, status=Status.DONE, error="nothing_to_send")
+                if (
+                    setup.mode != ONE_TIME_PASSWORD
+                    or setup.state != "invitation_pending"
+                    or request.status != "setup_pending"
+                ):
+                    ledger.finish(
+                        claim, self, status=Status.DONE, error="nothing_to_send"
+                    )
                     return
-                problem = (core.database_problem(application, request) or recipient_problem(application, setup)
-                           or template_problem(version)
-                           or ("imap_not_configured" if not settings.CATALYST_PROVISIONING_IMAP_HOST else ""))
+                problem = (
+                    core.database_problem(application, request)
+                    or recipient_problem(application, setup)
+                    or template_problem(version)
+                    or (
+                        "imap_not_configured"
+                        if not settings.CATALYST_PROVISIONING_IMAP_HOST
+                        else ""
+                    )
+                )
                 if problem:
-                    CredentialSetup.objects.filter(pk=setup.pk).update(state="cancelled", updated_at=Now())
+                    CredentialSetup.objects.filter(pk=setup.pk).update(
+                        state="cancelled", updated_at=Now()
+                    )
                     core.item(ITEM_SETUP, request, claim_id=claim.id)
-                    core.record(application, "provisioning_welcome_password_refused",
-                                {"request": str(request.public_id), "series": setup.series, "reason": problem}, actor)
+                    core.record(
+                        application,
+                        "provisioning_welcome_password_refused",
+                        {
+                            "request": str(request.public_id),
+                            "series": setup.series,
+                            "reason": problem,
+                        },
+                        actor,
+                    )
                     ledger.finish(claim, self, status=Status.DONE, error=problem)
                     return
                 attempt = setup.set_attempts + 1
-                CredentialSetup.objects.filter(pk=setup.pk).update(state="set_pending", set_started_at=Now(),
-                                                                   set_attempts=attempt, updated_at=Now())
-                core.enqueue(SWEEP, request, f"setup_sweep:{setup.public_id}:{attempt}",
-                             due_in=timedelta(seconds=settings.CATALYST_SETUP_SET_TIMEOUT_SECONDS))
+                CredentialSetup.objects.filter(pk=setup.pk).update(
+                    state="set_pending",
+                    set_started_at=Now(),
+                    set_attempts=attempt,
+                    updated_at=Now(),
+                )
+                core.enqueue(
+                    SWEEP,
+                    request,
+                    f"setup_sweep:{setup.public_id}:{attempt}",
+                    due_in=timedelta(
+                        seconds=settings.CATALYST_SETUP_SET_TIMEOUT_SECONDS
+                    ),
+                )
         except ledger.LeaseLost:
             return
         if transaction.get_connection().in_atomic_block:
             raise RuntimeError("refusing to call the mail host inside a transaction")
         try:  # a defect from here on leaves the action running until its lease ends: the next run treats the round as unknown
             code = self._exchange(setup, version)
-            ledger.finish(claim, self, status=Status.DONE, error=code, write=lambda: self._result(claim, setup, code))
+            ledger.finish(
+                claim,
+                self,
+                status=Status.DONE,
+                error=code,
+                write=lambda: self._result(claim, setup, code),
+            )
         except Exception as exc:
             raise ledger.LeftForRecovery from exc
 
-    @sensitive_variables("password", "values", "body", "page", "message")  # page: the HTML carries the password
+    def _waits_for_login_host(self, claim, setup) -> bool:
+        """9kg.110: True when the action was finished here because the host the login check needs does not answer.
+        Asked before anything is set, so an outage costs no password, no round and no attempt. Every other finding is
+        left to the round itself: the check transaction for a series that is no longer pending, and the round's own
+        ending for a host whose certificate does not verify."""
+        if (
+            setup.mode != ONE_TIME_PASSWORD
+            or setup.state != "invitation_pending"
+            or not settings.CATALYST_PROVISIONING_IMAP_HOST
+        ):
+            return False
+        try:
+            mxroute.login_host_answers()
+            return False
+        except adapter.AdapterError as exc:
+            if exc.code != "imap_unreachable":
+                return False
+        except Exception as exc:
+            logger.error(
+                "setup %s: the login host probe raised %s",
+                setup.public_id,
+                type(exc).__name__,
+            )
+            return False
+        actor = f"pending_action:{claim.id}"
+        details = {"request": str(setup.request.public_id), "series": setup.series}
+        waiting = CredentialSetup.objects.filter(
+            pk=setup.pk,
+            created_at__gte=Now()
+            - timedelta(seconds=settings.CATALYST_SETUP_OUTAGE_WAIT_SECONDS),
+        ).exists()
+
+        def note():  # once per series: the history says the series is waiting, not how many times it asked
+            application = setup.request.application
+            if not application.events.filter(
+                kind="provisioning_welcome_password_waiting",
+                data__request=details["request"],
+                data__series=setup.series,
+            ).exists():
+                core.record(
+                    application,
+                    "provisioning_welcome_password_waiting",
+                    {**details, "reason": OUTAGE},
+                    actor,
+                )
+
+        def give_up():
+            application, request = core.lock(
+                setup.request.application_id, setup.request_id
+            )
+            if CredentialSetup.objects.filter(
+                pk=setup.pk, state="invitation_pending"
+            ).update(state="cancelled", updated_at=Now()):
+                core.item(ITEM_SETUP, request, claim_id=claim.id)
+                core.record(
+                    application,
+                    "provisioning_welcome_password_refused",
+                    {**details, "reason": WAITED_TOO_LONG},
+                    actor,
+                )
+
+        if waiting:
+            ledger.finish(
+                claim,
+                self,
+                status=Status.QUEUED,
+                error=WAITING,
+                refund_attempt=True,
+                write=note,
+                due_in=timedelta(seconds=settings.CATALYST_SETUP_OUTAGE_RETRY_SECONDS),
+            )
+        else:
+            ledger.finish(
+                claim, self, status=Status.DONE, error=WAITED_TOO_LONG, write=give_up
+            )
+        return True
+
+    @sensitive_variables(
+        "password", "values", "body", "page", "message"
+    )  # page: the HTML carries the password
     def _exchange(self, setup, version) -> str:
         """Set the password, check the login, send the welcome. Returns "" or a reason code. The password is a local of
         this frame only; every exception is reduced to a code or a class name before it leaves."""
@@ -149,61 +326,195 @@ class SendPasswordWelcome(_Action):
         try:
             adapter.host().set_password(domain, local, password)
         except adapter.AdapterError as exc:
-            return "password_set_uncertain" if exc.unknown else f"password_set_rejected_{exc.code}"
-        except Exception as exc:  # a defect during the exchange: the request may have left
-            logger.error("setup %s: the credential operation raised %s", setup.public_id, type(exc).__name__)
+            return (
+                "password_set_uncertain"
+                if exc.unknown
+                else f"password_set_rejected_{exc.code}"
+            )
+        except (
+            Exception
+        ) as exc:  # a defect during the exchange: the request may have left
+            logger.error(
+                "setup %s: the credential operation raised %s",
+                setup.public_id,
+                type(exc).__name__,
+            )
             return "password_set_uncertain"
         try:
             accepted = mxroute.login_check(f"{local}@{domain}", password)
         except adapter.AdapterError as exc:
             return f"login_check_{exc.code}"  # could not check: the password is set, so this round ends and a new one sets another
         except Exception as exc:
-            logger.error("setup %s: the login check raised %s", setup.public_id, type(exc).__name__)
+            logger.error(
+                "setup %s: the login check raised %s",
+                setup.public_id,
+                type(exc).__name__,
+            )
             return "login_check_error"
         if not accepted:
             return "login_check_failed"
         name = setup.request.application.display_name
-        available = {"display_name": name, "first_name": first_name(name), "mailbox_address": reservation.address,
-                     "mailbox_username": local, "password": password}
+        available = {
+            "display_name": name,
+            "first_name": first_name(name),
+            "mailbox_address": reservation.address,
+            "mailbox_username": local,
+            "password": password,
+        }
         values = {name: available[name] for name in version.variables}
         try:
             subject, body = render(version, values)
             if version.subject_reference:
                 subject = with_reference(subject, setup.request.application.reference)
-            page = render_html(version, values)  # bgl.11 (parity integration): the HTML part, or "" for text only
+            page = render_html(
+                version, values
+            )  # bgl.11 (parity integration): the HTML part, or "" for text only
         except TemplateRefused as refused:
             return f"welcome_{refused}"
         finally:
             del values, password
-        message = EmailMultiAlternatives(subject=subject, to=[setup.recipient], body=body,
-                               from_email=from_header(), reply_to=reply_to(),  # bgl.6: the configured sender (config.mail)
-                               headers={"Message-ID": make_msgid(domain=urlsplit(settings.CATALYST_PUBLIC_BASE_URL).hostname)})
+        message = EmailMultiAlternatives(
+            subject=subject,
+            to=[setup.recipient],
+            body=body,
+            from_email=from_header(),
+            reply_to=reply_to(),  # bgl.6: the configured sender (config.mail)
+            headers={
+                "Message-ID": make_msgid(
+                    domain=urlsplit(settings.CATALYST_PUBLIC_BASE_URL).hostname
+                )
+            },
+        )
         if page:
             message.attach_alternative(page, "text/html")
         del body, page
         try:
             sent = message.send(fail_silently=False) == 1
         except Exception as exc:
-            logger.warning("setup %s: the welcome send failed (%s)", setup.public_id, type(exc).__name__)
+            logger.warning(
+                "setup %s: the welcome send failed (%s)",
+                setup.public_id,
+                type(exc).__name__,
+            )
             sent = False
         del message
         return "" if sent else "welcome_send_uncertain"
 
     def _result(self, claim, setup, code: str) -> None:
-        setup = CredentialSetup.objects.select_related("request__application").get(pk=setup.pk)
+        setup = CredentialSetup.objects.select_related("request__application").get(
+            pk=setup.pk
+        )
         request = setup.request
         actor = f"pending_action:{claim.id}"
         if setup.state != "set_pending":
             return  # the sweep already called this round uncertain and superseded it: keep that
         if not code:
-            CredentialSetup.objects.filter(pk=setup.pk).update(state="completed", completed_at=Now(), updated_at=Now())
+            CredentialSetup.objects.filter(pk=setup.pk).update(
+                state="completed", completed_at=Now(), updated_at=Now()
+            )
             if request.stop_requested_at is None:
                 core.set_status(request, "setup_complete")
                 core.enqueue(ACTIVATE, request, f"activate:{request.public_id}")
-            core.record(request.application, "provisioning_welcome_password_sent",
-                        {"request": str(request.public_id), "series": setup.series}, actor)
+            core.record(
+                request.application,
+                "provisioning_welcome_password_sent",
+                {"request": str(request.public_id), "series": setup.series},
+                actor,
+            )
             return
         if code in UNCERTAIN or code.startswith("login_check_"):
             # The password may be set and the welcome may have gone: never replayed; the next round sets a new one.
-            CredentialSetup.objects.filter(pk=setup.pk).update(state="set_uncertain", updated_at=Now())
+            CredentialSetup.objects.filter(pk=setup.pk).update(
+                state="set_uncertain", updated_at=Now()
+            )
         _supersede_and_reopen(setup, request, actor, code)
+
+
+# --- after an outage (9kg.110) ----------------------------------------------------------------------------------
+
+
+def stopped_by_outage(request) -> bool:
+    """The request's newest series ended only because the login host did not answer: superseded with the outage code,
+    or cancelled after waiting the limit. Read from the application's own history."""
+    last = request.setups.order_by("-series").first()
+    if last is None or last.state not in ("superseded", "cancelled"):
+        return False
+    kind, field, value = (
+        ("provisioning_setup_superseded", "code", OUTAGE)
+        if last.state == "superseded"
+        else ("provisioning_welcome_password_refused", "reason", WAITED_TOO_LONG)
+    )
+    ended = (
+        request.application.events.filter(
+            kind=kind, data__request=str(request.public_id), data__series=last.series
+        )
+        .order_by("-occurred_at", "-pk")
+        .first()
+    )
+    return ended is not None and ended.data.get(field) == value
+
+
+def resume_after_outage(request_pk: int, *, apply: bool, approval_ref: str = "") -> str:
+    """One request the mail-host outage stopped at `provisioning_setup_needs_staff`: open one new round and resolve
+    the item, or say why not. The new round is an ordinary one (a new password, the login check, the welcome to the
+    verified address); it waits by itself while the host is still down. Nothing is opened for a request that staff
+    stopped, that has a round in progress, whose item is closed, or that stopped for any other reason. Returns the
+    outcome as a code; with `apply` false it changes nothing. Applying needs the approval reference (a plain label):
+    it is stored as the resolution's note and on the event. The round opened here is one beyond
+    `CATALYST_SETUP_INVITE_MAX_SERIES`, once per owner run: that bound counts rounds the system opens by itself."""
+    from correspondence.models import StaffItem
+    from correspondence.staff_items import resolve_item
+
+    if apply and not APPROVAL_REF.fullmatch(approval_ref or ""):
+        return "approval_ref_required"
+    with transaction.atomic():
+        found = ProvisioningRequest.objects.filter(pk=request_pk).first()
+        if found is None:
+            return "not_found"
+        application, request = core.lock(found.application_id, found.pk)
+        if (
+            request.status != "setup_pending"
+            or request.method != ProvisioningRequest.Method.API
+            or request.stop_requested_at is not None
+        ):
+            return "not_awaiting_setup"
+        if request.setups.filter(state__in=LIVE_SETUP).exists():
+            return "round_in_progress"
+        items = list(
+            StaffItem.objects.filter(
+                reason_code=ITEM_SETUP,
+                dedupe_key=f"provisioning:{request.public_id}",
+                status=StaffItem.Status.OPEN,
+            )
+        )
+        if not items:
+            return "no_open_item"
+        if not stopped_by_outage(request):
+            return "not_stopped_by_outage"
+        problem = core.database_problem(application, request)
+        if problem:
+            return f"held_{problem}"
+        if not apply:
+            return "would_resume"
+        setup = open_setup(request, RESUME_ACTOR)
+        if setup is None:
+            return "recipient_not_usable"
+        for item in items:
+            resolve_item(
+                item,
+                code=RESUMED,
+                actor_ref=RESUME_ACTOR,
+                note=approval_ref,
+                actor_type=ApplicationEvent.ActorType.SYSTEM,
+            )
+        core.record(
+            application,
+            "provisioning_setup_resumed",
+            {
+                "request": str(request.public_id),
+                "series": setup.series,
+                "approval_ref": approval_ref,
+            },
+            RESUME_ACTOR,
+        )
+        return "resumed"

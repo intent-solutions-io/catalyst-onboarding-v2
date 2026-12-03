@@ -7,11 +7,18 @@ negative rating resting on truncated evidence, and every model-written string fr
 details and control characters. Proposed questions are screened for credential, personal-data and
 confidential-material requests. A valid output is not a true assessment: these checks prove shape and provenance
 only (018 5.3); quality is a separate, human-scored evaluation (018 9 B).
+
+Lists are read leniently in three ways and no other (bead catalyst-v2-9kg.109): production showed the live model
+writing "no citations" as `null`, which the typed schema refused twice in a row and ended the run for staff. A
+missing list, a list the model wrote as a JSON string, and one object where a list of objects belongs are read as
+the list they mean. Nothing else is repaired, the item rules and every check in `problems` apply to the result, and
+the schema sent to the model is unchanged.
 """
 
+import json
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
 from correspondence.question_screen import question_problems, unsafe as _unsafe
 
@@ -21,6 +28,28 @@ Rating = Literal[
     "supported", "partly_supported", "not_supported", "insufficient_evidence"
 ]
 Text = Annotated[str, Field(max_length=200)]
+
+
+def as_list(value):
+    """`None` is the empty list, a string holding a JSON list is that list, one object is a list of one. Anything
+    else is returned untouched for the schema to judge."""
+    if value is None:
+        return []
+    if isinstance(value, dict):
+        return [value]
+    if isinstance(value, str) and value.lstrip().startswith("["):
+        try:
+            parsed = json.loads(value)
+        except (
+            ValueError,
+            RecursionError,
+        ):  # not JSON, or nested past what the parser will follow
+            return value
+        return parsed if isinstance(parsed, list) else value
+    return value
+
+
+Listed = BeforeValidator(as_list)
 
 
 class Strict(BaseModel):
@@ -40,7 +69,9 @@ class Finding(Strict):
     # Narrative length is presentation, not evidence validity. Preserve the full explanation;
     # problems() still screens it and verifies the separately bounded citations.
     summary: str
-    citations: list[Citation] = Field(default_factory=list, max_length=3)
+    citations: Annotated[list[Citation], Listed] = Field(
+        default_factory=list, max_length=3
+    )
 
 
 class ProposedQuestion(Strict):
@@ -57,17 +88,21 @@ class ProposedQuestion(Strict):
 
 class AssessmentOutput(Strict):
     schema_version: Literal["3"]
-    criteria: list[Finding] = Field(min_length=1, max_length=8)
+    criteria: Annotated[list[Finding], Listed] = Field(min_length=1, max_length=8)
     recommendation: Literal["admit", "decline", "hold"]
     recommendation_basis: str
-    basis_criteria: list[str] = Field(min_length=1, max_length=8)
+    basis_criteria: Annotated[list[str], Listed] = Field(min_length=1, max_length=8)
     confidence: Literal["low", "medium", "high"]
-    proposed_questions: list[ProposedQuestion] = Field(
+    proposed_questions: Annotated[list[ProposedQuestion], Listed] = Field(
         default_factory=list, max_length=3
     )
     injection_suspected: bool = False
-    injection_citations: list[Citation] = Field(default_factory=list, max_length=4)
-    limitations: list[Text] = Field(default_factory=list, max_length=5)
+    injection_citations: Annotated[list[Citation], Listed] = Field(
+        default_factory=list, max_length=4
+    )
+    limitations: Annotated[list[Text], Listed] = Field(
+        default_factory=list, max_length=5
+    )
 
 
 def _substance(quote: str) -> int:

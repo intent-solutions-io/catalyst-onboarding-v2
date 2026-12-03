@@ -33,11 +33,20 @@ def message_id(send_ref) -> str:
 def verified_address(application) -> str | None:
     if application.contact_verified_at is None:
         return None
+    from .address_change import (
+        confirmed_address,
+    )  # 039 slice G: an address confirmed from both sides
+
+    moved = confirmed_address(application)
+    if moved:
+        return moved
     adoption = application.adoptions.select_related("via_challenge").first()
     return adoption.via_challenge.email_at_issue if adoption else None
 
 
-def build_email(message, subject: str, body: str, extra_headers: dict | None = None, html: str = "") -> bytes:
+def build_email(
+    message, subject: str, body: str, extra_headers: dict | None = None, html: str = ""
+) -> bytes:
     """The wire form: text/plain alone, or multipart/alternative (the text, then the HTML) when `html` is given, the
     structure the first generation sends (bgl.11)."""
     email = EmailMessage(policy=SMTP_POLICY)
@@ -69,13 +78,26 @@ def thread_parent(message):
     from .models import ApprovedMessage, ApprovedMessageQuestion
 
     if message.kind == "reminder":
-        link = (ApprovedMessageQuestion.objects.filter(question__message_links__approved_message=message, purpose="initial")
-                .select_related("approved_message").order_by("approved_message_id").first())
+        link = (
+            ApprovedMessageQuestion.objects.filter(
+                question__message_links__approved_message=message, purpose="initial"
+            )
+            .select_related("approved_message")
+            .order_by("approved_message_id")
+            .first()
+        )
         return link.approved_message if link is not None else None
     if message.kind == "lapse_note":
-        return (ApprovedMessage.objects.filter(application_id=message.application_id, kind__in=("question", "reminder"),
-                                               disposition__in=ACCEPTED_DISPOSITIONS, authorized_at__lt=message.authorized_at)
-                .order_by("-authorized_at", "-id").first())
+        return (
+            ApprovedMessage.objects.filter(
+                application_id=message.application_id,
+                kind__in=("question", "reminder"),
+                disposition__in=ACCEPTED_DISPOSITIONS,
+                authorized_at__lt=message.authorized_at,
+            )
+            .order_by("-authorized_at", "-id")
+            .first()
+        )
     return None
 
 
@@ -89,7 +111,11 @@ def thread_headers(message) -> dict:
 
 def reply_subject(parent_subject: str) -> str:
     """`Re: ` once, in front of the parent's subject (never doubled on a parent that already replies)."""
-    return parent_subject if parent_subject.lower().startswith("re: ") else f"Re: {parent_subject}"
+    return (
+        parent_subject
+        if parent_subject.lower().startswith("re: ")
+        else f"Re: {parent_subject}"
+    )
 
 
 def only_duplicate_key(exc: IntegrityError) -> None:
@@ -102,15 +128,21 @@ def only_duplicate_key(exc: IntegrityError) -> None:
 def enqueue_file_copy(message, attempt_id: int) -> None:
     from .models import OutboundMessage
 
-    secret = message.template_version is not None and message.template_version.secret_bearing
+    secret = (
+        message.template_version is not None and message.template_version.secret_bearing
+    )
     if not settings.CATALYST_MAIL_SENT_FOLDER or secret:
         return  # no copy of a secret-bearing message is ever filed (016 A4)
     OutboundMessage.objects.filter(pk=attempt_id).update(filed_copy_state="pending")
     try:
         with transaction.atomic():
             PendingAction.objects.create(
-                kind=FILE_COPY, subject_type="application", subject_id=message.application.public_ref,
-                input_ref=str(message.send_ref), idempotency_key=f"{FILE_COPY}:{message.send_ref}",
-                max_attempts=settings.CATALYST_MAIL_SEND_ATTEMPTS)
+                kind=FILE_COPY,
+                subject_type="application",
+                subject_id=message.application.public_ref,
+                input_ref=str(message.send_ref),
+                idempotency_key=f"{FILE_COPY}:{message.send_ref}",
+                max_attempts=settings.CATALYST_MAIL_SEND_ATTEMPTS,
+            )
     except IntegrityError as exc:
         only_duplicate_key(exc)

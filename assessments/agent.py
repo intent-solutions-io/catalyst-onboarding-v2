@@ -36,11 +36,12 @@ interpreter and the clarification draft and check share:
 """
 
 import asyncio
+import re
 from dataclasses import dataclass
 
 from django.conf import settings
 from django.db import connections
-from pydantic_ai import Agent, ModelRetry, UsageLimits
+from pydantic_ai import Agent, ModelRetry, UsageLimits, capture_run_messages
 from pydantic_ai import models as _models
 from pydantic_ai.exceptions import UnexpectedModelBehavior, UsageLimitExceeded
 from pydantic_ai.models.function import FunctionModel
@@ -53,7 +54,9 @@ from workflow import keeper as keepers, ledger
 from . import approval, live, rate_limits
 from .schema import AssessmentOutput, problems
 
-_models.ALLOW_MODEL_REQUESTS = False  # 018 5.5, first layer: no request to a non-test model, in any environment
+_models.ALLOW_MODEL_REQUESTS = (
+    False  # 018 5.5, first layer: no request to a non-test model, in any environment
+)
 
 TEST_MODEL = None  # a test may set a FunctionModel here; otherwise TestModel is used (test environment only)
 
@@ -65,7 +68,103 @@ class ModelUnavailable(Exception):
 class InvalidOutput(Exception):
     def __init__(self, code: str, problems=()):
         super().__init__(code)
-        self.code, self.problems = code, list(problems)  # fixed reason codes only, never model text
+        self.code, self.problems = (
+            code,
+            list(problems),
+        )  # fixed reason codes only, never model text
+
+
+SCHEMA_CODES = 8  # at most this many schema codes on one rejected answer
+NO_DETAIL = (
+    "rejected_before_checks"  # the library gave up with no validation error to name
+)
+
+
+def _field_names(schema) -> set:
+    """Every property name of a JSON schema, nested definitions included."""
+    names = set()
+    if isinstance(schema, dict):
+        names |= set(schema.get("properties", {}))
+        for value in schema.values():
+            names |= _field_names(value)
+    elif isinstance(schema, list):
+        for value in schema:
+            names |= _field_names(value)
+    return names
+
+
+def schema_problems(exc, output_type) -> list:
+    """Reason codes for an answer the typed schema refused: `schema:<error type>:<field path>`, from the validation
+    error the library chains to its retries-exhausted error (pinned by a test). Fixed vocabulary only, never model
+    text: the error type is the validator's own, and a path part is a list index or one of the schema's own field
+    names; anything else in a path (a key the model invented) is written `key`. No input value is read."""
+    cause = getattr(exc, "__cause__", None)
+    errors = getattr(cause, "errors", None)
+    if not callable(errors):
+        return []
+    try:
+        allowed = _field_names(output_type.model_json_schema())
+        found = []
+        for error in errors(
+            include_url=False, include_context=False, include_input=False
+        ):
+            kind = str(error.get("type", ""))
+            if not re.fullmatch(r"[a-z_]{1,40}", kind):
+                kind = "other"
+            path = ".".join(
+                str(part) if type(part) is int else (part if part in allowed else "key")
+                for part in error.get("loc", ())
+            )
+            code = f"schema:{kind}:{path}"[:100]
+            if code not in found:
+                found.append(code)
+        return found[:SCHEMA_CODES]
+    except Exception:  # noqa: BLE001  a diagnostic must never turn a rejected answer into a crash
+        return []
+
+
+FINISH_REASONS = ("stop", "length", "content_filter", "tool_call", "error")
+PART_KINDS = (
+    "text",
+    "thinking",
+    "tool-call",
+    "builtin-tool-call",
+    "builtin-tool-return",
+    "file",
+)
+
+
+def _answers(messages) -> int:
+    """How many model answers an exchange holds."""
+    return sum(1 for message in messages if getattr(message, "kind", "") == "response")
+
+
+def answer_shape(messages) -> list:
+    """9kg.109: how the model's last answer ended and what it was made of, as `finish:<reason>` (when the provider
+    gave one) and `answer:<part kinds>`. A cut-off answer (`finish:length`) and an answer with no tool call read
+    differently from a malformed one, and neither could be told apart from the schema codes alone. Fixed vocabulary
+    only: the library's own enumerations, anything else `other`; no model text is read."""
+    try:
+        last = next(
+            (m for m in reversed(messages) if getattr(m, "kind", "") == "response"),
+            None,
+        )
+        if last is None:
+            return []
+        found = []
+        reason = getattr(last, "finish_reason", None)
+        if reason is not None:
+            found.append(f"finish:{reason if reason in FINISH_REASONS else 'other'}")
+        kinds = sorted(
+            {
+                kind if kind in PART_KINDS else "other"
+                for kind in (getattr(part, "part_kind", "") for part in last.parts)
+            }
+        )
+        found.append("answer:" + ("+".join(kinds) or "empty"))
+        return found
+    except Exception:  # noqa: BLE001  a diagnostic must never turn a rejected answer into a crash
+        return []
 
 
 class BudgetStop(Exception):
@@ -73,11 +172,35 @@ class BudgetStop(Exception):
 
 
 class ProviderError(Exception):
-    """A failure of the model call itself (transient by default)."""
+    """A failure of the model call itself (transient by default). `retryable` (t1x.4) says whether waiting can help:
+    a throttle (429), a provider fault (5xx), a timeout or a connection error. A refused credential, a wrong model
+    name or a malformed request (400, 401, 403, 404, 422) and any other local error are not, and keep the bounded
+    two-attempt path to a staff item."""
 
-    def __init__(self, code, retry_after=0):
+    def __init__(self, code, retry_after=0, retryable=True):
         super().__init__(code)
         self.retry_after = retry_after
+        self.retryable = retryable
+
+
+def status_of(exc) -> int | None:
+    """The HTTP status a provider client error carries, on itself or on the error it wraps."""
+    seen = 0
+    while exc is not None and seen < 5:
+        status = getattr(exc, "status_code", None)
+        if isinstance(status, int):
+            return status
+        exc, seen = exc.__cause__ or exc.__context__, seen + 1
+    return None
+
+
+def retryable_transport(exc) -> bool:
+    """t1x.4: retry only what waiting can fix. A status error retries on 429 and 5xx; a connection or timeout error
+    (no status) always retries."""
+    status = status_of(exc)
+    if status is None:
+        return True
+    return status == 429 or status >= 500
 
 
 @dataclass(frozen=True)
@@ -87,7 +210,9 @@ class Outcome:
     input_tokens: int
     output_tokens: int
     model_id: str
-    provider: str = "test"  # a test model, or the live provider's name (assessments.live)
+    provider: str = (
+        "test"  # a test model, or the live provider's name (assessments.live)
+    )
     output_mode: str = "tool"  # the default output mode for a pydantic output type
 
 
@@ -100,27 +225,41 @@ def build_model(use: "approval.Use | None" = None):
     mode = settings.CATALYST_ASSESSMENT_MODEL
     named = approval.parse_model(mode)
     if _models.ALLOW_MODEL_REQUESTS and not (named and live.activated()):
-        raise ModelUnavailable("model_requests_enabled")  # the first layer switched on by anything but the activation
+        raise ModelUnavailable(
+            "model_requests_enabled"
+        )  # the first layer switched on by anything but the activation
     if mode == "test" and guards.synthetic(settings.CATALYST_ENV):
         model = TEST_MODEL if TEST_MODEL is not None else TestModel()
         if not isinstance(model, (TestModel, FunctionModel)):
             raise ModelUnavailable("model_not_a_test_model")
         return model
-    if mode not in ("none", "test"):  # a live value: the owner's recorded approval of this exact use first (oc4.9)
+    if mode not in (
+        "none",
+        "test",
+    ):  # a live value: the owner's recorded approval of this exact use first (oc4.9)
         if use is None:
             raise ModelUnavailable("model_use_not_approved")
         try:
             approval.require(use)
         except approval.NotApproved as exc:
             raise ModelUnavailable(str(exc)) from None
-        if named and live.activated():  # bgl.12: the live branch, after the approval and only under the activation
+        if (
+            named and live.activated()
+        ):  # bgl.12: the live branch, after the approval and only under the activation
             problem = live.configured()
             if problem:
                 raise ModelUnavailable(problem)
             if not _models.ALLOW_MODEL_REQUESTS:
-                raise ModelUnavailable("model_requests_disabled")  # the worker entry point alone switches it on
-            return live.build(*named, timeout=float(settings.CATALYST_ASSESSMENT_REQUEST_TIMEOUT_SECONDS))
-    raise ModelUnavailable("model_not_authorized")  # an approval is necessary, never sufficient
+                raise ModelUnavailable(
+                    "model_requests_disabled"
+                )  # the worker entry point alone switches it on
+            return live.build(
+                *named,
+                timeout=float(settings.CATALYST_ASSESSMENT_REQUEST_TIMEOUT_SECONDS),
+            )
+    raise ModelUnavailable(
+        "model_not_authorized"
+    )  # an approval is necessary, never sufficient
 
 
 class _Guarded(WrapperModel):
@@ -137,23 +276,34 @@ class _Guarded(WrapperModel):
     async def request(self, messages, model_settings, model_request_parameters):
         if self.fence is not None:
             try:
-                await asyncio.wait_for(asyncio.to_thread(self.fence), timeout=self.timeout)
+                await asyncio.wait_for(
+                    asyncio.to_thread(self.fence), timeout=self.timeout
+                )
             except TimeoutError:
                 raise ledger.LeaseLost from None
-        if self.check is not None:  # last gate before the call: an owner's revocation during the fence still stops it
+        if (
+            self.check is not None
+        ):  # last gate before the call: an owner's revocation during the fence still stops it
             try:
-                await asyncio.wait_for(asyncio.to_thread(self.check), timeout=self.timeout)
+                await asyncio.wait_for(
+                    asyncio.to_thread(self.check), timeout=self.timeout
+                )
             except TimeoutError:
                 raise approval.NotApproved("approval_check_timeout") from None
         if rate_limits.enabled():
             try:
-                delay = await asyncio.wait_for(asyncio.to_thread(_request_capacity, self.timeout), timeout=self.timeout)
+                delay = await asyncio.wait_for(
+                    asyncio.to_thread(_request_capacity, self.timeout),
+                    timeout=self.timeout,
+                )
             except TimeoutError:
                 raise ProviderError("rate_store_timeout", retry_after=60) from None
             if delay:
                 raise ProviderError("rate_limited", retry_after=delay)
-        response = await asyncio.wait_for(self.wrapped.request(messages, model_settings, model_request_parameters),
-                                          timeout=self.timeout)
+        response = await asyncio.wait_for(
+            self.wrapped.request(messages, model_settings, model_request_parameters),
+            timeout=self.timeout,
+        )
         if self.after is not None:
             self.after()
         return response
@@ -176,14 +326,25 @@ def token_limits_enabled():
 
 
 def model_settings():
-    return dict(MODEL_SETTINGS) if token_limits_enabled() else {"temperature": MODEL_SETTINGS["temperature"]}
+    return (
+        dict(MODEL_SETTINGS)
+        if token_limits_enabled()
+        else {"temperature": MODEL_SETTINGS["temperature"]}
+    )
 
 
 def usage_limits():
-    limits = UsageLimits(request_limit=approval.REQUESTS_PER_ATTEMPT, tool_calls_limit=approval.REQUESTS_PER_ATTEMPT)
+    limits = UsageLimits(
+        request_limit=approval.REQUESTS_PER_ATTEMPT,
+        tool_calls_limit=approval.REQUESTS_PER_ATTEMPT,
+    )
     if token_limits_enabled():
-        limits.per_request_input_tokens_limit = settings.CATALYST_ASSESSMENT_INPUT_TOKENS_PER_REQUEST
-        limits.output_tokens_limit = settings.CATALYST_ASSESSMENT_OUTPUT_TOKENS_PER_ATTEMPT
+        limits.per_request_input_tokens_limit = (
+            settings.CATALYST_ASSESSMENT_INPUT_TOKENS_PER_REQUEST
+        )
+        limits.output_tokens_limit = (
+            settings.CATALYST_ASSESSMENT_OUTPUT_TOKENS_PER_ATTEMPT
+        )
         limits.total_tokens_limit = attempt_tokens()
     return limits
 
@@ -191,18 +352,25 @@ def usage_limits():
 def _recheck(use):
     """Per request, for a live model: the approval still stands for this use. `approval.require` checks the recorded
     terms, field list included, against the code's, and `run_checked` has already held `fields` inside that list."""
+
     def check():
         try:
             approval.require(use)
         finally:
             connections.close_all()  # always a worker thread: close the connection it opened
+
     return check
 
 
 def _usage(result):
-    usage = result.usage() if callable(result.usage) else result.usage  # a property in 2.55 (DEMONSTRATED)
-    return (getattr(usage, "requests", 0) or 0, getattr(usage, "input_tokens", 0) or 0,
-            getattr(usage, "output_tokens", 0) or 0)
+    usage = (
+        result.usage() if callable(result.usage) else result.usage
+    )  # a property in 2.55 (DEMONSTRATED)
+    return (
+        getattr(usage, "requests", 0) or 0,
+        getattr(usage, "input_tokens", 0) or 0,
+        getattr(usage, "output_tokens", 0) or 0,
+    )
 
 
 def attempt_tokens() -> int:
@@ -212,11 +380,20 @@ def attempt_tokens() -> int:
     """
     if not token_limits_enabled():
         return 0
-    return 2 * settings.CATALYST_ASSESSMENT_INPUT_TOKENS_PER_REQUEST + settings.CATALYST_ASSESSMENT_OUTPUT_TOKENS_PER_ATTEMPT
+    return (
+        2 * settings.CATALYST_ASSESSMENT_INPUT_TOKENS_PER_REQUEST
+        + settings.CATALYST_ASSESSMENT_OUTPUT_TOKENS_PER_ATTEMPT
+    )
 
 
-def run_checked(system: str, prompt: str, output_type, check, use: "approval.Use | None" = None,
-                fields: frozenset | None = None) -> Outcome:
+def run_checked(
+    system: str,
+    prompt: str,
+    output_type,
+    check,
+    use: "approval.Use | None" = None,
+    fields: frozenset | None = None,
+) -> Outcome:
     """One bounded attempt: at most 2 requests (the call and one repair). `check(output)` returns problem codes;
     any code triggers the one repair (ModelRetry), and a second failure ends the attempt as invalid output.
     Shared by the assessment and the reply interpreter, so the live-model refusal, the approval check, the lease
@@ -227,58 +404,134 @@ def run_checked(system: str, prompt: str, output_type, check, use: "approval.Use
     `interpret.build_prompt`); with a `use`, the call is refused (`fields_not_approved`) unless every one is in the
     approved field list for the purpose, and, for a live model, in the recorded approval's terms on every request. A
     model other than a test model is refused without an active lease keeper (`no_lease_fence`)."""
-    if use is not None and (fields is None or not set(fields) <= set(approval.FIELDS.get(use.purpose, ()))):
+    if use is not None and (
+        fields is None or not set(fields) <= set(approval.FIELDS.get(use.purpose, ()))
+    ):
         raise ModelUnavailable("fields_not_approved")
     model = build_model(use)
     keeper = keepers.current()
     is_live = not isinstance(model, (TestModel, FunctionModel))
     if is_live and keeper is None:
-        raise ModelUnavailable("no_lease_fence")  # never skipped silently: a live call always runs fenced
+        raise ModelUnavailable(
+            "no_lease_fence"
+        )  # never skipped silently: a live call always runs fenced
     if is_live and use is None:
         raise ModelUnavailable("model_use_not_approved")
     timeout = float(settings.CATALYST_ASSESSMENT_REQUEST_TIMEOUT_SECONDS)
-    guarded = _Guarded(model, fence=keeper.fence if keeper is not None else None,
-                       check=_recheck(use) if is_live else None,
-                       after=keeper.beat if keeper is not None else None, timeout=timeout)
-    agent = Agent(guarded, output_type=output_type, system_prompt=system, retries=approval.REPAIR_LIMIT)
+    guarded = _Guarded(
+        model,
+        fence=keeper.fence if keeper is not None else None,
+        check=_recheck(use) if is_live else None,
+        after=keeper.beat if keeper is not None else None,
+        timeout=timeout,
+    )
+    agent = Agent(
+        guarded,
+        output_type=output_type,
+        system_prompt=system,
+        retries=approval.REPAIR_LIMIT,
+    )
 
     last = []
+    # 9kg.109: the exchange so far, and how many answers it held when `check` last ran. An answer that arrived after
+    # that never reached our checks, and the codes in `last` are then an earlier answer's.
+    exchange = {"messages": [], "checked": 0}
 
     @agent.output_validator
     def validate(output):
         found = check(output)
         last[:] = found
+        exchange["checked"] = _answers(exchange["messages"])
         if found:
-            raise ModelRetry("The output broke these rules; fix them and answer again: " + ", ".join(found))
+            raise ModelRetry(
+                "The output broke these rules; fix them and answer again: "
+                + ", ".join(found)
+            )
         return output
 
     limits = usage_limits()
-    try:
-        result = agent.run_sync(prompt, usage_limits=limits, model_settings={**model_settings(), "timeout": timeout})
-    except ledger.LeaseLost:
-        raise
-    except approval.NotApproved as exc:
-        raise ModelUnavailable(str(exc)) from None
-    except UsageLimitExceeded:
-        raise BudgetStop("usage_limit_exceeded") from None
-    except UnexpectedModelBehavior as exc:
-        code = "invalid_output_after_repair" if "retries" in str(exc).lower() else "unexpected_model_behavior"
-        raise InvalidOutput(code, last) from None
-    except (ModelUnavailable, InvalidOutput, BudgetStop):
-        raise
-    except live.transport_errors() as exc:  # the provider client failed (connection, timeout, status): never adverse
-        raise ProviderError(type(exc).__name__, retry_after=rate_limits.record_throttle(exc)) from None
-    except RuntimeError as exc:
-        if "ALLOW_MODEL_REQUESTS" in str(exc):
-            raise ModelUnavailable("model_requests_disabled") from None
-        raise ProviderError(type(exc).__name__) from None
-    except (OSError, TimeoutError) as exc:  # the provider call itself failed; never an adverse result
-        raise ProviderError(type(exc).__name__) from None
+    # 9kg.109: the library's own record of the exchange, still readable after a run that failed.
+    with capture_run_messages() as exchanged:
+        exchange["messages"] = exchanged
+        try:
+            result = agent.run_sync(
+                prompt,
+                usage_limits=limits,
+                model_settings={**model_settings(), "timeout": timeout},
+            )
+        except ledger.LeaseLost:
+            raise
+        except approval.NotApproved as exc:
+            raise ModelUnavailable(str(exc)) from None
+        except UsageLimitExceeded:
+            raise BudgetStop("usage_limit_exceeded") from None
+        except UnexpectedModelBehavior as exc:
+            code = (
+                "invalid_output_after_repair"
+                if "retries" in str(exc).lower()
+                else "unexpected_model_behavior"
+            )
+            # 9kg.104: when the last answer never reached `check` because the typed schema refused it, say which fields
+            # failed and how, so a rejected run is not left without a reason (the earlier answer's codes would mislead).
+            # Neither a schema error nor one of our own checks: the answer was refused before either could speak
+            # (typically no tool call at all, or one that could not be parsed). Say so, instead of recording nothing.
+            found = last
+            if code == "invalid_output_after_repair":
+                refused = schema_problems(exc, output_type)
+                unchecked = exchange["checked"] < _answers(exchanged)
+                if refused or unchecked or not last:
+                    # 9kg.109: the last answer never reached our checks. Say also how it ended (cut off, no tool
+                    # call), after the schema codes so a full list never loses them.
+                    found = [
+                        *(refused or [NO_DETAIL]),
+                        *answer_shape(exchanged),
+                    ]
+            raise InvalidOutput(code, found) from None
+        except ModelUnavailable, InvalidOutput, BudgetStop:
+            raise
+        except live.transport_errors() as exc:  # the provider client failed (connection, timeout, status): never adverse
+            raise ProviderError(
+                type(exc).__name__,
+                retry_after=rate_limits.record_throttle(exc),
+                retryable=retryable_transport(exc),
+            ) from None
+        except RuntimeError as exc:
+            if "ALLOW_MODEL_REQUESTS" in str(exc):
+                raise ModelUnavailable("model_requests_disabled") from None
+            raise ProviderError(type(exc).__name__, retryable=False) from None
+        except (
+            OSError,
+            TimeoutError,
+        ) as exc:  # the provider call itself failed; never an adverse result
+            # t1x.4: only a timeout or a connection failure is worth waiting for; any other OS error is local
+            raise ProviderError(
+                type(exc).__name__,
+                # a failed DNS lookup (gaierror) is matched by name: this module stays off the network modules (9kg.62)
+                retryable=isinstance(exc, (TimeoutError, ConnectionError))
+                or type(exc).__name__ == "gaierror",
+            ) from None
     requests, input_tokens, output_tokens = _usage(result)
-    provider = approval.parse_model(settings.CATALYST_ASSESSMENT_MODEL)[0] if is_live else "test"
-    return Outcome(result.output, requests, input_tokens, output_tokens, getattr(model, "model_name", type(model).__name__), provider)
+    provider = (
+        approval.parse_model(settings.CATALYST_ASSESSMENT_MODEL)[0]
+        if is_live
+        else "test"
+    )
+    return Outcome(
+        result.output,
+        requests,
+        input_tokens,
+        output_tokens,
+        getattr(model, "model_name", type(model).__name__),
+        provider,
+    )
 
 
 def assess(request, use: "approval.Use | None" = None) -> Outcome:
-    return run_checked(request.system, request.prompt, AssessmentOutput, lambda output: problems(output, request), use,
-                       fields=request.fields)
+    return run_checked(
+        request.system,
+        request.prompt,
+        AssessmentOutput,
+        lambda output: problems(output, request),
+        use,
+        fields=request.fields,
+    )
