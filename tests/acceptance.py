@@ -2750,6 +2750,7 @@ P6_SUPPORTING = {
         "test_coordinator::test_t1x9_a_native_case_awaiting_a_decision_is_waiting_not_unowned",
         "test_coordinator::test_t1x9_dry_run_and_schedule_are_mutually_exclusive",
         "test_coordinator::test_t1x9_one_failing_case_never_aborts_the_sweep",
+        "test_coordinator::test_t1x9_an_unverified_case_with_a_live_link_waits_on_the_applicant_in_any_stage",
     ],
 }
 

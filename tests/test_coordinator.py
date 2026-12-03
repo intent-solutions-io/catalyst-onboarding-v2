@@ -360,3 +360,29 @@ def test_t1x9_one_failing_case_never_aborts_the_sweep(case, monkeypatch):
     assert rows[other.reference]["kind"] == coordinator.STAFF
     with pytest.raises(CommandError, match=app.reference):
         call_command("catalyst_reconcile", "--dry-run", stdout=StringIO())
+
+
+def test_t1x9_an_unverified_case_with_a_live_link_waits_on_the_applicant_in_any_stage(
+    case,
+):
+    """A case past intake (an imported one, for example) whose contact is not verified, with a live link, is waiting on
+    the applicant, never a next action for the agent (a legacy review cannot be prepared before verification)."""
+    from applications.services import reissue_challenge
+
+    env, app = case
+    env.committed.connect("owner", autocommit=True).execute(
+        "UPDATE applications_application SET contact_verified_at = NULL WHERE id = %s",
+        [app.pk],
+    )  # test setup
+    set_stage(env, app, "awaiting_decision")
+    with transaction.atomic():
+        reissue_challenge(app)
+    quiet(app)
+    verdict = coordinator.classify(app)
+    assert (verdict.code, verdict.kind) == (
+        "waiting_on_applicant_verification",
+        coordinator.WAITING,
+    )
+    # An open staff item is never hidden behind the applicant wait (PR #230 review).
+    open_item("processing_error", "coordinator-probe-wait", application=app)
+    assert coordinator.classify(app).kind == coordinator.STAFF

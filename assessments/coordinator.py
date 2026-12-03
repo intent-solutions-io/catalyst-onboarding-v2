@@ -127,11 +127,13 @@ def classify(application, *, mail_down: bool | None = None) -> Verdict:
         return Verdict("lapsed_waiting_on_applicant", WAITING)
     if stage == Stage.ON_HOLD:
         return Verdict("on_hold", WAITING)
-    if stage == Stage.SUBMITTED:
+    if application.contact_verified_at is None:
+        # Any stage (an imported case too): a live verification link means the applicant holds the next step.
         from applications.staff import active_challenge
 
         challenge = active_challenge(application)
-        if challenge is not None and challenge.expires_at > _now():
+        if challenge is not None and challenge.expires_at > _now() and not items:
+            # An open staff item still shows (it is classified below): the wait never hides it (PR #230 review).
             return Verdict("waiting_on_applicant_verification", WAITING)
     if stage == Stage.AWAITING_ANSWERS:
         open_q = Question.objects.filter(
@@ -157,7 +159,12 @@ def classify(application, *, mail_down: bool | None = None) -> Verdict:
         ).exists()
     ):
         return Verdict("assessment_missing", NEXT, action="requeue_missing_assessment")
-    if stage == Stage.AWAITING_DECISION and hasattr(application, "first_generation"):
+    if (
+        stage == Stage.AWAITING_DECISION
+        and hasattr(application, "first_generation")
+        and application.contact_verified_at
+        is not None  # a review needs verified contact (firstgen.review.prepare)
+    ):
         stale = _legacy_stale(application)
         if stale:
             return Verdict(stale, NEXT, action="reprepare_legacy_review")
