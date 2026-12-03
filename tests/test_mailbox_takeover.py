@@ -477,11 +477,12 @@ def test_bgl6_no_match_or_no_resolver_keeps_the_unmatched_item_for_staff(
         reply(None, in_reply_to=V1_ID, subject="Re: [CAT-ZZ99-ZZ99] nothing imported")
     )
     collect()
+    # 9kg.106: no thread resolves, but the sender is the one open application's address, so it is attached there.
     assert (
         only_inbound().status,
         only_inbound().exception_reason,
         only_inbound().application_id,
-    ) == ("exception", "unmatched", None)
+    ) == ("exception", "unmatched_known_applicant", mailbox.app.pk)
     settings.CATALYST_FOREIGN_THREAD_RESOLVER = (
         ""  # the default without the first-generation app
     )
@@ -490,7 +491,10 @@ def test_bgl6_no_match_or_no_resolver_keeps_the_unmatched_item_for_staff(
     mailbox.imap.deliver(reply(None, in_reply_to=V1_ID))
     collect()
     newest = InboundMessage.objects.order_by("-id").first()
-    assert (newest.exception_reason, newest.application_id) == ("unmatched", None)
+    assert (newest.exception_reason, newest.application_id) == (
+        "unmatched_known_applicant",
+        mailbox.app.pk,
+    )  # attached by sender (9kg.106), not by the resolver
     assert len(resolver.CALLS) == calls  # nothing was asked
 
 

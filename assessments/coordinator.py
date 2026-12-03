@@ -174,6 +174,9 @@ def classify(application, *, mail_down: bool | None = None) -> Verdict:
             return Verdict(
                 "legacy_assessment_missing", NEXT, action="continue_imported_assessment"
             )
+    if stage == Stage.CONTACT_VERIFIED and items and set(items) == {"claims_missing"}:
+        # 9kg.105: parked only because the submission had no claim fields; it now goes on with no evidence items.
+        return Verdict("claims_missing", NEXT, action="proceed_without_claims")
     if items:
         return Verdict(sorted(items)[0], STAFF, detail={"items": sorted(items)})
     if stage == Stage.AWAITING_DECISION:
@@ -218,6 +221,34 @@ def _requeue_assessment(application) -> str:
     return "queued" if run is not None else (why[0] if why else "nothing_to_queue")
 
 
+def _proceed_without_claims(application) -> str:
+    """9kg.105: resolve the `claims_missing` item and run evidence collection again, which now goes on with no evidence
+    items (assessments.collection). The finished start action is queued once more under the application lock."""
+    from applications.confirmation import START_EVIDENCE_COLLECTION
+    from correspondence.staff_items import resolve_item
+
+    with transaction.atomic():
+        Application.objects.select_for_update(of=("self",)).get(pk=application.pk)
+        requeued = PendingAction.objects.filter(
+            kind=START_EVIDENCE_COLLECTION,
+            subject_type="application",
+            subject_id=application.public_ref,
+            status=Status.DONE,
+        ).update(status=Status.QUEUED, attempts=0, due_at=Now(), last_error="")
+        if not requeued:
+            return "no_finished_start_action"
+        for item in _open_items(application).filter(reason_code="claims_missing"):
+            resolve_item(
+                item,
+                code="proceeding_without_claims",
+                actor_ref=authority.actor_ref("coordinator"),
+                note="No claim fields: evidence collection runs again with no items; the routine policy asks for a"
+                " work example.",
+                actor_type=ApplicationEvent.ActorType.AGENT,
+            )
+    return "queued"
+
+
 def _sibling(module, function):
     def call(application) -> str:
         try:
@@ -243,6 +274,7 @@ def _sibling(module, function):
 # action -> callable(application) -> outcome code. Each action's authority comes from config.authority.
 CAPABILITIES = {
     "requeue_missing_assessment": _requeue_assessment,
+    "proceed_without_claims": _proceed_without_claims,  # 9kg.105
     "continue_imported_assessment": _sibling(
         "firstgen.review", "continue_assessment"
     ),  # slice D (#222)
@@ -253,6 +285,7 @@ CAPABILITIES = {
 # The authority entry each coordinator action is checked against.
 AUTHORITY_FOR = {
     "requeue_missing_assessment": "requeue_missing_assessment",
+    "proceed_without_claims": "proceed_without_claims",
     "continue_imported_assessment": "routine_admit",
     "reprepare_legacy_review": "reprepare_legacy_review",
 }

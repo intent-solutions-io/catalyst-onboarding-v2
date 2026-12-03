@@ -2760,6 +2760,14 @@ P6_SUPPORTING = {
         "test_coordinator::test_t1x9_one_failing_case_never_aborts_the_sweep",
         "test_coordinator::test_t1x9_an_unverified_case_with_a_live_link_waits_on_the_applicant_in_any_stage",
     ],
+    "9kg.105 and 9kg.106 a case with no claims goes on, and unmatched mail is filed by rule (039 slice J)": [
+        "test_claims_and_unmatched::test_9kg105_a_case_with_no_claims_goes_on_to_assessment_instead_of_parking",
+        "test_claims_and_unmatched::test_9kg105_without_slice_j_a_case_with_no_claims_still_parks",
+        "test_claims_and_unmatched::test_9kg105_the_coordinator_moves_a_parked_case_on",
+        "test_claims_and_unmatched::test_9kg106_unthreaded_mail_from_an_open_applicant_is_attached_to_that_case",
+        "test_claims_and_unmatched::test_9kg106_mail_from_unknown_senders_opens_one_rolling_digest_item",
+        "test_claims_and_unmatched::test_9kg106_the_rollup_refiles_existing_unmatched_items",
+    ],
     "t1x.10 the directive's scenarios run end to end across the agent slices": [
         "test_agent_scenarios::test_t1x10_scenario_1_technical_prose_is_not_flagged_and_the_routine_policy_may_admit",
         "test_agent_scenarios::test_t1x10_scenario_2_an_instruction_hidden_mid_line_in_a_claim_is_flagged",

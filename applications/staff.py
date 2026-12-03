@@ -46,6 +46,8 @@ REASONS = {
     "sender_mismatch": "a reply came from an address other than the verified one",
     "identity_conflict": "an address change was denied, contradictory or not confirmed in time",
     "unmatched": "a message matched no sent message",
+    "unmatched_known_applicant": "a message from this applicant's address matched no sent message",
+    "unmatched_mail_digest": "mail from unknown senders that matched no sent message (one rolling item)",
     "application_closed": "a reply arrived for a closed application",
     "hard_bounce": "a message bounced permanently; automation is paused",
     "loop_threshold": "too many automatic replies; automation is paused",

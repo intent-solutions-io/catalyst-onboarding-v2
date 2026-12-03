@@ -166,6 +166,48 @@ def _exception(message, reason, application=None, item=True):
         _item(reason, message, application)
 
 
+UNMATCHED_DIGEST = ("unmatched_mail_digest", "unmatched:digest")
+
+
+def known_applicant(message):
+    """9kg.106: the one open application whose address is this message's sender, or None (no match, or several)."""
+    from applications.identity import email_key
+    from applications.models import OPEN_STAGES
+
+    sender = (
+        InboundMessage.objects.filter(pk=message.pk)
+        .values_list("from_normalized", flat=True)
+        .first()
+        or ""
+    )
+    try:
+        key = email_key(sender) if sender else ""
+    except ValueError:
+        return None
+    if not key:
+        return None
+    found = list(Application.objects.filter(email_key=key, stage__in=OPEN_STAGES)[:2])
+    return found[0] if len(found) == 1 else None
+
+
+def _file_unmatched(message) -> None:
+    """9kg.106: a message that threads to nothing. From the address of exactly one open application, it is attached to
+    that case for review (one item there). From anyone else it is held as `unmatched` without an item of its own and
+    counted on one rolling digest item, so mail from unknown senders never opens items one by one. Before slice J is
+    live, every unmatched message keeps its own item as before."""
+    from config import authority
+
+    if not authority.permitted("file_unmatched_mail"):
+        _exception(message, "unmatched")
+        return
+    application = known_applicant(message)
+    if application is not None:
+        _exception(message, "unmatched_known_applicant", application=application)
+        return
+    _exception(message, "unmatched", item=False)
+    open_item(*UNMATCHED_DIGEST)
+
+
 def queue_processing(message, application) -> None:
     PendingAction.objects.create(
         kind=PROCESS_REPLY,
@@ -209,7 +251,7 @@ def _associate(message: InboundMessage, derived) -> None:
             else None
         )
         if application is None:
-            _exception(message, "unmatched")
+            _file_unmatched(message)
             return
         questions = []
         InboundMessage.objects.filter(pk=message.pk).update(

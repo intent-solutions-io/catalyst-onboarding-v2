@@ -54,6 +54,10 @@ ACTIONS = {
     "close_inactive": (Tier.ADMINISTRATIVE, "E"),
     "challenge_new_address": (Tier.ADMINISTRATIVE, "G"),
     "resume_interrupted_workflow": (Tier.ADMINISTRATIVE, "H"),
+    # 9kg.105 and 9kg.106 (slice J): an application with no claim fields goes to assessment with no evidence items, so the
+    # routine policy asks for a work example instead of the case parking; unmatched mail is filed by rule.
+    "proceed_without_claims": (Tier.ADMINISTRATIVE, "J"),
+    "file_unmatched_mail": (Tier.TECHNICAL, "J"),
     # Tier 2
     "judge_answer_materiality": (Tier.DELEGATED, "F"),
     "confirm_question_outcome": (Tier.DELEGATED, "F"),
@@ -72,7 +76,7 @@ ACTIONS = {
 }
 
 # Slices that have shipped with tests. An action whose slice is not here stays with a person until it ships.
-LIVE = frozenset({"A", "D", "E", "F", "G", "H"})
+LIVE = frozenset({"A", "D", "E", "F", "G", "H", "J"})
 
 # Reason codes the agent uses when it hands a case to a person (039 section 4), from the first generation's
 # exception summary plus technical codes.

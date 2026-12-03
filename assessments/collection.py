@@ -229,6 +229,12 @@ class _ApplicationAction:
         ).exists()
 
 
+def _proceed_without_claims() -> bool:
+    from config import authority
+
+    return authority.permitted("proceed_without_claims")
+
+
 class StartEvidenceCollection(_ApplicationAction):
     kind = START
 
@@ -292,6 +298,11 @@ class StartEvidenceCollection(_ApplicationAction):
 
             return Decision(Status.DONE, geographic_review.REASON, write=hold)
         claims = (version.submitted_fields or {}).get("claims")
+        proceeding_without_claims = False
+        if claims is None and _proceed_without_claims():
+            # 9kg.105: no claim fields (the applicant gave no link, credential or work text). The case goes on with no
+            # evidence items; the assessment rates what was written and the routine policy asks for a work example.
+            claims, proceeding_without_claims = {}, True
         if claims is None:
             return Decision(
                 Status.DONE,
@@ -327,7 +338,15 @@ class StartEvidenceCollection(_ApplicationAction):
                 (Stage.CONTACT_VERIFIED,),
                 Stage.EVIDENCE,
                 event_kind="evidence_collection_started",
-                data={"version": str(version.public_id), "items": len(items)},
+                data={
+                    "version": str(version.public_id),
+                    "items": len(items),
+                    **(
+                        {"claims": "absent_proceeding"}
+                        if proceeding_without_claims
+                        else {}
+                    ),
+                },
                 actor_ref=f"pending_action:{claim.id}",
             )
             for item in items:
