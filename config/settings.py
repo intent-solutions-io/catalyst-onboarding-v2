@@ -392,6 +392,7 @@ CATALYST_ACTION_HANDLERS = {
     "reconcile_send": "correspondence.outbound.ReconcileSend",  # 016 A5
     "collect": "correspondence.inbound.Collect",  # 016 B (P2 2B.2)
     "file_copy": "correspondence.inbound.FileCopy",  # 016 A4
+    "erase_mail_copies": "correspondence.erasure_mail.EraseMailCopies",  # asa: the mail handoffs of an erasure
     "process_reply": "correspondence.processing.ProcessReply",  # 016 D (P2 2B.3)
     "send_staff_message": "correspondence.outbound.SendStaffMessage",  # 016 3.4, not automated (P2 2B.4)
     "remind": "correspondence.reminders.SendReminder",  # 016 E2 (P2 2B.4)

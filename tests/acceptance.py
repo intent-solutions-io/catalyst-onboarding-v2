@@ -2663,6 +2663,12 @@ P6_SUPPORTING = {
         "test_twenty_projection::test_bgl14_the_client_refuses_an_unpinned_or_unconfigured_target_before_sending",
         "test_effect_registry::test_9kg62_the_scanner_knows_every_write_method_of_each_provider_client",
     ],
+    "asa the worker deletes an erased person's mail copies for the mail_sent and mail_inbox handoffs": [
+        "test_erasure_mail::test_asa_the_worker_deletes_only_the_persons_copies_in_both_folders",
+        "test_erasure_mail::test_asa_a_rerun_is_idempotent_and_queueing_twice_makes_one_action",
+        "test_erasure_mail::test_asa_only_web_and_worker_may_open_the_mailbox_in_a_live_environment",
+        "test_erasure_mail::test_asa_the_command_queues_only_for_an_erased_person_and_never_prints_the_address",
+    ],
     "t1x.2 the authority matrix, Bob's agent account and the agent actor type (039 slice A)": [
         "test_authority::test_039_an_unknown_action_is_tier_3_and_tier_3_is_never_permitted",
         "test_authority::test_039_an_action_is_permitted_only_once_its_slice_is_live",
