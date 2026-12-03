@@ -2758,6 +2758,27 @@ P6_SUPPORTING = {
         "test_coordinator::test_t1x9_one_failing_case_never_aborts_the_sweep",
         "test_coordinator::test_t1x9_an_unverified_case_with_a_live_link_waits_on_the_applicant_in_any_stage",
     ],
+    "t1x.10 the directive's scenarios run end to end across the agent slices": [
+        "test_agent_scenarios::test_t1x10_scenario_1_technical_prose_is_not_flagged_and_the_routine_policy_may_admit",
+        "test_agent_scenarios::test_t1x10_scenario_2_an_instruction_hidden_mid_line_in_a_claim_is_flagged",
+        "test_agent_scenarios::test_t1x10_scenario_3a_a_provider_outage_retries_and_later_succeeds",
+        "test_agent_scenarios::test_t1x10_scenario_3b_a_refused_credential_goes_to_staff_after_the_bound",
+        "test_agent_scenarios::test_t1x10_scenario_4a_an_imported_case_whose_applicant_replied_keeps_its_review",
+        "test_agent_scenarios::test_t1x10_scenario_4b_a_reviewed_import_continues_to_a_fresh_assessment",
+        "test_agent_scenarios::test_t1x10_scenario_5_an_import_with_first_generation_provider_history_never_auto_admits",
+        "test_agent_scenarios::test_t1x10_scenario_6a_an_expired_link_is_re_sent_by_the_agent",
+        "test_agent_scenarios::test_t1x10_scenario_6b_a_dead_native_case_closes_never_declined_and_may_reapply",
+        "test_agent_scenarios::test_t1x10_scenario_6c_an_imported_signing_stage_case_is_never_closed",
+        "test_agent_scenarios::test_t1x10_scenario_7_a_stated_withdrawal_queues_one_link_and_a_negated_one_does_nothing",
+        "test_agent_scenarios::test_t1x10_scenario_8a_a_covered_question_gets_a_checked_answer_signed_as_bob",
+        "test_agent_scenarios::test_t1x10_scenario_8b_a_price_question_goes_to_a_person",
+        "test_agent_scenarios::test_t1x10_scenario_8c_a_legal_question_goes_to_a_person",
+        "test_agent_scenarios::test_t1x10_scenario_8d_an_injected_promise_is_blocked_by_the_grounding_screen",
+        "test_agent_scenarios::test_t1x10_scenario_9a_a_second_address_is_trusted_only_after_both_confirmations",
+        "test_agent_scenarios::test_t1x10_scenario_9b_a_forged_confirmation_moves_nothing",
+        "test_agent_scenarios::test_t1x10_scenario_10a_a_mixed_set_leaves_no_case_ownerless",
+        "test_agent_scenarios::test_t1x10_scenario_10b_a_refused_action_escalates_once",
+    ],
 }
 
 # Cases with no pytest evidence of their own: shown only by a live script (026 section 16).
