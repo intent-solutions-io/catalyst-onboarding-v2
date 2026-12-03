@@ -29,7 +29,7 @@ journaled-before site writes after the effect (an outcome recorded once the effe
 
 Families, by what the scanner finds: `journal` (append, record, prepare), `smtp` (`correspondence.transport.send`),
 `django_mail` (a `django.core.mail` message sent), `documenso` (`agreements.provider` writes), `mailhost`
-(`provisioning.adapter.MailHost` writes), `imap` (a mailbox client's `append`), `model` (a PydanticAI agent run) and
+(`provisioning.adapter.MailHost` writes), `imap` (a mailbox client's `append` or `delete_uids`), `model` (a PydanticAI agent run) and
 `twenty` (`crm.twenty` writes: a person or a note created or updated, a note attached; bgl.14).
 Network, subprocess and file-writing primitives outside these are a separate allow-list in the test, not classified
 here.
@@ -226,6 +226,15 @@ REGISTRY = {
             CHECKED_BEFORE,
             "searches the Sent folder for the message id before it files a copy",
             by="correspondence.inbound:FileCopy.run",
+        )
+    },
+    # asa: deleting an erased person's mail copies. Idempotent by construction: it reads each message's address
+    # headers first and deletes exactly the matches, so a repeat (after a lost lease or a restore) deletes nothing more.
+    "correspondence.erasure_mail:EraseMailCopies.run": {
+        "imap": Site(
+            CHECKED_BEFORE,
+            "reads each message's address headers and deletes only the UIDs that match the erased person",
+            by="correspondence.erasure_mail:EraseMailCopies.run",
         )
     },
     "correspondence.outbound:approve_question": {
