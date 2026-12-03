@@ -464,7 +464,7 @@ def build_request(application, value: dict, pack) -> Request:
         evidence += 1
         alias = f"E{evidence}"
         items[alias] = SentItem(alias, entry["claim"], text, truncated, names_applicant,
-                                list(capture.injection_markers), _spans(text), entry["outcome"] or "found")
+                                fetch.markers(capture.derived_text), _spans(text), entry["outcome"] or "found")
         used.update(("evidence_captures[].derived_text", "evidence_captures[].names_applicant",
                      "evidence_captures[].truncated", "evidence_captures[].outcome"))
     lines = [f"RUBRIC (version {pack.rubric_version}):"]

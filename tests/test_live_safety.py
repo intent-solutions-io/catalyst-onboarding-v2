@@ -22,6 +22,7 @@ import httpx2
 import pytest
 from django.conf import settings as django_settings
 from django.db import connection, transaction
+from django.db.models.functions import Now
 from psycopg import errors
 from pydantic import BaseModel
 from pydantic_ai.messages import ModelResponse, ToolCallPart
@@ -332,7 +333,11 @@ def test_oc4_9_a_timed_out_attempt_is_retried_then_ends_failed_with_no_stage_cha
     run.refresh_from_db()
     assert (
         run.status == "queued"
-    )  # the first timeout waits out the backoff (0 s here), holding no slot
+    )  # the first timeout waits out the provider schedule, holding no slot
+    settings.CATALYST_PROVIDER_RETRY_WINDOW_SECONDS = 0  # t1x.4: the window has closed
+    PendingAction.objects.filter(kind="run_assessment", status="queued").update(
+        due_at=Now()
+    )
     runs.RunAssessment().run(claim_run())
     run.refresh_from_db()
     app.refresh_from_db()
@@ -892,8 +897,8 @@ def test_oc4_9_a_builder_that_sends_an_undeclared_field_fails_the_absence_check(
 
 
 BUILDER_PIN = (
-    "3",
-    "d1d8e7dcc3c12f781fd3a4137f369767651321051faa97166a4c061e1982025e",
+    "4",
+    "1bdfbf14b219a8d139890fe5c8c24bb587c0c02fbdf75925ad0317af99e7eff3",
 )  # (approval.BUILDER_VERSION, sha256 of the sources below)
 
 
@@ -1131,3 +1136,21 @@ def test_oc4_9_only_the_agent_module_builds_a_pydantic_ai_agent():
         and pattern.search(p.read_text())
     )  # tests included: none builds an Agent of its own
     assert found == ["assessments/agent.py"]
+
+
+def test_t1x7_every_model_use_purpose_can_be_recorded():
+    """t1x.7 follow-up: each purpose in approval.PURPOSES fits the record and passes its purpose check, so the owner's
+    approval of a new purpose is never refused at deploy (the slice F purposes once were)."""
+    from assessments import approval
+    from assessments.models import ModelUseApproval
+
+    field = ModelUseApproval._meta.get_field("purpose")
+    check = next(
+        c
+        for c in ModelUseApproval._meta.constraints
+        if c.name == "model_use_purpose_valid"
+    )
+    allowed = set(dict(check.condition.children)["purpose__in"])
+    for purpose in approval.PURPOSES:
+        assert len(purpose) <= field.max_length, purpose
+        assert purpose in allowed, purpose

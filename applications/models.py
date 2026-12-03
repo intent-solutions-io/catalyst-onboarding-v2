@@ -21,8 +21,19 @@ from . import reference as references
 # address is a revision of it, and erasure and retention treat it as open. A reply or a signature reopens it to the
 # stage it lapsed from (correspondence.lapse).
 OPEN_STAGES = (
-    "submitted", "contact_verified", "evidence", "assessing", "awaiting_answers", "awaiting_decision",
-    "on_hold", "admitted", "agreements", "agreements_complete", "provisioning", "active", "lapsed",
+    "submitted",
+    "contact_verified",
+    "evidence",
+    "assessing",
+    "awaiting_answers",
+    "awaiting_decision",
+    "on_hold",
+    "admitted",
+    "agreements",
+    "agreements_complete",
+    "provisioning",
+    "active",
+    "lapsed",
 )
 TERMINAL_STAGES = ("declined", "withdrawn", "closed")
 
@@ -51,12 +62,19 @@ class Application(models.Model):
     # bgl.5: the applicant-facing `CAT-XXXX-XXXX` label (applications.reference), set once at creation; a label for
     # subjects and the dossier, never an authenticator. An imported first-generation application passes its own. The
     # INSERT trigger (migration 0011) also covers a previous image that omits the new column.
-    reference = models.CharField(max_length=13, unique=True, default=references.new_reference, editable=False,
-                                 db_default="")
+    reference = models.CharField(
+        max_length=13,
+        unique=True,
+        default=references.new_reference,
+        editable=False,
+        db_default="",
+    )
     email = models.CharField(max_length=320)  # as typed; used for sending
     email_key = models.CharField(max_length=320)  # normalized identity key (005 S1.3)
     display_name = models.CharField(max_length=200)
-    stage = models.CharField(max_length=32, choices=Stage.choices, default=Stage.SUBMITTED)
+    stage = models.CharField(
+        max_length=32, choices=Stage.choices, default=Stage.SUBMITTED
+    )
     contact_verified_at = models.DateTimeField(null=True, blank=True)
     next_version_number = models.PositiveIntegerField(default=1)
     created_at = models.DateTimeField(db_default=Now())
@@ -65,15 +83,29 @@ class Application(models.Model):
     class Meta:
         constraints = [
             models.UniqueConstraint(
-                fields=["email_key"], condition=Q(stage__in=OPEN_STAGES), name="application_one_open_per_email_key"
+                fields=["email_key"],
+                condition=Q(stage__in=OPEN_STAGES),
+                name="application_one_open_per_email_key",
             ),
-            models.CheckConstraint(condition=Q(stage__in=OPEN_STAGES + TERMINAL_STAGES), name="application_stage_valid"),
-            models.CheckConstraint(condition=Q(next_version_number__gte=1), name="application_next_version_positive"),
+            models.CheckConstraint(
+                condition=Q(stage__in=OPEN_STAGES + TERMINAL_STAGES),
+                name="application_stage_valid",
+            ),
+            models.CheckConstraint(
+                condition=Q(next_version_number__gte=1),
+                name="application_next_version_positive",
+            ),
             # 9kg.32: an erased key is a tombstone (`erased:<public_ref>`, erasure.catalog), unique by construction and
             # held unique here, so a tombstone never collides with another or stands in for a real key (no `@`).
-            models.UniqueConstraint(fields=["email_key"], condition=Q(email_key__startswith="erased:"),
-                                    name="application_tombstone_key_unique"),
-            models.CheckConstraint(condition=Q(reference__regex=references.STORED_PATTERN), name="application_reference_format"),
+            models.UniqueConstraint(
+                fields=["email_key"],
+                condition=Q(email_key__startswith="erased:"),
+                name="application_tombstone_key_unique",
+            ),
+            models.CheckConstraint(
+                condition=Q(reference__regex=references.STORED_PATTERN),
+                name="application_reference_format",
+            ),
         ]
 
     def __str__(self):
@@ -85,7 +117,9 @@ class SubmissionVersion(models.Model):
         FORM = "form"
         REPEAT_AFTER_VERIFICATION = "repeat_after_verification"
 
-    application = models.ForeignKey(Application, on_delete=models.PROTECT, related_name="versions")
+    application = models.ForeignKey(
+        Application, on_delete=models.PROTECT, related_name="versions"
+    )
     public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     version_number = models.PositiveIntegerField()
     origin = models.CharField(max_length=32, choices=Origin.choices)
@@ -94,16 +128,28 @@ class SubmissionVersion(models.Model):
 
     class Meta:
         constraints = [
-            models.UniqueConstraint(fields=["application", "version_number"], name="version_number_unique_per_application"),
-            models.CheckConstraint(condition=Q(version_number__gte=1), name="version_number_positive"),
-            models.CheckConstraint(condition=Q(origin__in=["form", "repeat_after_verification"]), name="version_origin_valid"),
+            models.UniqueConstraint(
+                fields=["application", "version_number"],
+                name="version_number_unique_per_application",
+            ),
+            models.CheckConstraint(
+                condition=Q(version_number__gte=1), name="version_number_positive"
+            ),
+            models.CheckConstraint(
+                condition=Q(origin__in=["form", "repeat_after_verification"]),
+                name="version_origin_valid",
+            ),
             # Target of the composite foreign key from VersionAdoption (same application).
-            models.UniqueConstraint(fields=["id", "application"], name="version_id_application_unique"),
+            models.UniqueConstraint(
+                fields=["id", "application"], name="version_id_application_unique"
+            ),
         ]
 
 
 class ContactChallenge(models.Model):
-    application = models.ForeignKey(Application, on_delete=models.PROTECT, related_name="challenges")
+    application = models.ForeignKey(
+        Application, on_delete=models.PROTECT, related_name="challenges"
+    )
     public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     email_at_issue = models.CharField(max_length=320)
     created_at = models.DateTimeField(db_default=Now())
@@ -119,9 +165,14 @@ class ContactChallenge(models.Model):
                 condition=Q(used_at__isnull=True, superseded_at__isnull=True),
                 name="challenge_one_active_per_application",
             ),
-            models.CheckConstraint(condition=Q(expires_at__gt=models.F("created_at")), name="challenge_expires_after_creation"),
+            models.CheckConstraint(
+                condition=Q(expires_at__gt=models.F("created_at")),
+                name="challenge_expires_after_creation",
+            ),
             # Target of the composite foreign key from VersionAdoption (same application).
-            models.UniqueConstraint(fields=["id", "application"], name="challenge_id_application_unique"),
+            models.UniqueConstraint(
+                fields=["id", "application"], name="challenge_id_application_unique"
+            ),
         ]
 
 
@@ -131,15 +182,23 @@ class VersionAdoption(models.Model):
     Protected history (D-22): no role may update, delete or truncate it (migration 0003); there is no
     retention path for adoptions until POL-10 decides one for the connected records."""
 
-    application = models.ForeignKey(Application, on_delete=models.PROTECT, related_name="adoptions")
-    submission_version = models.OneToOneField(SubmissionVersion, on_delete=models.PROTECT, related_name="adoption")
-    via_challenge = models.ForeignKey(ContactChallenge, on_delete=models.PROTECT, related_name="adoptions")
+    application = models.ForeignKey(
+        Application, on_delete=models.PROTECT, related_name="adoptions"
+    )
+    submission_version = models.OneToOneField(
+        SubmissionVersion, on_delete=models.PROTECT, related_name="adoption"
+    )
+    via_challenge = models.ForeignKey(
+        ContactChallenge, on_delete=models.PROTECT, related_name="adoptions"
+    )
     adopted_at = models.DateTimeField(db_default=Now())
 
     class Meta:
         constraints = [
             # S1: at most one adoption per application.
-            models.UniqueConstraint(fields=["application"], name="adoption_one_per_application"),
+            models.UniqueConstraint(
+                fields=["application"], name="adoption_one_per_application"
+            ),
         ]
         # The adopted version and the challenge must belong to this same application: composite foreign
         # keys added by migration 0001 (Django has no composite foreign key field).
@@ -155,8 +214,11 @@ class ApplicationEvent(models.Model):
         SYSTEM = "system"
         APPLICANT = "applicant"
         STAFF = "staff"
+        AGENT = "agent"  # 039: Bob, the onboarding agent (config.authority); never a person, never the owner
 
-    application = models.ForeignKey(Application, on_delete=models.PROTECT, related_name="events")
+    application = models.ForeignKey(
+        Application, on_delete=models.PROTECT, related_name="events"
+    )
     kind = models.CharField(max_length=64)
     actor_type = models.CharField(max_length=16, choices=ActorType.choices)
     actor_ref = models.CharField(max_length=200, blank=True, default="")
@@ -169,11 +231,20 @@ class ApplicationEvent(models.Model):
 
     class Meta:
         indexes = [
-            models.Index(fields=["application", "occurred_at"], name="event_application_time"),
-            models.Index(fields=["application"], condition=Q(kind="needs_staff_attention"), name="event_staff_attention"),
+            models.Index(
+                fields=["application", "occurred_at"], name="event_application_time"
+            ),
+            models.Index(
+                fields=["application"],
+                condition=Q(kind="needs_staff_attention"),
+                name="event_staff_attention",
+            ),
         ]
         constraints = [
-            models.CheckConstraint(condition=Q(actor_type__in=["system", "applicant", "staff"]), name="event_actor_type_valid"),
+            models.CheckConstraint(
+                condition=Q(actor_type__in=["system", "applicant", "staff", "agent"]),
+                name="event_actor_type_valid",
+            ),
         ]
 
 
@@ -192,30 +263,51 @@ class Invitation(models.Model):
     """
 
     public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
-    email_key = models.CharField(max_length=320)  # the identity key (applications.identity), as on Application
+    email_key = models.CharField(
+        max_length=320
+    )  # the identity key (applications.identity), as on Application
     issued_by = models.CharField(max_length=200)
     note = models.CharField(max_length=500, blank=True, default="")
     issued_at = models.DateTimeField(db_default=Now())
     expires_at = models.DateTimeField()
     used_at = models.DateTimeField(null=True, blank=True)
     superseded_at = models.DateTimeField(null=True, blank=True)
-    application = models.ForeignKey(Application, null=True, blank=True, on_delete=models.PROTECT, related_name="invitations")
+    application = models.ForeignKey(
+        Application,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="invitations",
+    )
     updated_at = models.DateTimeField(db_default=Now())
-    notice_template_version = models.PositiveIntegerField(null=True, blank=True)  # 9kg.52: the data notice in the mail
+    notice_template_version = models.PositiveIntegerField(
+        null=True, blank=True
+    )  # 9kg.52: the data notice in the mail
     notice_sha256 = models.CharField(max_length=64, blank=True, db_default="")
-    mail_template_sha256 = models.CharField(max_length=64, blank=True, db_default="")  # 9kg.52: the invitation wording
+    mail_template_sha256 = models.CharField(
+        max_length=64, blank=True, db_default=""
+    )  # 9kg.52: the invitation wording
 
     class Meta:
         constraints = [
             # "Live" = not used and not superseded; expiry is a time comparison and is not encoded here.
             models.UniqueConstraint(
-                fields=["email_key"], condition=Q(used_at__isnull=True, superseded_at__isnull=True),
+                fields=["email_key"],
+                condition=Q(used_at__isnull=True, superseded_at__isnull=True),
                 name="invitation_one_live_per_email_key",
             ),
-            models.CheckConstraint(condition=Q(expires_at__gt=models.F("issued_at")), name="invitation_expires_after_issue"),
-            models.CheckConstraint(condition=~Q(issued_by=""), name="invitation_has_issuer"),
-            models.UniqueConstraint(fields=["email_key"], condition=Q(email_key__startswith="erased:"),
-                                    name="invitation_tombstone_key_unique"),  # 9kg.32
+            models.CheckConstraint(
+                condition=Q(expires_at__gt=models.F("issued_at")),
+                name="invitation_expires_after_issue",
+            ),
+            models.CheckConstraint(
+                condition=~Q(issued_by=""), name="invitation_has_issuer"
+            ),
+            models.UniqueConstraint(
+                fields=["email_key"],
+                condition=Q(email_key__startswith="erased:"),
+                name="invitation_tombstone_key_unique",
+            ),  # 9kg.32
         ]
 
 
@@ -234,21 +326,38 @@ class MemberAgreementOnFile(models.Model):
 
     public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     email_key = models.CharField(max_length=320)
-    covers = models.JSONField()  # {agreement type key: owner-typed version label}; never an identifier or a copy
-    completion_verified = models.BooleanField()  # always true: the constraint is the rule, the command is the gate
+    covers = (
+        models.JSONField()
+    )  # {agreement type key: owner-typed version label}; never an identifier or a copy
+    completion_verified = (
+        models.BooleanField()
+    )  # always true: the constraint is the rule, the command is the gate
     recorded_by = models.CharField(max_length=60)
     recorded_at = models.DateTimeField(db_default=Now())
     superseded_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         constraints = [
-            models.UniqueConstraint(fields=["email_key"], condition=Q(superseded_at__isnull=True),
-                                    name="member_on_file_one_live_per_email_key"),
-            models.CheckConstraint(condition=Q(completion_verified=True), name="member_on_file_completion_verified"),
-            models.CheckConstraint(condition=~Q(covers={}), name="member_on_file_covers_something"),
-            models.CheckConstraint(condition=~Q(recorded_by=""), name="member_on_file_has_recorder"),
-            models.UniqueConstraint(fields=["email_key"], condition=Q(email_key__startswith="erased:"),
-                                    name="member_on_file_tombstone_key_unique"),  # 9kg.32
+            models.UniqueConstraint(
+                fields=["email_key"],
+                condition=Q(superseded_at__isnull=True),
+                name="member_on_file_one_live_per_email_key",
+            ),
+            models.CheckConstraint(
+                condition=Q(completion_verified=True),
+                name="member_on_file_completion_verified",
+            ),
+            models.CheckConstraint(
+                condition=~Q(covers={}), name="member_on_file_covers_something"
+            ),
+            models.CheckConstraint(
+                condition=~Q(recorded_by=""), name="member_on_file_has_recorder"
+            ),
+            models.UniqueConstraint(
+                fields=["email_key"],
+                condition=Q(email_key__startswith="erased:"),
+                name="member_on_file_tombstone_key_unique",
+            ),  # 9kg.32
         ]
 
 

@@ -19,6 +19,7 @@ Synthetic only.
 Collection never marks a question answered and never cancels a reminder (J-07).
 """
 
+import hashlib
 import logging
 import time
 from datetime import timedelta
@@ -49,6 +50,7 @@ from .models import (
     OutboundMessage,
     Question,
     QuestionReplyLink,
+    StaffItem,
 )
 from .common import Refused
 from .rendering import TemplateRefused, frozen_html
@@ -61,7 +63,7 @@ from .messages import (
     verified_address,
 )
 from .scheduling import sync_reminders
-from .staff_items import open_item
+from .staff_items import open_item, resolve_item
 from . import lapse
 
 logger = logging.getLogger(__name__)
@@ -198,7 +200,7 @@ def _associate(message: InboundMessage, derived) -> None:
     if approved is None:
         # bgl.6: a reply to a first-generation thread (an imported case) associates through the optional resolver; it
         # links no v2 question and is otherwise processed like any reply to that application, trust rules unchanged.
-        foreign = association.foreign_application_id(derived)
+        foreign, threaded = association.foreign_match(derived)
         application = (
             Application.objects.select_for_update(of=("self",))
             .filter(pk=foreign)
@@ -222,6 +224,7 @@ def _associate(message: InboundMessage, derived) -> None:
             .filter(message_links__approved_message=approved)
             .order_by("id")
         )
+        threaded = True  # answers one of our own Message-IDs
         InboundMessage.objects.filter(pk=message.pk).update(
             application_id=application.pk, approved_message_id=approved.pk
         )
@@ -255,12 +258,22 @@ def _associate(message: InboundMessage, derived) -> None:
         derived.from_addresses, verified_address(application)
     )
     evidence = association.auth_evidence(derived.authentication_results)
-    decision = association.trust_decision(evidence, sender_ok)
+    decision = association.trust_decision(evidence, sender_ok, threaded)
     InboundMessage.objects.filter(pk=message.pk).update(
         from_matches_verified_address=sender_ok,
         auth_evidence=evidence[:24],
         trust_decision=decision,
     )
+    from . import address_change  # 039 slice G
+
+    if address_change.observe(
+        message, application, trusted=decision == association.TRUSTED
+    ):
+        # the new address's threaded confirmation: held without a review item until the change completes, then
+        # released to normal processing with the original reply (its content is never swallowed)
+        _exception(message, address_change.CONFIRMATION_REPLY, application, item=False)
+        address_change.complete_if_ready(application)
+        return
     if decision != association.TRUSTED:
         reason = {
             association.AUTH_FAILED: "reply_auth_failed",
@@ -268,7 +281,16 @@ def _associate(message: InboundMessage, derived) -> None:
             association.SENDER_MISMATCH: "sender_mismatch",
         }[decision]
         _exception(message, reason, application)
+        if decision == association.SENDER_MISMATCH:
+            address_change.start(message, application)
         return
+    admit_trusted_reply(message, application, questions)
+
+
+def admit_trusted_reply(message, application, questions) -> None:
+    """What a trusted person's reply does (016 C3), inside the caller's transaction with the application, then these
+    questions, then the message locked. One function for the collector and for the re-check of replies held under the
+    earlier trust table (`correspondence_retrust`), so both do exactly the same thing."""
     # bgl.7: a trusted reply reopens a lapsed application to the stage it lapsed from, before the reply is linked.
     lapse.reopen(
         application,
@@ -278,8 +300,10 @@ def _associate(message: InboundMessage, derived) -> None:
     )
     for question in questions:
         if question.status in ANSWERABLE:
-            QuestionReplyLink.objects.create(
-                question=question, inbound_message=message, state="pending"
+            QuestionReplyLink.objects.get_or_create(
+                question=question,
+                inbound_message=message,
+                defaults={"state": "pending"},
             )
             refresh_question_status(question)
     InboundMessage.objects.filter(pk=message.pk).update(
@@ -468,10 +492,8 @@ class Collect:
 
         def write():
             failures = cursor.consecutive_failures + 1
-            if (
-                code in BLOCKING
-                or failures >= settings.CATALYST_MAIL_COLLECT_FAILURE_LIMIT
-            ):
+            at_limit = failures >= settings.CATALYST_MAIL_COLLECT_FAILURE_LIMIT
+            if code in BLOCKING or (at_limit and code != "unreachable"):
                 MailboxCursor.objects.filter(pk=cursor.pk).update(
                     state=State.BLOCKED,
                     blocked_reason=code,
@@ -491,7 +513,10 @@ class Collect:
                     consecutive_failures=failures,
                     pass_number=n + 1,
                 )
-                enqueue_pass(cursor, n + 1, settings.CATALYST_MAIL_POLL_SECONDS)
+                delay = settings.CATALYST_MAIL_POLL_SECONDS
+                if at_limit:
+                    delay = max(delay, 300)
+                enqueue_pass(cursor, n + 1, delay)
 
         ledger.finish(
             claim, self, status=Status.DONE, error=f"mailbox:{code}", write=write
@@ -553,6 +578,20 @@ class Collect:
             except (MailboxError, *NETWORK_ERRORS) as exc:
                 self._blocked_or_backoff(claim, cursor, classify(exc).code)
                 return
+            if cursor.blocked_reason == "unreachable":
+                # Bind the provider's read-only snapshot to an independently comparable
+                # set of durable locations. Never log headers, addresses or bodies.
+                eligible = [str(uid) for uid in uids if uid <= target]
+                digest = hashlib.sha256(",".join(eligible).encode("ascii")).hexdigest()
+                logger.warning(
+                    "mailbox recovery snapshot uidvalidity=%d after_uid=%d "
+                    "through_uid=%d eligible=%d uid_set_sha256=%s",
+                    validity,
+                    cursor.last_uid,
+                    target,
+                    len(eligible),
+                    digest,
+                )
             if len(uids) > settings.CATALYST_MAIL_BATCH_SIZE:
                 uids, complete = uids[: settings.CATALYST_MAIL_BATCH_SIZE], False
             for uid in uids:
@@ -606,6 +645,20 @@ class Collect:
                     complete_through_at=pass_started_at,
                     state=State.OK,
                 )
+                if cursor.blocked_reason == "unreachable":
+                    fields["blocked_reason"] = ""
+                    for item in StaffItem.objects.select_for_update().filter(
+                        status="open",
+                        reason_code="collector_blocked",
+                        dedupe_key=f"cursor:{cursor.public_id}",
+                    ):
+                        resolve_item(
+                            item,
+                            code="mailbox_caught_up",
+                            actor_ref="system:collect",
+                            actor_type=ApplicationEvent.ActorType.SYSTEM,
+                            effects={"cursor": str(cursor.public_id)},
+                        )
             MailboxCursor.objects.filter(pk=cursor.pk).update(**fields)
             enqueue_pass(cursor, n + 1, settings.CATALYST_MAIL_POLL_SECONDS)
 
