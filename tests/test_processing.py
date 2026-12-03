@@ -259,9 +259,18 @@ def test_d4_a_reply_with_pending_questions_cannot_be_closed_without_outcomes(mai
 # --- C4 and F: exception resolution ----------------------------------------------------------------------------
 
 
+def _without_slice_j(monkeypatch):
+    from config import authority
+
+    monkeypatch.setattr(authority, "LIVE", authority.LIVE - {"J"})
+
+
 def test_p2_06_53_an_unmatched_message_is_resolved_without_ssh_and_leaves_a_record_without_an_application(
-    mailbox,
+    mailbox, monkeypatch
 ):
+    _without_slice_j(
+        monkeypatch
+    )  # proves the per-message staff path, the fallback when slice J is off
     _, message = sent_question(mailbox)
     applications_before = Application.objects.count()
     mailbox.imap.deliver(reply(message, in_reply_to=False))
@@ -356,7 +365,12 @@ def test_c4_resolution_codes_are_an_allow_list_per_reason(mailbox):
     assert StaffItemResolution.objects.get(item=item).resolution_code == "mark_spoof"
 
 
-def test_d4_an_associated_unmatched_reply_without_questions_is_closed_by_staff(mailbox):
+def test_d4_an_associated_unmatched_reply_without_questions_is_closed_by_staff(
+    mailbox, monkeypatch
+):
+    _without_slice_j(
+        monkeypatch
+    )  # the per-message staff path (slice J attaches this sender's mail by rule)
     _, message = sent_question(mailbox)
     mailbox.imap.deliver(reply(message, in_reply_to=False))
     collect()
@@ -674,9 +688,12 @@ def test_f_reply_and_send_items_are_not_resolvable_through_resolve_exception(mai
             processing.resolve_exception(item.pk, code, mailbox.decider)
 
 
-def test_c4_staff_association_records_prior_values_and_an_event(mailbox):
+def test_c4_staff_association_records_prior_values_and_an_event(mailbox, monkeypatch):
     from applications.models import ApplicationEvent
 
+    _without_slice_j(
+        monkeypatch
+    )  # the per-message staff path (slice J attaches this sender's mail by rule)
     _, message = sent_question(mailbox)
     mailbox.imap.deliver(reply(message, in_reply_to=False))
     collect()
@@ -865,9 +882,14 @@ def test_p3_validation_is_total_and_refuses_straddling_long_or_stale_spans():
     )
 
 
-def test_c4_association_refuses_a_closed_target_or_an_automatic_message(mailbox):
+def test_c4_association_refuses_a_closed_target_or_an_automatic_message(
+    mailbox, monkeypatch
+):
     from applications.models import Application
 
+    _without_slice_j(
+        monkeypatch
+    )  # the per-message staff path (slice J attaches this sender's mail by rule)
     _, message = sent_question(mailbox)
     mailbox.imap.deliver(reply(message, in_reply_to=False))
     collect()
