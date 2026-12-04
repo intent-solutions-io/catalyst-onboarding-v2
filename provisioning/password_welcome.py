@@ -189,6 +189,9 @@ class SendPasswordWelcome(_Action):
                         else ""
                     )
                 )
+                if problem in core.MAIL_WAITS:
+                    self._wait_for_mail(claim, problem)
+                    return
                 if problem:
                     CredentialSetup.objects.filter(pk=setup.pk).update(
                         state="cancelled", updated_at=Now()
@@ -226,7 +229,26 @@ class SendPasswordWelcome(_Action):
         if transaction.get_connection().in_atomic_block:
             raise RuntimeError("refusing to call the mail host inside a transaction")
         try:  # a defect from here on leaves the action running until its lease ends: the next run treats the round as unknown
-            code = self._exchange(setup, version)
+            code = self._exchange(setup, version, claim)
+            if code in core.MAIL_WAITS:
+                # The final pre-password check observed a hold. No request went to the host.
+                # Retain the same series and its action; the already queued sweep sees no pending set.
+                ledger.finish(
+                    claim,
+                    self,
+                    status=Status.QUEUED,
+                    error=code,
+                    refund_attempt=True,
+                    due_in=timedelta(seconds=settings.CATALYST_RELEASE_RECHECK_SECONDS),
+                    write=lambda: CredentialSetup.objects.filter(
+                        pk=setup.pk, state="set_pending"
+                    ).update(
+                        state="invitation_pending",
+                        set_started_at=None,
+                        updated_at=Now(),
+                    ),
+                )
+                return
             ledger.finish(
                 claim,
                 self,
@@ -314,14 +336,34 @@ class SendPasswordWelcome(_Action):
             )
         return True
 
+    def _delivery_problem(self, setup, claim):
+        with transaction.atomic():
+            application, request = core.lock(
+                setup.request.application_id, setup.request_id
+            )
+            ledger.fence(claim)
+            setup.refresh_from_db()
+            if setup.state != "set_pending" or request.status != "setup_pending":
+                return "setup_changed"
+            return core.database_problem(application, request) or recipient_problem(
+                application, setup
+            )
+
     @sensitive_variables(
         "password", "values", "body", "page", "message"
     )  # page: the HTML carries the password
-    def _exchange(self, setup, version) -> str:
+    def _exchange(self, setup, version, claim) -> str:
         """Set the password, check the login, send the welcome. Returns "" or a reason code. The password is a local of
         this frame only; every exception is reduced to a code or a class name before it leaves."""
         reservation = setup.request.reservation
         domain, local = reservation.domain, reservation.local_part
+        problem = self._delivery_problem(setup, claim)
+        if problem:
+            return (
+                problem
+                if problem in core.MAIL_WAITS
+                else "delivery_hold_before_password"
+            )
         password = generate_password()
         try:
             adapter.host().set_password(domain, local, password)
@@ -388,6 +430,8 @@ class SendPasswordWelcome(_Action):
         if page:
             message.attach_alternative(page, "text/html")
         del body, page
+        if self._delivery_problem(setup, claim):
+            return "delivery_hold_after_password"
         try:
             sent = message.send(fail_silently=False) == 1
         except Exception as exc:
@@ -422,7 +466,11 @@ class SendPasswordWelcome(_Action):
                 actor,
             )
             return
-        if code in UNCERTAIN or code.startswith("login_check_"):
+        if (
+            code == "delivery_hold_after_password"
+            or code in UNCERTAIN
+            or code.startswith("login_check_")
+        ):
             # The password may be set and the welcome may have gone: never replayed; the next round sets a new one.
             CredentialSetup.objects.filter(pk=setup.pk).update(
                 state="set_uncertain", updated_at=Now()
@@ -491,7 +539,9 @@ def resume_after_outage(request_pk: int, *, apply: bool, approval_ref: str = "")
             return "no_open_item"
         if not stopped_by_outage(request):
             return "not_stopped_by_outage"
-        problem = core.database_problem(application, request)
+        problem = core.database_problem(
+            application, request, handling_reason=ITEM_SETUP
+        )
         if problem:
             return f"held_{problem}"
         if not apply:

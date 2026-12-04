@@ -429,6 +429,21 @@ def ingest(
     return _after_store(cursor, message, derived, digest, failed, headers_only, advance)
 
 
+def _routine_subject(derived):
+    """Record only whether the subject adds information beyond the matched outgoing thread."""
+    if not derived.subject_complete:
+        return False
+    subject = derived.subject.strip()
+    if not subject:
+        return True
+    while subject.lower().startswith("re:"):
+        subject = subject[3:].strip()
+    refs = association.candidate_refs(derived)
+    matches = {m.send_ref: m for m in ApprovedMessage.objects.filter(send_ref__in=refs)}
+    parent = next((matches[r] for r in refs if r in matches), None)
+    return bool(parent and parent.frozen_subject and subject == parent.frozen_subject)
+
+
 def _store(cursor, derived, size, internal_date, digest):
     return InboundMessage.objects.create(
         mailbox_ref=cursor.mailbox_ref,
@@ -445,6 +460,8 @@ def _store(cursor, derived, size, internal_date, digest):
         )[:320],
         auto_markers={
             **derived.auto_markers,
+            "full_plain_reply": derived.complete_plain_body
+            and _routine_subject(derived),
             **(
                 {
                     "dsn_status": derived.dsn_status,

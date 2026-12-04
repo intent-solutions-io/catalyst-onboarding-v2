@@ -32,30 +32,66 @@ ITEM_FAILED = "provisioning_failed"
 ITEM_LATE_MAILBOX = "provisioning_late_mailbox"
 
 
-def approval_digest(address: str, quota_mb: int, send_limit: int, method: str, prerequisite_digest: str) -> str:
+def approval_digest(
+    address: str, quota_mb: int, send_limit: int, method: str, prerequisite_digest: str
+) -> str:
     """What the approver confirms (P5-D-3): the exact address, limits, method and prerequisite snapshot."""
-    shown = {"address": address.lower(), "quota_mb": quota_mb, "send_limit": send_limit, "method": method,
-             "prerequisites": prerequisite_digest}
+    shown = {
+        "address": address.lower(),
+        "quota_mb": quota_mb,
+        "send_limit": send_limit,
+        "method": method,
+        "prerequisites": prerequisite_digest,
+    }
     return hashlib.sha256(json.dumps(shown, sort_keys=True).encode()).hexdigest()
 
 
 def lock(application_pk, request_pk=None):
-    application = Application.objects.select_for_update(of=("self",)).get(pk=application_pk)
-    request = (ProvisioningRequest.objects.select_for_update(of=("self",)).select_related("reservation").get(pk=request_pk)
-               if request_pk is not None else None)
+    application = Application.objects.select_for_update(of=("self",)).get(
+        pk=application_pk
+    )
+    request = (
+        ProvisioningRequest.objects.select_for_update(of=("self",))
+        .select_related("reservation")
+        .get(pk=request_pk)
+        if request_pk is not None
+        else None
+    )
     return application, request
 
 
 def paused(application) -> bool:
-    return AutomationPause.objects.filter(subject_type="application", subject_id=application.public_ref).exists()
+    return AutomationPause.objects.filter(
+        subject_type="application", subject_id=application.public_ref
+    ).exists()
 
 
-def database_problem(application, request=None) -> str:
+# These holds have an independent resolution path. Retrying the same ledger action
+# avoids making a second staff item which could itself prevent recovery.
+MAIL_WAITS = frozenset({"staff_item_open", "withdrawal_pending"})
+
+
+def automatically_released(application, request):
+    return (
+        request is not None
+        and application.events.filter(
+            kind="provisioning_released",
+            actor_ref="auto-release",
+            data__request=str(request.public_id),
+        ).exists()
+    )
+
+
+def database_problem(
+    application, request=None, *, automatic=False, handling_reason=None
+) -> str:
     """The database half of every effect boundary (023 11.4); the caller holds the application lock. The fresh
     Documenso read is `agreements.completion.fresh_read_problem`, outside any transaction."""
     from agreements.completion import prerequisites, stopped
 
-    if application.stage in (Stage.WITHDRAWN, Stage.CLOSED, Stage.DECLINED) or stopped(application):
+    if application.stage in (Stage.WITHDRAWN, Stage.CLOSED, Stage.DECLINED) or stopped(
+        application
+    ):
         return "application_stopped"
     if paused(application):
         return "paused"
@@ -65,6 +101,17 @@ def database_problem(application, request=None) -> str:
         return "contact_not_verified"
     if hard_bounce_open(application):
         return "hard_bounce_open"
+    if automatic or automatically_released(application, request):
+        from .mail_holds import problem
+
+        hold = problem(
+            application,
+            handling=(handling_reason, request.public_id)
+            if handling_reason and request
+            else None,
+        )
+        if hold:
+            return hold
     _, digest, reason = prerequisites(application)
     if reason:
         return reason
@@ -74,9 +121,12 @@ def database_problem(application, request=None) -> str:
 
 
 def watch_open(application) -> bool:
-    return PendingAction.objects.filter(kind=RECONCILE, subject_id=application.public_ref,
-                                        idempotency_key__contains=":watch:",
-                                        status__in=(PendingAction.Status.QUEUED, PendingAction.Status.RUNNING)).exists()
+    return PendingAction.objects.filter(
+        kind=RECONCILE,
+        subject_id=application.public_ref,
+        idempotency_key__contains=":watch:",
+        status__in=(PendingAction.Status.QUEUED, PendingAction.Status.RUNNING),
+    ).exists()
 
 
 def return_stage_if_idle(application, actor_ref: str) -> bool:
@@ -86,34 +136,68 @@ def return_stage_if_idle(application, actor_ref: str) -> bool:
 
     from .models import LIVE_REQUEST
 
-    if ProvisioningRequest.objects.filter(application=application, status__in=LIVE_REQUEST).exists() or watch_open(application):
+    if ProvisioningRequest.objects.filter(
+        application=application, status__in=LIVE_REQUEST
+    ).exists() or watch_open(application):
         return False
     try:
-        transition(application.pk, (Stage.PROVISIONING,), Stage.AGREEMENTS_COMPLETE, event_kind="provisioning_returned",
-                   actor_ref=actor_ref)
+        transition(
+            application.pk,
+            (Stage.PROVISIONING,),
+            Stage.AGREEMENTS_COMPLETE,
+            event_kind="provisioning_returned",
+            actor_ref=actor_ref,
+        )
     except StageConflict:
         return False  # withdrawn, closed or already back: no new hand-off
-    n = PendingAction.objects.filter(kind=HANDOFF, subject_id=application.public_ref).count()
-    PendingAction.objects.create(kind=HANDOFF, subject_type="application", subject_id=application.public_ref,
-                                 input_ref=f"returned:{n}", idempotency_key=f"{HANDOFF}:{application.public_ref}:{n}",
-                                 status=PendingAction.Status.HELD)
+    n = PendingAction.objects.filter(
+        kind=HANDOFF, subject_id=application.public_ref
+    ).count()
+    PendingAction.objects.create(
+        kind=HANDOFF,
+        subject_type="application",
+        subject_id=application.public_ref,
+        input_ref=f"returned:{n}",
+        idempotency_key=f"{HANDOFF}:{application.public_ref}:{n}",
+        status=PendingAction.Status.HELD,
+    )
     return True
 
 
-def enqueue(kind: str, request, key: str, *, due_in: timedelta | None = None, max_attempts: int | None = None):
+def enqueue(
+    kind: str,
+    request,
+    key: str,
+    *,
+    due_in: timedelta | None = None,
+    max_attempts: int | None = None,
+):
     due = Now() + due_in if due_in else Now()
     return PendingAction.objects.create(
-        kind=kind, subject_type="application", subject_id=request.application.public_ref, input_ref=str(request.public_id),
-        idempotency_key=key, due_at=due, max_attempts=max_attempts or settings.CATALYST_PROVISIONING_ATTEMPTS)
+        kind=kind,
+        subject_type="application",
+        subject_id=request.application.public_ref,
+        input_ref=str(request.public_id),
+        idempotency_key=key,
+        due_at=due,
+        max_attempts=max_attempts or settings.CATALYST_PROVISIONING_ATTEMPTS,
+    )
 
 
 def set_status(request, status: str, **fields) -> None:
-    ProvisioningRequest.objects.filter(pk=request.pk).update(status=status, updated_at=Now(), **fields)
+    ProvisioningRequest.objects.filter(pk=request.pk).update(
+        status=status, updated_at=Now(), **fields
+    )
     request.status = status
 
 
 def item(reason: str, request, *, claim_id=None) -> None:
-    open_item(reason, f"provisioning:{request.public_id}", application=request.application, pending_action_id=claim_id)
+    open_item(
+        reason,
+        f"provisioning:{request.public_id}",
+        application=request.application,
+        pending_action_id=claim_id,
+    )
 
 
 def record(application, kind: str, data: dict, actor_ref: str, **extra) -> None:

@@ -1230,11 +1230,11 @@ def test_bgl10_a_crash_during_the_exchange_is_never_replayed_and_the_sweep_cover
     crashed = []
     real = password_welcome.SendPasswordWelcome._exchange
 
-    def crash(self, setup, version):
+    def crash(self, setup, version, claim):
         if not crashed:
             crashed.append(1)
             raise RuntimeError("synthetic: the worker stopped after the set")
-        return real(self, setup, version)
+        return real(self, setup, version, claim)
 
     monkeypatch.setattr(password_welcome.SendPasswordWelcome, "_exchange", crash)
     run_worker()
@@ -1481,3 +1481,40 @@ def test_bgl11_the_one_time_password_welcome_is_sent_multipart_and_greets_by_fir
     nowhere_in_the_database(
         password
     )  # the HTML part is built and sent in memory, like the text
+
+
+def test_mailbox_hold_after_login_prevents_welcome_and_recovers(
+    otp, monkeypatch, settings
+):
+    from correspondence.staff_items import open_item, resolve_item
+    from tests.test_countersign_release import schedule
+    from provisioning import mxroute
+
+    password_template(otp)
+    app = complete(otp, monkeypatch)
+    settings.CATALYST_RELEASE_MODE = "automatic"
+    schedule()
+    real_login = mxroute.login_check
+
+    def login_then_hold(address, password):
+        accepted = real_login(address, password)
+        open_item("identity_conflict", "synthetic-review", application=app)
+        return accepted
+
+    before = len(mail.outbox)
+    with monkeypatch.context() as interleaving:
+        interleaving.setattr(mxroute, "login_check", login_then_hold)
+        run_worker()
+    assert len(mail.outbox) == before
+    assert not app.events.filter(kind="provisioning_welcome_password_sent").exists()
+    action = welcome_action()
+    assert (action.status, action.last_error) == ("queued", "staff_item_open")
+    resolve_item(
+        StaffItem.objects.get(reason_code="identity_conflict"),
+        code="reviewed",
+        actor_ref="test",
+    )
+    due_now(action)
+    run_worker()
+    assert len(mail.outbox) == before + 1
+    assert Application.objects.get(pk=app.pk).stage == "active"

@@ -835,3 +835,31 @@ audit.
   `025` section 4.
 - **Report:** `000-aars/025-AA-AACR-p5-provisioning.md`, with the GATE-P5 statement the owner accepted on 2026-10-18
   (D-48).
+
+## 17. Mailbox release with outstanding correspondence
+
+**Owner decision, 2026-12-04, A01.1, Bead `catalyst-v2-t1x.14`.** The owner authorized the existing
+human qualification decision-maker to clear a specific message's provisioning hold on a specific case after
+reviewing it and determining that it has no eligibility implications. The owner authorized implementation and
+synthetic verification. Deployment and live applicant actions require their own authority.
+
+The qualification decision page links to the affected mail. Each clearance records the case, message, open item,
+reviewed derivative digest and versions, staff identity, decision time, evidence source and justification in
+the existing application event ledger. For older mail, changed subjects or content without a complete plain-text
+proof, the reviewer must examine the original in the authorized mailbox and supply its matching byte digest.
+Missing originals, unresolved trust, pending clarification, truncation and evidence mismatches keep a case held.
+The decision applies to the identified provisioning hold. The correspondence stays on the staff queue for an answer.
+New items and new mail receive independent checks. Bob has no clearance authority.
+
+| Open correspondence | Automatic mailbox rule |
+|---|---|
+| Personal reply awaiting review | A trusted, complete, single-part plain-text acknowledgment or enumerated program question can proceed when the subject is empty or unchanged from the matched outgoing thread and no linked question is pending. Other free-form text requires a scoped decision. |
+| Unthreaded mail from a known address | Wait for the existing association and trust review. |
+| Legal interpretation, identity dispute, security concern or withdrawal | Wait for the existing protected decision. Expiry of a withdrawal link supplies no evidence of rescission. |
+| Outside agent authority | The item must be bound to the exact agent reply. Proven routine mail proceeds, and other eligible personal-answer items require a scoped clearance. A case coordinator item remains blocking. |
+| Operational blocker | Only a proved routine message with an exact agent reply recording the answer-only daily limit may proceed. A pause, delivery or grounding problem, unknown cause or case-level blocker remains blocking. |
+
+Automatic release, its approval after a restart and provider effects recheck current case prerequisites.
+Receipt of an answer from Bob does not clear a signed applicant's independent eligibility hold. Existing agreement
+custody, verified contact, staff pause, stop, address reservation, foreign-mailbox conflict and duplicate protections
+continue to apply. Code and synthetic results alone do not establish release of any real applicant's mailbox.

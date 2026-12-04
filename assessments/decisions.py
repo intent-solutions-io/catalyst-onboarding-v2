@@ -134,6 +134,13 @@ def can_decide(user) -> bool:
     )
 
 
+def can_clear_mailbox_hold(user):
+    """The owner's message-specific decision uses the existing direct human grant (023 §17)."""
+    from config.authority import AGENT_USERNAME
+
+    return can_decide(user) and user.get_username() != AGENT_USERNAME
+
+
 def policy_ref(pack) -> str:
     """The selection policy the decision applies (019 section 6). While no policy is active: with model advice off
     (the internal cohort) the literal `CATALYST_NO_POLICY_LABEL` (030 Q8, D-M); otherwise the synthetic rubric stands
