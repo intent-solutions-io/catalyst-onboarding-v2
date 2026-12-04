@@ -45,11 +45,31 @@ Every document in this directory is **preliminary and subject to review** until 
 | [037-AT-DECR-owner-decisions-reply-trust-and-automatic-continuation-2026-12-01.md](037-AT-DECR-owner-decisions-reply-trust-and-automatic-continuation-2026-12-01.md) | Owner decisions of 2026-12-01: a reply threaded to mail we sent, from the verified address, is trusted without a provider result (`CATALYST_REPLY_TRUST`); at activation level 2 the reply policy applies a fully satisfied reading and the case continues; held replies are re-checked by `correspondence_retrust` (`9kg.98`, `9kg.99`, `9kg.100`) | Decided 2026-12-01; implementation in development; not released; synthetic evidence only |
 | [038-OD-OPNS-inbox-collector-recovery-runbook.md](038-OD-OPNS-inbox-collector-recovery-runbook.md) | Inbox collector recovery after a provider outage: what an outage looks like, the normal return (backlog, watermark, reminders), a UIDVALIDITY change on a normal and on a takeover cursor, how to choose and verify the restart position, other blocks after a provider move, every production write, and the gaps found (`9kg.97`, `9kg.102`) | Proposed 2026-12-01; written from the code and reviewed against it; not yet exercised against a real recovery |
 | [039-AT-DECR-autonomous-operating-model-and-authority-matrix.md](039-AT-DECR-autonomous-operating-model-and-authority-matrix.md) | The onboarding agent Bob (`catalyst-bob`): identity, the four-tier authority matrix (`config/authority.py`), escalation codes, the slices that unlock each action, and amendments to P5-D-11, P5-D-8, the first-generation routine refusal and POL-05 | Decided 2026-12-02; slice A in development |
+| [040-AA-AACR-audit-evidence-boundaries.md](000-aars/040-AA-AACR-audit-evidence-boundaries.md) | 040-AA-AACR — What evidence the Catalyst audit can use | Historical or remediation record; see 090 for status |
+| [041-AA-AACR-community-onboarding-outcomes.md](000-aars/041-AA-AACR-community-onboarding-outcomes.md) | 041 — Community onboarding outcomes | Historical or remediation record; see 090 for status |
+| [043-AA-AACR-december-change-register.md](000-aars/043-AA-AACR-december-change-register.md) | 043 — December change register | Historical or remediation record; see 090 for status |
+| [046-AA-AACR-workflow-architecture-and-recovery.md](000-aars/046-AA-AACR-workflow-architecture-and-recovery.md) | 046 — Workflow architecture and recovery | Historical or remediation record; see 090 for status |
+| [047-AA-AACR-applicant-transitions-and-exceptions.md](000-aars/047-AA-AACR-applicant-transitions-and-exceptions.md) | 047 — Applicant transitions and exceptions | Historical or remediation record; see 090 for status |
+| [061-AA-AACR-durable-instruction-hierarchy.md](000-aars/061-AA-AACR-durable-instruction-hierarchy.md) | 061 — Durable instruction hierarchy | Historical or remediation record; see 090 for status |
+| [062-AA-AACR-sequential-development-lifecycle.md](000-aars/062-AA-AACR-sequential-development-lifecycle.md) | 062 — Sequential development lifecycle | Historical or remediation record; see 090 for status |
+| [063-AA-AACR-conflicts-and-exceptions.md](000-aars/063-AA-AACR-conflicts-and-exceptions.md) | 063 — Conflicts and exceptions | Historical or remediation record; see 090 for status |
+| [065-AA-AACR-bead-linked-branch-names.md](000-aars/065-AA-AACR-bead-linked-branch-names.md) | 065 — Bead-linked branch names | Historical or remediation record; see 090 for status |
+| [066-AA-AACR-commit-evidence-and-attribution.md](000-aars/066-AA-AACR-commit-evidence-and-attribution.md) | 066 — Commit evidence and attribution | Historical or remediation record; see 090 for status |
+| [067-AA-AACR-pr-engineering-handoffs.md](000-aars/067-AA-AACR-pr-engineering-handoffs.md) | 067 — PR engineering handoffs | Historical or remediation record; see 090 for status |
+| [068-AA-AACR-feature-completion-evidence.md](000-aars/068-AA-AACR-feature-completion-evidence.md) | 068 — Feature completion evidence | Historical or remediation record; see 090 for status |
+| [069-AA-AACR-incomplete-initiative-handoff.md](000-aars/069-AA-AACR-incomplete-initiative-handoff.md) | 069 — Incomplete initiative handoff | Historical or remediation record; see 090 for status |
+| [070-AA-AACR-december-integration-discipline.md](000-aars/070-AA-AACR-december-integration-discipline.md) | 070 — December integration discipline | Historical or remediation record; see 090 for status |
+| [072-AA-AACR-cross-session-governance-recovery.md](000-aars/072-AA-AACR-cross-session-governance-recovery.md) | 072 — Cross-session governance recovery | Historical or remediation record; see 090 for status |
+| [087-AA-AACR-applicant-release-reconciliation.md](000-aars/087-AA-AACR-applicant-release-reconciliation.md) | Applicant-release reconciliation | Historical or remediation record; see 090 for status |
+| [088-AA-AACR-ci-action-dependency-reconciliation.md](000-aars/088-AA-AACR-ci-action-dependency-reconciliation.md) | CI action dependency reconciliation | Historical or remediation record; see 090 for status |
+| [089-AA-AACR-python-dependency-reconciliation.md](000-aars/089-AA-AACR-python-dependency-reconciliation.md) | Python dependency reconciliation | Historical or remediation record; see 090 for status |
+| [090-RA-REFF-remediation-register.md](090-RA-REFF-remediation-register.md) | Catalyst audit remediation register | Historical or remediation record; see 090 for status |
+| [091-AA-AACR-remediation-a01-evidence-integrity-and-governance.md](000-aars/091-AA-AACR-remediation-a01-evidence-integrity-and-governance.md) | Catalyst Remediation A01 -- Evidence Integrity and Governance | Historical or remediation record; see 090 for status |
 
-Next free number: `040`.
+Next free number: `092`. Numbers 040–086 are assigned to the historical audit, including the restricted originals in [register 090](090-RA-REFF-remediation-register.md).
 
 **After-action reports** go in `000-aars/` inside this directory (filing standard v4.5 §3.1.3): global
-`NNN`, `NNN-AA-AACR-<slug>.md`, from the template above. Filed: `014` (first slice), `017` (P2), `020` (P3), `022` (P4), `025` (P5), `028` (P6). Cadence: `009` section 10.
+`NNN`, `NNN-AA-AACR-<slug>.md`, from the template above. The phase milestones were filed as 014, 017, 020, 022, 025 and 028. The table above and register 090 list subsequent filings. Cadence: `009` section 10.
 
 **Renamed 2026-10-09** to valid codes (doc-filing audit): `001` BCASE to PLAN, `002` PRD to PROD,
 `004` PP-UJRN to UC-USER, `005` SPEC to DSGN, `006` OD-STAT to LS-STAT.

@@ -2,6 +2,14 @@
 
 Thank you for your interest in contributing to **catalyst-onboarding-v2**! This guide will help you get started.
 
+## Sequential development
+
+The owner requires one authorized initiative, one active implementation branch and one implementation
+PR through reviewed merge and evidence-backed closure. Before editing, run the session preflight in
+[the workflow contract](000-docs/009-DR-STND-developer-workflow-and-quality-contract.md#owner-governance-for-sequential-development-2026-12-04).
+Resume the active Bead after handoff. Inventory conflicts and preserve unique work. Owner-authorized
+exceptions require a recorded return path. This policy takes precedence over managed Beads defaults.
+
 ## Getting Started
 
 ### Prerequisites
@@ -37,66 +45,24 @@ cd catalyst-onboarding-v2
 
 ### Pull Requests
 
-1. Fork the repository
-2. Create a feature branch from `main`:
+Select an authorized Bead, run the session preflight and complete the existing initiative first.
+Use a branch such as `docs/<bead-id>-architecture-audit` only after preflight clears.
+Open one documented draft PR for the initiative. Record independent review, resolved findings,
+required checks and owner approval before an approved merge.
 
-   ```bash
-   git checkout -b feature/your-feature-name
-   ```
+## Development process
 
-3. Make your changes
-4. Write or update tests
-5. Ensure all tests pass
-6. Commit with [conventional commit messages](#commit-messages)
-7. Push and open a pull request
-
-## Development Process
-
-### Branch Strategy
-
-| Branch | Purpose |
-|--------|---------|
-| `main` | Production-ready code |
-| `feature/*` | New features |
-| `fix/*` | Bug fixes |
-| `docs/*` | Documentation changes |
-
-### Testing
-
-<!-- Language: generic — tests vary by language -->
-Run the test suite before submitting a PR:
-
-```bash
-# Run tests
-# (language-specific test command goes here)
-```
-
-### Code Review
-
-- All PRs require at least 1 maintainer approval
-- CI must pass (lint + tests)
-- Keep PRs focused — one feature or fix per PR
+Run `scripts/check-docs.sh` for documentation. Runtime changes use the isolated PostgreSQL
+suite in `scripts/test.sh` and the required gates in the workflow contract.
 
 ## Style Guides
 
 ### Commit Messages
 
-Use [Conventional Commits](https://www.conventionalcommits.org/):
-
-```text
-<type>(<scope>): <subject>
-
-[optional body]
-[optional footer]
-```
-
-**Types:** `feat`, `fix`, `docs`, `style`, `refactor`, `test`, `chore`, `ci`
-
-**Examples:**
-
-- `feat(api): add user authentication endpoint`
-- `fix(parser): handle empty input gracefully`
-- `docs(readme): update installation instructions`
+Use an imperative Conventional Commit subject and the required body in
+[the commit template](.gitmessage). Record the reason, change, architectural impact, verification,
+risk and rollback, and references. The tracked template can be supplied to Git with
+`git commit -t .gitmessage`. This repository does not enable it in a developer's local Git config.
 
 ### Code Style
 
@@ -120,3 +86,5 @@ project's [Apache-2.0 License](LICENSE).
 ---
 
 *Thank you for helping improve catalyst-onboarding-v2!*
+
+Every handoff and completion claim follows the [evidence requirements in document 009 §2.1](000-docs/009-DR-STND-developer-workflow-and-quality-contract.md#21-evidence-for-material-claims).

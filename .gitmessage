@@ -1,0 +1,19 @@
+<type>(<scope>): <imperative description>
+
+Why:
+<problem or approved requirement>
+
+What:
+<change and business behavior>
+
+Architecture:
+<components and changed invariants>
+
+Verification:
+<tested revision, commands, environment, actual results and limits under 009 §2.1>
+
+Risk and rollback:
+<reversal, migration and irreversible effects>
+
+Refs:
+<Bead, requirement, decision record, issue or PR; pending claims>

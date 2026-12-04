@@ -1,5 +1,7 @@
 # Internal launch: release-control and host requests
 
+Apply the [material evidence requirements](009-DR-STND-developer-workflow-and-quality-contract.md#21-evidence-for-material-claims) when recording a release, effective activation or production outcome.
+
 | Field | Value |
 |---|---|
 | Document | `032-OD-CHNG-release-control-and-host-requests` |

@@ -1,5 +1,7 @@
 # Status: Catalyst v2
 
+**December 4, 2026.** The independent audit describes historical observations at its recorded revision. Current remediation status and pending acceptance are in [register 090](090-RA-REFF-remediation-register.md). Report all status claims under [009 §2.1](009-DR-STND-developer-workflow-and-quality-contract.md#21-evidence-for-material-claims).
+
 | Field | Value |
 |---|---|
 | Document | `006-LS-STAT-status` |
