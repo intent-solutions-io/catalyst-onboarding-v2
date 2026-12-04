@@ -7,7 +7,7 @@ It runs without a person:
 
 1. Under the application lock, the deterministic conditions (`blocking_reason`): the case is not closed, withdrawn or
    declined; not on hold (an `on_hold` stage or a stop of its agreements, P4-D-20); not paused; its contact address is
-   verified; no staff item is open on it; it is `agreements_complete`; and both agreements are verified complete (signing
+   verified; no protective hold is open on it; it is `agreements_complete`; and both agreements are verified complete (signing
    and custody) with their required details captured and confirmed (D-46), which is `completion.prerequisites`.
 2. The existing release (`services.release`, unchanged but for its actor): a fresh provider read of every agreement
    outside any transaction, the checks again under the lock, the derived address reserved, one request awaiting
@@ -31,11 +31,11 @@ from django.db import IntegrityError, transaction
 from applications.models import Application, Stage
 from correspondence.messages import verified_address
 from correspondence.models import StaffItem
-from correspondence.staff_items import blocking_items, event, open_item, resolve_item
+from correspondence.staff_items import event, open_item, resolve_item
 from workflow import ledger
 from workflow.models import PendingAction
 
-from . import core, services
+from . import core, mail_holds, services
 from .models import ProvisioningRequest
 
 AUTO_RELEASE = "auto_release"
@@ -86,10 +86,9 @@ def blocking_reason(application) -> str:
         return "paused"
     if verified_address(application) is None:
         return "address_not_verified"
-    if (
-        blocking_items(application).exclude(reason_code=ITEM).exists()
-    ):  # never an internal item (staff_items.INTERNAL_ONLY)
-        return "staff_item_open"
+    hold = mail_holds.problem(application)
+    if hold:
+        return hold
     if application.stage != Stage.AGREEMENTS_COMPLETE:
         return "stage_not_agreements_complete"
     _, _, reason = prerequisites(application)
@@ -215,15 +214,7 @@ class AutoRelease:
             .order_by("-id")
             .first()
         )
-        mine = (
-            request is not None
-            and application.events.filter(
-                kind="provisioning_released",
-                actor_ref=ACTOR,
-                data__request=str(request.public_id),
-            ).exists()
-        )
-        if not mine:
+        if not core.automatically_released(application, request):
             ledger.finish(
                 claim, self, status=Status.DONE, error="not_released_automatically"
             )

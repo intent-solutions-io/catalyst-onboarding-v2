@@ -332,11 +332,29 @@ def p3_hint(user, item):
 
 
 @require_GET
-@staff_page(*REPLY)
+@never_cache
+@login_required(login_url="admin:login")
 def reply_detail(request, public_id):
+    from provisioning import mail_holds
+
+    mail_staff = request.user.is_staff and any(
+        can(request.user, perm) for perm in REPLY
+    )
+    decision_maker = mail_holds.can_clear(request.user)
+    if not mail_staff and not decision_maker:
+        raise PermissionDenied
     message = get_object_or_404(
         InboundMessage.objects.select_related("application"), public_id=public_id
     )
+    holds = []
+    if (
+        message.application_id
+        and message.application.stage in ("agreements_complete", "provisioning")
+        and decision_maker
+    ):
+        holds = mail_holds.clearable_items(message.application, message)
+    if not mail_staff and not holds:
+        raise PermissionDenied
     links = message.question_links.select_related("question").order_by("question_id")
     # Only advice computed on the derivative shown now: after a re-derivation old spans would point at other text.
     interpretation = (
@@ -369,6 +387,8 @@ def reply_detail(request, public_id):
             "links": links,
             "interpretation": interpretation,
             "advice": advice,
+            "mailbox_holds": holds,
+            "clearance_reasons": mail_holds.JUSTIFICATIONS.items(),
             "outcomes": OUTCOME_CHOICES,
             "close_reasons": processing.CLOSE_REASONS,
             "can_decide": can(request.user, "confirm_question_outcome")
@@ -582,6 +602,39 @@ def confirm_outcome(request, public_id):
             expected_digest=request.POST.get("digest", ""),
         ),
         "Outcome confirmed.",
+    )
+
+
+@require_POST
+@never_cache
+@login_required(login_url="admin:login")
+def clear_mailbox_hold(request, public_id):
+    from provisioning import mail_holds
+
+    if not mail_holds.can_clear(request.user):
+        raise PermissionDenied
+    message = get_object_or_404(
+        InboundMessage, public_id=public_id, application__isnull=False
+    )
+    item = get_object_or_404(
+        StaffItem,
+        public_id=parse_uuid(request.POST.get("item")),
+        application=message.application,
+    )
+    return act(
+        request,
+        reverse("correspondence_staff:reply", args=[public_id]),
+        lambda: mail_holds.clear(
+            message.application.public_ref,
+            message.public_id,
+            item.public_id,
+            request.POST.get("digest"),
+            request.POST.get("justification"),
+            request.user,
+            version=request.POST.get("version"),
+            source_hash=request.POST.get("source_hash"),
+        ),
+        "Mailbox clearance recorded for this item. The reply remains open.",
     )
 
 

@@ -1692,3 +1692,26 @@ def test_9kg_49_the_reader_enumerates_a_window_read_only_and_marks_a_filed_copy(
     assert set(mailbox.imap.commands) <= allowed, (
         set(mailbox.imap.commands) - allowed
     )  # COPY, MOVE, STORE, APPEND... never
+
+
+def test_mailbox_release_evidence_survives_actual_collection(mailbox):
+    _, parent = sent_question(mailbox)
+    raw = reply(parent, body="Thanks", subject=f"Re: {parent.frozen_subject}")
+    changed = reply(
+        parent, body="Thanks", subject="Please review the agreement before proceeding"
+    )
+    html = reply(parent, body="<p>Thanks</p>", subject="").replace(
+        b"text/plain;", b"text/html;"
+    )
+    for letter in (raw, changed, html):
+        mailbox.imap.deliver(letter)
+    collect()
+    received = list(
+        InboundMessage.objects.filter(application=mailbox.app).order_by("pk")
+    )
+    assert [r.auto_markers["full_plain_reply"] for r in received] == [
+        True,
+        False,
+        False,
+    ]
+    assert all(r.trust_decision == "trusted" and r.original_sha256 for r in received)

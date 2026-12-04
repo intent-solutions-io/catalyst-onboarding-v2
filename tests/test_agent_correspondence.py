@@ -343,6 +343,12 @@ def test_t1x7_the_daily_cap_hands_a_further_answer_to_a_person(
     assert ApprovedMessage.objects.filter(kind="agent_answer").count() == 1
     item = StaffItem.objects.get(reason_code="agent_operational_blocker")
     assert item.dedupe_key == f"inbound:{second.public_id}"
+    assert (
+        AgentReply.objects.get(message=second, staff_item_id=item.pk).provenance[
+            "mail_hold_cause"
+        ]
+        == "answer_daily_cap"
+    )
 
 
 # --- materiality of a partial answer ----------------------------------------------------------------------------
@@ -584,6 +590,47 @@ def test_t1x7_n2_agreement_and_withdrawal_words_escalate_whatever_the_model_says
     run_worker()
     assert seen["calls"] == 1  # nothing drafted
     handed_off(b.app, message, code)
+    assert agent_reply.keyword_escalation(text) == code
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I made the retrieval pipeline reliable for production use.",
+        "Evaluation frameworks improve the reliability of the workflow.",
+        "In terms of cost, the batch route was cheaper.",
+        "The paralegal team was our first user.",
+        "I wrote API contract tests for ndarray inputs.",
+    ],
+    ids=["reliable", "reliability", "in_terms_of", "paralegal", "api_contract_tests"],
+)
+def test_t1x7_n2_a_screen_word_inside_an_ordinary_word_does_not_escalate(text):
+    """Ordinary engineering language may proceed to the existing intent checks."""
+    assert agent_reply.keyword_escalation(text) == ""
+
+
+@pytest.mark.parametrize(
+    ("text", "code"),
+    [
+        ("Who is LIABLE here?", "legal_interpretation"),
+        ("The ＮＤＡ — does it apply here?", "legal_interpretation"),
+        ("In terms of my NDA, can I share this?", "legal_interpretation"),
+        ("In terms of my liability, is that illegal?", "legal_interpretation"),
+        ("May I subcontract my obligations?", "legal_interpretation"),
+        (
+            "The API contract tests pass. May I amend my agreement?",
+            "legal_interpretation",
+        ),
+        ("What are the terms of the agreement?", "legal_interpretation"),
+        ("Is my liability capped?", "legal_interpretation"),
+        ("I am a contractor; does the contract cover that?", "legal_interpretation"),
+        ("I have decided to not proceed.", "withdrawal"),
+        ("I cannot continue.", "withdrawal"),
+        ("I cannot proceed.", "withdrawal"),
+        ("Please unsubscribe me.", "withdrawal"),
+    ],
+)
+def test_t1x7_n2_a_screen_word_at_the_start_of_a_word_still_escalates(text, code):
     assert agent_reply.keyword_escalation(text) == code
 
 

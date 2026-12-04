@@ -30,6 +30,8 @@ the budget leaves the reply with staff exactly as before, with the reason record
 """
 
 import logging
+import re
+import unicodedata
 from datetime import timedelta
 
 from django.conf import settings
@@ -78,6 +80,11 @@ LEGAL_WORDS = (
     "negotiat",
     "amend",
     "contract",
+    "subcontract",
+    "illegal",
+    "unlawful",
+    "user agreement",
+    "non-disclosure",
     "lawyer",
     "attorney",
     "legal",
@@ -93,12 +100,28 @@ WITHDRAWAL_WORDS = (
 )
 
 
+def _starts_a_word(words) -> re.Pattern:
+    """Each entry is the start of a word or phrase. Matching it anywhere in the text made "reliable" and "reliability"
+    count as "liable" and "liabil", and a reply about a dependable system went to a person as a question about
+    agreement terms (2026-12-04)."""
+    return re.compile(r"\b(?:" + "|".join(re.escape(w) for w in words) + ")")
+
+
+_LEGAL = _starts_a_word(LEGAL_WORDS)
+_NDA = re.compile(r"\bndas?\b")
+# "in terms of cost" is ordinary prose, not a question about the terms of an agreement
+_NOT_LEGAL = re.compile(r"\b(?:in terms of|api contract test(?:s|ing)?)\b")
+
+
 def keyword_escalation(text: str) -> str:
     """The Tier 3 code a word in the applicant's own text forces, or ""."""
-    lowered = " ".join((text or "").lower().split())
-    if any(w in lowered for w in WITHDRAWAL_WORDS):
+    normalized = unicodedata.normalize("NFKC", text or "").casefold()
+    lowered = " ".join(
+        "".join(c for c in normalized if unicodedata.category(c) != "Cf").split()
+    )
+    if any(term in lowered for term in WITHDRAWAL_WORDS):
         return "withdrawal"
-    if any(w in lowered for w in LEGAL_WORDS):
+    if _NDA.search(lowered) or _LEGAL.search(_NOT_LEGAL.sub(" ", lowered)):
         return "legal_interpretation"
     return ""
 
@@ -535,13 +558,13 @@ class AgentReplyAction:
             return finish(AgentReply.Status.SHADOW, "shadow")
         attempted = ["read"]
         code = ""
-        if result.get("keyword"):  # N2: the words decide, not the model's label
+        if intent == "withdrawal":
+            code = "withdrawal"
+        elif result.get("keyword"):  # N2: the words decide, not the model's label
             attempted.append("keyword_screen")
             code = result["keyword"]
         elif intent == "legal":
             code = "legal_interpretation"
-        elif intent == "withdrawal":
-            code = "withdrawal"
         elif intent in ANSWER_INTENTS and reading.output.applicant_questions:
             attempted.append("knowledge_selection")
             draft, check = result["draft"], result["check"]
@@ -572,8 +595,10 @@ class AgentReplyAction:
                         subject_type="application", subject_id=application.public_ref
                     ).exists()
                     or type(limit) is not int
-                    or answered_today(application) >= limit
                 ):
+                    approved = None
+                elif answered_today(application) >= limit:
+                    provenance["mail_hold_cause"] = "answer_daily_cap"
                     approved = None
                 else:
                     approved = freeze_answer(
@@ -599,6 +624,11 @@ class AgentReplyAction:
                         actor_type=ApplicationEvent.ActorType.AGENT,
                         actor_ref=ACTOR,
                     )
+                    if application.stage in ("agreements_complete", "provisioning"):
+                        from provisioning.mail_holds import routine_for_release
+
+                        if not routine_for_release(application, message):
+                            return None  # the answer was sent; the separate eligibility question remains open
                     self._settle_review(message, "answered_by_agent")
                     return None
         if code:
