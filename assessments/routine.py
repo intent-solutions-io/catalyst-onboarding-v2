@@ -307,7 +307,7 @@ class RoutineAdvance:
                 # no model wording, under the same send-time checks as a checked draft.
                 detail = {
                     "fallback": "stored_questions",
-                    "reason": reason,
+                    "draft_failure": reason,  # its own key: `_send` records a refused send under "reason"
                     "problems": problems,
                 }
 

@@ -736,7 +736,7 @@ def test_bgl12_a_draft_that_fails_the_screen_is_repaired_once_then_the_stored_qu
     assert sent["fallback"] == "stored_questions" and sent["problems"] == [
         "question_refused"
     ]
-    assert sent["reason"].startswith(
+    assert sent["draft_failure"].startswith(
         "self_caused:InvalidOutput:invalid_output_after_repair"
     )
     assert (
@@ -746,6 +746,32 @@ def test_bgl12_a_draft_that_fails_the_screen_is_repaired_once_then_the_stored_qu
         ).exists()
     )
     assert not AssessmentInvocation.objects.filter(run=run, status="started").exists()
+
+
+def test_bgl12_a_refused_plain_send_records_the_sends_own_reason(r, monkeypatch):
+    from correspondence.common import Refused as OutboundRefused
+
+    def refuse(*args, **kwargs):
+        raise OutboundRefused("contact_not_verified")
+
+    monkeypatch.setattr(routine_outbound(), "approve_questions_by_policy", refuse)
+    bad = {**DRAFT, "body": "Send your password to ada@example.test so we can check."}
+    app, run, seen = assessed(r, monkeypatch, ask(), bad, bad)
+    (refused,) = events(app, "routine_clarification_refused")
+    assert (
+        refused["verdict"] == "send_refused"
+        and refused["reason"] == "contact_not_verified"
+    )
+    assert refused["fallback"] == "stored_questions" and refused[
+        "draft_failure"
+    ].startswith("self_caused:InvalidOutput")
+    assert not ApprovedMessage.objects.exists() and app.stage == "awaiting_decision"
+
+
+def routine_outbound():
+    from assessments import routine
+
+    return routine.outbound
 
 
 def test_bgl12_the_plain_fallback_holds_when_the_stored_questions_do_not_pass_together(

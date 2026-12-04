@@ -1629,6 +1629,7 @@ P6_SUPPORTING = {
         "test_routine_advance::test_bgl12_nothing_is_drafted_or_sent_when_automatic_action_is_off",
         "test_routine_advance::test_bgl12_the_send_cap_and_a_pause_are_rechecked_at_the_send",
         "test_routine_advance::test_bgl12_a_draft_that_fails_the_screen_is_repaired_once_then_the_stored_question_is_sent_plainly",
+        "test_routine_advance::test_bgl12_a_refused_plain_send_records_the_sends_own_reason",
         "test_routine_advance::test_bgl12_the_plain_fallback_holds_when_the_stored_questions_do_not_pass_together",
         "test_routine_advance::test_bgl12_the_plain_body_numbers_several_questions_and_refuses_what_the_screen_refuses",
         "test_routine_advance::test_bgl12_the_daily_send_cap_is_a_hard_stop_with_a_staff_item",
