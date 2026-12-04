@@ -1,7 +1,7 @@
 # Runtime dependencies for Catalyst v2 (ADR-17, D-18). Compile with:
 #   uv pip compile --python-version 3.14 --python-platform x86_64-unknown-linux-gnu \
 #     --generate-hashes --no-header requirements/base.in -o requirements/base.txt
-Django==5.2.19
+Django==5.2.20
 psycopg[binary]==3.3.9
 # P3 3B.2 (018 5.5, P3-D-8; F-1): the assessment agent. Slim, with no provider extra: tests use TestModel and
 # FunctionModel. The live branch (parity track bgl.12) needs PydanticAI's OpenAI-compatible chat model, which imports
