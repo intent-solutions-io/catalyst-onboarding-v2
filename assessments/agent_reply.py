@@ -110,7 +110,9 @@ def _starts_a_word(words) -> re.Pattern:
 _LEGAL = _starts_a_word(LEGAL_WORDS)
 _NDA = re.compile(r"\bndas?\b")
 # "in terms of cost" is ordinary prose, not a question about the terms of an agreement
-_NOT_LEGAL = re.compile(r"\b(?:in terms of|api contract test(?:s|ing)?)\b")
+_NOT_LEGAL = re.compile(
+    r"\b(?:in terms of(?! (?:service|use)\b)|api contract test(?:s|ing)?)\b"
+)
 
 
 def keyword_escalation(text: str) -> str:

@@ -577,9 +577,10 @@ def test_t1x7_n1_own_addresses_and_domains_are_matched_whole():
             "legal_interpretation",
         ),
         ("Who is liable if my account is misused? " + FEES, "legal_interpretation"),
+        ("What is covered in Terms of Service? " + FEES, "legal_interpretation"),
         ("I would like to withdraw, please delete my data. " + FEES, "withdrawal"),
     ],
-    ids=["amend_clause", "liability", "withdraw"],
+    ids=["amend_clause", "liability", "terms_of_service", "withdraw"],
 )
 def test_t1x7_n2_agreement_and_withdrawal_words_escalate_whatever_the_model_says(
     b, monkeypatch, text, code
@@ -622,6 +623,7 @@ def test_t1x7_n2_a_screen_word_inside_an_ordinary_word_does_not_escalate(text):
             "legal_interpretation",
         ),
         ("What are the terms of the agreement?", "legal_interpretation"),
+        ("What is covered in TERMS OF USE?", "legal_interpretation"),
         ("Is my liability capped?", "legal_interpretation"),
         ("I am a contractor; does the contract cover that?", "legal_interpretation"),
         ("I have decided to not proceed.", "withdrawal"),
