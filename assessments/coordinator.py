@@ -30,7 +30,7 @@ from django.db.models.functions import Now, TruncDate
 from applications.models import TERMINAL_STAGES, Application, ApplicationEvent, Stage
 from config import authority
 from correspondence.models import MailboxCursor, Question, StaffItem
-from correspondence.staff_items import open_item
+from correspondence.staff_items import blocking_items, open_item
 from workflow import ledger
 from workflow.models import AutomationPause, PendingAction
 
@@ -86,9 +86,8 @@ def _pending(application):
 
 
 def _open_items(application):
-    return StaffItem.objects.filter(
-        application=application, status=StaffItem.Status.OPEN
-    )
+    """The open items that count for the case: never an internal one (staff_items.INTERNAL_ONLY)."""
+    return blocking_items(application)
 
 
 def classify(application, *, mail_down: bool | None = None) -> Verdict:

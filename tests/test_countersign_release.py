@@ -781,6 +781,32 @@ def test_bgl9_a_resolved_condition_releases_on_the_next_check(
     ).exists()
 
 
+def test_bgl9_an_internal_item_never_holds_the_release(pv, monkeypatch, settings):
+    """Owner rule (2026-12-04): a person who has done their part is not delayed because the CRM projection, a filed
+    copy or the inbox collector needs attention."""
+    from correspondence.staff_items import INTERNAL_ONLY, blocking_items
+    from crm.projection import REVIEW_REASONS
+
+    assert set(REVIEW_REASONS) <= INTERNAL_ONLY
+    app = complete(pv, monkeypatch)
+    settings.CATALYST_RELEASE_MODE = "automatic"
+    schedule()
+    for code in sorted(INTERNAL_ONLY):
+        open_item(code, f"{code}:{app.public_ref}", application=app)
+    assert not blocking_items(app).exists()
+    run_worker()
+    assert (
+        ProvisioningRequest.objects.get(application=app).approved_by == "auto-release"
+    )
+    assert not ApplicationEvent.objects.filter(
+        application=app, kind="provisioning_auto_release_refused"
+    ).exists()
+    # the items stay on the staff screen: they are only not a reason to hold the case
+    assert StaffItem.objects.filter(application=app, status="open").count() == len(
+        INTERNAL_ONLY
+    )
+
+
 def test_bgl9_a_reviewed_address_exception_waits_for_the_named_approver(
     pv, monkeypatch, settings
 ):

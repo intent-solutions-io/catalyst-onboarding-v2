@@ -294,13 +294,32 @@ class RoutineAdvance:
                     ),
                 )
                 return
-            self._hold(
-                claim,
-                application,
-                run,
-                f"self_caused:{type(exc).__name__}:{code}"[:120],
-                problems=list(getattr(exc, "problems", []))[:16],
+            reason = f"self_caused:{type(exc).__name__}:{code}"[:120]
+            problems = list(getattr(exc, "problems", []))[:16]
+            body = (
+                clarify.plain_body(proposals)
+                if isinstance(exc, agent.InvalidOutput)
+                else ""
             )
+            if body:
+                # The model could not word the clarification (its draft or its check was refused after one repair).
+                # The applicant is not made to wait for that: the proposed questions go out as they are stored, with
+                # no model wording, under the same send-time checks as a checked draft.
+                detail = {
+                    "fallback": "stored_questions",
+                    "reason": reason,
+                    "problems": problems,
+                }
+
+                def plain():
+                    AssessmentInvocation.objects.filter(
+                        run=run, status="started"
+                    ).update(status="completed", finished_at=Now())
+                    self._send(application, run, proposals, body, detail)
+
+                ledger.finish(claim, self, status=Status.DONE, write=plain)
+                return
+            self._hold(claim, application, run, reason, problems=problems)
             return
         usage = {
             "draft": [draft.requests, draft.input_tokens + draft.output_tokens],
@@ -335,64 +354,68 @@ class RoutineAdvance:
                     },
                 )
                 return
-            # Re-checked at the send itself, under the same lock order as the pre-call (application, then the global
-            # advisory lock): another worker may have spent the day's last send, or a person paused the case, while the
-            # model was drafting. Either way nothing is sent and the proposals stay on the screen.
-            from .interpret import (
-                GLOBAL_LOCK,
-            )  # imported where used, as in the pre-call
-
-            with connection.cursor() as cursor:
-                cursor.execute("SELECT pg_advisory_xact_lock(%s)", [GLOBAL_LOCK])
-            if AutomationPause.objects.filter(
-                subject_type="application", subject_id=application.public_ref
-            ).exists():
-                event(
-                    application,
-                    "routine_clarification_refused",
-                    {
-                        "run": str(run.public_id),
-                        "verdict": "automation_paused",
-                        **provenance,
-                    },
-                )
-                return
-            if exceeds(sends_today() + 1, settings.CATALYST_ROUTINE_DAILY_SENDS):
-                self._stop(
-                    application, run, "routine_send_cap_reached", "daily_send_cap"
-                )[2]()
-                return
-            try:
-                message = outbound.approve_questions_by_policy(
-                    application.pk,
-                    [q.pk for q in proposals],
-                    body=draft.output.body,
-                    actor=ACTOR,
-                )
-            except OutboundRefused as exc:
-                event(
-                    application,
-                    "routine_clarification_refused",
-                    {
-                        "run": str(run.public_id),
-                        "verdict": "send_refused",
-                        "reason": str(exc),
-                        **provenance,
-                    },
-                )
-                return
-            event(
-                application,
-                "routine_clarification_sent",
-                {
-                    "run": str(run.public_id),
-                    "send_ref": str(message.send_ref),
-                    "questions": [str(q.public_id) for q in proposals],
-                    **provenance,
-                },
-            )
+            self._send(application, run, proposals, draft.output.body, provenance)
 
         ledger.finish(claim, self, status=Status.DONE, write=write)
+
+    def _send(self, application, run, proposals, body: str, detail: dict) -> None:
+        """Approve and queue the clarification inside the caller's write. `detail` goes on every event."""
+        # Re-checked at the send itself, under the same lock order as the pre-call (application, then the global
+        # advisory lock): another worker may have spent the day's last send, or a person paused the case, while the
+        # model was drafting. Either way nothing is sent and the proposals stay on the screen.
+        from .interpret import (
+            GLOBAL_LOCK,
+        )  # imported where used, as in the pre-call
+
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_advisory_xact_lock(%s)", [GLOBAL_LOCK])
+        if AutomationPause.objects.filter(
+            subject_type="application", subject_id=application.public_ref
+        ).exists():
+            event(
+                application,
+                "routine_clarification_refused",
+                {
+                    "run": str(run.public_id),
+                    "verdict": "automation_paused",
+                    **detail,
+                },
+            )
+            return
+        if exceeds(sends_today() + 1, settings.CATALYST_ROUTINE_DAILY_SENDS):
+            self._stop(application, run, "routine_send_cap_reached", "daily_send_cap")[
+                2
+            ]()
+            return
+        try:
+            message = outbound.approve_questions_by_policy(
+                application.pk,
+                [q.pk for q in proposals],
+                body=body,
+                actor=ACTOR,
+            )
+        except OutboundRefused as exc:
+            event(
+                application,
+                "routine_clarification_refused",
+                {
+                    "run": str(run.public_id),
+                    "verdict": "send_refused",
+                    "reason": str(exc),
+                    **detail,
+                },
+            )
+            return
+        event(
+            application,
+            "routine_clarification_sent",
+            {
+                "run": str(run.public_id),
+                "send_ref": str(message.send_ref),
+                "questions": [str(q.public_id) for q in proposals],
+                **detail,
+            },
+        )
 
     def precall(self, claim):
         application = Application.objects.filter(public_ref=claim.subject_id).first()
