@@ -219,7 +219,7 @@ def decision(request, public_ref):
 def _decision_context(request, application, form=None):
     from . import decisions
 
-    from provisioning.mail_holds import review_messages
+    from correspondence.reply_review import review_messages
 
     form = form or {}
     version, claims, rows = _rows(application)
@@ -250,7 +250,9 @@ def _decision_context(request, application, form=None):
         "run": state["run"] or state["latest_run"],
         "authority": settings.CATALYST_QUALIFICATION_AUTHORITY is not None,
         "may_decide": may,
-        "mailbox_messages": review_messages(application, request.user),
+        "mailbox_messages": review_messages(application)
+        if decisions.can_clear_mailbox_hold(request.user)
+        else [],
         "outcomes": [
             o
             for o in decisions.STAGE_FOR

@@ -340,7 +340,7 @@ def reply_detail(request, public_id):
     mail_staff = request.user.is_staff and any(
         can(request.user, perm) for perm in REPLY
     )
-    decision_maker = mail_holds.can_clear(request.user)
+    decision_maker = mail_holds.can_clear_mailbox_hold(request.user)
     if not mail_staff and not decision_maker:
         raise PermissionDenied
     message = get_object_or_404(
@@ -352,7 +352,9 @@ def reply_detail(request, public_id):
         and message.application.stage in ("agreements_complete", "provisioning")
         and decision_maker
     ):
-        holds = mail_holds.clearable_items(message.application, message)
+        from .reply_review import clearable_items
+
+        holds = clearable_items(message.application, message)
     if not mail_staff and not holds:
         raise PermissionDenied
     links = message.question_links.select_related("question").order_by("question_id")
@@ -611,7 +613,7 @@ def confirm_outcome(request, public_id):
 def clear_mailbox_hold(request, public_id):
     from provisioning import mail_holds
 
-    if not mail_holds.can_clear(request.user):
+    if not mail_holds.can_clear_mailbox_hold(request.user):
         raise PermissionDenied
     message = get_object_or_404(
         InboundMessage, public_id=public_id, application__isnull=False

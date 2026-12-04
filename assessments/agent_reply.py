@@ -41,7 +41,7 @@ from django.db.models.functions import Now, TruncDate
 from applications.models import Application, ApplicationEvent
 from applications.reference import with_reference
 from config import authority
-from correspondence import knowledge
+from correspondence import knowledge, reply_review
 from correspondence.messages import verified_address
 from correspondence.models import (
     AgentReply,
@@ -624,11 +624,8 @@ class AgentReplyAction:
                         actor_type=ApplicationEvent.ActorType.AGENT,
                         actor_ref=ACTOR,
                     )
-                    if application.stage in ("agreements_complete", "provisioning"):
-                        from provisioning.mail_holds import routine_for_release
-
-                        if not routine_for_release(application, message):
-                            return None  # the answer was sent; the separate eligibility question remains open
+                    if reply_review.needs_personal_review(application, message):
+                        return None  # the answer was sent; the separate eligibility question remains open
                     self._settle_review(message, "answered_by_agent")
                     return None
         if code:
