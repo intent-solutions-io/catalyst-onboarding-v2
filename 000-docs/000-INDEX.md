@@ -66,10 +66,10 @@ Every document in this directory is **preliminary and subject to review** until 
 | [090-RA-REFF-remediation-register.md](090-RA-REFF-remediation-register.md) | Catalyst audit remediation register | Historical or remediation record; see 090 for status |
 | [091-AA-AACR-remediation-a01-evidence-integrity-and-governance.md](000-aars/091-AA-AACR-remediation-a01-evidence-integrity-and-governance.md) | Catalyst Remediation A01 -- Evidence Integrity and Governance | Historical or remediation record; see 090 for status |
 
-Next free number: `040`.
+Next free number: `092`. Numbers 040–086 are assigned to the historical audit, including the restricted originals in [register 090](090-RA-REFF-remediation-register.md).
 
 **After-action reports** go in `000-aars/` inside this directory (filing standard v4.5 §3.1.3): global
-`NNN`, `NNN-AA-AACR-<slug>.md`, from the template above. Filed: `014` (first slice), `017` (P2), `020` (P3), `022` (P4), `025` (P5), `028` (P6). Cadence: `009` section 10.
+`NNN`, `NNN-AA-AACR-<slug>.md`, from the template above. The phase milestones were filed as 014, 017, 020, 022, 025 and 028. The table above and register 090 list subsequent filings. Cadence: `009` section 10.
 
 **Renamed 2026-10-09** to valid codes (doc-filing audit): `001` BCASE to PLAN, `002` PRD to PROD,
 `004` PP-UJRN to UC-USER, `005` SPEC to DSGN, `006` OD-STAT to LS-STAT.
