@@ -906,3 +906,12 @@ blocked on real-world outcome data, and production policy is never inferred from
 
 Task state lives in Beads under the epic "Improve candidate selection through a versioned standard, a small
 evaluation and operational feedback", which does not block GATE-P3.
+
+## Development governance amendment (2026-12-04)
+
+The owner requires one authorized initiative through independently reviewed merge, recorded acceptance,
+cleanup and main synchronization before the next implementation begins. The governing procedure and
+emergency exception terms are in the [workflow contract](009-DR-STND-developer-workflow-and-quality-contract.md#owner-governance-for-sequential-development-2026-12-04).
+Deployment, activation and verified applicant outcomes have separate evidence.
+
+Apply [009 §2.1](009-DR-STND-developer-workflow-and-quality-contract.md#21-evidence-for-material-claims) to authority, delivery and acceptance claims.

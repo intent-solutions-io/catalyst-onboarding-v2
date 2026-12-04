@@ -92,3 +92,22 @@ reason exercising it is impractical.>
 ## 9. Next steps
 
 <Recommended follow-on work, dependency-ordered, each with its bead or issue reference.>
+
+## Required remediation record
+
+Use the [canonical evidence standard](009-DR-STND-developer-workflow-and-quality-contract.md#21-evidence-for-material-claims).
+Include each field below even when it is pending, unavailable or inapplicable.
+
+| Section | Required content |
+|---|---|
+| Identification | Original audit ID and document, remediation Bead, branch, PR, starting commit, final implementation commit, merge SHA and date. |
+| Findings addressed | For every original finding give the problem, verified root cause, corrective action, files and line references, evidence, limitations and disposition. |
+| Engineering verification | Exact commands, revision and environment, observed results, CI links, independent reviewer and outstanding findings. |
+| Architecture impact | Components added, removed or simplified and affected invariants. |
+| Production impact | Separate code, merge, deployment, activation and operational verification. |
+| Remaining risks | Unresolved criteria, evidence gaps, owners and dependencies. |
+| Governance compliance | Single active branch, Bead, commit and PR documentation, review, required approval, guard, main verification and cleanup. |
+| Owner decisions | Reserved decisions requiring the owner's judgment and the exact scope. |
+| Completion | State complete, partially complete, blocked or awaiting acceptance. Give the register status and next authorized action. |
+
+Record the observed merge and later independent acceptance as dated entries in the Bead and delivered report.

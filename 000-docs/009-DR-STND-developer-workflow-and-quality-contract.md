@@ -52,9 +52,8 @@ This is the single source for how work is authorized. `CLAUDE.md` and `AGENTS.md
    uncommitted changes; use a branch per task.
 3. Publication follows the task: commit and push only the change set the task authorizes; open
    pull requests as drafts unless told otherwise; subagents never publish. Authority to commit, push
-   or merge comes from the owner's instruction in the current session. The managed Beads blocks'
-   default "Conservative" profile applies; this repository has not opted in to the Team-maintainer
-   profile.
+   or merge comes from the owner's instruction in the current session. The applicable owner or maintainer profile governs Git and Dolt actions within the authorized scope.
+   Managed Beads defaults apply only where no active authority has been established.
 4. Never force-push, rewrite published history, or bypass the merge guard.
 5. No production action, provider write, applicant contact, DNS, proxy or secret change without
    explicit, separate authorization.
@@ -66,12 +65,77 @@ This is the single source for how work is authorized. `CLAUDE.md` and `AGENTS.md
 8. Report outcomes as they are: PASS, FAIL, SKIPPED, NOT RUN or BLOCKED, never a summary that hides
    which.
 
+### 2.1 Evidence for material claims
+
+This section governs commits, pull requests, Beads, status updates, after-action reports and releases.
+Record the requirement, Bead and observation date with each claim. Use the smallest set of primary
+records that allows another authorized reviewer to check it. Record unknown or pending fields explicitly.
+One row can support several claims only when it independently satisfies each row's evidence requirements.
+
+| Claim | Minimum evidence |
+|---|---|
+| Implemented | Repository revision or base revision plus recoverable working-tree digest, files and line references, observed behavior, requirement, Bead and associated PR or its pending status. |
+| Committed | Full commit SHA, repository, authorship, tree or diff for the stated scope, and confirmation that another authorized engineer can retrieve it. Distinguish a local commit from a published ref. |
+| Merged | Approved PR, reviewed head, target branch and merge SHA. Fetch the target, verify ancestry and compare content after squash or rebase. Record the merge guard result. |
+| Tested | Exact revision or tree, commands and selection, environment and versions, actual counts and results, acceptance criteria exercised, failures, skips, unrun cases and limitations. Identify fakes and the boundary they exercise. |
+| Deployed | UTC deployment timestamp, environment and applicable profile, source commit and immutable image digest, migration state, and a direct verification of the running release. |
+| Activated | Named feature or authority setting, dated approval reference when required, UTC observation and effective value in the deployed profile. Record relevant case or worker overrides. |
+| Operationally verified | Observation window, population or sampling method and size, both successful and unsuccessful outcomes, expected and observed transitions, actor, and external-effect receipts where applicable. Record gaps and unresolved outcomes. Check milestone receipts by route, including imported members. |
+| Independently accepted | A dated, attributable decision by an independent authorized reviewer covering the exact revision, criteria, evidence and open exceptions. Identify whether the decision accepts engineering integration, operational outcomes or owner remediation acceptance. |
+
+A green health check establishes a process observation. An active case can arise through adoption or native
+provisioning. To claim unattended onboarding, join the required milestones, actors and external receipts for
+the same route and window. Synthetic tests, merge metadata, image provenance, configuration and process
+health each support only the specific claims for which the evidence was collected.
+
+**Owner authorization.** Record the dated owner instruction, attributable source, exact approved action
+and scope, limitations, and subsequent superseding decisions. Classify each decision as **Verified**
+(direct attributable instruction corroborated), **Recorded but independently unverified** (a secondary
+record only), **Missing** (no supporting source located) or **Contradictory** (incompatible applicable
+records). Preserve disputed and superseded decisions with dates. An agent summary does not establish
+owner authority. An engineering signoff cannot substitute for a reserved legal or production decision.
+
+**Independent review.** The owner's December 4, 2026 directive retires CodeRabbit across the estate.
+Agents must neither request nor await its reviews or resolve its threads. Use the authorized independent
+engineering reviewer, acceptance gates, security controls, required CI and the approved merge guard.
+Record the reviewed tree, reviewer role, findings, disposition and any residual risk. Integration removal
+is separately assigned.
+
+**Publication and custody.** Public documents, issue and Beads history, PRs, commit messages and logs
+may contain reviewed engineering references, synthetic results and disclosure-reviewed aggregates.
+Keep applicant identifiers, private emails, agreement contents, credentials, private transcripts, sensitive
+infrastructure and identifying combinations outside all public channels. Suppress narrow cells, timestamps
+or intersecting categories when they can identify an applicant. Read access never grants publication rights.
+Send restricted supporting evidence only to its authorized custodian or reviewer using the established channel.
+
+Scan the **explicit files to be published** with `python3 -m config.personal_data_scan --class evidence FILE...`.
+Use `--class receipt` for structured receipts and `--class alert` for operational alert text. Check diagnostics
+without printing matched values. Inventory attachments and generated files separately. These classes select
+inputs and output labels. A zero exit establishes only that configured patterns found no matches. Review
+context, private narrative, secrets, synthesis across records and infrastructure manually. The default evidence
+globs do not select every filed document. Withhold an unsafe original and publish its safe finding, reference
+and restriction. A correction belongs in a dated addendum so the original remains recoverable.
+
+**Retrieval and retention.** Use the existing restricted evidence store and shared Beads references. Identify
+the original epic, document, Bead, source revision and related PR, the observation window, custodian and
+artifact digest. The private locator must distinguish a delivered report, primary evidence and an inference.
+A reviewer verifies access under their own authority, retrieves the artifact and compares its digest to the
+index. Record denied, missing and unreproducible observations explicitly. Never put a private path, access
+token or operational record in public Beads. Minimize retained data, apply the relevant authorized retention
+and hold decisions, and record release or deletion in the restricted index. If the retention period, hold,
+reviewer access or backup recovery is unknown, label it as such. An email copy is evidence of delivery only.
+
+**Completion and amendments.** Link claims and evidence from the PR, Bead and AAR. Close a Bead only
+when its own criteria are met. Record deployment, operational verification and independent acceptance as
+separate pending states where applicable. A PR cannot contain its own future merge SHA. Use its stable PR
+link while open, then record the literal SHA and verified main in the shared Bead and delivered AAR. Use
+the same procedure for independent acceptance after delivery. A later decision requires a dated amendment.
+
 ## 3. Beads discipline
 
 - One bead per bounded task, under an epic; plain-English titles; claim, note milestones, close with
   evidence. Runtime verification that has not happened stays open.
-- Use the installed CLI only. Never hand-edit `.beads/issues.jsonl`; commit the export the CLI
-  writes. Managed `CLAUDE.md`/`AGENTS.md` blocks change only through `bd setup` (supports `--check`,
+- Use the installed CLI only. Never hand-edit `.beads/issues.jsonl`; the shared Dolt ref is authoritative. Publish a passive export only when it belongs to the authorized change set and has passed disclosure review. Managed `CLAUDE.md`/`AGENTS.md` blocks change only through `bd setup` (supports `--check`,
   `--print`, `--remove`).
 - Recovery after a session or compaction: `bd prime` (already run by a session-start hook), then
   `bd ready` or `bd list --status in_progress`.
@@ -481,10 +545,10 @@ set for every repository on the maintainer's machine through the user-level inst
 
 ### 8.1 Rules
 
-1. One logical task, one branch, one pull request by default.
+1. Keep one authorized initiative, one active implementation branch and one implementation pull request.
 2. Prefer the existing checkout for sequential work. A subagent does not get its own worktree.
-3. An additional worktree needs a documented concurrency need (two tasks genuinely running at once),
-   recorded in the task's bead before it is created.
+3. Concurrent implementation needs an explicit owner exception, documented justification and return plan.
+   Independent reviewers may inspect the active revision and run isolated tests.
 4. Never create a branch merely to run tests; run them on the task branch.
 5. No hook creates, merges or deletes branches. No automatic merging, deletion or force-pushing.
 6. Before creating a branch: list local and remote branches, open pull requests and worktrees, and
@@ -639,3 +703,59 @@ Hosted comparisons belong to `9kg.95`. Earlier identical-runtime runs already sh
 PR #188's four test steps took 466/572/753/586 s, while documentation-only PR #189 took 650/477/487/691 s.
 Their per-shard queues were 2 s throughout. Neither a single faster run nor ideal shard balancing proves a
 repeatable saving; complete test and acceptance coverage remains the required result.
+
+## Owner governance for sequential development (2026-12-04)
+
+This section governs future Catalyst development across people, agents, sessions, machines, branches and
+worktrees. The owner directed its inclusion during the independent audit. Track deployment, activation and
+production verification independently of implementation merge. Historical decisions and historical work
+are evaluated against the rules then in force.
+
+### Session preflight and conflicts
+
+Before modifying code, identify the authorized Bead and verify branch, worktree and uncommitted status,
+remote main and other remote heads, open PRs, related Beads, unresolved reviews, required CI and the relevant
+owner approval. Use live remote evidence. Preserve unique local work. An existing initiative resumes when
+the next session starts. If branches or worktrees conflict, stop implementation, inventory them and present a
+reconciliation plan. Research and planning can be recorded in Beads during a block. A disconnected machine
+may have unpushed changes that a remote preflight cannot see.
+
+### From selection through integration
+
+1. Select the authorized Bead. Confirm the previous initiative has finished and synchronize with main.
+2. Create one branch for the initiative and one implementation PR. Use
+   `<type>/<bead-id>-<descriptive-scope>`, with feat, fix, refactor, docs, test or security as appropriate.
+3. Implement only the authorized outcome. Complete tests and documentation. Record actual commands and results.
+4. Make atomic Conventional Commits and use the project PR template to provide a complete engineering handoff.
+5. Obtain independent review, resolve blocking findings, verify required CI and record required owner approval.
+6. Merge through the approved process, verify the resulting main revision and record the merge and acceptance
+   evidence in Beads. Close associated work only when its acceptance criteria are satisfied.
+7. Clean up merged branches and worktrees under the applicable deletion authority, preserve unique work,
+   resynchronize main and then select the next initiative. If production verification is an acceptance criterion,
+   retain the initiative until evidence is recorded.
+
+Parallel feature branches, stacked or concurrent implementation PRs, hidden worktrees, unrelated changes,
+competing agent implementations, premature Bead closure, and direct-main or review/CI bypass are prohibited.
+A draft PR is a handoff for review. An independent reviewer may inspect the active branch and run isolated
+tests. An emergency exception requires explicit owner authorization, recorded justification and a return path.
+
+### Commit and review evidence
+
+Use an imperative Conventional Commit subject. The body records Why, What, Architecture, Verification,
+Risk and rollback, and Refs. Explain business need, changed invariants, observed check results, migration
+or irreversible effect implications and the associated Bead, decision and PR. Preserve agent attribution.
+Keep personal data, private operational details, credentials and unverified approval claims out of history.
+Reconcile temporary checkpoints into meaningful work without rewriting shared history.
+
+The PR must explain business justification and scope, trace requirements and permissions, discuss actual
+implementation and architectural impact, alternatives, commands, review findings, limitations, security,
+privacy, deployment/activation, irreversible effects, rollback, acceptance and remaining work. Check merge
+readiness against the approved Bead. A generated summary alone does not satisfy the handoff.
+
+### Handoff and reporting
+
+For interrupted work record the Bead, branch, PR URL or absence, SHA, completed and remaining work,
+test outcomes, outstanding reviews, blocker, approvals and exact next action. The next session resumes
+the same initiative. Separately record production deployment and observed effects. The audit mandate
+requires an indexed after-action report per epic and individual delivery to the owner. Keep mail receipts
+outside public history and reconcile a questionable delivery before retrying.

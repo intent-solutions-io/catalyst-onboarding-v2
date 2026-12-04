@@ -6,6 +6,14 @@ Catalyst v2 is the Django-native Solution Catalyst onboarding platform. This rep
 `AGENTS.md` and `CLAUDE.md` are separate entry points; keep their shared guidance aligned and use the
 canonical documents below for detailed requirements and decisions.
 
+## Sequential development
+
+The owner requires one authorized initiative, one active implementation branch and one implementation
+PR through reviewed merge and evidence-backed closure. Before editing, run the session preflight in
+[the workflow contract](000-docs/009-DR-STND-developer-workflow-and-quality-contract.md#owner-governance-for-sequential-development-2026-12-04).
+Resume the active Bead after handoff. Inventory conflicts and preserve unique work. Owner-authorized
+exceptions require a recorded return path. This policy takes precedence over managed Beads defaults.
+
 ## Read first
 
 | Need | Document |
@@ -40,6 +48,8 @@ A proposal is not an approval, and a synthetic gate pass is not authorization fo
 
 ## Working agreement (canonical: `009` section 2)
 
+Use the [evidence requirements in document 009 §2.1](000-docs/009-DR-STND-developer-workflow-and-quality-contract.md#21-evidence-for-material-claims) for engineering claims, reviewer eligibility, public disclosure and Bead closure.
+
 The current authorized task sets scope and what may be published. Preserve unrelated work. Commit
 and push only the authorized change set; pull requests are drafts unless told otherwise; subagents
 never publish. Apply an explicit active Git authority profile before the managed Beads default.
@@ -47,9 +57,8 @@ No force-push, history rewrite, merge-guard bypass, production, provider, DNS, p
 without separate authorization. Commit approval, architecture approval and deployment approval are
 separate acts. Report PASS, FAIL, SKIPPED, NOT RUN and BLOCKED separately.
 
-Branches and worktrees (`009` section 8): one task, one branch, one PR; inspect existing branches,
-worktrees and open PRs before branching. Work in this checkout; an extra worktree needs a recorded
-concurrency need. Do not create a worktree per agent or delete unique work.
+Check branches and worktrees under workflow contract sections 8 and “Owner governance for sequential development.”
+Additional implementation worktrees require an explicit owner exception. Preserve unique work.
 
 ## Repository map
 

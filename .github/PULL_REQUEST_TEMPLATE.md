@@ -1,34 +1,40 @@
-## Summary
+## Summary and business justification
 
-<!-- Describe your changes in 1-3 bullet points -->
+Describe the problem, approved requirement, intended outcome, included scope and exclusions.
 
--
--
--
+## Traceability
 
-## Type of Change
+Record the Bead, epic, requirement, ADR, relevant issues, dependencies and required owner approval.
 
-- [ ] Bug fix (non-breaking change that fixes an issue)
-- [ ] New feature (non-breaking change that adds functionality)
-- [ ] Breaking change (fix or feature that would cause existing functionality to change)
-- [ ] Documentation (updates to docs, comments, or README)
-- [ ] Refactor (code change that neither fixes a bug nor adds a feature)
-- [ ] CI/CD (changes to build process, workflows, or tooling)
+## Implementation and architecture
 
-## Checklist
+Explain the change and alternatives. Identify affected boundaries, persistence, state transitions,
+permissions, agent authority, provider effects, operations and infrastructure. Name changed invariants.
 
-- [ ] Tests pass locally (`make test` or equivalent)
-- [ ] No secrets or credentials committed
-- [ ] Commits follow conventional commit format
-- [ ] Documentation updated (if applicable)
-- [ ] Self-reviewed the diff before requesting review
+## Tests and independent review
 
-## Testing
+List commands and actual results, regression and acceptance coverage, review findings, limitations and
+unrun checks with reasons. Link CI and distinguish local, synthetic and production evidence.
 
-<!-- Describe the tests you ran and how to reproduce them -->
+## Security, privacy and production impact
 
-## Related Issues
+Explain data handling and access impact, migrations, configuration, activation, deployment prerequisites,
+external effects and applicant-facing changes.
 
-<!-- Link related issues below. Use "Closes #123" to auto-close on merge -->
+## Rollback
 
-Closes #
+Give the rollback steps. Identify effects requiring reconciliation after code rollback.
+
+## Acceptance and remaining work
+
+List Bead acceptance criteria with evidence for each and identify genuinely deferred work.
+
+## Merge readiness
+
+- [ ] Authorized scope and acceptance complete
+- [ ] Required tests and CI pass with linked evidence
+- [ ] Independent review complete and blocking findings resolved
+- [ ] Documentation synchronized and required owner approval recorded
+- [ ] Branch contains only this initiative
+
+For each material claim record its category and minimum evidence under [evidence requirements in document 009 §2.1](../000-docs/009-DR-STND-developer-workflow-and-quality-contract.md#21-evidence-for-material-claims). Record the exact head, acceptance authority and supporting private reference where authorized.

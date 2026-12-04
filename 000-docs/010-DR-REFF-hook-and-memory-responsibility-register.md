@@ -1,5 +1,7 @@
 # Hook and Memory Responsibility Register
 
+Shared Beads memory points agents to [009 §2.1](009-DR-STND-developer-workflow-and-quality-contract.md#21-evidence-for-material-claims) for claim evidence and independent reviewer eligibility. Recover active task evidence from its Bead and authoritative references.
+
 **Version:** 0.1.0 (preliminary, subject to owner review)
 **Date:** 2026-10-09 (inspection and measurements taken the same day)
 **Status:** proposed. Recommendations are not applied unless section 5 says so.
