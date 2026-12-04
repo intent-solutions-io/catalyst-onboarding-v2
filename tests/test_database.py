@@ -153,6 +153,7 @@ APPROVED_MIGRATIONS = {
     ),  # 9kg.25: the replay variant of the erase function, under the restore hold only
     # bgl.5: the CAT- reference on every application, the subject-reference flag on a template version, the receipt templates
     ("applications", "0011_application_reference"),
+    ("applications", "0012_event_agent_actor"),
     ("correspondence", "0025_subject_reference"),
     ("correspondence", "0026_intake_receipt_templates"),
     # bgl.16 (035): the first-generation import's provenance tables, their protection and the reinstalled erasure functions
@@ -181,6 +182,8 @@ APPROVED_MIGRATIONS = {
     ("workflow", "0007_restore_transaction_time"),
     ("assessments", "0012_restore_transaction_time"),
     ("assessments", "0013_clarification_approval_purposes"),
+    ("assessments", "0014_run_marker_version"),
+    ("assessments", "0015_agent_approval_purposes"),
     ("agreements", "0013_restore_transaction_time"),
     (
         "erasure",
@@ -193,6 +196,16 @@ APPROVED_MIGRATIONS = {
     ("agreements", "0015_adopted_countersign_claim"),
     ("correspondence", "0027_hold_notice"),  # bgl.24: the hold_notice kind and template
     ("correspondence", "0028_retry_transient_outages"),
+    (
+        "workflow",
+        "0008_provider_retry_attempt_bound",
+    ),  # t1x.4: provider retries may raise the attempt bound
+    ("correspondence", "0029_agent_reply"),
+    ("correspondence", "0030_address_change"),
+    (
+        "erasure",
+        "0009_address_change",
+    ),  # 039 slice G: the address change's new address is tombstoned
 }
 
 

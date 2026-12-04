@@ -80,7 +80,7 @@ TWENTY_READS = {
 }
 MAILHOST_WRITES = {"create", "set_password", "delete_forwarder"}
 MAILHOST_READS = {"read", "list_forwarders", "read_catch_all"}
-IMAP_WRITES = {"append"}
+IMAP_WRITES = {"append", "delete_uids"}  # asa: deletes an erased person's copies
 IMAP_READS = {
     "search_message_id",
     "examine",

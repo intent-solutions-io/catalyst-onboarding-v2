@@ -52,26 +52,37 @@ class MailboxClient:
         if not host or not _host_allowed("imap"):
             raise MailboxError("not_configured")
         if not settings.CATALYST_MAIL_USER or not mailbox_pinned():
-            raise MailboxError("not_configured")  # IMAP selection needs the one authenticated, pinned session
+            raise MailboxError(
+                "not_configured"
+            )  # IMAP selection needs the one authenticated, pinned session
         try:
-            self.imap = imaplib.IMAP4_SSL(host, settings.CATALYST_MAIL_IMAP_PORT, ssl_context=tls_context(), timeout=timeout)
+            self.imap = imaplib.IMAP4_SSL(
+                host,
+                settings.CATALYST_MAIL_IMAP_PORT,
+                ssl_context=tls_context(),
+                timeout=timeout,
+            )
         except ssl.SSLError:
             raise MailboxError("tls_refused") from None
-        except (OSError, imaplib.IMAP4.error):
+        except OSError, imaplib.IMAP4.error:
             raise MailboxError("unreachable") from None
         try:
             if not peer_allowed(self.imap.sock.getpeername()[0], "imap"):
                 raise MailboxError("peer_refused")
             try:
-                self.imap.login(settings.CATALYST_MAIL_USER, settings.CATALYST_MAIL_PASSWORD)
+                self.imap.login(
+                    settings.CATALYST_MAIL_USER, settings.CATALYST_MAIL_PASSWORD
+                )
             except imaplib.IMAP4.abort:
-                raise MailboxError("unreachable") from None  # a dropped connection is not a refused login
+                raise MailboxError(
+                    "unreachable"
+                ) from None  # a dropped connection is not a refused login
             except imaplib.IMAP4.error:
                 raise MailboxError("auth_failed") from None
         except MailboxError:
             self.close()
             raise
-        except (OSError, imaplib.IMAP4.abort):
+        except OSError, imaplib.IMAP4.abort:
             self.close()
             raise MailboxError("unreachable") from None
 
@@ -84,10 +95,10 @@ class MailboxClient:
     def close(self):
         try:
             self.imap.logout()
-        except (OSError, imaplib.IMAP4.error, AttributeError):
+        except OSError, imaplib.IMAP4.error, AttributeError:
             try:
                 self.imap.shutdown()
-            except (OSError, AttributeError):
+            except OSError, AttributeError:
                 pass
 
     def _ok(self, result):
@@ -111,7 +122,9 @@ class MailboxClient:
         """UIDs strictly greater than `last_uid`, ascending. The server's answer to `n:*` is re-filtered here,
         because a range ending in `*` can return the highest UID even when it is below n."""
         data = self._ok(self.imap.uid("SEARCH", "UID", f"{last_uid + 1}:*"))
-        return sorted(u for u in (int(x) for x in (data[0] or b"").split()) if u > last_uid)
+        return sorted(
+            u for u in (int(x) for x in (data[0] or b"").split()) if u > last_uid
+        )
 
     def meta(self, uid: int) -> tuple[int, str]:
         data = self._ok(self.imap.uid("FETCH", str(uid), "(RFC822.SIZE INTERNALDATE)"))
@@ -119,7 +132,9 @@ class MailboxClient:
         size, date = _SIZE.search(line), _DATE.search(line)
         if size is None:
             raise MailboxError("protocol_error")
-        return int(size.group(1)), (date.group(1).decode(errors="replace") if date else "")
+        return int(size.group(1)), (
+            date.group(1).decode(errors="replace") if date else ""
+        )
 
     def _literal(self, uid: int, item: str) -> bytes:
         data = self._ok(self.imap.uid("FETCH", str(uid), f"({item})"))
@@ -136,7 +151,9 @@ class MailboxClient:
 
     def search_message_id(self, folder: str, message_id: str) -> list[int]:
         self.examine(folder)
-        data = self._ok(self.imap.uid("SEARCH", "HEADER", "Message-ID", f'"{message_id}"'))
+        data = self._ok(
+            self.imap.uid("SEARCH", "HEADER", "Message-ID", f'"{message_id}"')
+        )
         return [int(x) for x in (data[0] or b"").split()]
 
     def uids_since(self, date: str) -> list[int]:
@@ -147,6 +164,21 @@ class MailboxClient:
 
     def append(self, folder: str, data: bytes) -> None:
         self._ok(self.imap.append(f'"{folder}"', None, None, data))
+
+    def select(self, folder: str) -> None:
+        """Writable selection (asa: deleting an erased person's copies)."""
+        typ, _ = self.imap.select(f'"{folder}"')
+        if typ != "OK":
+            raise MailboxError("folder_missing")
+
+    def delete_uids(self, uids: list[int]) -> None:
+        """asa: flag exactly these UIDs \\Deleted in the selected folder and expunge exactly them (RFC 4315 UID
+        EXPUNGE), so a message someone else flagged is never removed with them."""
+        if not uids:
+            return
+        uid_set = ",".join(str(u) for u in sorted(uids))
+        self._ok(self.imap.uid("STORE", uid_set, "+FLAGS.SILENT", "(\\Deleted)"))
+        self._ok(self.imap.uid("EXPUNGE", uid_set))
 
 
 class ReadOnlyMailbox:

@@ -247,7 +247,7 @@ TABLES = {
             "id public_id round trigger snapshot_sha256 prompt_pack prompt_pack_sha256 rubric_version schema_version"
             " provider model_id output_mode library_version request_sha256 status error_code output_sha256"
             " validation_codes flags requests_used input_tokens output_tokens created_at finished_at"
-            " adopted_version_id application_id"
+            " adopted_version_id application_id marker_version"
         ),
     ),
     "assessments_evidencecapture": Table(
@@ -340,6 +340,14 @@ TABLES = {
             " application_id supersedes_id template_version_id staff_draft_id"
         ),
     ),
+    "correspondence_addresschange": Table(  # 039 slice G
+        selector=APP,
+        subject={"new_address": S("mail_derivatives")},
+        other=(
+            "id public_id state conflict_reason created_at expires_at verified_confirmed_at new_confirmed_at"
+            " resolved_at application_id held_message_id verified_request_id new_address_challenge_id"
+        ),
+    ),
     "correspondence_approvedmessagequestion": Table(
         other="id purpose approved_message_id question_id"
     ),
@@ -410,6 +418,12 @@ TABLES = {
     "correspondence_questionreplylink": Table(
         staff="actor_ref",
         other=("id state outcome created_at updated_at inbound_message_id question_id"),
+    ),
+    "correspondence_agentreply": Table(  # 039 slice F: codes, entry references and identifiers only
+        other=(
+            "id public_id attempt text_sha256 status intent code reserved_requests entries staff_item_id provenance"
+            " started_at finished_at application_id approved_message_id message_id"
+        ),
     ),
     "correspondence_replyinterpretation": Table(
         selector=APP,

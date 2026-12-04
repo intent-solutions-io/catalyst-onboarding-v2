@@ -166,6 +166,48 @@ def _exception(message, reason, application=None, item=True):
         _item(reason, message, application)
 
 
+UNMATCHED_DIGEST = ("unmatched_mail_digest", "unmatched:digest")
+
+
+def known_applicant(message):
+    """9kg.106: the one open application whose address is this message's sender, or None (no match, or several)."""
+    from applications.identity import email_key
+    from applications.models import OPEN_STAGES
+
+    sender = (
+        InboundMessage.objects.filter(pk=message.pk)
+        .values_list("from_normalized", flat=True)
+        .first()
+        or ""
+    )
+    try:
+        key = email_key(sender) if sender else ""
+    except ValueError:
+        return None
+    if not key:
+        return None
+    found = list(Application.objects.filter(email_key=key, stage__in=OPEN_STAGES)[:2])
+    return found[0] if len(found) == 1 else None
+
+
+def _file_unmatched(message) -> None:
+    """9kg.106: a message that threads to nothing. From the address of exactly one open application, it is attached to
+    that case for review (one item there). From anyone else it is held as `unmatched` without an item of its own and
+    counted on one rolling digest item, so mail from unknown senders never opens items one by one. Before slice J is
+    live, every unmatched message keeps its own item as before."""
+    from config import authority
+
+    if not authority.permitted("file_unmatched_mail"):
+        _exception(message, "unmatched")
+        return
+    application = known_applicant(message)
+    if application is not None:
+        _exception(message, "unmatched_known_applicant", application=application)
+        return
+    _exception(message, "unmatched", item=False)
+    open_item(*UNMATCHED_DIGEST)
+
+
 def queue_processing(message, application) -> None:
     PendingAction.objects.create(
         kind=PROCESS_REPLY,
@@ -200,7 +242,7 @@ def _associate(message: InboundMessage, derived) -> None:
     if approved is None:
         # bgl.6: a reply to a first-generation thread (an imported case) associates through the optional resolver; it
         # links no v2 question and is otherwise processed like any reply to that application, trust rules unchanged.
-        foreign = association.foreign_application_id(derived)
+        foreign, threaded = association.foreign_match(derived)
         application = (
             Application.objects.select_for_update(of=("self",))
             .filter(pk=foreign)
@@ -209,7 +251,7 @@ def _associate(message: InboundMessage, derived) -> None:
             else None
         )
         if application is None:
-            _exception(message, "unmatched")
+            _file_unmatched(message)
             return
         questions = []
         InboundMessage.objects.filter(pk=message.pk).update(
@@ -224,6 +266,7 @@ def _associate(message: InboundMessage, derived) -> None:
             .filter(message_links__approved_message=approved)
             .order_by("id")
         )
+        threaded = True  # answers one of our own Message-IDs
         InboundMessage.objects.filter(pk=message.pk).update(
             application_id=application.pk, approved_message_id=approved.pk
         )
@@ -257,12 +300,22 @@ def _associate(message: InboundMessage, derived) -> None:
         derived.from_addresses, verified_address(application)
     )
     evidence = association.auth_evidence(derived.authentication_results)
-    decision = association.trust_decision(evidence, sender_ok)
+    decision = association.trust_decision(evidence, sender_ok, threaded)
     InboundMessage.objects.filter(pk=message.pk).update(
         from_matches_verified_address=sender_ok,
         auth_evidence=evidence[:24],
         trust_decision=decision,
     )
+    from . import address_change  # 039 slice G
+
+    if address_change.observe(
+        message, application, trusted=decision == association.TRUSTED
+    ):
+        # the new address's threaded confirmation: held without a review item until the change completes, then
+        # released to normal processing with the original reply (its content is never swallowed)
+        _exception(message, address_change.CONFIRMATION_REPLY, application, item=False)
+        address_change.complete_if_ready(application)
+        return
     if decision != association.TRUSTED:
         reason = {
             association.AUTH_FAILED: "reply_auth_failed",
@@ -270,7 +323,16 @@ def _associate(message: InboundMessage, derived) -> None:
             association.SENDER_MISMATCH: "sender_mismatch",
         }[decision]
         _exception(message, reason, application)
+        if decision == association.SENDER_MISMATCH:
+            address_change.start(message, application)
         return
+    admit_trusted_reply(message, application, questions)
+
+
+def admit_trusted_reply(message, application, questions) -> None:
+    """What a trusted person's reply does (016 C3), inside the caller's transaction with the application, then these
+    questions, then the message locked. One function for the collector and for the re-check of replies held under the
+    earlier trust table (`correspondence_retrust`), so both do exactly the same thing."""
     # bgl.7: a trusted reply reopens a lapsed application to the stage it lapsed from, before the reply is linked.
     lapse.reopen(
         application,
@@ -280,8 +342,10 @@ def _associate(message: InboundMessage, derived) -> None:
     )
     for question in questions:
         if question.status in ANSWERABLE:
-            QuestionReplyLink.objects.create(
-                question=question, inbound_message=message, state="pending"
+            QuestionReplyLink.objects.get_or_create(
+                question=question,
+                inbound_message=message,
+                defaults={"state": "pending"},
             )
             refresh_question_status(question)
     InboundMessage.objects.filter(pk=message.pk).update(
@@ -365,6 +429,21 @@ def ingest(
     return _after_store(cursor, message, derived, digest, failed, headers_only, advance)
 
 
+def _routine_subject(derived):
+    """Record only whether the subject adds information beyond the matched outgoing thread."""
+    if not derived.subject_complete:
+        return False
+    subject = derived.subject.strip()
+    if not subject:
+        return True
+    while subject.lower().startswith("re:"):
+        subject = subject[3:].strip()
+    refs = association.candidate_refs(derived)
+    matches = {m.send_ref: m for m in ApprovedMessage.objects.filter(send_ref__in=refs)}
+    parent = next((matches[r] for r in refs if r in matches), None)
+    return bool(parent and parent.frozen_subject and subject == parent.frozen_subject)
+
+
 def _store(cursor, derived, size, internal_date, digest):
     return InboundMessage.objects.create(
         mailbox_ref=cursor.mailbox_ref,
@@ -381,6 +460,8 @@ def _store(cursor, derived, size, internal_date, digest):
         )[:320],
         auto_markers={
             **derived.auto_markers,
+            "full_plain_reply": derived.complete_plain_body
+            and _routine_subject(derived),
             **(
                 {
                     "dsn_status": derived.dsn_status,

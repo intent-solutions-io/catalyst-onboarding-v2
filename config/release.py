@@ -93,6 +93,11 @@ BASELINE: dict[str, str] = {
 }
 # Later migrations that contracting() flags but a reviewer found safe for the previous image, with the reason.
 EXPAND_SAFE: dict[str, str] = {
+    "workflow.0008_provider_retry_attempt_bound": (
+        "t1x.4: adds a max_attempts ceiling of 64 that every existing row and every caller already meets (the "
+        "largest configured bound is 8) and grants the application role UPDATE on max_attempts only; the previous "
+        "release never writes that column, so it keeps working, and the reverse drops the check and the grant"
+    ),
     "assessments.0013_clarification_approval_purposes": (
         "widens the existing purpose constraint to the draft and checking callers; previous assessment and "
         "interpretation writes remain valid and previous readers filter their own purpose; "
@@ -102,6 +107,25 @@ EXPAND_SAFE: dict[str, str] = {
         "preserves every native claim the previous image creates, including its exact instance identity; "
         "additionally allows imported identities only with a matching source and recorded adoption; "
         "the previous image ignores non-native claims and no existing column or grant changes"
+    ),
+    "applications.0012_event_agent_actor": (
+        "widens the event actor-type check to admit 'agent' (039); the previous image writes only system, applicant "
+        "or staff, which the wider check still accepts, and the choices change is Python-only."
+    ),
+    "correspondence.0029_agent_reply": (
+        "widens the approved-message kind, authority and template-required checks to admit 'agent_answer' and "
+        "'agent' (039 slice F), which every row the previous image writes still satisfies, and adds the new "
+        "agent-reply table with its grants and result-once trigger, which the previous image never reads or writes; "
+        "no existing column, grant or trigger changes."
+    ),
+    "assessments.0015_agent_approval_purposes": (
+        "widens the approval purpose column to 32 characters and the purpose check to a superset (the three slice F "
+        "purposes); every row a previous image writes still satisfies both, and nothing is removed or renamed."
+    ),
+    "assessments.0014_run_marker_version": (
+        "adds marker_version with a database default of 1 and widens the one-success-per-snapshot constraint to include "
+        "it; a previous image never names the column and never creates a second success for a snapshot, so its writes "
+        "remain valid."
     ),
     "applications.0011_application_reference": (
         "adds the reference nullable, preserves imported labels and backfills other existing rows before adding "

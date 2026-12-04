@@ -206,6 +206,9 @@ class SendSetupInvitation(_Action):
                 problem = core.database_problem(
                     application, request
                 ) or recipient_problem(application, setup)
+                if problem in core.MAIL_WAITS:
+                    self._wait_for_mail(claim, problem)
+                    return
                 if problem:
                     CredentialSetup.objects.filter(pk=setup.pk).update(
                         state="cancelled", updated_at=Now()
@@ -527,7 +530,9 @@ def reissue(request_id: int, user, reason: str) -> CredentialSetup:
             raise services.Refused(
                 "checklist_credential_is_a_separate_contingency"
             )  # P5-D-6 option (b)
-        problem = core.database_problem(application, request)
+        problem = core.database_problem(
+            application, request, handling_reason=ITEM_SETUP
+        )
         if problem:
             raise services.Refused(problem)
         if request.setups.filter(state="set_pending").exists():
@@ -579,13 +584,20 @@ class Activate(_Action):
                 ),
             )
             return
-        ledger.finish(
-            claim,
-            self,
-            status=Status.DONE,
-            error=problem,
-            write=lambda: self._activate(claim, request, problem),
-        )
+        with transaction.atomic():
+            application, request = core.lock(request.application_id, request.pk)
+            if not problem and core.automatically_released(application, request):
+                hold = core.database_problem(application, request)
+                if hold in core.MAIL_WAITS:
+                    self._wait_for_mail(claim, hold)
+                    return
+            ledger.finish(
+                claim,
+                self,
+                status=Status.DONE,
+                error=problem,
+                write=lambda: self._activate(claim, request, problem),
+            )
 
     def _activate(self, claim, request, fresh_problem) -> None:
         from correspondence.models import ApprovedMessage

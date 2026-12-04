@@ -53,7 +53,12 @@ from django.db.models.functions import Now
 
 from applications import notices
 from applications.links import verification_link
-from applications.models import OPEN_STAGES, Application, ApplicationEvent, ContactChallenge
+from applications.models import (
+    OPEN_STAGES,
+    Application,
+    ApplicationEvent,
+    ContactChallenge,
+)
 from applications.services import SEND_VERIFICATION, send_verification_key
 from config.mail import from_header, reply_to
 from workflow import ledger
@@ -68,7 +73,9 @@ Status = PendingAction.Status
 EXPIRY_SWEEP = "verification_expiry_sweep"
 EXPIRY_SWEEP_SUBJECT = ("system", uuid.UUID("00000000-0000-0000-0000-00000000cccc"))
 EXPIRED_ITEM = "verification_expired"
-EXPIRY_SWEEP_BATCH = 200  # per pass, oldest expiry first; the rest wait for the next pass
+EXPIRY_SWEEP_BATCH = (
+    200  # per pass, oldest expiry first; the rest wait for the next pass
+)
 
 # 9kg.80: the wording is the `verification_invitation` message template (migration 0020), approved by the owner on
 # the template screen and rendered through applications.notices with the link as its one variable. A live environment
@@ -86,12 +93,22 @@ def wording(link: str, display_name: str = "") -> notices.Wording:
     """The verification mail for this link, or `notices.Unavailable` with a reason code. The applicant's name is offered
     for a greeting (the display name or its first word, whichever the version declares; parity integration)."""
     try:
-        return notices.wording(TEMPLATE_KEY, {"link": link, "display_name": display_name})
+        return notices.wording(
+            TEMPLATE_KEY, {"link": link, "display_name": display_name}
+        )
     except notices.Unavailable as refused:
-        if str(refused) != f"{TEMPLATE_KEY}_missing":  # raised only where a draft may be shown
+        if (
+            str(refused) != f"{TEMPLATE_KEY}_missing"
+        ):  # raised only where a draft may be shown
             raise
-    return notices.Wording(TEMPLATE_KEY, 1, SEED.digest(SEED.SUBJECT, SEED.BODY), SEED.SUBJECT,
-                           Template(SEED.BODY).substitute(link=link), approved=False)
+    return notices.Wording(
+        TEMPLATE_KEY,
+        1,
+        SEED.digest(SEED.SUBJECT, SEED.BODY),
+        SEED.SUBJECT,
+        Template(SEED.BODY).substitute(link=link),
+        approved=False,
+    )
 
 
 class SendCountMismatch(Exception):
@@ -104,8 +121,15 @@ def mail_for(application_id: int, link: str) -> notices.Wording:
     if notices.verification_template() == notices.RECEIPT_CONFIRM:
         from . import receipt
 
-        return receipt.wording(notices.RECEIPT_CONFIRM, {**receipt.values_for(application_id), "link": link})
-    name = Application.objects.filter(pk=application_id).values_list("display_name", flat=True).first()
+        return receipt.wording(
+            notices.RECEIPT_CONFIRM,
+            {**receipt.values_for(application_id), "link": link},
+        )
+    name = (
+        Application.objects.filter(pk=application_id)
+        .values_list("display_name", flat=True)
+        .first()
+    )
     return wording(link, name or "")
 
 
@@ -137,7 +161,9 @@ class SendVerification:
 
     def lock_subject(self, claim) -> None:
         if claim.subject_type == "application":
-            Application.objects.select_for_update(of=("self",)).filter(public_ref=claim.subject_id).first()
+            Application.objects.select_for_update(of=("self",)).filter(
+                public_ref=claim.subject_id
+            ).first()
 
     def record(self, claim, kind, data) -> None:
         """A history event on the subject application, if there is one. Never a token, link or address."""
@@ -146,14 +172,23 @@ class SendVerification:
         application = Application.objects.filter(public_ref=claim.subject_id).first()
         if application is not None:
             ApplicationEvent.objects.create(
-                application=application, kind=kind, actor_type=ApplicationEvent.ActorType.SYSTEM,
-                actor_ref=f"pending_action:{claim.id}", data=data,
+                application=application,
+                kind=kind,
+                actor_type=ApplicationEvent.ActorType.SYSTEM,
+                actor_ref=f"pending_action:{claim.id}",
+                data=data,
             )
 
     def run(self, claim) -> None:
         decision = self.check(claim)
-        if decision is None:  # the lease is already gone: another worker owns the action
-            logger.warning("action %s attempt %s: lease lost before sending; nothing sent", claim.id, claim.attempt)
+        if (
+            decision is None
+        ):  # the lease is already gone: another worker owns the action
+            logger.warning(
+                "action %s attempt %s: lease lost before sending; nothing sent",
+                claim.id,
+                claim.attempt,
+            )
             return
         if isinstance(decision, Stop):
             self._stop(claim, decision)
@@ -161,11 +196,18 @@ class SendVerification:
         if connection.in_atomic_block:
             raise RuntimeError("refusing to send inside a transaction")
         try:
-            mail = mail_for(decision.application_id, verification_link(decision.challenge_public_id))
+            mail = mail_for(
+                decision.application_id, verification_link(decision.challenge_public_id)
+            )
         except notices.Unavailable as refused:  # 9kg.80: no approvable wording here; wait for the owner's approval
-            self._stop(claim, Stop(Status.QUEUED, str(refused), WORDING_RECHECK_SECONDS))
+            self._stop(
+                claim, Stop(Status.QUEUED, str(refused), WORDING_RECHECK_SECONDS)
+            )
             return
-        message_id = make_msgid(idstring=f"a{claim.attempt}", domain=urlsplit(settings.CATALYST_PUBLIC_BASE_URL).hostname)
+        message_id = make_msgid(
+            idstring=f"a{claim.attempt}",
+            domain=urlsplit(settings.CATALYST_PUBLIC_BASE_URL).hostname,
+        )
         # bgl.11: multipart/alternative (text, then HTML) when the approved version has an HTML part; with no
         # alternative attached, EmailMultiAlternatives sends the same single text/plain part EmailMessage did.
         message = EmailMultiAlternatives(
@@ -179,8 +221,12 @@ class SendVerification:
         if mail.html:
             message.attach_alternative(mail.html, "text/html")
         outbound = dict(
-            application_id=decision.application_id, pending_action_id=claim.id, attempt_number=claim.attempt,
-            template_key=mail.key, template_version=f"{mail.version}:{mail.sha256[:24]}", recipient=decision.recipient,
+            application_id=decision.application_id,
+            pending_action_id=claim.id,
+            attempt_number=claim.attempt,
+            template_key=mail.key,
+            template_version=f"{mail.version}:{mail.sha256[:24]}",
+            recipient=decision.recipient,
             message_id=message_id,
         )
         try:
@@ -189,32 +235,54 @@ class SendVerification:
                 raise SendCountMismatch(f"sent {sent}")
         except Exception as exc:
             error = type(exc).__name__
-            logger.warning("action %s attempt %s: send failed (%s)", claim.id, claim.attempt, error)
+            logger.warning(
+                "action %s attempt %s: send failed (%s)", claim.id, claim.attempt, error
+            )
 
             def write_failure():
-                OutboundMessage.objects.create(status=OutboundMessage.Status.FAILED, **outbound)
-                self.record(claim, "verification_send_failed", {"attempt": claim.attempt, "error": error, "final": claim.final})
+                OutboundMessage.objects.create(
+                    status=OutboundMessage.Status.FAILED, **outbound
+                )
+                self.record(
+                    claim,
+                    "verification_send_failed",
+                    {"attempt": claim.attempt, "error": error, "final": claim.final},
+                )
 
-            ledger.fail_or_retry(claim, self, f"send failed: {error}", write=write_failure)
+            ledger.fail_or_retry(
+                claim, self, f"send failed: {error}", write=write_failure
+            )
             return
         _after_send(claim)
 
         def write_success():
-            OutboundMessage.objects.create(status=OutboundMessage.Status.ACCEPTED, sent_at=Now(), **outbound)
-            sent_data = {"attempt": claim.attempt, "template_version": mail.version, "template_sha256": mail.sha256,
-                         "draft": mail.draft}
+            OutboundMessage.objects.create(
+                status=OutboundMessage.Status.ACCEPTED, sent_at=Now(), **outbound
+            )
+            sent_data = {
+                "attempt": claim.attempt,
+                "template_version": mail.version,
+                "template_sha256": mail.sha256,
+                "draft": mail.draft,
+            }
             if mail.key != TEMPLATE_KEY:  # bgl.5: the receipt was the verification mail
                 sent_data["template_key"] = mail.key
             self.record(claim, "verification_sent", sent_data)
 
         try:
-            recorded = ledger.finish(claim, self, status=Status.DONE, write=write_success)
+            recorded = ledger.finish(
+                claim, self, status=Status.DONE, write=write_success
+            )
         except Exception as exc:
             # The sink has the message; recording failed. Never report that as a failed send: leave the
             # action running for lease recovery, which may redeliver the identical invitation (D-20).
             raise ledger.LeftForRecovery from exc
         if not recorded:
-            logger.warning("action %s attempt %s: sent, but a newer claim owns the action", claim.id, claim.attempt)
+            logger.warning(
+                "action %s attempt %s: sent, but a newer claim owns the action",
+                claim.id,
+                claim.attempt,
+            )
 
     # --- the eligibility check ----------------------------------------------------------------------------
 
@@ -228,7 +296,11 @@ class SendVerification:
                 challenge_id = UUID(claim.input_ref)
             except ValueError:
                 return refuse("input is not a challenge reference")
-            application = Application.objects.select_for_update(of=("self",)).filter(public_ref=claim.subject_id).first()
+            application = (
+                Application.objects.select_for_update(of=("self",))
+                .filter(public_ref=claim.subject_id)
+                .first()
+            )
             if application is None:
                 return refuse("subject application not found")
             challenge = (
@@ -239,14 +311,20 @@ class SendVerification:
             )
             if challenge is None or challenge.application_id != application.pk:
                 return refuse("challenge does not belong to the subject application")
-            action = PendingAction.objects.filter(
-                pk=claim.id, status=Status.RUNNING, lease_token=claim.lease_token
-            ).values_list("idempotency_key", flat=True).first()
+            action = (
+                PendingAction.objects.filter(
+                    pk=claim.id, status=Status.RUNNING, lease_token=claim.lease_token
+                )
+                .values_list("idempotency_key", flat=True)
+                .first()
+            )
             if action is None:
                 return None
             if action != send_verification_key(challenge.public_id):
                 return refuse("idempotency key does not match the challenge")
-            if AutomationPause.objects.filter(subject_type="application", subject_id=application.public_ref).exists():
+            if AutomationPause.objects.filter(
+                subject_type="application", subject_id=application.public_ref
+            ).exists():
                 return Stop(Status.QUEUED, "automation paused")
             if challenge.used_at is not None:
                 return skip("challenge already used")
@@ -254,30 +332,71 @@ class SendVerification:
                 return skip("challenge superseded")
             if not challenge.unexpired:
                 return skip("challenge expired")
-            if application.contact_verified_at is not None or application.stage not in OPEN_STAGES:
+            if (
+                application.contact_verified_at is not None
+                or application.stage not in OPEN_STAGES
+            ):
                 return skip("contact already verified or application closed")
             from .staff_items import hard_bounce_open
 
-            if hard_bounce_open(application):  # every send path, S1 verification included (9kg.3)
-                return Stop(Status.QUEUED, "hard bounce open", settings.CATALYST_HARD_BOUNCE_RECHECK_SECONDS)
-            return Proceed(application.pk, challenge.email_at_issue, challenge.public_id, application.reference)
+            if hard_bounce_open(
+                application
+            ):  # every send path, S1 verification included (9kg.3)
+                return Stop(
+                    Status.QUEUED,
+                    "hard bounce open",
+                    settings.CATALYST_HARD_BOUNCE_RECHECK_SECONDS,
+                )
+            return Proceed(
+                application.pk,
+                challenge.email_at_issue,
+                challenge.public_id,
+                application.reference,
+            )
 
     def _stop(self, claim, decision: Stop) -> None:
         if decision.status == Status.QUEUED:
-            logger.info("action %s: %s; returned to the queue", claim.id, decision.reason)
-            due = None if decision.due_seconds is None else timedelta(seconds=decision.due_seconds)
-            ledger.finish(claim, self, status=Status.QUEUED, error=decision.reason, refund_attempt=True, due_in=due)
+            logger.info(
+                "action %s: %s; returned to the queue", claim.id, decision.reason
+            )
+            due = (
+                None
+                if decision.due_seconds is None
+                else timedelta(seconds=decision.due_seconds)
+            )
+            ledger.finish(
+                claim,
+                self,
+                status=Status.QUEUED,
+                error=decision.reason,
+                refund_attempt=True,
+                due_in=due,
+            )
             return
-        event = "verification_send_refused" if decision.status == Status.FAILED else "verification_send_skipped"
-        if ledger.finish(claim, self, status=decision.status, error=decision.reason,
-                         write=lambda: self.record(claim, event, {"attempt": claim.attempt, "reason": decision.reason})):
+        event = (
+            "verification_send_refused"
+            if decision.status == Status.FAILED
+            else "verification_send_skipped"
+        )
+        if ledger.finish(
+            claim,
+            self,
+            status=decision.status,
+            error=decision.reason,
+            write=lambda: self.record(
+                claim, event, {"attempt": claim.attempt, "reason": decision.reason}
+            ),
+        ):
             if decision.status == Status.FAILED:
-                logger.warning("action %s refused: %s; nothing sent", claim.id, decision.reason)
+                logger.warning(
+                    "action %s refused: %s; nothing sent", claim.id, decision.reason
+                )
             else:
                 logger.info("action %s: %s; nothing sent", claim.id, decision.reason)
 
 
 # --- 9kg.66: the expiry of the only link -------------------------------------------------------------------------
+
 
 def expired_item_key(challenge_public_id) -> str:
     return f"challenge:{challenge_public_id}"
@@ -287,9 +406,13 @@ def _expired_active():
     """Active challenges (unused, not superseded) that have expired by the database clock, of open applications whose
     contact is unverified: the applicant holds no working link. There is at most one active challenge per application
     (issuance supersedes the previous one), so this is the application's last link."""
-    return ContactChallenge.objects.filter(used_at__isnull=True, superseded_at__isnull=True, expires_at__lte=Now(),
-                                           application__contact_verified_at__isnull=True,
-                                           application__stage__in=OPEN_STAGES)
+    return ContactChallenge.objects.filter(
+        used_at__isnull=True,
+        superseded_at__isnull=True,
+        expires_at__lte=Now(),
+        application__contact_verified_at__isnull=True,
+        application__stage__in=OPEN_STAGES,
+    )
 
 
 SUPERSEDED = "verification_superseded"
@@ -302,21 +425,38 @@ def close_moot_items() -> int:
     from .models import StaffItem
     from .staff_items import resolve_item
 
-    moot = (StaffItem.objects.filter(reason_code=EXPIRED_ITEM, status=StaffItem.Status.OPEN)
-            .filter(Q(application__contact_verified_at__isnull=False) | ~Q(application__stage__in=OPEN_STAGES))
-            .values_list("pk", "application_id"))
+    moot = (
+        StaffItem.objects.filter(reason_code=EXPIRED_ITEM, status=StaffItem.Status.OPEN)
+        .filter(
+            Q(application__contact_verified_at__isnull=False)
+            | ~Q(application__stage__in=OPEN_STAGES)
+        )
+        .values_list("pk", "application_id")
+    )
     closed = 0
     for item_id, application_id in list(moot):
         with transaction.atomic():
-            application = Application.objects.select_for_update(of=("self",)).get(pk=application_id)
+            application = Application.objects.select_for_update(of=("self",)).get(
+                pk=application_id
+            )
             item = StaffItem.objects.select_for_update(of=("self",)).get(pk=item_id)
             if item.status != StaffItem.Status.OPEN or (
-                    application.contact_verified_at is None and application.stage in OPEN_STAGES):
+                application.contact_verified_at is None
+                and application.stage in OPEN_STAGES
+            ):
                 continue
-            reason = "contact_verified" if application.contact_verified_at is not None else "application_closed"
-            if resolve_item(item, code=SUPERSEDED, actor_ref=f"system:{EXPIRY_SWEEP}",
-                            effects={"reason": EXPIRED_ITEM, "because": reason},
-                            actor_type=ApplicationEvent.ActorType.SYSTEM):
+            reason = (
+                "contact_verified"
+                if application.contact_verified_at is not None
+                else "application_closed"
+            )
+            if resolve_item(
+                item,
+                code=SUPERSEDED,
+                actor_ref=f"system:{EXPIRY_SWEEP}",
+                effects={"reason": EXPIRED_ITEM, "because": reason},
+                actor_type=ApplicationEvent.ActorType.SYSTEM,
+            ):
                 closed += 1
     return closed
 
@@ -331,17 +471,39 @@ def open_expired_link_items(limit: int = EXPIRY_SWEEP_BATCH) -> int:
 
     close_moot_items()
 
-    seen = set(StaffItem.objects.filter(reason_code=EXPIRED_ITEM).values_list("dedupe_key", flat=True))
-    candidates = [(c.application_id, c.public_id) for c in _expired_active().order_by("expires_at", "id")
-                  if expired_item_key(c.public_id) not in seen][:limit]
+    seen = set(
+        StaffItem.objects.filter(reason_code=EXPIRED_ITEM).values_list(
+            "dedupe_key", flat=True
+        )
+    )
+    candidates = [
+        (c.application_id, c.public_id)
+        for c in _expired_active().order_by("expires_at", "id")
+        if expired_item_key(c.public_id) not in seen
+    ][:limit]
     opened = 0
     for application_id, challenge_id in candidates:
         with transaction.atomic():
-            application = Application.objects.select_for_update(of=("self",)).filter(pk=application_id).first()
+            application = (
+                Application.objects.select_for_update(of=("self",))
+                .filter(pk=application_id)
+                .first()
+            )
             key = expired_item_key(challenge_id)
-            if (application is None or not _expired_active().filter(public_id=challenge_id, application=application).exists()
-                    or StaffItem.objects.filter(reason_code=EXPIRED_ITEM, dedupe_key=key).exists()):
+            if (
+                application is None
+                or not _expired_active()
+                .filter(public_id=challenge_id, application=application)
+                .exists()
+                or StaffItem.objects.filter(
+                    reason_code=EXPIRED_ITEM, dedupe_key=key
+                ).exists()
+            ):
                 continue  # confirmed, reissued or closed meanwhile, or another sweep opened it
+            from .lifecycle import try_resend
+
+            if try_resend(application) is not None:
+                continue  # 039 slice E: the agent sent a new link; no item while a resend is left
             open_item(EXPIRED_ITEM, key, application=application)
             opened += 1
     return opened
@@ -350,25 +512,41 @@ def open_expired_link_items(limit: int = EXPIRY_SWEEP_BATCH) -> int:
 def schedule_expiry_sweep(n: int | None = None, delay: float = 0.0) -> bool:
     """Queue the next sweep unless one is already queued or running; True when it queued one. Idempotent: the
     deployment runs it after migrate (`manage.py schedule_verification_sweep`), and each pass queues its successor."""
-    active = PendingAction.objects.filter(kind=EXPIRY_SWEEP, status__in=(Status.QUEUED, Status.RUNNING))
+    active = PendingAction.objects.filter(
+        kind=EXPIRY_SWEEP, status__in=(Status.QUEUED, Status.RUNNING)
+    )
     if n is None and active.exists():
         return False
-    n = n if n is not None else PendingAction.objects.filter(kind=EXPIRY_SWEEP).count() + 1
+    n = (
+        n
+        if n is not None
+        else PendingAction.objects.filter(kind=EXPIRY_SWEEP).count() + 1
+    )
     try:
         with transaction.atomic():
-            PendingAction.objects.create(kind=EXPIRY_SWEEP, subject_type=EXPIRY_SWEEP_SUBJECT[0],
-                                         subject_id=EXPIRY_SWEEP_SUBJECT[1], input_ref="",
-                                         idempotency_key=f"{EXPIRY_SWEEP}:{n}", due_at=Now() + timedelta(seconds=delay))
+            PendingAction.objects.create(
+                kind=EXPIRY_SWEEP,
+                subject_type=EXPIRY_SWEEP_SUBJECT[0],
+                subject_id=EXPIRY_SWEEP_SUBJECT[1],
+                input_ref="",
+                idempotency_key=f"{EXPIRY_SWEEP}:{n}",
+                due_at=Now() + timedelta(seconds=delay),
+            )
     except IntegrityError:
         return False
     return True
 
 
 def _sweep_number(claim) -> int:
-    key = PendingAction.objects.filter(pk=claim.id).values_list("idempotency_key", flat=True).first() or ""
+    key = (
+        PendingAction.objects.filter(pk=claim.id)
+        .values_list("idempotency_key", flat=True)
+        .first()
+        or ""
+    )
     try:
         return int(key.rsplit(":", 1)[1])
-    except (IndexError, ValueError):
+    except IndexError, ValueError:
         return 0
 
 
@@ -378,7 +556,9 @@ class SweepExpiredVerification:
     pause does not hold it (the item tells staff about a paused case too); the restore hold stops it like everything."""
 
     kind = EXPIRY_SWEEP
-    redeliverable = True  # internal and idempotent: a repeat finds the items it already opened
+    redeliverable = (
+        True  # internal and idempotent: a repeat finds the items it already opened
+    )
     automated = False
 
     def lock_subject(self, claim) -> None:
@@ -386,13 +566,38 @@ class SweepExpiredVerification:
 
     def record(self, claim, kind, data) -> None:
         """The chain survives a final failure: the next sweep is queued anyway."""
-        if kind == "action_attempts_exhausted" or (kind == "action_failed" and data.get("final")):
-            schedule_expiry_sweep(_sweep_number(claim) + 1, settings.CATALYST_VERIFICATION_SWEEP_SECONDS)
+        if kind == "action_attempts_exhausted" or (
+            kind == "action_failed" and data.get("final")
+        ):
+            schedule_expiry_sweep(
+                _sweep_number(claim) + 1, settings.CATALYST_VERIFICATION_SWEEP_SECONDS
+            )
 
     def run(self, claim) -> None:
+        from .address_change import (
+            expire_due,
+        )  # 039 slice G: unconfirmed address changes become Tier 3
+
+        expire_due()
         opened = open_expired_link_items()
         if opened:
             logger.info("verification expiry sweep: %s staff item(s) opened", opened)
+        from .lifecycle import close_inactive, close_unverified
+
+        closed = (
+            close_unverified() + close_inactive()
+        )  # 039 slice E; each gated on the authority matrix
+        if closed:
+            logger.info(
+                "verification expiry sweep: %s application(s) closed administratively",
+                closed,
+            )
         n = _sweep_number(claim)
-        ledger.finish(claim, self, status=Status.DONE,
-                      write=lambda: schedule_expiry_sweep(n + 1, settings.CATALYST_VERIFICATION_SWEEP_SECONDS))
+        ledger.finish(
+            claim,
+            self,
+            status=Status.DONE,
+            write=lambda: schedule_expiry_sweep(
+                n + 1, settings.CATALYST_VERIFICATION_SWEEP_SECONDS
+            ),
+        )

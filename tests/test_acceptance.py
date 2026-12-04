@@ -391,6 +391,7 @@ DATABASE_CONSTRAINTS = {
     "event_actor_type_valid",
     "pending_action_status_valid",
     "pending_action_max_attempts_positive",
+    "pending_action_max_attempts_ceiling",  # t1x.4
     "pending_action_attempts_bounded",
     "pending_action_running_has_lease",
     "pause_one_per_subject",
@@ -436,6 +437,10 @@ DATABASE_CONSTRAINTS = {
     "reply_link_outcome_valid",
     "approved_message_staff_draft_iff_staff_message",
     "staff_draft_complete",
+    # 039 slice G (t1x.8)
+    "address_change_one_pending_per_application",
+    "address_change_state_valid",
+    "address_change_confirmed_needs_both_sides",
     "evidence_source_version_unique",
     "evidence_source_one_approved_version",
     "evidence_source_version_positive",
@@ -467,6 +472,8 @@ DATABASE_CONSTRAINTS = {
     "reply_interpretation_one_per_attempt",
     "reply_interpretation_status_valid",
     "reply_interpretation_finished_has_time",
+    "agent_reply_one_per_attempt",  # 039 slice F
+    "agent_reply_status_valid",
     "decision_outcome_valid",
     "decision_basis_valid",
     "decision_basis_matches_run",

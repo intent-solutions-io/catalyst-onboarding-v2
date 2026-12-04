@@ -7,7 +7,7 @@ It runs without a person:
 
 1. Under the application lock, the deterministic conditions (`blocking_reason`): the case is not closed, withdrawn or
    declined; not on hold (an `on_hold` stage or a stop of its agreements, P4-D-20); not paused; its contact address is
-   verified; no staff item is open on it; it is `agreements_complete`; and both agreements are verified complete (signing
+   verified; no protective hold is open on it; it is `agreements_complete`; and both agreements are verified complete (signing
    and custody) with their required details captured and confirmed (D-46), which is `completion.prerequisites`.
 2. The existing release (`services.release`, unchanged but for its actor): a fresh provider read of every agreement
    outside any transaction, the checks again under the lock, the derived address reserved, one request awaiting
@@ -35,7 +35,7 @@ from correspondence.staff_items import event, open_item, resolve_item
 from workflow import ledger
 from workflow.models import PendingAction
 
-from . import core, services
+from . import core, mail_holds, services
 from .models import ProvisioningRequest
 
 AUTO_RELEASE = "auto_release"
@@ -61,9 +61,14 @@ def enqueue(application, handoff) -> PendingAction | None:
         return existing
     try:
         with transaction.atomic():
-            return PendingAction.objects.create(kind=AUTO_RELEASE, subject_type="application",
-                                                subject_id=application.public_ref, input_ref=str(handoff.pk),
-                                                idempotency_key=key, max_attempts=settings.CATALYST_PROVISIONING_ATTEMPTS)
+            return PendingAction.objects.create(
+                kind=AUTO_RELEASE,
+                subject_type="application",
+                subject_id=application.public_ref,
+                input_ref=str(handoff.pk),
+                idempotency_key=key,
+                max_attempts=settings.CATALYST_PROVISIONING_ATTEMPTS,
+            )
     except IntegrityError:
         return PendingAction.objects.filter(idempotency_key=key).first()
 
@@ -81,8 +86,9 @@ def blocking_reason(application) -> str:
         return "paused"
     if verified_address(application) is None:
         return "address_not_verified"
-    if StaffItem.objects.filter(application=application, status=StaffItem.Status.OPEN).exclude(reason_code=ITEM).exists():
-        return "staff_item_open"
+    hold = mail_holds.problem(application)
+    if hold:
+        return hold
     if application.stage != Stage.AGREEMENTS_COMPLETE:
         return "stage_not_agreements_complete"
     _, _, reason = prerequisites(application)
@@ -91,45 +97,88 @@ def blocking_reason(application) -> str:
 
 def _refuse(application, reason: str, claim_id) -> None:
     key = f"{AUTO_RELEASE}:{application.public_ref}:{reason}"
-    if not StaffItem.objects.filter(reason_code=ITEM, dedupe_key=key, status=StaffItem.Status.OPEN).exists():
+    if not StaffItem.objects.filter(
+        reason_code=ITEM, dedupe_key=key, status=StaffItem.Status.OPEN
+    ).exists():
         open_item(ITEM, key, application=application, pending_action_id=claim_id)
-        event(application, "provisioning_auto_release_refused", {"reason": reason}, actor_ref=ACTOR)
+        event(
+            application,
+            "provisioning_auto_release_refused",
+            {"reason": reason},
+            actor_ref=ACTOR,
+        )
 
 
 def _resolve_refusals(application, code: str) -> None:
-    for item in StaffItem.objects.filter(application=application, reason_code=ITEM, status=StaffItem.Status.OPEN):
+    for item in StaffItem.objects.filter(
+        application=application, reason_code=ITEM, status=StaffItem.Status.OPEN
+    ):
         resolve_item(item, code=code, actor_ref=ACTOR, actor_type="system")
 
 
 class AutoRelease:
     kind = AUTO_RELEASE
     automated = False  # runs while paused, so a pause is recorded as a refusal (module docstring)
-    redeliverable = True  # every step re-checks; the release and the approval are compare-and-set
+    redeliverable = (
+        True  # every step re-checks; the release and the approval are compare-and-set
+    )
 
     def lock_subject(self, claim) -> None:
-        Application.objects.select_for_update(of=("self",)).filter(public_ref=claim.subject_id).first()
+        Application.objects.select_for_update(of=("self",)).filter(
+            public_ref=claim.subject_id
+        ).first()
 
     def record(self, claim, kind, data) -> None:
         application = Application.objects.filter(public_ref=claim.subject_id).first()
         event(application, kind, data, actor_ref=f"pending_action:{claim.id}")
-        if application is not None and (kind == "action_attempts_exhausted" or (kind == "action_failed" and data.get("final"))):
+        if application is not None and (
+            kind == "action_attempts_exhausted"
+            or (kind == "action_failed" and data.get("final"))
+        ):
             _refuse(application, "auto_release_failed", claim.id)
 
     def _recheck(self, claim, application, reason: str) -> None:
         """A refusal: recorded once, then checked again later (or never again for a closed case)."""
-        status, due = (Status.DONE, None) if reason in TERMINAL else (
-            Status.QUEUED, timedelta(seconds=settings.CATALYST_RELEASE_RECHECK_SECONDS))
-        ledger.finish(claim, self, status=status, error=reason, refund_attempt=status == Status.QUEUED, due_in=due,
-                      write=(lambda: _refuse(application, reason, claim.id)) if reason != "not_held" else None)
+        status, due = (
+            (Status.DONE, None)
+            if reason in TERMINAL
+            else (
+                Status.QUEUED,
+                timedelta(seconds=settings.CATALYST_RELEASE_RECHECK_SECONDS),
+            )
+        )
+        ledger.finish(
+            claim,
+            self,
+            status=status,
+            error=reason,
+            refund_attempt=status == Status.QUEUED,
+            due_in=due,
+            write=(lambda: _refuse(application, reason, claim.id))
+            if reason != "not_held"
+            else None,
+        )
 
     def run(self, claim) -> None:
         application = Application.objects.filter(public_ref=claim.subject_id).first()
-        handoff = PendingAction.objects.filter(pk=int(claim.input_ref) if claim.input_ref.isdigit() else 0,
-                                               kind=core.HANDOFF, subject_id=claim.subject_id).first()
+        handoff = PendingAction.objects.filter(
+            pk=int(claim.input_ref) if claim.input_ref.isdigit() else 0,
+            kind=core.HANDOFF,
+            subject_id=claim.subject_id,
+        ).first()
         if not automatic() or application is None or handoff is None:
-            ledger.finish(claim, self, status=Status.DONE, error="release_mode_owner" if not automatic() else "not_found")
+            ledger.finish(
+                claim,
+                self,
+                status=Status.DONE,
+                error="release_mode_owner" if not automatic() else "not_found",
+            )
             return
-        if handoff.status == Status.HELD or application.stage in (Stage.CLOSED, Stage.WITHDRAWN, Stage.DECLINED):
+        if handoff.status == Status.HELD or application.stage in (
+            Stage.CLOSED,
+            Stage.WITHDRAWN,
+            Stage.DECLINED,
+        ):
             try:
                 with transaction.atomic():
                     self.lock_subject(claim)
@@ -140,29 +189,52 @@ class AutoRelease:
             if reason:
                 self._recheck(claim, application, reason)
                 return
-            outcome = services.release(handoff.pk, ACTIVATION_VERSION, APPROVAL_REF, actor=ACTOR)  # reads afresh first
+            outcome = services.release(
+                handoff.pk, ACTIVATION_VERSION, APPROVAL_REF, actor=ACTOR
+            )  # reads afresh first
             if outcome == "provider_unavailable":
-                ledger.finish(claim, self, status=Status.QUEUED, error=outcome, refund_attempt=True,
-                              due_in=timedelta(seconds=settings.CATALYST_RELEASE_RECHECK_SECONDS))
+                ledger.finish(
+                    claim,
+                    self,
+                    status=Status.QUEUED,
+                    error=outcome,
+                    refund_attempt=True,
+                    due_in=timedelta(seconds=settings.CATALYST_RELEASE_RECHECK_SECONDS),
+                )
                 return
             if outcome != "released":
                 self._recheck(claim, application, outcome)
                 return
         # Released, by this action or by an earlier run of it that stopped before the approval: approve the request it
         # released. A request the owner's command released stays with the named approver.
-        request = (ProvisioningRequest.objects.filter(application=application, status="awaiting_approval")
-                   .order_by("-id").first())
-        mine = request is not None and application.events.filter(
-            kind="provisioning_released", actor_ref=ACTOR, data__request=str(request.public_id)).exists()
-        if not mine:
-            ledger.finish(claim, self, status=Status.DONE, error="not_released_automatically")
+        request = (
+            ProvisioningRequest.objects.filter(
+                application=application, status="awaiting_approval"
+            )
+            .order_by("-id")
+            .first()
+        )
+        if not core.automatically_released(application, request):
+            ledger.finish(
+                claim, self, status=Status.DONE, error="not_released_automatically"
+            )
             return
         outcome = services.approve_automatically(request.pk, ACTOR, APPROVAL_REF)
         if outcome == "approved":
-            ledger.finish(claim, self, status=Status.DONE, error="released",
-                          write=lambda: _resolve_refusals(application, "released"))
+            ledger.finish(
+                claim,
+                self,
+                status=Status.DONE,
+                error="released",
+                write=lambda: _resolve_refusals(application, "released"),
+            )
         elif outcome == "address_needs_approver":
-            ledger.finish(claim, self, status=Status.DONE, error=outcome,
-                          write=lambda: _refuse(application, outcome, claim.id))
+            ledger.finish(
+                claim,
+                self,
+                status=Status.DONE,
+                error=outcome,
+                write=lambda: _refuse(application, outcome, claim.id),
+            )
         else:
             self._recheck(claim, application, outcome)

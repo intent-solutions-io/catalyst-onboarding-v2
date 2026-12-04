@@ -165,9 +165,18 @@ def release(
     application = Application.objects.filter(public_ref=action.subject_id).first()
     if application is None:
         return "application_not_found"
+    if actor == "auto-release":
+        from . import auto_release
+
+        if not auto_release.automatic() or (activation_version, approval_ref) != (
+            auto_release.ACTIVATION_VERSION,
+            auto_release.APPROVAL_REF,
+        ):
+            return "release_not_authorized"
     domain = settings.CATALYST_PROVISIONING_DOMAIN
     if not domain:
         return "no_domain_configured"
+    read_digest = prerequisites(application)[1] if actor == "auto-release" else None
     problem = fresh_read_problem(application)  # B1: outside any transaction (023 11.4)
     if problem:
         return problem  # an integrity hold has already opened its own staff item
@@ -184,16 +193,27 @@ def release(
     with transaction.atomic():
         application, _ = core.lock(application.pk)
         action = PendingAction.objects.select_for_update(of=("self",)).get(pk=action_id)
+        if actor == "auto-release" and (
+            action.kind != core.HANDOFF
+            or action.subject_type != "application"
+            or action.input_ref.startswith("returned:")
+            or action.idempotency_key != f"{core.HANDOFF}:{application.public_ref}"
+        ):
+            return "not_initial_provisioning_handoff"
         if action.status != PendingAction.Status.HELD:
             return "not_held"
         if application.stage != Stage.AGREEMENTS_COMPLETE:
             return _refused(
                 application, "stage_not_agreements_complete", dry_run, actor
             )
-        problem = core.database_problem(application)
+        problem = core.database_problem(application, automatic=actor == "auto-release")
         if problem:
+            if actor == "auto-release" and problem in core.MAIL_WAITS:
+                return problem  # the recurring automatic handoff owns this wait
             return _refused(application, problem, dry_run, actor)
         _, digest, _ = prerequisites(application)
+        if read_digest is not None and digest != read_digest:
+            return "prerequisites_changed_during_read"
         # The prerequisites must hold today (checked above). If they changed since the P4 hand-off (for example a D-43
         # replacement), that is recorded, and the approver confirms the new snapshot: the approval digest binds
         # today's prerequisite digest, never the hand-off's (QA review of PR #53).
@@ -376,9 +396,18 @@ def approve_automatically(request_id: int, who: str, approval_ref: str) -> str:
     "automatic". The first generation's rule: only the address the naming rule derived (a reviewed exception is a
     person's choice and waits for the named approver, P5-D-3), the approval digest still the one the release computed,
     and every effect-boundary check as for a person. Returns "approved" or why the request waits for the approver."""
+    from . import auto_release
+
+    if not auto_release.automatic() or (who, approval_ref) != (
+        auto_release.ACTOR,
+        auto_release.APPROVAL_REF,
+    ):
+        return "release_not_authorized"
     request = ProvisioningRequest.objects.get(pk=request_id)
     with transaction.atomic():
         application, request = core.lock(request.application_id, request.pk)
+        if not core.automatically_released(application, request):
+            return "not_released_automatically"
         if request.status != "awaiting_approval":
             return "not_awaiting_approval"
         if request.reservation.basis != AddressReservation.Basis.NAMING_RULE:
@@ -392,7 +421,7 @@ def approve_automatically(request_id: int, who: str, approval_ref: str) -> str:
         )
         if shown != request.approval_digest:
             return "changed_since_release"
-        problem = core.database_problem(application, request)
+        problem = core.database_problem(application, request, automatic=True)
         if problem:
             return problem
         _approved(
@@ -415,7 +444,9 @@ def record_checklist_creation(request_id: int, user, note: str) -> None:
             or request.status != "approved"
         ):
             raise Refused("not_an_approved_checklist_request")
-        problem = core.database_problem(application, request)
+        problem = core.database_problem(
+            application, request, handling_reason=core.ITEM_CHECKLIST
+        )
         if problem:
             raise Refused(problem)
         ProvisioningEvidence.objects.create(

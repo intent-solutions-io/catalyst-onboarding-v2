@@ -781,6 +781,420 @@ def test_bgl9_a_resolved_condition_releases_on_the_next_check(
     ).exists()
 
 
+def test_bgl9_an_internal_item_never_holds_the_release(pv, monkeypatch, settings):
+    """Owner rule (2026-12-04): a person who has done their part is not delayed because the CRM projection, a filed
+    copy or the inbox collector needs attention."""
+    from correspondence.staff_items import INTERNAL_ONLY, blocking_items
+    from crm.projection import REVIEW_REASONS
+
+    assert set(REVIEW_REASONS) <= INTERNAL_ONLY
+    app = complete(pv, monkeypatch)
+    settings.CATALYST_RELEASE_MODE = "automatic"
+    schedule()
+    for code in sorted(INTERNAL_ONLY):
+        open_item(code, f"{code}:{app.public_ref}", application=app)
+    assert not blocking_items(app).exists()
+    run_worker()
+    assert (
+        ProvisioningRequest.objects.get(application=app).approved_by == "auto-release"
+    )
+    assert not ApplicationEvent.objects.filter(
+        application=app, kind="provisioning_auto_release_refused"
+    ).exists()
+    # the items stay on the staff screen: they are only not a reason to hold the case
+    assert StaffItem.objects.filter(application=app, status="open").count() == len(
+        INTERNAL_ONLY
+    )
+
+
+def _pending_message(app, body, *, unchanged=True, original_sha256=""):
+    from correspondence.messages import verified_address
+    from correspondence.models import InboundMessage
+    from correspondence.inbound import queue_processing
+
+    sender = verified_address(app)
+    message = InboundMessage.objects.create(
+        mailbox_ref="applicants",
+        application=app,
+        derived_text=body,
+        derived_text_sha256=hashlib.sha256(body.encode()).hexdigest(),
+        status="awaiting_processing",
+        classification="human",
+        trust_decision="trusted",
+        from_matches_verified_address=True,
+        from_normalized=sender.casefold(),
+        auto_markers={"full_plain_reply": unchanged},
+        original_sha256=original_sha256,
+    )
+    queue_processing(message, app)
+    return message
+
+
+def test_bgl9_proven_routine_reply_can_remain_open_at_release(
+    pv, monkeypatch, settings
+):
+    app = complete(pv, monkeypatch)
+    message = _pending_message(app, "Thank you for the update!")
+    run_worker()
+    item = StaffItem.objects.get(
+        reason_code="reply_needs_review", dedupe_key=f"inbound:{message.public_id}"
+    )
+    settings.CATALYST_RELEASE_MODE = "automatic"
+    schedule()
+    run_worker()
+    assert (
+        ProvisioningRequest.objects.get(application=app).approved_by == "auto-release"
+    )
+    item.refresh_from_db()
+    assert item.status == "open"
+
+
+def test_bgl9_message_clearance_is_scoped_and_attributed(
+    pv, monkeypatch, settings, client
+):
+    from django.urls import reverse
+    from provisioning import mail_holds
+    from tests.test_agreements import grant
+    from tests.test_outbound import staff
+    from config.authority import AGENT_USERNAME
+
+    app = complete(pv, monkeypatch)
+    message = _pending_message(
+        app, "Can the study group share its technical reading list?"
+    )
+    run_worker()
+    item = StaffItem.objects.get(
+        reason_code="reply_needs_review", dedupe_key=f"inbound:{message.public_id}"
+    )
+    assert auto_release.blocking_reason(app) == "staff_item_open"
+    form = {
+        "item": str(item.public_id),
+        "digest": message.derived_text_sha256,
+        "justification": "technical_followup",
+        "version": "1.1",
+    }
+    url = reverse("correspondence_staff:clear_mailbox_hold", args=[message.public_id])
+    for user in (
+        pv.op1,
+        grant(pv, staff(pv, AGENT_USERNAME), "record_qualification_decision"),
+    ):
+        client.force_login(user)
+        assert client.post(url, form).status_code == 403
+    reviewer = grant(
+        pv, staff(pv, "qualification-only"), "record_qualification_decision"
+    )
+    client.force_login(reviewer)
+    decision_page = client.get(
+        reverse("assessments_staff:decision", args=[app.public_ref])
+    )
+    assert (
+        reverse("correspondence_staff:reply", args=[message.public_id])
+        in decision_page.content.decode()
+    )
+    assert (
+        client.get(
+            reverse("correspondence_staff:reply", args=[message.public_id])
+        ).status_code
+        == 200
+    )
+    assert client.post(url, {**form, "version": "1.0"}).status_code == 302
+    assert client.post(url, {**form, "digest": "0" * 64}).status_code == 302
+    assert not app.events.filter(kind=mail_holds.CLEARANCE).exists()
+    for _ in range(2):
+        assert client.post(url, form).status_code == 302
+    proof = app.events.get(kind=mail_holds.CLEARANCE)
+    assert (
+        proof.actor_type,
+        proof.actor_ref,
+        proof.data["message"],
+        proof.data["justification"],
+    ) == ("staff", f"user:{reviewer.pk}", str(message.public_id), "technical_followup")
+    assert proof.occurred_at and proof.data["item"] == str(item.public_id)
+    assert auto_release.blocking_reason(app) == ""
+    item.refresh_from_db()
+    assert item.status == "open"
+    for code in (
+        "agent_legal_interpretation",
+        "agent_withdrawal",
+        "identity_conflict",
+        "security_concern",
+        "agent_operational_blocker",
+        "agent_outside_authority",
+        "unmatched_known_applicant",
+        "new_reason",
+    ):
+        hold = open_item(code, f"coordinator:{app.public_ref}", application=app)
+        assert auto_release.blocking_reason(app) == "staff_item_open", code
+        resolve_item(hold, code="reviewed", actor_ref="test")
+    _pending_message(app, "Thanks", unchanged=False)
+    assert auto_release.blocking_reason(app) == "staff_item_open"
+
+
+def test_bgl9_legacy_mail_requires_original_review_and_withdrawal_stays_held(
+    pv, monkeypatch
+):
+    from correspondence.common import Refused
+    from provisioning import mail_holds
+    from provisioning.models import WithdrawalConfirmation
+
+    app = complete(pv, monkeypatch)
+    digest = hashlib.sha256(b"synthetic original MIME").hexdigest()
+    message = _pending_message(
+        app, "Thank you", unchanged=False, original_sha256=digest
+    )
+    run_worker()
+    item = StaffItem.objects.get(
+        reason_code="reply_needs_review", dedupe_key=f"inbound:{message.public_id}"
+    )
+    args = (
+        app.public_ref,
+        message.public_id,
+        item.public_id,
+        message.derived_text_sha256,
+        "program_logistics",
+        pv.decider,
+    )
+    assert mail_holds.problem(app) == "staff_item_open"
+    with pytest.raises(Refused):
+        mail_holds.clear(*args, version="1.1", source_hash="")
+    mail_holds.clear(*args, version="1.1", source_hash=digest)
+    assert mail_holds.problem(app) == ""
+    withdrawal_note = _pending_message(app, "I cannot proceed.")
+    run_worker()
+    pending = StaffItem.objects.get(
+        reason_code="reply_needs_review",
+        dedupe_key=f"inbound:{withdrawal_note.public_id}",
+    )
+    with pytest.raises(Refused):
+        mail_holds.clear(
+            app.public_ref,
+            withdrawal_note.public_id,
+            pending.public_id,
+            withdrawal_note.derived_text_sha256,
+            "program_logistics",
+            pv.decider,
+            version="1.1",
+            source_hash="",
+        )
+    withdrawal = WithdrawalConfirmation.objects.create(
+        application=app, recipient="ada@example.test", requested_by="test"
+    )
+    assert mail_holds.problem(app) == "withdrawal_pending"
+    WithdrawalConfirmation.objects.filter(pk=withdrawal.pk).update(state="expired")
+    assert mail_holds.problem(app) == "withdrawal_pending"
+
+
+def test_bgl9_new_hold_during_provider_read_blocks_until_next_check(
+    pv, monkeypatch, settings
+):
+    app = complete(pv, monkeypatch)
+    settings.CATALYST_RELEASE_MODE = "automatic"
+    schedule()
+    real = completion.fresh_read_problem
+
+    def read_with_new_hold(application):
+        result = real(application)
+        open_item("identity_conflict", "synthetic-concurrent", application=application)
+        return result
+
+    with monkeypatch.context() as interleaving:
+        interleaving.setattr(completion, "fresh_read_problem", read_with_new_hold)
+        run_worker()
+    assert not ProvisioningRequest.objects.filter(application=app).exists()
+    resolve_item(
+        StaffItem.objects.get(reason_code="identity_conflict"),
+        code="reviewed",
+        actor_ref="test",
+    )
+    due_now(auto_release.AUTO_RELEASE)
+    run_worker()
+    assert (
+        ProvisioningRequest.objects.get(application=app).approved_by == "auto-release"
+    )
+
+
+def test_bgl9_hold_during_absence_check_stays_provably_unsent(
+    pv, monkeypatch, settings
+):
+    from tests.mxroute_fake import FakeMailHost
+    from provisioning import core
+
+    app = complete(pv, monkeypatch)
+    settings.CATALYST_RELEASE_MODE = "automatic"
+    schedule()
+    real_read = FakeMailHost.read
+
+    def read_then_hold(host, domain, local):
+        result = real_read(host, domain, local)
+        open_item("identity_conflict", "case-review", application=app)
+        return result
+
+    with monkeypatch.context() as interleaving:
+        interleaving.setattr(FakeMailHost, "read", read_then_hold)
+        run_worker()
+    request = ProvisioningRequest.objects.get(application=app)
+    assert request.attempts.get(step="create").code == "create_not_sent_staff_item_open"
+    assert not any(call[0] == "create" for call in FakeMailHost.calls)
+    resolve_item(
+        StaffItem.objects.get(reason_code="identity_conflict"),
+        code="reviewed",
+        actor_ref="test",
+    )
+    FakeMailHost.faults.append("create_appears_first")
+    due_now(core.CREATE)
+    run_worker()
+    request.refresh_from_db()
+    assert request.status == "conflict"
+    assert [call[0] for call in FakeMailHost.calls].count("create") == 1
+
+
+def test_bgl9_automatic_service_cannot_approve_an_unrelated_handoff(
+    pv, monkeypatch, settings
+):
+    from provisioning import core
+
+    app = complete(pv, monkeypatch)
+    settings.CATALYST_RELEASE_MODE = "automatic"
+    other = PendingAction.objects.create(
+        kind="synthetic_hold",
+        subject_type="application",
+        subject_id=app.public_ref,
+        idempotency_key="synthetic-hold",
+        status="held",
+    )
+    assert (
+        provisioning_services.release(
+            other.pk,
+            auto_release.ACTIVATION_VERSION,
+            auto_release.APPROVAL_REF,
+            actor=auto_release.ACTOR,
+        )
+        == "not_initial_provisioning_handoff"
+    )
+    other.refresh_from_db()
+    assert other.status == "held" and not ProvisioningRequest.objects.exists()
+    action = PendingAction.objects.get(kind=core.HANDOFF)
+    assert (
+        provisioning_services.release(action.pk, 1, "synthetic-owner-release")
+        == "released"
+    )
+    request = ProvisioningRequest.objects.get(application=app)
+    assert (
+        provisioning_services.approve_automatically(
+            request.pk, auto_release.ACTOR, auto_release.APPROVAL_REF
+        )
+        == "not_released_automatically"
+    )
+
+
+def test_bgl9_approval_restart_checks_new_holds_even_for_a_named_approver(
+    pv, monkeypatch, settings
+):
+    from provisioning import core
+
+    app = complete(pv, monkeypatch)
+    settings.CATALYST_RELEASE_MODE = "automatic"
+    action = PendingAction.objects.get(kind=core.HANDOFF)
+    schedule()
+    assert (
+        provisioning_services.release(
+            action.pk, 1, auto_release.APPROVAL_REF, actor=auto_release.ACTOR
+        )
+        == "released"
+    )
+    request = ProvisioningRequest.objects.get(application=app)
+    open_item("agent_legal_interpretation", "case-legal", application=app)
+    run_worker()
+    request.refresh_from_db()
+    assert request.status == "awaiting_approval"
+    with pytest.raises(provisioning_services.Refused, match="staff_item_open"):
+        provisioning_services.approve(request.pk, pv.approver, request.approval_digest)
+    assert not PendingAction.objects.filter(kind=core.CREATE).exists()
+    resolve_item(
+        StaffItem.objects.get(reason_code="agent_legal_interpretation"),
+        code="reviewed",
+        actor_ref="test",
+    )
+    due_now(auto_release.AUTO_RELEASE)
+    run_worker()
+    request.refresh_from_db()
+    assert request.approved_by == auto_release.ACTOR
+    assert ProvisioningRequest.objects.filter(application=app).count() == 1
+
+
+def test_bgl9_answer_limit_is_nonblocking_only_with_complete_routine_mail(
+    pv, monkeypatch, settings
+):
+    from provisioning import mail_holds
+    from tests.test_agent_correspondence import FEES, checked, drafted, reading, script
+    from correspondence.models import AgentReply
+
+    app = complete(pv, monkeypatch)
+    settings.CATALYST_ASSESSMENT_MODEL = "test"
+    settings.CATALYST_ASSESSMENT_DAILY_REQUESTS = 1000
+    settings.CATALYST_AGENT_CORRESPONDENCE_ACTIVATION = 2
+    settings.CATALYST_AGENT_REPLIES_PER_APPLICATION_DAILY = 1
+    script(
+        monkeypatch, reading(), drafted(), checked(), reading(), drafted(), checked()
+    )
+    raw_sha = hashlib.sha256(b"synthetic changed-subject original").hexdigest()
+    first = _pending_message(app, FEES, unchanged=False, original_sha256=raw_sha)
+    run_worker()
+    assert AgentReply.objects.get(message=first).status == "answered"
+    assert mail_holds.problem(app) == "staff_item_open"
+    first.refresh_from_db()
+    assert first.status == "awaiting_processing"
+    item = StaffItem.objects.get(
+        reason_code="reply_needs_review", dedupe_key=f"inbound:{first.public_id}"
+    )
+    mail_holds.clear(
+        app.public_ref,
+        first.public_id,
+        item.public_id,
+        first.derived_text_sha256,
+        "program_logistics",
+        pv.decider,
+        version="1.1",
+        source_hash=raw_sha,
+    )
+    second = _pending_message(app, FEES)
+    run_worker()
+    reply = AgentReply.objects.get(message=second)
+    assert reply.provenance["mail_hold_cause"] == "answer_daily_cap"
+    assert StaffItem.objects.get(pk=reply.staff_item_id).status == "open"
+    assert mail_holds.problem(app) == ""
+    open_item("agent_operational_blocker", "unknown", application=app)
+    assert mail_holds.problem(app) == "staff_item_open"
+
+
+def test_bgl9_checklist_recovery_can_handle_only_its_own_item(
+    pv, monkeypatch, settings
+):
+    from provisioning import core
+
+    app = complete(pv, monkeypatch)
+    settings.CATALYST_PROVISIONING_METHOD = "checklist"
+    settings.CATALYST_RELEASE_MODE = "automatic"
+    schedule()
+    run_worker()
+    request = ProvisioningRequest.objects.get(application=app)
+    assert request.approved_by == auto_release.ACTOR
+    hold = open_item(core.ITEM_CHECKLIST, "another-request", application=app)
+    with pytest.raises(provisioning_services.Refused, match="staff_item_open"):
+        provisioning_services.record_checklist_creation(
+            request.pk, pv.op1, "Synthetic panel confirmation"
+        )
+    resolve_item(hold, code="reviewed", actor_ref="test")
+    provisioning_services.record_checklist_creation(
+        request.pk, pv.op1, "Synthetic panel confirmation"
+    )
+    provisioning_services.attest_checklist_verification(
+        request.pk, pv.op2, "Independently verified in panel"
+    )
+    request.refresh_from_db()
+    assert request.status == "verified"
+
+
 def test_bgl9_a_reviewed_address_exception_waits_for_the_named_approver(
     pv, monkeypatch, settings
 ):

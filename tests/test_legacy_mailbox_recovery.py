@@ -192,6 +192,9 @@ def test_found_legacy_create_recovers_through_native_password_welcome_without_re
     monkeypatch.setattr(
         password_welcome.mxroute, "login_check", lambda address, password: True
     )
+    monkeypatch.setattr(
+        password_welcome.mxroute, "login_host_answers", lambda: None
+    )  # 9kg.110: the host is up
     receipt = reconcile(recovery, "recover_credentials")
     new = successor(recovery)
     assert new.status == "created" and not new.attempts.exists()

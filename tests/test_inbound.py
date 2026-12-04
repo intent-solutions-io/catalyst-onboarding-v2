@@ -20,7 +20,7 @@ from django.db.models.functions import Now
 from psycopg import errors
 
 from applications.models import ApplicationEvent
-from correspondence import inbound, mime, outbound, staff_actions
+from correspondence import association, inbound, mime, outbound, staff_actions
 from correspondence.health import collector_health
 from correspondence.imap import MailboxClient, MailboxError
 from correspondence.models import (
@@ -482,44 +482,60 @@ def test_p2_47_a_redaction_version_bump_rederives_from_the_mailbox_and_keeps_no_
 # --- TEST-P2-16, 17, 18: trust and association ----------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("kwargs", "decision", "status"),
-    [
-        ({"auth": "dmarc=pass"}, "trusted", "awaiting_processing"),
-        ({"auth": "dmarc=fail"}, "auth_failed", "exception"),
-        (
-            {
-                "auth": "spf=fail smtp.mailfrom=example.test; dkim=pass header.d=example.test; dmarc=pass"
-            },
-            "trusted",
-            "awaiting_processing",
-        ),
-        ({"auth": "spf=pass"}, "unverified", "exception"),
-        ({"auth": "dmarc=temperror"}, "unverified", "exception"),
-        ({"auth": None}, "unverified", "exception"),
-        ({"authserv": "forged.example.test"}, "unverified", "exception"),
-        ({"sender": "someone-else@example.test"}, "sender_mismatch", "exception"),
-        (
-            {"sender": "ａda@example.test"},
-            "sender_mismatch",
-            "exception",
-        ),  # a full-width look-alike never matches
-    ],
-    ids=[
-        "pass",
-        "fail",
-        "spf-fail-dkim-pass",
-        "no-dmarc",
-        "temperror",
-        "missing",
-        "untrusted-authserv",
-        "mismatch",
-        "lookalike",
-    ],
-)
+# 9kg.98 (owner decision 2026-12-01, 037): two tables. "provider_dmarc" is the table before 037 (only a provider pass
+# trusts). "sender_and_thread", the default, is the first generation's rule: the reply already answers a Message-ID of
+# ours, so a matching sender is trusted unless the provider says fail or contradicts itself.
+TRUST_TABLE = [
+    # kwargs, under provider_dmarc, under sender_and_thread
+    ({"auth": "dmarc=pass"}, "trusted", "trusted"),
+    ({"auth": "dmarc=fail"}, "auth_failed", "auth_failed"),
+    (
+        {
+            "auth": "spf=fail smtp.mailfrom=example.test; dkim=pass header.d=example.test; dmarc=pass"
+        },
+        "trusted",
+        "trusted",
+    ),
+    ({"auth": "spf=pass"}, "unverified", "trusted"),
+    ({"auth": "dmarc=temperror"}, "unverified", "trusted"),
+    ({"auth": None}, "unverified", "trusted"),
+    ({"authserv": "forged.example.test"}, "unverified", "trusted"),
+    ({"auth": "dmarc=pass; dmarc=fail"}, "unverified", "unverified"),
+    (
+        {"authserv": "forged.example.test", "sender": "someone-else@example.test"},
+        "sender_mismatch",
+        "sender_mismatch",
+    ),
+    ({"sender": "someone-else@example.test"}, "sender_mismatch", "sender_mismatch"),
+    (
+        {"sender": "ａda@example.test"},
+        "sender_mismatch",
+        "sender_mismatch",
+    ),  # a full-width look-alike never matches
+]
+TRUST_IDS = [
+    "pass",
+    "fail",
+    "spf-fail-dkim-pass",
+    "no-dmarc",
+    "temperror",
+    "missing",
+    "untrusted-authserv",
+    "conflict",
+    "mismatch-without-evidence",
+    "mismatch",
+    "lookalike",
+]
+
+
+@pytest.mark.parametrize("rule", ["provider_dmarc", "sender_and_thread"])
+@pytest.mark.parametrize(("kwargs", "strict", "threaded"), TRUST_TABLE, ids=TRUST_IDS)
 def test_p2_16_17_the_trust_table_decides_every_effect(
-    mailbox, kwargs, decision, status
+    mailbox, settings, kwargs, strict, threaded, rule
 ):
+    settings.CATALYST_REPLY_TRUST = rule
+    decision = strict if rule == "provider_dmarc" else threaded
+    status = "awaiting_processing" if decision == "trusted" else "exception"
     question, message = sent_question(mailbox)
     mailbox.imap.deliver(reply(message, **kwargs))
     collect()
@@ -538,6 +554,56 @@ def test_p2_16_17_the_trust_table_decides_every_effect(
     assert (
         question.approval_state == "approved"
     )  # nothing changed identity or the question's approval
+    # the evidence is recorded whatever the rule, so a reply trusted without a provider stamp is visible as such
+    assert (
+        received.auth_evidence
+        == {
+            "pass": "pass",
+            "fail": "fail",
+            "spf-fail-dkim-pass": "pass",
+            "no-dmarc": "none",
+            "temperror": "temperror",
+            "missing": "missing",
+            "untrusted-authserv": "untrusted",
+            "conflict": "conflict",
+            "mismatch-without-evidence": "untrusted",
+            "mismatch": "pass",
+            "lookalike": "pass",
+        }[TRUST_IDS[TRUST_TABLE.index((kwargs, strict, threaded))]]
+    )
+
+
+def test_9kg98_the_reply_trust_rule_is_one_of_two_known_values_and_an_unknown_one_reads_as_the_strict_table(
+    settings,
+):
+    from types import SimpleNamespace
+
+    from config import guards
+
+    assert settings.CATALYST_REPLY_TRUST == "sender_and_thread"  # the default in code
+    for value, problems in (
+        ("sender_and_thread", 0),
+        ("provider_dmarc", 0),
+        ("sender", 1),
+        ("", 1),
+    ):
+        found = guards.dispatch_problems(
+            SimpleNamespace(CATALYST_REPLY_TRUST=value), {}
+        )
+        assert len(found) == problems, (value, found)
+    settings.CATALYST_REPLY_TRUST = (
+        "anything_else"  # past the guard, the decision still fails closed
+    )
+    assert association.trust_decision("missing", True, threaded=True) == "unverified"
+    settings.CATALYST_REPLY_TRUST = "sender_and_thread"
+    assert association.trust_decision("missing", True, threaded=True) == "trusted"
+    assert (
+        association.trust_decision("missing", True) == "unverified"
+    )  # no Message-ID match: not a thread
+    assert (
+        association.trust_decision("missing", False, threaded=True) == "sender_mismatch"
+    )
+    assert association.trust_decision("fail", True, threaded=True) == "auth_failed"
 
 
 def test_p2_18_unmatched_mail_and_a_reply_to_a_closed_application_go_to_staff(mailbox):
@@ -1018,9 +1084,13 @@ def test_c3_text_inside_property_values_or_comments_is_never_read_as_a_result(
     assert InboundMessage.objects.get().trust_decision == decision
 
 
+@pytest.mark.parametrize("rule", ["provider_dmarc", "sender_and_thread"])
 def test_c3_a_forged_trusted_header_below_the_real_one_and_a_malformed_header_are_harmless(
     mailbox,
+    settings,
+    rule,
 ):
+    settings.CATALYST_REPLY_TRUST = rule
     _, message = sent_question(mailbox)
     forged = reply(
         message,
@@ -1036,9 +1106,12 @@ def test_c3_a_forged_trusted_header_below_the_real_one_and_a_malformed_header_ar
     assert (
         first.trust_decision == "auth_failed"
     )  # only the topmost trusted header counts
-    assert (second.trust_decision, second.exception_reason) == (
-        "unverified",
-        "reply_unverified",
+    # A pass under an empty authserv-id is never read as the trusted host's: under provider_dmarc the reply is held;
+    # under sender_and_thread (037) it is trusted on its thread and sender, with the evidence recorded as untrusted.
+    assert (second.trust_decision, second.exception_reason, second.auth_evidence) == (
+        ("unverified", "reply_unverified", "untrusted")
+        if rule == "provider_dmarc"
+        else ("trusted", "", "untrusted")
     )
 
 
@@ -1619,3 +1692,26 @@ def test_9kg_49_the_reader_enumerates_a_window_read_only_and_marks_a_filed_copy(
     assert set(mailbox.imap.commands) <= allowed, (
         set(mailbox.imap.commands) - allowed
     )  # COPY, MOVE, STORE, APPEND... never
+
+
+def test_mailbox_release_evidence_survives_actual_collection(mailbox):
+    _, parent = sent_question(mailbox)
+    raw = reply(parent, body="Thanks", subject=f"Re: {parent.frozen_subject}")
+    changed = reply(
+        parent, body="Thanks", subject="Please review the agreement before proceeding"
+    )
+    html = reply(parent, body="<p>Thanks</p>", subject="").replace(
+        b"text/plain;", b"text/html;"
+    )
+    for letter in (raw, changed, html):
+        mailbox.imap.deliver(letter)
+    collect()
+    received = list(
+        InboundMessage.objects.filter(application=mailbox.app).order_by("pk")
+    )
+    assert [r.auto_markers["full_plain_reply"] for r in received] == [
+        True,
+        False,
+        False,
+    ]
+    assert all(r.trust_decision == "trusted" and r.original_sha256 for r in received)
