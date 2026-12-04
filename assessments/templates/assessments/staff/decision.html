@@ -13,6 +13,8 @@ Selection policy: {{ policy_ref }}.</p>
 {% include "assessments/staff/_run.html" %}
 <h2>Clarification questions</h2>
 {% if questions %}<ul>{% for q in questions %}<li><bdi>{{ q.text|visible }}</bdi> ({{ q.criterion_id }}; {{ q.approval_state }}, {{ q.status }})</li>{% endfor %}</ul>{% else %}<p>None.</p>{% endif %}
+{% if mailbox_messages %}<h2>Open correspondence affecting mailbox release</h2>
+<ul>{% for m in mailbox_messages %}<li><a href="{% url 'correspondence_staff:reply' m.public_id %}">Review message received {{ m.received_at }}</a></li>{% endfor %}</ul>{% endif %}
 <h2>Decision</h2>
 <p>The decision will cite snapshot {{ state.snapshot|truncatechars:17 }}{% if state.run %} and run {{ state.run.public_id }}{% endif %}, the policy reference {{ state.policy_ref }}, the pack {{ state.pack.name }} ({{ state.pack_sha256|truncatechars:17 }}, rubric {{ state.rubric_version }}), the evidence manifest ({% for e in state.evidence_manifest %}{{ e.claim }}: {{ e.state }}{% if not forloop.last %}; {% endif %}{% empty %}none{% endfor %}) and every run ({% for r in state.runs %}{{ r.status }}{% if r.error_code %} {{ r.error_code }}{% endif %}, {{ r.requests_used }} request(s){% if not forloop.last %}; {% endif %}{% empty %}none{% endfor %}). If anything changes before you submit, the decision is refused and this page shows the new state.</p>
 {% if not authority %}<p>No decision authority is configured (POL-05). Nobody can record a decision.</p>

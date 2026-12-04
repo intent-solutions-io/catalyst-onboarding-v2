@@ -8,8 +8,14 @@ D-30, D-31). Synthetic only; no model call anywhere in P2.
   its own, and counts toward the loop threshold, which pauses automation and opens `loop_threshold`.
   D2, a person's trusted reply: one held `interpret_reply` per pending question (never claimed; P3 owns the
   interpreter) and `reply_needs_review` for staff.
-- `confirm_question_outcome` (D3) and `close_reply_without_outcome` (D4): staff decide; a reply never
-  satisfies a question by itself, and P2 changes no application stage (ADR-13).
+- `confirm_question_outcome` (D3) and `close_reply_without_outcome` (D4): staff decide. Being trusted never
+  satisfies a question; below activation level 2 only staff do (the 9kg.99 entry below is the one exception),
+  and P2 changes no application stage (ADR-13).
+- 9kg.99 (owner decision 2026-12-01, 037): at reply-interpretation activation level 2 the reply policy applies a
+  completed reading through the same D3 effects (`_apply_outcomes`), under its own actor, only when every pending
+  question is `satisfied`, nothing is flagged, the reply is `trusted` by rule (never `staff_associated`) and the
+  routine-advance side's gate (`CATALYST_REPLY_APPLY_GATE`) says the case may continue without a person. Every other
+  reading stays advice for staff, exactly as at level 1.
 - `resolve_exception` (C4, F): one allow-list of resolution codes per reason, under the permission the reason
   needs. Associating a message links it to an application and nothing more: it never changes the verified
   identity, the recipient, adopted evidence or the stage. Every resolution writes the immutable record, with
@@ -17,6 +23,7 @@ D-30, D-31). Synthetic only; no model call anywhere in P2.
 """
 
 import hashlib
+import logging
 import re
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -24,17 +31,20 @@ from typing import Protocol
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.db.models.functions import Now
 from django.utils.module_loading import import_string
 
 from applications.models import TERMINAL_STAGES, Application, ApplicationEvent
-from workflow import journal, ledger
+from workflow import journal, ledger, provider_retry
 from workflow.keeper import LeaseKeeper
 from workflow.models import AutomationPause, PendingAction
 
+from . import association
 from .inbound import (
     ANSWERABLE,
     PROCESS_REPLY,
+    admit_trusted_reply,
     queue_processing,
     refresh_question_status,
 )
@@ -50,6 +60,7 @@ from .common import Refused, actor_ref, require
 from .messages import verified_address
 from .staff_items import NOTE_LIMIT, clean_note, event, open_item, resolve_item
 
+logger = logging.getLogger(__name__)
 Status = PendingAction.Status
 Inbound = InboundMessage.Status
 INTERPRET_REPLY = "interpret_reply"
@@ -60,6 +71,12 @@ OUTCOMES = {
     "not_addressed": "not_addressed",
 }
 QUOTE_STRIP_VERSION = 1
+# 9kg.99: the actor recorded on everything the reply policy applies (links, the item resolution, the event).
+REPLY_POLICY_VERSION = "1"
+REPLY_POLICY_ACTOR = f"policy:reply_interpretation:v{REPLY_POLICY_VERSION}"
+MATERIALITY_ACTOR = (
+    "agent:bob:materiality"  # 039 slice F: config.authority.actor_ref("materiality")
+)
 
 # 016 F, reason-to-permission table (as amended in 2B.2 and 2B.3).
 HARD_BOUNCE_REASON_MIN = 10
@@ -78,6 +95,11 @@ RESOLUTIONS = {
         "dismiss": "resolve_exception",
         "associate": "resolve_identity_exception",
     },
+    # 9kg.106: mail from the address of exactly one open application, attached to that case for review.
+    "unmatched_known_applicant": {
+        "dismiss": "resolve_exception",
+        "associate": "resolve_identity_exception",
+    },
     "reply_unverified": {
         "associate": "resolve_identity_exception",
         "dismiss": "resolve_identity_exception",
@@ -92,6 +114,8 @@ RESOLUTIONS = {
         "mark_spoof": "resolve_identity_exception",
         "dismiss": "resolve_identity_exception",
     },
+    # 039 slice G: an address change denied, contradictory or not confirmed in time; a person decides (Tier 3).
+    "identity_conflict": {"acknowledge": "resolve_identity_exception"},
     "repeat_after_verification": {"acknowledge": "resolve_identity_exception"},
     "repeat_after_decline": {
         "acknowledge": "resolve_identity_exception"
@@ -102,6 +126,11 @@ RESOLUTIONS = {
     # records, with a note, how it was settled (told another way, or deliberately not); nothing is resent from here.
     "decline_not_notified": {"acknowledge": "decide_uncertain_send"},
 }
+# 9kg.100: how the owner-run re-check (`correspondence_retrust`) resolves a `reply_unverified` item whose reply passes
+# the trust rule now in force. A system resolution like `confirmed`: deliberately not in RESOLUTIONS, so no staff
+# screen offers it and no permission grants it.
+RETRUSTED = "retrusted_by_rule"
+RETRUST_ACTOR = "owner_command:correspondence_retrust"
 # 9kg.47 review: items that are decided on the agreements screen (the decision services resolve them); the item page
 # links the screen and offers no resolution of its own, so an item can never be acknowledged past its decision.
 AGREEMENT_SCREEN_ITEMS = {
@@ -133,6 +162,8 @@ ACKNOWLEDGE_ONLY = {
     # P3 3B.1: acknowledged after staff act (a new submission with claims, or a re-fetch on /staff/p3/)
     "claims_missing",
     "adoption_changed",
+    # 9kg.106: one rolling item counting unmatched mail from unknown senders; acknowledged after review
+    "unmatched_mail_digest",
     "evidence_collection_failed",
     # P3 3B.2: acknowledged by staff; also resolved by the system when a later run succeeds or staff rerun
     "assessment_failed",
@@ -166,6 +197,12 @@ ACKNOWLEDGE_ONLY = {
     "twenty_field_overwritten",
     "twenty_request_rejected",
     "twenty_projection_failed",
+    # 039 slice F: the onboarding agent's Tier 3 hand-offs; the `agent_escalated` event states the facts, the policy,
+    # what was attempted, the recommendation and the decision required, and a person acknowledges once they acted
+    "agent_legal_interpretation",
+    "agent_withdrawal",
+    "agent_outside_authority",
+    "agent_operational_blocker",
 }
 # 9kg.41 (owner decision on the PR #93 review): a suspended or capped snapshot closes only through the human-only
 # decision on the decision screen (which resolves it) or a later successful run, never by an acknowledgement that would
@@ -259,6 +296,10 @@ class InterpretUnavailable:
     retry_after: int = (
         0  # provider throttling delays the job without recording a staff-only outcome
     )
+    problems: tuple = ()  # 9kg.109: why the typed answer was refused, as reason codes
+    # t1x.4: a provider failure waiting can fix (429, 5xx, timeout, connection); set only by the interpreter from
+    # the typed provider error, never inferred from the code's text
+    retryable: bool = False
 
 
 class ReplyInterpreter(Protocol):
@@ -626,11 +667,19 @@ class ProcessReply:
                 except IntegrityError:
                     pass  # already held by an earlier run of this idempotent action
             create_interpretation(application, message)
+        from .lifecycle import act_on_withdrawal_intent
+
+        act_on_withdrawal_intent(
+            application, message
+        )  # 039 slice E: the link only; the click confirms
         open_item(
             "reply_needs_review",
             f"inbound:{message.public_id}",
             application=application,
         )
+        seam = getattr(settings, "CATALYST_AGENT_REPLY_ENQUEUE", None)
+        if seam:  # 039 slice F: the agent decides (its activation and the authority matrix); fixed in code
+            import_string(seam)(application, message)
 
 
 # --- P3 3B.3: coalesced, advisory reply interpretation (018 section 5.4) --------------------------------------
@@ -650,9 +699,20 @@ def interpretation_key(message) -> str:
     return f"{INTERPRET_MESSAGE}:{message.public_id}:{message.derived_text_sha256[:16]}"
 
 
-def create_interpretation(application, message) -> bool:
+def read_again(code: str) -> bool:
+    """9kg.109: an ending that says nothing about the reply, only that this reading did not arrive: the typed answer
+    was refused after its repair, or the provider call itself failed. A reply too long to send, a model that may not
+    be used and a spent budget are not such endings."""
+    return code == "invalid_output_after_repair" or code.startswith("provider_")
+
+
+def create_interpretation(application, message, again: bool = False) -> bool:
     """Queue the message-level interpretation when the activation version is in force (a code-fixed setting);
-    earlier replies are released only by `activate_reply_interpretation`. Returns whether a row was created."""
+    earlier replies are released only by `activate_reply_interpretation`. Returns whether a row was created.
+
+    `again` (9kg.109; the owner's `activate_reply_interpretation --again`): a new action for a reply whose newest
+    reading ended `unavailable` for a reason `read_again` accepts, with no action for the reply still open. Its key
+    carries the number of readings so far, so each such request is one action and a repeat of it creates none."""
     if getattr(
         settings, "CATALYST_REPLY_INTERPRETATION_ACTIVATION", 0
     ) < 1 or not interpretable(message):
@@ -661,6 +721,25 @@ def create_interpretation(application, message) -> bool:
         inbound_message=message, state="pending"
     ).exists():
         return False
+    key = interpretation_key(message)
+    if again:
+        readings = ReplyInterpretation.objects.filter(message=message).order_by(
+            "-attempt"
+        )
+        newest = readings.first()
+        if (
+            newest is None
+            or newest.status != ReplyInterpretation.Status.UNAVAILABLE
+            or not read_again(newest.code)
+        ):
+            return False
+        if PendingAction.objects.filter(
+            kind=INTERPRET_MESSAGE,
+            input_ref__startswith=f"{message.public_id}:",
+            status__in=(Status.QUEUED, Status.RUNNING, Status.HELD),
+        ).exists():
+            return False
+        key = f"{key}:again:{readings.count()}"
     try:
         with transaction.atomic():
             PendingAction.objects.create(
@@ -668,7 +747,7 @@ def create_interpretation(application, message) -> bool:
                 subject_type="application",
                 subject_id=application.public_ref,
                 input_ref=f"{message.public_id}:{message.derived_text_sha256}",
-                idempotency_key=interpretation_key(message),
+                idempotency_key=key,
                 max_attempts=2,
             )
     except IntegrityError:
@@ -774,14 +853,60 @@ class InterpretMessage:
             return  # another claim owns the action: nothing further is requested or recorded here
         if (
             isinstance(outcome, InterpretUnavailable)
-            and outcome.retry_after
-            and not claim.final
+            and outcome.retryable
+            and provider_retry.is_provider_failure(outcome.code)
         ):
+            # t1x.4: a failed provider call says nothing about the reply. It is read again on a widening schedule for
+            # up to 24 h from the first such failure before the reply goes to a person.
+            application = interpretation.application
+            subject = f"inbound:{interpretation.message.public_id}"
+            delay = provider_retry.next_retry(application, subject, outcome.retry_after)
+            if delay is not None:
+                code = (
+                    "provider_rate_limited"
+                    if outcome.retry_after
+                    else outcome.code[:64]
+                )
+
+                def write():
+                    ReplyInterpretation.objects.filter(pk=interpretation.pk).update(
+                        status=ReplyInterpretation.Status.ABANDONED,
+                        code=code,
+                        problems=list(outcome.problems),
+                        finished_at=Now(),
+                    )
+                    provider_retry.extend_attempts(claim)
+                    provider_retry.record(
+                        application,
+                        subject,
+                        code=code,
+                        delay=delay,
+                        attempt=claim.attempt,
+                        actor_ref=f"pending_action:{claim.id}",
+                    )
+
+                ledger.finish(
+                    claim,
+                    self,
+                    status=Status.QUEUED,
+                    error=code,
+                    due_in=delay,
+                    write=write,
+                )
+                return
+        elif (
+            isinstance(outcome, InterpretUnavailable)
+            and not claim.final
+            and (outcome.retry_after or read_again(outcome.code))
+        ):
+            # A throttled call, and since 9kg.109 a refused answer or a failed provider call: the reading is asked
+            # for once more before a person is. The attempt that failed stays counted as abandoned, with its reason.
+            code = "provider_rate_limited" if outcome.retry_after else outcome.code[:64]
             ledger.finish(
                 claim,
                 self,
                 status=Status.QUEUED,
-                error="provider_rate_limited",
+                error=code,
                 due_in=max(
                     ledger.retry_delay(claim.attempt),
                     timedelta(seconds=outcome.retry_after),
@@ -790,7 +915,8 @@ class InterpretMessage:
                     pk=interpretation.pk
                 ).update(
                     status=ReplyInterpretation.Status.ABANDONED,
-                    code="provider_rate_limited",
+                    code=code,
+                    problems=list(outcome.problems),
                     finished_at=Now(),
                 ),
             )
@@ -936,7 +1062,9 @@ class InterpretMessage:
             )
         if isinstance(outcome, InterpretUnavailable):
             return finish(
-                ReplyInterpretation.Status.UNAVAILABLE, code=outcome.code[:64]
+                ReplyInterpretation.Status.UNAVAILABLE,
+                code=outcome.code[:64],
+                problems=list(outcome.problems),
             )
         problems = validate_proposals(
             request, outcome.proposals, message.derived_text_sha256, outcome.provenance
@@ -948,10 +1076,11 @@ class InterpretMessage:
                 problems=problems,
                 provenance=provenance,
             )
+        flags = _evidence_flags(message, request, questions)
         finish(
             ReplyInterpretation.Status.COMPLETED,
             provenance=provenance,
-            flags=_evidence_flags(message, request, questions),
+            flags=flags,
             proposals=[
                 {
                     "question": p.question_id,
@@ -970,19 +1099,139 @@ class InterpretMessage:
                 "interpretation": str(interpretation.public_id),
             },
         )
+        self._apply_by_policy(
+            message, interpretation, outcome.proposals, flags, questions
+        )
+
+    def _apply_by_policy(
+        self, message, interpretation, proposals, flags, questions
+    ) -> None:
+        """9kg.99: inside the record transaction (application, questions and message locked). Below level 2 nothing
+        happens and nothing is recorded: the reading is advice. At level 2 the reading is applied or the reason it
+        stays with staff is recorded; either way the review item says what a person still has to do."""
+        if getattr(settings, "CATALYST_REPLY_INTERPRETATION_ACTIVATION", 0) < 2:
+            return
+        application = message.application
+        ids = {
+            "message": str(message.public_id),
+            "interpretation": str(interpretation.public_id),
+        }
+        reason = reply_policy_refusal(application, message, proposals, flags, questions)
+        links = list(
+            QuestionReplyLink.objects.select_related("question")
+            .filter(inbound_message=message, state="pending")
+            .order_by("question_id")
+        )
+        by_ref = {str(link.question.public_id): link.question_id for link in links}
+        if not reason and {p.question_id for p in proposals} != set(by_ref):
+            reason = "questions_changed"  # unreachable under the locks (the record re-checked the pending set)
+        if not reason:
+            try:
+                with transaction.atomic():  # a failure leaves nothing half applied
+                    partial = any(p.outcome == "partial" for p in proposals)
+                    _apply_outcomes(
+                        application,
+                        message,
+                        links,
+                        {by_ref[p.question_id]: p.outcome for p in proposals},
+                        actor=MATERIALITY_ACTOR if partial else REPLY_POLICY_ACTOR,
+                        actor_type=ApplicationEvent.ActorType.AGENT
+                        if partial
+                        else ApplicationEvent.ActorType.SYSTEM,
+                        resolution_code="confirmed_by_policy",
+                        cancel_reason="decided_by_policy",
+                        effects=ids,
+                    )
+                return
+            except Refused as exc:
+                reason = str(exc)
+            except Exception as exc:  # noqa: BLE001
+                # Anything else (the reassessment could not be queued, a stage moved) is rolled back to the savepoint
+                # and the reading is kept as advice with the open review item, instead of failing the whole record,
+                # losing the reading and paying for a second model call on redelivery. The class name is the record.
+                # The class name only: mail code never logs a traceback (the reply text could ride in one).
+                logger.warning(
+                    "reply policy: applying a reading failed (%s); left for staff",
+                    type(exc).__name__,
+                )
+                reason = f"apply_error:{type(exc).__name__}"
+        event(
+            application,
+            "reply_reading_left_for_staff",
+            {**ids, "reason": reason[:64]},
+            actor_ref=REPLY_POLICY_ACTOR,
+        )
+
+
+def materiality_by_agent() -> bool:
+    """039 slice F: the agent may apply a partial answer (its activation at level 2 and the authority matrix)."""
+    from config import authority
+
+    return int(
+        getattr(settings, "CATALYST_AGENT_CORRESPONDENCE_ACTIVATION", 0) or 0
+    ) >= 2 and authority.permitted("judge_answer_materiality")
+
+
+def reply_policy_refusal(application, message, proposals, flags, questions=()) -> str:
+    """9kg.99: why a completed, valid reading stays with staff, or "" when the policy may apply it. The reading's own
+    conditions are checked here; whether the case may continue without a person is the routine-advance side's answer
+    (`CATALYST_REPLY_APPLY_GATE`), so its exclusions exist once. Everything fails closed: no gate, no limit, or a gate
+    that answers anything but the empty string, and nothing is applied.
+
+    - A question that requires evidence is never settled without a person: nothing reads the link or attachment a
+      reply offers (the evidence path never fetches from inbound mail), so "a link is present" is not "the evidence
+      is there".
+    - `CATALYST_REPLY_POLICY_MAX_APPLIED`: after that many replies applied for one application, a person looks. It is
+      the bound on the loop reply, reassessment, next question, reply, which no staff act interrupts any more; it is
+      not a usage quota (production runs without those)."""
+    if message.trust_decision != "trusted":
+        return "not_trusted_by_rule"  # a staff-associated reply is never read by a model, nor applied by one
+    if flags:
+        return "flagged"
+    if not proposals or any(p.outcome != "satisfied" for p in proposals):
+        # 039 slice F: under the agent's activation a partial answer is applied as partial; the reassessment it starts
+        # and the routine policy then judge whether the missing part matters (advance, or one focused follow-up
+        # inside the round cap). A question left unaddressed still stays with a person.
+        if not (
+            materiality_by_agent()
+            and proposals
+            and all(p.outcome in ("satisfied", "partial") for p in proposals)
+        ):
+            return "not_every_question_satisfied"
+    if any(q.requires_evidence for q in questions):
+        return "evidence_needs_a_person"
+    limit = getattr(settings, "CATALYST_REPLY_POLICY_MAX_APPLIED", 0)
+    applied = (
+        QuestionReplyLink.objects.filter(
+            Q(actor_ref__startswith="policy:reply_interpretation:")
+            | Q(actor_ref__startswith=MATERIALITY_ACTOR),
+            question__application=application,
+            state="applied",
+        )
+        .values("inbound_message_id")
+        .distinct()
+        .count()
+    )
+    if type(limit) is not int or applied >= limit:
+        return "automatic_reply_limit"
+    gate = getattr(settings, "CATALYST_REPLY_APPLY_GATE", None)
+    if not gate:
+        return "no_apply_gate"
+    verdict = import_string(gate)(application, message.derived_text)
+    return verdict if isinstance(verdict, str) else "gate_gave_no_answer"
 
 
 # --- staff services ---------------------------------------------------------------------------------------------
 
 
-def _cancel_interpretation(message) -> None:
+def _cancel_interpretation(message, reason: str = "decided_by_staff") -> None:
     PendingAction.objects.filter(
         kind=INTERPRET_REPLY,
         input_ref__startswith=f"{message.public_id}:",
         status=Status.HELD,
     ).update(
         status=Status.CANCELLED,
-        last_error="decided_by_staff",
+        last_error=reason,
         completed_at=Now(),
         updated_at=Now(),
     )
@@ -993,7 +1242,7 @@ def _cancel_interpretation(message) -> None:
         status__in=(Status.QUEUED, Status.HELD),
     ).update(
         status=Status.CANCELLED,
-        last_error="decided_by_staff",
+        last_error=reason,
         completed_at=Now(),
         updated_at=Now(),
     )
@@ -1055,53 +1304,85 @@ def confirm_question_outcome(
             != expected_digest
         ):
             raise Refused("reply_text_changed_since_shown")
-        if not InboundMessage.objects.filter(
-            pk=message_id, status=Inbound.AWAITING_PROCESSING
-        ).update(status=Inbound.PROCESSED, processed_at=Now()):
-            raise Refused(
-                "reply_already_decided"
-            )  # a concurrent decision or process_reply won (TEST-P2-32)
-        if {link.question_id for link in links} != set(outcomes) or not all(
-            o in OUTCOMES for o in outcomes.values()
-        ):
-            raise Refused("an_outcome_is_needed_for_every_pending_question")
-        for link in links:
-            QuestionReplyLink.objects.filter(pk=link.pk).update(
-                state="applied",
-                outcome=OUTCOMES[outcomes[link.question_id]],
-                actor_ref=actor,
-                updated_at=Now(),
-            )
-            refresh_question_status(Question.objects.get(pk=link.question_id))
-            journal.record(
-                "reply_link_outcome",
-                f"reply_link:{link.question.public_id}:{message.public_id}",
-                {"state": "applied", "outcome": OUTCOMES[outcomes[link.question_id]]},
-            )
-        _cancel_interpretation(message)
-        for item in _review_items(message):
-            resolve_item(
-                item,
-                code="confirmed",
-                actor_ref=actor,
-                note=note,
-                effects={
-                    "outcomes": {
-                        str(Question.objects.get(pk=q).public_id): o
-                        for q, o in outcomes.items()
-                    }
-                },
-            )
-        event(
+        _apply_outcomes(
             application,
-            "question_outcomes_confirmed",
-            {"message": str(message.public_id), "count": len(links)},
+            message,
+            links,
+            outcomes,
+            actor=actor,
             actor_type=ApplicationEvent.ActorType.STAFF,
-            actor_ref=actor,
+            resolution_code="confirmed",
+            note=note,
         )
-        answers_settled(application)  # P3 3B.3: may start reassessment (018 step 8)
     message.refresh_from_db()
     return message
+
+
+def _apply_outcomes(
+    application,
+    message,
+    links,
+    outcomes: dict,
+    *,
+    actor: str,
+    actor_type: str,
+    resolution_code: str,
+    note: str = "",
+    cancel_reason: str = "decided_by_staff",
+    effects: dict | None = None,
+) -> None:
+    """D3's effects, once, for staff (`confirm_question_outcome`) and for the reply policy (9kg.99): inside the
+    caller's transaction with the application and the questions of `links` locked. `outcomes` maps each pending
+    question's id to its outcome. The reply is decided, each link is applied under `actor`, the review item is
+    resolved with `resolution_code`, and the round is handed to `answers_settled`. A `Refused` changes nothing the
+    caller's transaction (or savepoint) keeps."""
+    if not InboundMessage.objects.filter(
+        pk=message.pk, status=Inbound.AWAITING_PROCESSING
+    ).update(status=Inbound.PROCESSED, processed_at=Now()):
+        raise Refused(
+            "reply_already_decided"
+        )  # a concurrent decision or process_reply won (TEST-P2-32)
+    if {link.question_id for link in links} != set(outcomes) or not all(
+        o in OUTCOMES for o in outcomes.values()
+    ):
+        raise Refused("an_outcome_is_needed_for_every_pending_question")
+    for link in links:
+        QuestionReplyLink.objects.filter(pk=link.pk).update(
+            state="applied",
+            outcome=OUTCOMES[outcomes[link.question_id]],
+            actor_ref=actor,
+            updated_at=Now(),
+        )
+        refresh_question_status(Question.objects.get(pk=link.question_id))
+        journal.record(
+            "reply_link_outcome",
+            f"reply_link:{link.question.public_id}:{message.public_id}",
+            {"state": "applied", "outcome": OUTCOMES[outcomes[link.question_id]]},
+        )
+    _cancel_interpretation(message, cancel_reason)
+    for item in _review_items(message):
+        resolve_item(
+            item,
+            code=resolution_code,
+            actor_ref=actor,
+            note=note,
+            effects={
+                **(effects or {}),
+                "outcomes": {
+                    str(Question.objects.get(pk=q).public_id): o
+                    for q, o in outcomes.items()
+                },
+            },
+            actor_type=actor_type,
+        )
+    event(
+        application,
+        "question_outcomes_confirmed",
+        {"message": str(message.public_id), "count": len(links), **(effects or {})},
+        actor_type=actor_type,
+        actor_ref=actor,
+    )
+    answers_settled(application)  # P3 3B.3: may start reassessment (018 step 8)
 
 
 CLOSE_REASONS = ("no_question_outcome", "questions_withdrawn", "no_questions")
@@ -1298,3 +1579,124 @@ def _associate_by_staff(message, item, target_application_id, actor) -> dict:
         "actor": actor,
         **prior,
     }
+
+
+def retrust_held_reply(message_pk: int, *, apply: bool, approval_ref: str = "") -> str:
+    """9kg.100 (owner decision 2026-12-01, 037): re-check one reply held as `reply_unverified` under the trust rule in
+    force, from stored columns only (no mailbox access). Returns "released" (or "would_release" without `apply`), or
+    the reason it stays held. A released reply goes through `admit_trusted_reply`, the collector's own step: a lapsed
+    case reopens, the questions of the answered message are linked, processing is queued. Its staff item is resolved
+    as `retrusted_by_rule` and the application gets an event. Like every decision here it never changes the verified
+    identity, the recipient, an adoption or (beyond reopening a lapse) the stage. Lock order: application, questions,
+    message (016 section 5)."""
+    seen = (
+        InboundMessage.objects.filter(pk=message_pk)
+        .values("application_id", "approved_message_id")
+        .first()
+    )
+    if seen is None or seen["application_id"] is None:
+        return "not_associated"
+    with transaction.atomic():
+        application = Application.objects.select_for_update(of=("self",)).get(
+            pk=seen["application_id"]
+        )
+        questions = (
+            list(
+                Question.objects.select_for_update(of=("self",))
+                .filter(message_links__approved_message_id=seen["approved_message_id"])
+                .order_by("id")
+            )
+            if seen["approved_message_id"]
+            else []  # a reply to a first-generation thread links no v2 question (bgl.6)
+        )
+        message = InboundMessage.objects.select_for_update(of=("self",)).get(
+            pk=message_pk
+        )
+        if (message.status, message.exception_reason) != (
+            Inbound.EXCEPTION,
+            "reply_unverified",
+        ):
+            return "already_decided"
+        if (message.application_id, message.approved_message_id) != (
+            seen["application_id"],
+            seen["approved_message_id"],
+        ):
+            return "changed_meanwhile"
+        if message.classification != "human" or message.identity_state != "established":
+            return "not_a_persons_reply"
+        if application.stage in TERMINAL_STAGES:
+            return "application_closed"
+        if message.approved_message_id is not None:
+            if message.approved_message.application_id != application.pk:
+                return "message_belongs_to_another_application"
+            threaded = True  # it answered one of our own Message-IDs
+        else:
+            threaded = _answers_a_first_generation_thread(message, application)
+        # The sender is judged against the address verified now, not the flag stored at collection: an address
+        # changed since then never inherits the old match. The stored flag must agree too.
+        sender_ok = message.from_matches_verified_address and association.from_matches(
+            [message.from_address] if message.from_address else [],
+            verified_address(application),
+        )
+        decision = association.trust_decision(
+            message.auth_evidence, sender_ok, threaded
+        )
+        if decision != association.TRUSTED:
+            return f"still_{decision}"
+        if PendingAction.objects.filter(
+            idempotency_key=f"{PROCESS_REPLY}:{message.public_id}"
+        ).exists():
+            return "already_processed_once"  # an exception message was never queued; anything else is a defect
+        if not apply:
+            return "would_release"
+        prior = {
+            "prior_trust_decision": message.trust_decision,
+            "prior_status": message.status,
+            "prior_exception_reason": message.exception_reason,
+        }
+        stage_before = application.stage
+        InboundMessage.objects.filter(pk=message.pk).update(
+            trust_decision=association.TRUSTED
+        )
+        admit_trusted_reply(message, application, questions)
+        effects = {
+            "message": str(message.public_id),
+            "rule": association.reply_trust_rule(),
+            "auth_evidence": message.auth_evidence,
+            "approval_ref": approval_ref,
+            "reopened": application.stage != stage_before,
+            **prior,
+        }
+        for item in StaffItem.objects.select_for_update(of=("self",)).filter(
+            status=StaffItem.Status.OPEN,
+            reason_code="reply_unverified",
+            dedupe_key=f"inbound:{message.public_id}",
+        ):
+            resolve_item(
+                item,
+                code=RETRUSTED,
+                actor_ref=RETRUST_ACTOR,
+                effects=effects,
+                actor_type=ApplicationEvent.ActorType.SYSTEM,
+            )
+        event(
+            application, association.RETRUSTED_EVENT, effects, actor_ref=RETRUST_ACTOR
+        )
+    return "released"
+
+
+def _answers_a_first_generation_thread(message, application) -> bool:
+    """Whether a stored reply that matched none of our own Message-IDs answers an imported first-generation one for
+    this application: the resolver is asked again with the stored In-Reply-To and References. A reply associated only
+    by its subject reference is not a thread (the subject is not stored, and would not count if it were)."""
+    resolver = association.foreign_resolver()
+    if resolver is None:
+        return False
+    ids = []
+    for message_id in [
+        *message.in_reply_to.split(),
+        *reversed(message.references.split()),
+    ]:
+        if association.send_ref_of(message_id) is None and message_id not in ids:
+            ids.append(message_id)
+    return bool(ids) and resolver.application_for_message_ids(ids) == application.pk

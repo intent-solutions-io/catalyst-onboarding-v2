@@ -1,0 +1,8 @@
+{% extends "correspondence/staff/base.html" %}
+{% block content %}
+<h1>Timeline {{ summary.reference }}</h1>
+<p>Stage {{ summary.stage }}; state {{ summary.state }} ({{ summary.classification }}). Codes and timestamps only: no message text.</p>
+<table><tr><th>When (UTC)</th><th>Source</th><th>What</th><th>Facts</th></tr>
+{% for r in rows %}<tr><td>{{ r.at }}</td><td>{{ r.source }}</td><td>{{ r.kind }}</td><td>{% for k, v in r.items %}{% if k != "at" and k != "source" and k != "kind" %}{{ k }}={{ v }} {% endif %}{% endfor %}</td></tr>{% empty %}<tr><td colspan="4">Nothing recorded.</td></tr>{% endfor %}
+</table>
+{% endblock %}

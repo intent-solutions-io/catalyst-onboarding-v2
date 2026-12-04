@@ -1538,12 +1538,16 @@ def test_9kg_34_erasure_0003_reverses_to_exactly_the_function_0002_installs(
     try:
         # Reverse modern extensions before comparing custody's historical schema epoch.
         manage_as_owner("migrate", "provisioning", "0008", "--verbosity", "0")
+        # t1x.8: the address-change table (correspondence 0030, erasure 0009) is a modern extension too.
+        manage_as_owner("migrate", "erasure", "0008", "--verbosity", "0")
+        manage_as_owner("migrate", "correspondence", "0029", "--verbosity", "0")
         manage_as_owner("migrate", "erasure", "0004", "--verbosity", "0")
         at_0004 = owner.execute(query).fetchone()[0]
         for table in (
             "firstgen_importedrecord",
             "crm_twentylink",
             "provisioning_communityaccess",
+            "correspondence_addresschange",
         ):
             assert table in with_all_extensions and table not in at_0004, table
         manage_as_owner("migrate", "erasure", "0002", "--verbosity", "0")

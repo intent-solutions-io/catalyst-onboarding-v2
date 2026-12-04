@@ -134,6 +134,13 @@ def can_decide(user) -> bool:
     )
 
 
+def can_clear_mailbox_hold(user):
+    """The owner's message-specific decision uses the existing direct human grant (023 §17)."""
+    from config.authority import AGENT_USERNAME
+
+    return can_decide(user) and user.get_username() != AGENT_USERNAME
+
+
 def policy_ref(pack) -> str:
     """The selection policy the decision applies (019 section 6). While no policy is active: with model advice off
     (the internal cohort) the literal `CATALYST_NO_POLICY_LABEL` (030 Q8, D-M); otherwise the synthetic rubric stands
@@ -661,7 +668,13 @@ def record_routine_admit(
     if state["pack"] is None or state["manifest"] is None:
         raise Refused("no_snapshot")
     if state["manifest"].get("first_generation"):
-        raise Refused("legacy_history_requires_human_decision")
+        # 039 slice D: a reviewed imported case with no first-generation agreement, mailbox or release record is
+        # admitted on the same path as a native case; anything provider-side stays with a person.
+        from firstgen.review import continuable, source_state
+
+        legacy = source_state(application)
+        if legacy is None or not continuable(legacy):
+            raise Refused("legacy_history_requires_human_decision")
     if settings.CATALYST_SELECTION_POLICY and state["pack"].name != bound_pack():
         raise Refused("policy_not_bound_to_pack")
     if state["run"] is None or state["run"].pk != run.pk:

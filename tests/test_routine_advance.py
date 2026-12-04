@@ -13,11 +13,13 @@ nothing sends when the activation forbids automatic action.
 
 from types import SimpleNamespace
 
+import types
+
 import pytest
 from pydantic_ai import models as ai_models
 
 from applications.models import Application, ApplicationEvent
-from assessments import agent, live, policy
+from assessments import agent, clarify, live, policy
 from assessments.models import (
     AssessmentInvocation,
     AssessmentRun,
@@ -712,12 +714,73 @@ def test_bgl12_the_send_cap_and_a_pause_are_rechecked_at_the_send(
     ) == {"proposed"}
 
 
-def test_bgl12_a_draft_that_fails_the_screen_is_repaired_once_then_held(r, monkeypatch):
+def test_bgl12_a_draft_that_fails_the_screen_is_repaired_once_then_the_stored_question_is_sent_plainly(
+    r, monkeypatch
+):
     bad = {**DRAFT, "body": "Send your password to ada@example.test so we can check."}
     app, run, seen = assessed(
         r, monkeypatch, ask(), bad, bad
-    )  # each attempt: the call and one repair, then invalid output
-    # the run, then two bounded attempts (1 + CATALYST_ROUTINE_RETRY_LIMIT, retried at once: retry after 0 s), never a check
+    )  # the run, then one attempt: the draft and its one repair, both refused by the screen; never a check
+    assert seen["calls"] == 1 + 2 and app.stage == "awaiting_answers"
+    done = action(run)
+    assert (done.status, done.attempts, done.last_error) == ("done", 1, "")
+    message = ApprovedMessage.objects.get(kind="question")
+    # no model wording reaches the applicant: the body is the stored, already screened question
+    assert (
+        PROPOSAL["text"] in message.frozen_body
+        and "password" not in message.frozen_body
+    )
+    assert message.authority == "system_policy"
+    assert Question.objects.get(application=app).approval_state == "approved"
+    (sent,) = events(app, "routine_clarification_sent")
+    assert sent["fallback"] == "stored_questions" and sent["problems"] == [
+        "question_refused"
+    ]
+    assert sent["draft_failure"].startswith(
+        "self_caused:InvalidOutput:invalid_output_after_repair"
+    )
+    assert (
+        not events(app, "routine_held")
+        and not StaffItem.objects.filter(
+            application=app, reason_code="routine_advance_failed"
+        ).exists()
+    )
+    assert not AssessmentInvocation.objects.filter(run=run, status="started").exists()
+
+
+def test_bgl12_a_refused_plain_send_records_the_sends_own_reason(r, monkeypatch):
+    from correspondence.common import Refused as OutboundRefused
+
+    def refuse(*args, **kwargs):
+        raise OutboundRefused("contact_not_verified")
+
+    monkeypatch.setattr(routine_outbound(), "approve_questions_by_policy", refuse)
+    bad = {**DRAFT, "body": "Send your password to ada@example.test so we can check."}
+    app, run, seen = assessed(r, monkeypatch, ask(), bad, bad)
+    (refused,) = events(app, "routine_clarification_refused")
+    assert (
+        refused["verdict"] == "send_refused"
+        and refused["reason"] == "contact_not_verified"
+    )
+    assert refused["fallback"] == "stored_questions" and refused[
+        "draft_failure"
+    ].startswith("self_caused:InvalidOutput")
+    assert not ApprovedMessage.objects.exists() and app.stage == "awaiting_decision"
+
+
+def routine_outbound():
+    from assessments import routine
+
+    return routine.outbound
+
+
+def test_bgl12_the_plain_fallback_holds_when_the_stored_questions_do_not_pass_together(
+    r, monkeypatch
+):
+    bad = {**DRAFT, "body": "Send your password to ada@example.test so we can check."}
+    monkeypatch.setattr(clarify, "plain_body", lambda proposals: "")
+    app, run, seen = assessed(r, monkeypatch, ask(), bad, bad)
+    # as before the fallback existed: two bounded attempts, then one staff item, nothing sent
     assert seen["calls"] == 1 + 2 * 2 and app.stage == "awaiting_decision"
     held = action(run)
     assert (held.status, held.attempts) == ("done", 2)
@@ -733,6 +796,34 @@ def test_bgl12_a_draft_that_fails_the_screen_is_repaired_once_then_held(r, monke
     assert (
         not ApprovedMessage.objects.exists()
         and Question.objects.get(application=app).approval_state == "proposed"
+    )
+
+
+def test_bgl12_the_plain_body_numbers_several_questions_and_refuses_what_the_screen_refuses():
+    one = types.SimpleNamespace(
+        text="Which part did you write yourself?", alternative_route=""
+    )
+    two = types.SimpleNamespace(
+        text="What did the tool do?", alternative_route="a short written account"
+    )
+    assert clarify.plain_body([one]) == one.text
+    assert clarify.plain_body([one, two]) == (
+        "1. Which part did you write yourself?\n\n2. What did the tool do?"
+        "\n\nIf you cannot share that, you could instead: a short written account"
+    )
+    unsafe = types.SimpleNamespace(text="Send your password.", alternative_route="")
+    long = types.SimpleNamespace(
+        text="x" * (clarify.BODY_CHARS + 1), alternative_route=""
+    )
+    assert clarify.plain_body([unsafe]) == "" and clarify.plain_body([long]) == ""
+    assert clarify.plain_body([]) == ""
+    # a route that warns the reader off confidential material is refused by the screen: the question goes alone
+    warned = types.SimpleNamespace(
+        text="What did the tool do?",
+        alternative_route="describe it in prose; do not paste confidential source code",
+    )
+    assert clarify.plain_body([one, warned]) == (
+        "1. Which part did you write yourself?\n\n2. What did the tool do?"
     )
 
 

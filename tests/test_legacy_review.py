@@ -338,19 +338,25 @@ def test_legacy_review_refuses_open_identity_items_and_keeps_the_pause(legacy):
     assert AutomationPause.objects.filter(subject_id=application.public_ref).exists()
 
 
-def test_legacy_review_cannot_be_used_for_a_routine_model_admit(legacy):
+def test_legacy_review_routine_admit_is_refused_only_for_provider_history(legacy):
+    """039 slice D: a reviewed import with no first-generation agreement, mailbox or release record passes the
+    legacy check (here it then stops on the missing run, like a native case); one with any of them stays human."""
     application = app()
     prepare(application, legacy.user)
     application.refresh_from_db()
-    with pytest.raises(
-        decisions.Refused, match="legacy_history_requires_human_decision"
-    ):
+    with pytest.raises(decisions.Refused, match="no_valid_assessment"):
         decisions.record_routine_admit(
             application,
             SimpleNamespace(pk=1),
             rationale={},
             verdict={},
             actor="policy:test",
+        )
+    state = review.source_state(application)
+    assert review.continuable(state)
+    for table in review.PROVIDER_TABLES:
+        assert not review.continuable(
+            {**state, "records": [*state["records"], {"v1_table": table}]}
         )
 
 
@@ -522,3 +528,121 @@ def test_a_human_hold_can_be_reviewed_again_without_erasing_the_hold_or_pause(le
     assert held.outcome == "hold"
     assert AutomationPause.objects.filter(subject_id=application.public_ref).exists()
     assert not PendingAction.objects.exists() and not OutboundMessage.objects.exists()
+
+
+def grant_rerun(env):
+    owner = env.committed.connect("owner", autocommit=True)
+    owner.execute(
+        "INSERT INTO accounts_user_user_permissions (user_id, permission_id) "
+        "SELECT %s, id FROM auth_permission WHERE codename = 'rerun_assessment'",
+        [env.user.pk],
+    )
+
+
+def processed_reply(application):
+    from correspondence.models import InboundMessage
+
+    return InboundMessage.objects.create(
+        application=application,
+        mailbox_ref="synthetic-legacy",
+        original_sha256="c" * 64,
+        derived_text_sha256="d" * 64,
+        status="processed",
+        classification="human",
+    )
+
+
+def test_t1x5_a_processed_v2_reply_keeps_the_review_current(legacy):
+    """039 slice D: only v2-native items changed the checksum, so the reviewed history stands and the snapshot binds
+    the original review; the stale/missing reason codes tell the cases apart."""
+    application = app()
+    assert review.stale_reason(application) == "legacy_review_missing"
+    receipt = prepare(application, legacy.user)
+    assert receipt.data["legacy_sha256"]
+    processed_reply(application)
+    context = review.assessment_context(application)
+    assert context["review_event"] == receipt.pk
+    assert context["source_sha256"] == receipt.data["source_sha256"]
+    assert context["native_changes_since_review"] is True
+    assert review.stale_reason(application) == ""
+
+
+def test_t1x5_an_old_receipt_without_the_legacy_digest_continues_on_the_record_count(
+    legacy,
+):
+    application = app()
+    receipt = prepare(application, legacy.user)
+    # a receipt written before slice D: the owner edits the append-only row for this synthetic setup only
+    owner = legacy.committed.connect("owner", autocommit=True)
+    owner.execute(
+        "ALTER TABLE applications_applicationevent DISABLE TRIGGER catalyst_append_only"
+    )
+    try:
+        owner.execute(
+            "UPDATE applications_applicationevent SET data = data - 'legacy_sha256' WHERE id = %s",
+            [receipt.pk],
+        )
+    finally:
+        owner.execute(
+            "ALTER TABLE applications_applicationevent ENABLE TRIGGER catalyst_append_only"
+        )
+    processed_reply(application)
+    assert review.assessment_context(application)["native_changes_since_review"] is True
+
+
+def test_t1x5_a_late_first_generation_record_still_makes_the_review_stale(legacy):
+    application = app()
+    prepare(application, legacy.user)
+    processed_reply(application)
+    legacy.source.event(
+        legacy.ids["CAT-NI00-0004"],
+        "needs_information",
+        "needs_information",
+        "late_reply",
+        201,
+    )
+    import_v1(legacy.source)
+    assert review.assessment_context(application) is False
+    assert review.stale_reason(application) == "legacy_review_stale"
+    from assessments.runs import enqueue_assessment
+
+    why = []
+    assert enqueue_assessment(application, "synthetic", why=why) is None
+    assert why == ["legacy_review_stale"]
+
+
+def test_t1x5_continue_assessment_sends_a_reviewed_import_to_a_fresh_assessment(legacy):
+    from assessments.models import AssessmentRun
+
+    grant_rerun(legacy)
+    application = app()
+    prepare(application, legacy.user)
+    with pytest.raises(Refused, match="continue_refused_while_paused"):
+        review.continue_assessment(
+            application.pk, legacy.user, note="Reviewed; continue normally."
+        )
+    staff_actions.resume(
+        application.pk, legacy.user, "Confirmed the transfer of case ownership"
+    )
+    with pytest.raises(Refused, match="review_note_required"):
+        review.continue_assessment(application.pk, legacy.user, note="short")
+    run = review.continue_assessment(
+        application.pk, legacy.user, note="Reviewed; continue normally."
+    )
+    application.refresh_from_db()
+    assert application.stage == "assessing"
+    assert AssessmentRun.objects.get(pk=run.pk).status == "queued"
+    assert application.events.filter(kind="legacy_assessment_continued").count() == 1
+    with pytest.raises(Refused, match="stage_not_awaiting_decision"):
+        review.continue_assessment(
+            application.pk, legacy.user, note="Reviewed; continue normally."
+        )
+
+
+def test_t1x5_continue_assessment_needs_the_rerun_permission(legacy):
+    application = app()
+    prepare(application, legacy.user)
+    with pytest.raises(PermissionDenied):
+        review.continue_assessment(
+            application.pk, legacy.user, note="Reviewed; continue normally."
+        )

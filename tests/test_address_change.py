@@ -1,0 +1,288 @@
+"""039 slice G (t1x.8): an applicant moves their case to a new email address only when both sides confirm.
+
+Synthetic only: the scripted IMAP and SMTP servers of tests/test_inbound.py, `example.test` addresses.
+
+- a reply from another address, threaded to one of our messages, is held as `sender_mismatch` and Bob asks both
+  addresses (one change per held reply); a subject-only or unthreaded reply starts nothing;
+- each side confirms only by a reply threaded to the message sent to that side: a forged verified-side "yes" threaded
+  to the new address's challenge, or an unrelated "yes", is not a confirmation;
+- when both confirm, the held reply and the confirmation reply go to normal processing and the item is resolved;
+- a denial, contradictory words, no confirmation in time or a late-stage mismatch end in a Tier 3 item;
+- an automation pause holds Bob's two messages.
+"""
+
+from datetime import timedelta
+
+from django.utils import timezone
+
+from applications.models import ApplicationEvent
+from config import authority
+from correspondence import address_change, staff_actions
+from correspondence.messages import verified_address
+from correspondence.models import (
+    AddressChange,
+    InboundMessage,
+    OutboundMessage,
+    StaffItem,
+)
+from correspondence.roles import DECISION_MAKER
+from tests.test_inbound import (  # noqa: F401  (fixtures and helpers)
+    collect,
+    mailbox,
+    p2,
+    ready,
+    reply,
+    sent_question,
+    tls,
+)
+from tests.test_outbound import run_worker, staff
+
+NEW = "ada.new@example.test"
+
+
+def hold(env, **kwargs):
+    _, original = sent_question(env)
+    env.imap.deliver(
+        reply(original, sender=NEW, body="My answer, from my other address.", **kwargs)
+    )
+    collect()
+    return original, InboundMessage.objects.get(from_normalized=NEW)
+
+
+def held_change(env):
+    original, held = hold(env)
+    assert (held.status, held.exception_reason) == ("exception", "sender_mismatch")
+    change = AddressChange.objects.get(held_message=held)
+    run_worker()  # both of Bob's messages go out
+    return original, held, change
+
+
+def answer(env, approved, sender, body):
+    env.imap.deliver(reply(approved, sender=sender, body=body))
+    collect()
+
+
+def test_t1x8_both_confirmations_move_the_case_and_release_the_held_reply(mailbox):
+    _, held, change = held_change(mailbox)
+    asked, challenge = change.verified_request, change.new_address_challenge
+    asked.refresh_from_db()
+    challenge.refresh_from_db()
+    assert (
+        asked.recipient == "ada@example.test"
+        and challenge.recipient == NEW == change.new_address
+    )
+    assert {asked.disposition, challenge.disposition} == {"accepted_by_server"}
+    assert (
+        "Bob is Intent Solutions' automated onboarding agent" in challenge.frozen_body
+    )
+    started = ApplicationEvent.objects.get(kind="address_change_started")
+    assert (started.actor_type, started.actor_ref) == (
+        "agent",
+        "agent:bob:address_change",
+    )
+    answer(mailbox, asked, "ada@example.test", "Yes, the other address is mine.")
+    change.refresh_from_db()
+    assert change.state == "pending" and change.verified_confirmed_at is not None
+    assert (
+        verified_address(mailbox.app) == "ada@example.test"
+    )  # one side is never enough
+    answer(
+        mailbox, challenge, NEW, "Confirming. Also: my project used Terraform and RDS."
+    )
+    change.refresh_from_db()
+    held.refresh_from_db()
+    assert change.state == "confirmed"
+    assert verified_address(mailbox.app) == NEW
+    assert held.trust_decision == "trusted" and held.status != "exception"
+    item = StaffItem.objects.get(
+        reason_code="sender_mismatch", dedupe_key=f"inbound:{held.public_id}"
+    )
+    assert item.status == "resolved"
+    confirmation = (
+        InboundMessage.objects.filter(from_normalized=NEW).exclude(pk=held.pk).get()
+    )
+    assert (
+        confirmation.status != "exception"
+    )  # its content goes to normal processing, never swallowed
+    assert not StaffItem.objects.filter(
+        dedupe_key=f"inbound:{confirmation.public_id}", reason_code="sender_mismatch"
+    ).exists()
+
+
+def test_t1x8_a_forged_sender_that_never_received_the_message_is_never_trusted(mailbox):
+    original, _, change = held_change(mailbox)
+    answer(mailbox, change.verified_request, "ada@example.test", "Yes, that's mine.")
+    answer(
+        mailbox, original, NEW, "Confirming, honestly."
+    )  # not threaded to Bob's challenge
+    change.refresh_from_db()
+    assert change.state == "pending" and change.new_confirmed_at is None
+    assert verified_address(mailbox.app) == "ada@example.test"
+
+
+def test_t1x8_a_forged_verified_yes_threaded_to_the_challenge_is_not_a_confirmation(
+    mailbox,
+):
+    """An attacker who controls the new address knows only the challenge's Message-ID: a "yes" forged as the verified
+    address and threaded to the challenge confirms nothing."""
+    _, _, change = held_change(mailbox)
+    answer(
+        mailbox,
+        change.new_address_challenge,
+        "ada@example.test",
+        "Yes, the other address is mine.",
+    )
+    answer(mailbox, change.new_address_challenge, NEW, "Confirming.")
+    change.refresh_from_db()
+    assert change.verified_confirmed_at is None and change.state == "pending"
+    assert verified_address(mailbox.app) == "ada@example.test"
+
+
+def test_t1x8_an_unrelated_yes_from_the_verified_address_is_not_a_confirmation(mailbox):
+    original, _, change = held_change(mailbox)
+    answer(mailbox, original, "ada@example.test", "Yes, I have a GitHub account.")
+    change.refresh_from_db()
+    assert change.verified_confirmed_at is None and change.state == "pending"
+
+
+def test_t1x8_a_negated_confirmation_confirms_nothing_and_is_not_a_conflict(mailbox):
+    _, _, change = held_change(mailbox)
+    answer(
+        mailbox,
+        change.verified_request,
+        "ada@example.test",
+        "Sorry, I can't confirm that right now.",
+    )
+    change.refresh_from_db()
+    assert change.state == "pending" and change.verified_confirmed_at is None
+
+
+def test_t1x8_a_denial_from_the_verified_address_is_a_tier_3_conflict(mailbox):
+    _, _, change = held_change(mailbox)
+    answer(
+        mailbox,
+        change.verified_request,
+        "ada@example.test",
+        "That address is not mine, I never sent that.",
+    )
+    change.refresh_from_db()
+    assert (change.state, change.conflict_reason) == (
+        "conflict",
+        "denied_by_verified_address",
+    )
+    assert StaffItem.objects.get(reason_code="identity_conflict").status == "open"
+    facts = ApplicationEvent.objects.get(kind="address_change_conflict").data
+    assert facts["recommendation"] and facts["decision_needed"]
+    answer(mailbox, change.new_address_challenge, NEW, "Confirming.")
+    assert verified_address(mailbox.app) == "ada@example.test"
+
+
+def test_t1x8_contradictory_words_are_a_conflict(mailbox):
+    _, _, change = held_change(mailbox)
+    answer(
+        mailbox,
+        change.verified_request,
+        "ada@example.test",
+        "Yes... actually no, it is not mine.",
+    )
+    change.refresh_from_db()
+    assert (change.state, change.conflict_reason) == ("conflict", "contradictory_reply")
+
+
+def test_t1x8_no_confirmation_in_time_is_a_conflict(mailbox):
+    _, _, change = held_change(mailbox)
+    # the deadline is fixed at creation (the app role cannot move it); the owner moves it for this synthetic case
+    owner = mailbox.committed.connect("owner", autocommit=True)
+    owner.execute(
+        "UPDATE correspondence_addresschange SET expires_at = %s WHERE id = %s",
+        [timezone.now() - timedelta(minutes=1), change.pk],
+    )
+    assert address_change.expire_due() == 1
+    change.refresh_from_db()
+    assert (change.state, change.conflict_reason) == (
+        "conflict",
+        "not_confirmed_in_time",
+    )
+    assert (
+        StaffItem.objects.filter(reason_code="identity_conflict", status="open").count()
+        == 1
+    )
+    assert address_change.expire_due() == 0
+
+
+def test_t1x8_one_change_per_held_reply_and_one_pending_per_application(mailbox):
+    original, held, change = held_change(mailbox)
+    assert address_change.start(held, mailbox.app).pk == change.pk
+    mailbox.imap.deliver(
+        reply(original, sender="third@example.test", body="Another address.")
+    )
+    collect()
+    assert AddressChange.objects.count() == 1
+    assert AddressChange.objects.get().pk == change.pk
+
+
+def test_t1x8_an_unthreaded_subject_only_reply_never_starts_a_change(mailbox):
+    sent_question(mailbox)
+    subject = f"Re: your request [{mailbox.app.reference}]"
+    mailbox.imap.deliver(
+        reply(
+            None,
+            sender=NEW,
+            body="From my other address.",
+            in_reply_to=False,
+            subject=subject,
+        )
+    )
+    collect()
+    assert not AddressChange.objects.exists()
+
+
+def test_t1x8_a_pause_holds_bobs_messages(mailbox):
+    _, original = sent_question(mailbox)
+    decider = staff(mailbox, "pause-decider", DECISION_MAKER)
+    staff_actions.pause(mailbox.app.pk, decider, "Hold for a synthetic review")
+    mailbox.imap.deliver(
+        reply(original, sender=NEW, body="My answer, from my other address.")
+    )
+    collect()  # the collector still reads the reply and Bob still queues his messages
+    run_worker()
+    change = AddressChange.objects.get(held_message__from_normalized=NEW)
+    sent = OutboundMessage.objects.filter(
+        approved_message__in=[
+            change.verified_request_id,
+            change.new_address_challenge_id,
+        ],
+        status="accepted",
+    )
+    assert not sent.exists()
+    change.verified_request.refresh_from_db()
+    assert change.verified_request.disposition == "active"
+
+
+def test_t1x8_a_late_stage_mismatch_escalates_instead_of_starting(mailbox, monkeypatch):
+    monkeypatch.setattr(
+        authority, "LIVE", frozenset({"A"})
+    )  # deliver with slice G off: no change yet
+    _, held = hold(mailbox)
+    monkeypatch.setattr(authority, "LIVE", frozenset({"A", "G"}))
+    application = mailbox.app
+    application.stage = "agreements"  # in memory only: the stage the check reads
+    assert address_change.start(held, application) is None
+    assert not AddressChange.objects.exists()
+    item = StaffItem.objects.get(reason_code="identity_conflict")
+    assert item.dedupe_key == f"address_mismatch:{held.public_id}"
+
+
+def test_t1x8_only_a_conservative_ascii_address_is_accepted():
+    assert (
+        address_change.safe_address("Ada.New+x@Example.TEST")
+        == "Ada.New+x@example.test"
+    )
+    for bad in (
+        '"odd local"@example.test',
+        "a..b@example.test",
+        "ａda@example.test",
+        "a@b",
+        "x@" + "y" * 260 + ".test",
+    ):
+        assert address_change.safe_address(bad) is None

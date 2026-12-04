@@ -1,0 +1,8 @@
+{
+  "id": "company-mailbox",
+  "version": 1,
+  "status": "established",
+  "source": "Public 'how it works' copy and the certification next-steps message: one company mailbox, used to register on Anthropic Partner Academy",
+  "topics": ["email", "mailbox", "address", "account", "intentsolutions.io", "register", "registration", "partner academy"],
+  "answer": "Accepted members receive one company mailbox, an @intentsolutions.io address, which is the only account we issue. You use it to register for Claude Certified Architect (CCA): Foundations on Anthropic's Partner Academy; personal addresses are not accepted there."
+}

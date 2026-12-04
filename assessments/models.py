@@ -305,6 +305,8 @@ class AssessmentRun(models.Model):
     output_tokens = models.PositiveIntegerField(default=0)
     created_at = models.DateTimeField(db_default=Now())
     finished_at = models.DateTimeField(null=True, blank=True)
+    # t1x.3: the injection-marker set (fetch.MARKER_VERSION) this run was assessed under; rows before it are set 1.
+    marker_version = models.PositiveSmallIntegerField(db_default=1)
 
     class Meta:
         permissions = [
@@ -317,9 +319,9 @@ class AssessmentRun(models.Model):
             models.CheckConstraint(
                 condition=Q(round__gte=1), name="assessment_run_round_positive"
             ),
-            # One succeeded run per snapshot; one run in flight per application (018 6).
+            # One succeeded run per snapshot and marker set (t1x.3); one run in flight per application (018 6).
             models.UniqueConstraint(
-                fields=["application", "snapshot_sha256"],
+                fields=["application", "snapshot_sha256", "marker_version"],
                 condition=Q(status="succeeded"),
                 name="assessment_run_one_success_per_snapshot",
             ),
@@ -508,7 +510,7 @@ class ModelUseApproval(models.Model):
         APPROVE = "approve"
         REVOKE = "revoke"
 
-    purpose = models.CharField(max_length=20)
+    purpose = models.CharField(max_length=32)
     action = models.CharField(max_length=8, choices=Action.choices)
     provider = models.CharField(max_length=40)
     model_id = models.CharField(max_length=100)
@@ -527,6 +529,9 @@ class ModelUseApproval(models.Model):
                         "interpretation",
                         "clarification_draft",
                         "clarification_check",
+                        "agent_interpretation",
+                        "knowledge_answer_draft",
+                        "knowledge_answer_check",
                     ]
                 ),
                 name="model_use_purpose_valid",

@@ -19,6 +19,11 @@ urlpatterns = [
     path(
         "replies/<uuid:public_id>/confirm/", v.confirm_outcome, name="confirm_outcome"
     ),
+    path(
+        "replies/<uuid:public_id>/mailbox-clearance/",
+        v.clear_mailbox_hold,
+        name="clear_mailbox_hold",
+    ),
     path("replies/<uuid:public_id>/close/", v.close_reply, name="close_reply"),
     path("applications/", v.application_list, name="applications"),
     path("talent/", talent.search, name="talent"),

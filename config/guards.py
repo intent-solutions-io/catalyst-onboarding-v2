@@ -449,9 +449,18 @@ DISPATCH_SETTINGS = (
     "CATALYST_ACTION_HANDLERS",
     "CATALYST_REPLY_INTERPRETER",
     "CATALYST_ANSWERS_CONFIRMED_HOOK",
+    "CATALYST_REPLY_APPLY_GATE",
+    "CATALYST_REPLY_POLICY_MAX_APPLIED",
     "CATALYST_REPLY_INTERPRETATION_ACTIVATION",
     "CATALYST_FOREIGN_THREAD_RESOLVER",
+    "CATALYST_AGENT_CORRESPONDENCE_ACTIVATION",
+    "CATALYST_AGENT_REPLIES_PER_APPLICATION_DAILY",
+    "CATALYST_AGENT_REPLY_ENQUEUE",
 )
+REPLY_TRUST_RULES = (
+    "sender_and_thread",
+    "provider_dmarc",
+)  # correspondence.association (9kg.98)
 # bgl.6: the one module that may resolve replies to first-generation threads (config/settings.py), and only with its app
 # installed; tests name their own fake under `tests.`.
 FOREIGN_THREAD_RESOLVER = "firstgen.threads"
@@ -471,10 +480,50 @@ def dispatch_problems(settings, environ: Mapping[str, str]) -> list[str]:
     for name in (
         "CATALYST_REPLY_INTERPRETER",
         "CATALYST_ANSWERS_CONFIRMED_HOOK",
-    ):  # P3 3B.3
+        "CATALYST_REPLY_APPLY_GATE",
+        "CATALYST_AGENT_REPLY_ENQUEUE",
+    ):  # P3 3B.3; 9kg.99; 039 slice F
         path = getattr(settings, name, None)
         if path is not None and not str(path).startswith("assessments."):
             problems.append(f"{name} must name an assessments object")
+    # 9kg.99: 0 off, 1 advisory, 2 the policy applies a fully satisfied reading. Level 2 acts without a person, so it
+    # needs the gate that answers for the routine-advance exclusions; without it nothing could say no.
+    level = getattr(settings, "CATALYST_REPLY_INTERPRETATION_ACTIVATION", 0)
+    if type(level) is not int or level not in (0, 1, 2):
+        problems.append(
+            "CATALYST_REPLY_INTERPRETATION_ACTIVATION must be 0 (off), 1 (advisory) or 2 (apply)"
+        )
+    elif level == 2:
+        if not getattr(settings, "CATALYST_REPLY_APPLY_GATE", None):
+            problems.append(
+                "CATALYST_REPLY_INTERPRETATION_ACTIVATION 2 needs CATALYST_REPLY_APPLY_GATE"
+            )
+        limit = getattr(settings, "CATALYST_REPLY_POLICY_MAX_APPLIED", 0)
+        if type(limit) is not int or not 1 <= limit <= 20:
+            problems.append(
+                "CATALYST_REPLY_INTERPRETATION_ACTIVATION 2 needs CATALYST_REPLY_POLICY_MAX_APPLIED between 1 and 20"
+            )
+    # 039 slice F: 0 off, 1 shadow, 2 act; acting needs a positive per-application daily cap.
+    agent_level = getattr(settings, "CATALYST_AGENT_CORRESPONDENCE_ACTIVATION", 0)
+    if type(agent_level) is not int or agent_level not in (0, 1, 2):
+        problems.append(
+            "CATALYST_AGENT_CORRESPONDENCE_ACTIVATION must be 0 (off), 1 (shadow) or 2 (act)"
+        )
+    elif agent_level == 2:
+        cap = getattr(settings, "CATALYST_AGENT_REPLIES_PER_APPLICATION_DAILY", 0)
+        if type(cap) is not int or not 1 <= cap <= 10:
+            problems.append(
+                "CATALYST_AGENT_CORRESPONDENCE_ACTIVATION 2 needs "
+                "CATALYST_AGENT_REPLIES_PER_APPLICATION_DAILY between 1 and 10"
+            )
+    # 9kg.98: the reply trust rule is one of its two known values, so a typo can never read as the wider one.
+    if (
+        getattr(settings, "CATALYST_REPLY_TRUST", "sender_and_thread")
+        not in REPLY_TRUST_RULES
+    ):
+        problems.append(
+            "CATALYST_REPLY_TRUST must be 'sender_and_thread' or 'provider_dmarc'"
+        )
     for kind, path in (
         getattr(settings, "CATALYST_ACTION_HANDLERS", None) or {}
     ).items():
@@ -679,7 +728,16 @@ def attempt_lease_problems(settings) -> list[str]:
             "one assessment attempt (2 x CATALYST_ASSESSMENT_REQUEST_TIMEOUT_SECONDS) must fit in half of "
             "CATALYST_WORKER_LEASE_SECONDS"
         ]
+    # t1x.4: provider failures retry for a bounded window, never indefinitely; a person hears within a week at most.
+    window = getattr(settings, "CATALYST_PROVIDER_RETRY_WINDOW_SECONDS", 86400)
+    if window is None or not 0 <= window <= PROVIDER_RETRY_WINDOW_MAX:
+        return [
+            f"CATALYST_PROVIDER_RETRY_WINDOW_SECONDS must be between 0 and {PROVIDER_RETRY_WINDOW_MAX}"
+        ]
     return []
+
+
+PROVIDER_RETRY_WINDOW_MAX = 7 * 86400
 
 
 def decision_problems(settings, environ: Mapping[str, str]) -> list[str]:

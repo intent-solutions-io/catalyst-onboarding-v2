@@ -128,6 +128,7 @@ PROVISIONING_ROUTINE_ITEMS = (
 def provisioning_health() -> dict:
     from correspondence.models import StaffItem
     from provisioning.models import AccessRevocation, ProvisioningRequest
+    from workflow.models import PendingAction
 
     cutoff = timezone.now() - timedelta(
         seconds=settings.CATALYST_HEALTH_PENDING_AGE_SECONDS
@@ -145,12 +146,22 @@ def provisioning_health() -> dict:
     stalled = AccessRevocation.objects.filter(
         state="requested", created_at__lt=cutoff
     ).count()
+    # 9kg.110: a mailbox password round that is waiting for the login host to answer opens no staff item while it
+    # waits, so one that has waited past the backlog target is reported here. The two words are the action kind and
+    # the waiting reason of `provisioning.password_welcome`, written out so this module imports no handler.
+    login_host = PendingAction.objects.filter(
+        kind="provision_welcome_password",
+        status=PendingAction.Status.QUEUED,
+        last_error="waiting_for_login_host",
+        created_at__lt=cutoff,
+    ).count()
     anomalies = [
         name
         for name, count in (
             ("provisioning_settling", settling),
             ("provisioning_problem", problems),
             ("provisioning_waiting_too_long", waiting),
+            ("setup_waiting_for_login_host", login_host),
             ("revocation_stalled", stalled),
         )
         if count
@@ -159,6 +170,7 @@ def provisioning_health() -> dict:
         "requests_settling": settling,
         "problem_items": problems,
         "routine_items_overdue": waiting,
+        "setups_waiting_for_login_host": login_host,
         "revocations_stalled": stalled,
         "anomalies": anomalies,
     }
@@ -549,6 +561,11 @@ STAGE_WAITS = {
     "assessing": "assessing",
     "awaiting_decision": "awaiting_decision",
     "on_hold": "on_hold",
+    # 039 slice H: the conversation-side waits, counted and printed; they page only when the owner lists them.
+    "awaiting_answers": "awaiting_answers",
+    "contact_verified": "contact_verified",
+    "submitted": "submitted",
+    "lapsed": "lapsed",
 }
 # A sent agreement still awaiting the applicant's signature, or the countersignature once the applicant signed.
 AWAITING_SIGNATURE = ("not_started", "partially_signed", "signing_complete_observed")
@@ -573,6 +590,19 @@ def _stage_wait(stage: str):
     return Application.objects.filter(stage=stage).annotate(
         started_at=Coalesce(Subquery(entered.values("occurred_at")[:1]), "updated_at")
     )
+
+
+def awaiting_signature(application) -> bool:
+    """039 slice H: whether a current, issued agreement of this application awaits a signature (the same rule as the
+    `issued_agreements` wait). Kept here so the assessments app never names the signing app (test_p3_50)."""
+    from agreements.models import AgreementInstance
+
+    return AgreementInstance.objects.filter(
+        application=application,
+        replaced_at__isnull=True,
+        issue_status="issued",
+        signing_status__in=AWAITING_SIGNATURE,
+    ).exists()
 
 
 def _waits() -> dict:

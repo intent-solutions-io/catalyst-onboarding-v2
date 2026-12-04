@@ -37,7 +37,7 @@ from .quotas import exceeds
 from . import rate_limits
 from . import agent, approval, pack as packs, snapshot
 from .models import AssessmentInvocation
-from .schema import Strict
+from .schema import Listed, Strict
 
 GLOBAL_LOCK = (
     0x43415441  # the same advisory lock as assessment budgets (runs._GLOBAL_LOCK)
@@ -51,15 +51,15 @@ MIN_QUOTE_CHARS = 20  # letters or digits per quote, unless the applicant's whol
 class Answer(Strict):
     question_alias: str = Field(pattern=r"^Q[0-9]{1,2}$")
     outcome: Literal["satisfied", "partial", "not_addressed"]
-    quotes: list[Annotated[str, Field(min_length=1, max_length=300)]] = Field(
-        default_factory=list, max_length=10
-    )
+    quotes: Annotated[
+        list[Annotated[str, Field(min_length=1, max_length=300)]], Listed
+    ] = Field(default_factory=list, max_length=10)
     # No free-text note: a note would be a channel from the reply to staff beside the outcome (3B.3 review).
 
 
 class InterpretOutput(Strict):
     schema_version: Literal["1"]  # approval.INTERPRET_SCHEMA_VERSION
-    answers: list[Answer] = Field(min_length=1, max_length=20)
+    answers: Annotated[list[Answer], Listed] = Field(min_length=1, max_length=20)
 
 
 def _today(model, application=None) -> int:
@@ -80,7 +80,13 @@ def daily_requests_used() -> int:
 
     from workflow import journal
 
-    restored = _today(AssessmentInvocation) + _today(ReplyInterpretation)
+    from correspondence.models import AgentReply
+
+    restored = (
+        _today(AssessmentInvocation)
+        + _today(ReplyInterpretation)
+        + _today(AgentReply)  # 039 slice F: the agent's three passes share the budget
+    )
     return max(
         restored, journal.usage_high_water(datetime.now(UTC).strftime("%Y-%m-%d"))
     )
@@ -261,11 +267,13 @@ class Interpreter:
         except agent.ModelUnavailable as exc:
             return InterpretUnavailable(str(exc))
         except agent.InvalidOutput as exc:
-            return InterpretUnavailable(exc.code)
+            return InterpretUnavailable(exc.code, problems=tuple(exc.problems))
         except agent.BudgetStop as exc:
-            return InterpretUnavailable(str(exc))
+            return InterpretUnavailable(str(exc), problems=tuple(exc.problems))
         except agent.ProviderError as exc:
-            return InterpretUnavailable(f"provider_{exc}", retry_after=exc.retry_after)
+            return InterpretUnavailable(
+                f"provider_{exc}", retry_after=exc.retry_after, retryable=exc.retryable
+            )
         proposals = tuple(
             QuestionProposal(
                 question_id=aliases[a.question_alias].id,

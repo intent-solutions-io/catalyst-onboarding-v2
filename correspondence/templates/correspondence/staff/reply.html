@@ -27,4 +27,16 @@ trust {{ message.trust_decision }}. Derivation version {{ message.derivation_ver
 <select name="reason">{% for r in close_reasons %}<option value="{{ r }}">{{ r }}</option>{% endfor %}</select>
 <label>Note <input name="note" maxlength="500"></label> <button>Close without an outcome</button></form>
 {% endif %}
+{% for item in mailbox_holds %}
+<form method="post" action="{% url 'correspondence_staff:clear_mailbox_hold' message.public_id %}">{% csrf_token %}
+<input type="hidden" name="digest" value="{{ message.derived_text_sha256 }}"><input type="hidden" name="item" value="{{ item.public_id }}">
+<input type="hidden" name="version" value="{{ message.derivation_version }}.{{ message.redaction_version }}">
+{% if message.auto_markers.full_plain_reply %}<p>The collector verified the complete plain-text body and an empty or unchanged thread subject.</p>{% else %}<p>Review the original in the authorized mailbox.
+Message-ID <bdi>{{ message.message_id_header|visible }}</bdi>. Received {{ message.received_at }}.</p>
+<label>SHA-256 of the original message bytes <input name="source_hash" required pattern="[0-9a-f]{64}"></label>{% endif %}
+<label>Justification for clearing the mailbox hold on {{ item.reason_code }}
+<select name="justification" required><option value="">Choose the reviewed reason</option>
+{% for code, label in clearance_reasons %}<option value="{{ code }}">{{ label }}</option>{% endfor %}</select></label>
+<button>Clear this mailbox hold and keep the reply open</button></form>
+{% endfor %}
 {% endblock %}

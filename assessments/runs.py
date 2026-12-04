@@ -26,20 +26,20 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.db import connection, transaction
-from django.db.models import CharField, Exists, OuterRef, Sum
+from django.db.models import CharField, Exists, F, OuterRef, Sum
 from django.db.models.functions import Cast, Coalesce, Now
 
 from applications.models import Application, ApplicationEvent, Stage
 from applications.stages import StageConflict, transition
 from correspondence.models import StaffItem
 from correspondence.staff_items import open_item, resolve_item
-from workflow import ledger
+from workflow import ledger, provider_retry
 from workflow.keeper import LeaseKeeper
 from workflow.models import AutomationPause, PendingAction
 
 from .quotas import exceeds
 from . import rate_limits
-from . import agent, approval, clarification, pack as packs, routine, snapshot
+from . import agent, approval, clarification, fetch, pack as packs, routine, snapshot
 from .models import AssessmentInvocation, AssessmentRun
 from .schema import SCHEMA_VERSION, flags
 
@@ -60,6 +60,25 @@ def event(application, kind, data, actor_ref=""):
         actor_type=ApplicationEvent.ActorType.SYSTEM,
         actor_ref=actor_ref,
         data=data,
+    )
+
+
+# t1x.3: the run flags an injection marker raises; a succeeded run carrying one may be assessed again once under a newer
+# marker set, because the older set may have flagged technical prose rather than an instruction.
+MARKER_FLAGS = frozenset(
+    {"injection_markers_in_evidence", "citation_overlaps_an_injection_marker"}
+)
+
+
+def reassess_under_new_markers(succeeded) -> bool:
+    """Whether a snapshot already assessed (`succeeded`: its succeeded runs) may run again: every one of them was
+    assessed under an older marker set and at least one carries a marker flag. A run under the current set ends it,
+    so the relaxation applies once per marker set and never loops."""
+    if succeeded.filter(marker_version__gte=fetch.MARKER_VERSION).exists():
+        return False
+    return any(
+        MARKER_FLAGS & set(flags or ())
+        for flags in succeeded.values_list("flags", flat=True)
     )
 
 
@@ -86,11 +105,15 @@ def enqueue_assessment(
         return None
     value = snapshot.manifest(application, pack)
     if value is None:
-        why.append("no_adopted_version")
+        from firstgen.review import stale_reason
+
+        # 039 slice D: an imported case whose legacy review no longer holds is not "no adopted version".
+        why.append(stale_reason(application) or "no_adopted_version")
         return None
     digest = snapshot.snapshot_sha256(value)
     runs = AssessmentRun.objects.filter(application=application)
-    if runs.filter(snapshot_sha256=digest, status=Run.SUCCEEDED).exists():
+    done = runs.filter(snapshot_sha256=digest, status=Run.SUCCEEDED)
+    if done.exists() and not reassess_under_new_markers(done):
         why.append("snapshot_already_assessed")
         return None
     if runs.filter(status__in=(Run.QUEUED, Run.RESERVED)).exists():
@@ -120,6 +143,7 @@ def enqueue_assessment(
         prompt_pack_sha256=pack.sha256,
         rubric_version=pack.rubric_version,
         schema_version=SCHEMA_VERSION,
+        marker_version=fetch.MARKER_VERSION,
     )
     PendingAction.objects.create(
         kind=KIND,
@@ -281,47 +305,74 @@ class RunAssessment:
         except agent.ModelUnavailable as exc:
             self._end(claim, run, Run.REFUSED, str(exc), staff="assessment_failed")
         except agent.InvalidOutput as exc:
-            self._end(
-                claim,
-                run,
-                Run.INVALID_OUTPUT,
-                exc.code,
-                staff="assessment_failed",
-                requests=REQUESTS_PER_ATTEMPT,
-                validation_codes=exc.problems,
-            )
-        except agent.BudgetStop as exc:
-            self._end(claim, run, Run.CAPPED, str(exc), staff="assessment_capped")
-        except agent.ProviderError as exc:
             if claim.final:
                 self._end(
                     claim,
                     run,
-                    Run.FAILED,
-                    f"provider_{exc}",
+                    Run.INVALID_OUTPUT,
+                    exc.code,
                     staff="assessment_failed",
-                    ledger_status=Status.FAILED,
+                    requests=REQUESTS_PER_ATTEMPT,
+                    validation_codes=exc.problems,
                 )
             else:
+                self._retry_rejected(claim, run, exc)
+        except agent.BudgetStop as exc:
+            self._end(claim, run, Run.CAPPED, str(exc), staff="assessment_capped")
+        except agent.ProviderError as exc:
+            # t1x.4: a failure waiting can fix (429, 5xx, timeout, connection) is retried on a widening schedule for up
+            # to 24 h before any staff item. Anything else (a refused key, a wrong model name, a malformed request)
+            # keeps the bounded two-attempt path. Neither is ever an assessment outcome.
+            subject, code = f"run:{run.public_id}", f"provider_{exc}"
+            delay = (
+                provider_retry.next_retry(run.application, subject, exc.retry_after)
+                if exc.retryable
+                else None
+            )
+            if delay is not None or (not exc.retryable and not claim.final):
+                if (
+                    delay is None
+                ):  # not retryable: the one bounded retry, as before t1x.4
+                    delay = max(
+                        ledger.retry_delay(claim.attempt),
+                        timedelta(seconds=exc.retry_after),
+                    )
+                retried = exc.retryable
 
-                def write():  # counted; the run waits out the backoff as queued, holding no concurrency slot
+                def write():  # counted; the run waits as queued, holding no concurrency slot
                     AssessmentInvocation.objects.filter(
                         run=run, attempt=claim.attempt
                     ).update(status="completed", finished_at=Now())
                     AssessmentRun.objects.filter(pk=run.pk, status=Run.RESERVED).update(
                         status=Run.QUEUED
                     )
+                    if retried:
+                        provider_retry.extend_attempts(claim)
+                        provider_retry.record(
+                            run.application,
+                            subject,
+                            code=code,
+                            delay=delay,
+                            attempt=claim.attempt,
+                            actor_ref=f"pending_action:{claim.id}",
+                        )
 
                 ledger.finish(
                     claim,
                     self,
                     status=Status.QUEUED,
-                    error=f"provider_{exc}",
+                    error=code,
                     write=write,
-                    due_in=max(
-                        ledger.retry_delay(claim.attempt),
-                        timedelta(seconds=exc.retry_after),
-                    ),
+                    due_in=delay,
+                )
+            else:  # the retry window closed, or the bounded attempts of a non-retryable failure are spent
+                self._end(
+                    claim,
+                    run,
+                    Run.FAILED,
+                    code,
+                    staff="assessment_failed",
+                    ledger_status=Status.FAILED,
                 )
         else:
             self._succeed(claim, run, request, outcome)
@@ -546,8 +597,10 @@ class RunAssessment:
             cursor.execute("SELECT pg_advisory_xact_lock(%s)", [_GLOBAL_LOCK])
         invocations = AssessmentInvocation.objects
         spent = (
-            invocations.filter(
-                application=application, snapshot_sha256=run.snapshot_sha256
+            invocations.filter(  # t1x.3: per snapshot and marker set, so a re-assessment has its own budget
+                application=application,
+                snapshot_sha256=run.snapshot_sha256,
+                run__marker_version=run.marker_version,
             ).aggregate(n=Sum("reserved_requests"))["n"]
             or 0
         )
@@ -599,17 +652,56 @@ class RunAssessment:
             AssessmentInvocation.objects.filter(run=run, attempt=claim.attempt).update(
                 status="completed", finished_at=Now()
             )
+            # Added to what earlier attempts of this run already counted (9kg.104): an ending that makes no request of
+            # its own (a refusal, a budget stop, a provider error) must not erase a rejected attempt's requests.
             _finish_run(
                 run,
                 status,
                 error_code=code,
-                requests_used=requests,
+                requests_used=F("requests_used") + requests,
                 validation_codes=list(validation_codes),
             )
             if staff:
                 _staff(Application.objects.get(pk=run.application_id), staff, run)
 
         ledger.finish(claim, self, status=ledger_status, error=code, write=write)
+
+    def _retry_rejected(self, claim, run, exc) -> None:
+        """9kg.104: an answer rejected after its one repair is asked for once more before a person is. A model's
+        output varies from call to call, and in production one run in five ended here with nobody re-queueing it, so
+        the case sat at `assessing`. Bounded by the action's attempts (`CATALYST_ASSESSMENT_ATTEMPTS`), the same
+        bound a provider error retries under, and by every budget the pre-call checks again. The rejected attempt
+        stays counted; what was wrong with it (reason codes only) is recorded as an event. The run carries the codes of
+        its last rejected attempt only when it ends rejected, so a run that then succeeds shows none."""
+
+        def write():
+            AssessmentInvocation.objects.filter(run=run, attempt=claim.attempt).update(
+                status="completed", finished_at=Now()
+            )
+            AssessmentRun.objects.filter(pk=run.pk, status=Run.RESERVED).update(
+                status=Run.QUEUED,
+                requests_used=F("requests_used") + REQUESTS_PER_ATTEMPT,
+            )
+            event(
+                Application.objects.get(pk=run.application_id),
+                "assessment_output_rejected",
+                {
+                    "run": str(run.public_id),
+                    "attempt": claim.attempt,
+                    "code": exc.code,
+                    "validation_codes": list(exc.problems),
+                },
+                actor_ref=f"pending_action:{claim.id}",
+            )
+
+        ledger.finish(
+            claim,
+            self,
+            status=Status.QUEUED,
+            error=exc.code,
+            write=write,
+            due_in=ledger.retry_delay(claim.attempt),
+        )
 
     def _succeed(self, claim, run, request, outcome):
         import pydantic_ai
@@ -628,7 +720,7 @@ class RunAssessment:
                 output=data,
                 output_sha256=snapshot.snapshot_sha256(data),
                 flags=flags(outcome.output, request),
-                requests_used=outcome.requests,
+                requests_used=F("requests_used") + outcome.requests,
                 input_tokens=outcome.input_tokens,
                 output_tokens=outcome.output_tokens,
                 provider=outcome.provider,

@@ -30,8 +30,12 @@ REDACTED = "[confirmation link removed]"
 FILED_COPY_HEADER = "X-Catalyst-Filed-Copy"
 # The confirmation path is CONFIRM_PATH and the P5 setup path SETUP_PATH, shared with config/redaction.py. A token may be wrapped across lines,
 # including quoted continuations ("\n> "), so line breaks inside the token are part of the match.
-_CONFIRM = re.compile(r"(?i)(?:" + "|".join(re.escape(p) for p in (CONFIRM_PATH, SETUP_PATH, WITHDRAW_PATH)) + ")"
-                      + r"(?:[^\s\"'<>)\]]|\r?\n[> \t]*(?=[A-Za-z0-9_\-:.=%/]+[ \t]*(?:\r?\n|$)))+")
+_CONFIRM = re.compile(
+    r"(?i)(?:"
+    + "|".join(re.escape(p) for p in (CONFIRM_PATH, SETUP_PATH, WITHDRAW_PATH))
+    + ")"
+    + r"(?:[^\s\"'<>)\]]|\r?\n[> \t]*(?=[A-Za-z0-9_\-:.=%/]+[ \t]*(?:\r?\n|$)))+"
+)
 _MSGID = re.compile(r"<[^<>\s]+>")
 
 
@@ -58,6 +62,8 @@ class Derived:
     dsn_final_recipient: str = ""
     # bgl.6: the decoded Subject, read only to find a first-generation `[CAT-...]` reference (association); never stored.
     subject: str = ""
+    subject_complete: bool = False
+    complete_plain_body: bool = False
 
 
 class _Text(HTMLParser):
@@ -98,7 +104,9 @@ def redact(text: str) -> tuple[str, int]:
     partial, such as %63onfirm) and HTML character references, and joining quoted-printable soft breaks, so
     encoded or wrapped forms are caught. The stored text is a derivative, so the normalized form is what is
     kept. Returns the text and the number of replacements. Not a universal secret detector."""
-    text = re.sub(r"=\r?\n", "", text)  # a stray quoted-printable soft break left in decoded text
+    text = re.sub(
+        r"=\r?\n", "", text
+    )  # a stray quoted-printable soft break left in decoded text
     text = html.unescape(unquote(text))
     text, count = _CONFIRM.subn(REDACTED, text)
     return clean(text), count
@@ -121,7 +129,7 @@ def sanitize_name(name: str) -> str:
 def _decoded_text(part) -> str:
     try:
         content = part.get_content()
-    except (LookupError, UnicodeError, AssertionError, KeyError):
+    except LookupError, UnicodeError, AssertionError, KeyError:
         payload = part.get_payload(decode=True) or b""
         content = payload[:MAX_DECODED_BYTES].decode("utf-8", errors="replace")
     if isinstance(content, bytes):
@@ -146,14 +154,20 @@ def _walk(part, derived: Derived, chunks: list, depth: int, counter: list) -> No
             status = str(block.get("Status", "")).strip()
             if status and not derived.dsn_status:
                 derived.dsn_status = redact_short(status)[:16]
-                recipient = str(block.get("Final-Recipient", "")).split(";", 1)[-1].strip()
+                recipient = (
+                    str(block.get("Final-Recipient", "")).split(";", 1)[-1].strip()
+                )
                 derived.dsn_final_recipient = redact_short(recipient)[:320]
         return
-    if ctype == "message/rfc822":  # a forwarded or bounced original: its Message-ID, then its text, reduced
+    if (
+        ctype == "message/rfc822"
+    ):  # a forwarded or bounced original: its Message-ID, then its text, reduced
         payload = part.get_payload()
         inner = payload[0] if isinstance(payload, list) and payload else None
         if inner is not None:
-            derived.embedded_message_ids += _MSGID.findall(str(inner.get("Message-ID", "")))
+            derived.embedded_message_ids += _MSGID.findall(
+                str(inner.get("Message-ID", ""))
+            )
             _walk(inner, derived, chunks, depth + 1, counter)
         return
     if part.is_multipart():
@@ -161,20 +175,32 @@ def _walk(part, derived: Derived, chunks: list, depth: int, counter: list) -> No
             _walk(sub, derived, chunks, depth + 1, counter)
         return
     if ctype == "text/rfc822-headers":
-        headers = message_from_bytes(_decoded_text(part).encode(), policy=DEFAULT_POLICY)
-        derived.embedded_message_ids += _MSGID.findall(str(headers.get("Message-ID", "")))
+        headers = message_from_bytes(
+            _decoded_text(part).encode(), policy=DEFAULT_POLICY
+        )
+        derived.embedded_message_ids += _MSGID.findall(
+            str(headers.get("Message-ID", ""))
+        )
         return
     disposition = (part.get_content_disposition() or "").lower()
     if disposition == "attachment" or not ctype.startswith("text/"):
         payload = part.get_payload(decode=True) or b""
-        derived.attachments.append({"name": sanitize_name(part.get_filename() or ""), "type": ctype,
-                                    "size": len(payload), "sha256": hashlib.sha256(payload).hexdigest()})
+        derived.attachments.append(
+            {
+                "name": sanitize_name(part.get_filename() or ""),
+                "type": ctype,
+                "size": len(payload),
+                "sha256": hashlib.sha256(payload).hexdigest(),
+            }
+        )
         return
     text = _decoded_text(part)
     chunks.append(html_to_text(text) if ctype == "text/html" else text)
 
 
-def derive(raw: bytes | None, *, max_text_chars: int, headers_only: bool = False) -> Derived:
+def derive(
+    raw: bytes | None, *, max_text_chars: int, headers_only: bool = False
+) -> Derived:
     derived = Derived()
     if raw is None:
         return derived
@@ -182,35 +208,84 @@ def derive(raw: bytes | None, *, max_text_chars: int, headers_only: bool = False
     derived.defects = len(message.defects)
     if len(message.keys()) > MAX_HEADERS:
         derived.omitted_parts.append({"part": "headers", "reason": "header_cap"})
-    derived.message_id = clean((_MSGID.findall(str(message.get("Message-ID", ""))) or [""])[0])
-    derived.in_reply_to = [clean(v) for v in _MSGID.findall(str(message.get("In-Reply-To", "")))]
-    derived.references = [clean(v) for v in _MSGID.findall(str(message.get("References", "")))]
-    derived.from_addresses = [clean(addr) for _, addr in getaddresses([str(v) for v in message.get_all("From", [])])]
+    derived.message_id = clean(
+        (_MSGID.findall(str(message.get("Message-ID", ""))) or [""])[0]
+    )
+    derived.in_reply_to = [
+        clean(v) for v in _MSGID.findall(str(message.get("In-Reply-To", "")))
+    ]
+    derived.references = [
+        clean(v) for v in _MSGID.findall(str(message.get("References", "")))
+    ]
+    derived.from_addresses = [
+        clean(addr)
+        for _, addr in getaddresses([str(v) for v in message.get_all("From", [])])
+    ]
     derived.date_header = redact_short(str(message.get("Date", "")))[:200]
-    derived.subject = clean(str(message.get("Subject", "")))[:998]
-    for name in ("Auto-Submitted", "Precedence", "X-Autoreply", "X-Autorespond", "List-Id", "List-Unsubscribe"):
+    subjects = message.get_all("Subject", [])
+    subject = clean(str(subjects[0])) if subjects else ""
+    derived.subject = subject[:998]
+    derived.subject_complete = (
+        len(subjects) <= 1 and len(subject) <= 998 and not headers_only
+    )
+    for name in (
+        "Auto-Submitted",
+        "Precedence",
+        "X-Autoreply",
+        "X-Autorespond",
+        "List-Id",
+        "List-Unsubscribe",
+    ):
         if message.get(name) is not None:
-            derived.auto_markers[name.lower()] = redact_short(str(message.get(name)))[:200]
+            derived.auto_markers[name.lower()] = redact_short(str(message.get(name)))[
+                :200
+            ]
     if derived.defects:
-        derived.omitted_parts.append({"part": "message", "reason": "mime_defects", "count": derived.defects})
-    if message.get_content_type() == "multipart/report" and "delivery-status" in str(message.get("Content-Type", "")).lower():
+        derived.omitted_parts.append(
+            {"part": "message", "reason": "mime_defects", "count": derived.defects}
+        )
+    if (
+        message.get_content_type() == "multipart/report"
+        and "delivery-status" in str(message.get("Content-Type", "")).lower()
+    ):
         derived.is_bounce = True
     derived.filed_copy = clean(str(message.get(FILED_COPY_HEADER, "")))[:200]
-    derived.authentication_results = [clean(str(v)) for v in message.get_all("Authentication-Results", [])][:50]
+    derived.authentication_results = [
+        clean(str(v)) for v in message.get_all("Authentication-Results", [])
+    ][:50]
     if headers_only:
         derived.omitted_parts.append({"part": "body", "reason": "oversize"})
         return derived
     chunks: list = []
     try:
         _walk(message, derived, chunks, 0, [0])
-    except (IndexError, TypeError, ValueError, LookupError):
+    except IndexError, TypeError, ValueError, LookupError:
         derived.omitted_parts.append({"part": "body", "reason": "unparseable"})
     text, count = redact("\n".join(chunks))
     if count:
         derived.redactions["confirmation_link"] = count
     if len(text) > max_text_chars:
-        text, derived.truncated, derived.truncated_at_chars = text[:max_text_chars], True, max_text_chars
+        text, derived.truncated, derived.truncated_at_chars = (
+            text[:max_text_chars],
+            True,
+            max_text_chars,
+        )
     derived.text = text
+    if (
+        message.get_content_type() == "text/plain"
+        and not message.is_multipart()
+        and not message.defects
+    ):
+        # Compare strict decoding of the full body with the stored derivative. MIME parts,
+        # replacements, truncation and normalized-away content cannot establish this proof.
+        payload = message.get_payload(decode=True)
+        if payload is not None and len(payload) <= MAX_DECODED_BYTES:
+            try:
+                derived.complete_plain_body = (
+                    payload.decode(message.get_content_charset() or "ascii") == text
+                )
+            except UnicodeError, LookupError:
+                pass
     return derived
 
 
