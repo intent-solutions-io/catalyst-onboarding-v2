@@ -600,10 +600,20 @@ def test_t1x7_n2_agreement_and_withdrawal_words_escalate_whatever_the_model_says
         "I made the retrieval pipeline reliable for production use.",
         "Evaluation frameworks improve the reliability of the workflow.",
         "In terms of cost, the batch route was cheaper.",
+        "What changes in terms of use cases?",
+        "What do you recommend in terms of service reliability?",
         "The paralegal team was our first user.",
         "I wrote API contract tests for ndarray inputs.",
     ],
-    ids=["reliable", "reliability", "in_terms_of", "paralegal", "api_contract_tests"],
+    ids=[
+        "reliable",
+        "reliability",
+        "in_terms_of",
+        "use_cases",
+        "service_reliability",
+        "paralegal",
+        "api_contract_tests",
+    ],
 )
 def test_t1x7_n2_a_screen_word_inside_an_ordinary_word_does_not_escalate(text):
     """Ordinary engineering language may proceed to the existing intent checks."""
@@ -624,6 +634,10 @@ def test_t1x7_n2_a_screen_word_inside_an_ordinary_word_does_not_escalate(text):
         ),
         ("What are the terms of the agreement?", "legal_interpretation"),
         ("What is covered in TERMS OF USE?", "legal_interpretation"),
+        (
+            "In terms of use cases, what do the Terms of Service allow?",
+            "legal_interpretation",
+        ),
         ("Is my liability capped?", "legal_interpretation"),
         ("I am a contractor; does the contract cover that?", "legal_interpretation"),
         ("I have decided to not proceed.", "withdrawal"),
