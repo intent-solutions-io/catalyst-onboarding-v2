@@ -17,6 +17,7 @@ import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import httpx2
 import pytest
@@ -1048,12 +1049,20 @@ def test_oc4_9_a_fence_that_cannot_confirm_in_time_is_a_lost_lease(
     assert calls == [] and time.monotonic() - started < 1.5
 
 
-def test_oc4_9_streaming_is_refused():
+def test_oc4_9_streaming_is_refused(monkeypatch):
+    provider_stream = Mock(side_effect=AssertionError("stream reached the provider"))
+    monkeypatch.setattr(TestModel, "request_stream", provider_stream)
     guarded = agent._Guarded(
         TestModel(), fence=None, check=None, after=None, timeout=1.0
     )
+
+    async def attempt_stream():
+        async with guarded.request_stream([], None, None):
+            pytest.fail("the streaming context yielded a response")
+
     with pytest.raises(agent.ModelUnavailable, match="^streaming_not_allowed$"):
-        guarded.request_stream([], None, None)
+        asyncio.run(attempt_stream())
+    provider_stream.assert_not_called()
 
 
 # --- review fix-ups: the keeper is bounded and is not a liveness signal ------------------------------------------
