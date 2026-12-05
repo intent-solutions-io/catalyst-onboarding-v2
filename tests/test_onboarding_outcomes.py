@@ -150,7 +150,9 @@ def test_native_intake_to_delivered_mailbox(
     )
     snapshot = json.loads(out.getvalue())
     assert snapshot["origins"] == {"native": 1}
-    assert snapshot["native_core_completed"] == 1
+    assert (
+        snapshot["native_core_completed"] == snapshot["confirmed_intake_profiles"] == 1
+    )
     route = (
         "intervention_or_actor_unknown"
         if manual_company_signature

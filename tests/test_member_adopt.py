@@ -207,6 +207,7 @@ def test_dy7_5_an_existing_member_becomes_an_active_paused_case_with_agreements_
     day = app.created_at.date()
     cohort = onboarding_report(day, day + timedelta(days=1))
     assert cohort["origins"]["adopted"] == 2
+    assert cohort["confirmed_intake_profiles"] == 0
     assert (
         cohort["native_core_completed"]
         == cohort["routine_chain_without_recorded_staff"]

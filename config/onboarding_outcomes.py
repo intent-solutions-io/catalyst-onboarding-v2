@@ -10,7 +10,7 @@ from django.db.models import Exists, F, OuterRef, Q
 
 from agreements.completion import prerequisites
 from agreements.models import AgreementInstance, AgreementType
-from applications.models import Application, ApplicationEvent, Stage, VersionAdoption
+from applications.models import Application, ApplicationEvent, Stage
 from assessments import coordinator, policy
 from assessments.models import QualificationDecision
 from correspondence.models import OutboundMessage, StaffItemResolution
@@ -260,11 +260,6 @@ def report(start, end):
                         kind="submission_received", actor_type="applicant"
                     )
                 ),
-                has_profile=Exists(
-                    VersionAdoption.objects.filter(
-                        application_id=OuterRef("pk")
-                    ).exclude(application__email_key__startswith="erased:")
-                ),
             )
             .only("id", "stage", "created_at", "public_ref", "contact_verified_at")
         )
@@ -286,7 +281,6 @@ def report(start, end):
             counts["current_verified_community_access"] += int(
                 _community_verified(application)
             )
-            counts["confirmed_intake_profiles"] += int(application.has_profile)
             if application.stage != Stage.ACTIVE:
                 verdict = coordinator.classify(
                     application, mail_down=down, inspect_import_history=False
@@ -316,9 +310,23 @@ def report(start, end):
             contact = (
                 events.filter(kind="contact_verified", actor_type="applicant")
                 .order_by("occurred_at")
-                .only("occurred_at")
+                .only("occurred_at", "data")
                 .first()
             )
+            confirmed_version_id = None
+            number = contact.data.get("version_number") if contact else None
+            if type(number) is int:
+                confirmed_version_id = (
+                    application.adoptions.filter(
+                        submission_version__version_number=number
+                    )
+                    .exclude(application__email_key__startswith="erased:")
+                    .values_list("submission_version_id", flat=True)
+                    .first()
+                )
+                counts["confirmed_intake_profiles"] += int(
+                    confirmed_version_id is not None
+                )
             if contact and application.created_at <= contact.occurred_at:
                 sent = (
                     events.filter(
@@ -375,9 +383,7 @@ def report(start, end):
                 <= decision.created_at
                 <= request.created_at
                 <= finished
-                and application.adoptions.filter(
-                    submission_version_id=decision.adopted_version_id
-                ).exists()
+                and confirmed_version_id == decision.adopted_version_id
                 and _agreements(application, required, request)
                 and (
                     decision.basis == "human_only"
