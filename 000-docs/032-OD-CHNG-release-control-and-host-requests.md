@@ -614,3 +614,7 @@ created on the host so the live canary's subjects could be erased (`9kg.87`, the
 - **Still open.** The `027` rotation row for the key (P6-D-15); the first erasure itself, which waits on the two
   canary cases being closed by staff (an application in a non-terminal stage is refused, CE003) and on the closure
   fix of PR #141 (a held `start_evidence_collection` would be refused next, CE004).
+
+## Exceptional operator evidence
+
+Apply document 009 §§2.4 and 5.7 to exceptional live work and release verification. The preflight must identify the actual execution mechanism, the bounded primary authorization and where to retrieve subsequent ledger and provider evidence. Preserve distinct release, activation and operator approvals.

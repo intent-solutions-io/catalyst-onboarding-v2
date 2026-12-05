@@ -145,7 +145,7 @@ def enqueue_assessment(
         schema_version=SCHEMA_VERSION,
         marker_version=fetch.MARKER_VERSION,
     )
-    PendingAction.objects.create(
+    action = PendingAction.objects.create(
         kind=KIND,
         subject_type="application",
         subject_id=application.public_ref,
@@ -156,7 +156,12 @@ def enqueue_assessment(
     event(
         application,
         "assessment_queued",
-        {"run": str(run.public_id), "snapshot": digest[:16], "trigger": trigger},
+        {
+            "run": str(run.public_id),
+            "snapshot": digest[:16],
+            "trigger": trigger,
+            "pending_action_id": action.pk,
+        },
     )
     return run
 

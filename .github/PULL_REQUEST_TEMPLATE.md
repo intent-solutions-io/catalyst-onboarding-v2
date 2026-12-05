@@ -42,3 +42,7 @@ For each material claim record its category and minimum evidence under [evidence
 For an engineering report, link the repository AAR, index, register 090 and shared Bead under 009 §2.1. Record consequential decision scope under §2.2.
 
 Numbered remediations from A05 follow 009 §2.3. Publish the candidate AAR, PR URL, exact HEAD and verification results, then stop before merge. Keep the Bead open until independent pre-merge review and explicit owner authorization for that SHA, followed by guarded merge and verified main.
+
+## Engineering efficiency
+
+State the risk category, affected consumers, checks run locally and why, evidence reused or deliberately omitted, full-suite justification, CI run references and measured resource use. Record outstanding inefficiencies and any proposed gate change under document 009 §5.7.

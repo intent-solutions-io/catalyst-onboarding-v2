@@ -29,11 +29,21 @@ class Command(BaseCommand):
         if not approval_ref.strip():
             raise CommandError("an approval reference is required")
         report = {"queued": 0, "skipped": 0}
-        for pk in Application.objects.filter(stage=Stage.ASSESSING).values_list("pk", flat=True).order_by("pk"):
+        for pk in (
+            Application.objects.filter(stage=Stage.ASSESSING)
+            .values_list("pk", flat=True)
+            .order_by("pk")
+        ):
             with transaction.atomic():
-                application = Application.objects.select_for_update(of=("self",)).get(pk=pk)
-                if application.stage != Stage.ASSESSING or AssessmentRun.objects.filter(
-                        application=application, status__in=("queued", "reserved")).exists():
+                application = Application.objects.select_for_update(of=("self",)).get(
+                    pk=pk
+                )
+                if (
+                    application.stage != Stage.ASSESSING
+                    or AssessmentRun.objects.filter(
+                        application=application, status__in=("queued", "reserved")
+                    ).exists()
+                ):
                     report["skipped"] += 1
                     continue
                 if dry_run:
@@ -44,8 +54,15 @@ class Command(BaseCommand):
                     report["skipped"] += 1
                     continue
                 report["queued"] += 1
-                ApplicationEvent.objects.create(application=application, kind="assessment_activated",
-                                                actor_type=ApplicationEvent.ActorType.SYSTEM, actor_ref="owner_command",
-                                                data={"activation_version": activation_version, "approval_ref": approval_ref,
-                                                      "run": str(run.public_id)})
+                ApplicationEvent.objects.create(
+                    application=application,
+                    kind="assessment_activated",
+                    actor_type=ApplicationEvent.ActorType.SYSTEM,
+                    actor_ref="operator_command:activate_assessment",
+                    data={
+                        "activation_version": activation_version,
+                        "approval_ref": approval_ref,
+                        "run": str(run.public_id),
+                    },
+                )
         self.stdout.write(json.dumps({"dry_run": dry_run, **report}, sort_keys=True))

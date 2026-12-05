@@ -88,3 +88,7 @@ project's [Apache-2.0 License](LICENSE).
 *Thank you for helping improve catalyst-onboarding-v2!*
 
 Every handoff and completion claim follows the [evidence requirements in document 009 §2.1](000-docs/009-DR-STND-developer-workflow-and-quality-contract.md#21-evidence-for-material-claims).
+
+## Verification scope
+
+Use the risk matrix and input-equivalence rules in [the workflow contract](000-docs/009-DR-STND-developer-workflow-and-quality-contract.md#57-proportionate-verification-and-reuse). Record the selected checks and reasons in Beads, the PR and the AAR.
