@@ -90,7 +90,9 @@ def _open_items(application):
     return blocking_items(application)
 
 
-def classify(application, *, mail_down: bool | None = None) -> Verdict:
+def classify(
+    application, *, mail_down: bool | None = None, inspect_import_history: bool = True
+) -> Verdict:
     """What holds this case, by fixed rules in a fixed order. Read-only."""
     from config.system_health import awaiting_signature
 
@@ -164,6 +166,9 @@ def classify(application, *, mail_down: bool | None = None) -> Verdict:
         and application.contact_verified_at
         is not None  # a review needs verified contact (firstgen.review.prepare)
     ):
+        if not inspect_import_history:
+            # Aggregate reports do not need the personal history used to verify a legacy snapshot.
+            return Verdict("imported_review_or_decision", STAFF if items else WAITING)
         stale = _legacy_stale(application)
         if stale:
             return Verdict(stale, NEXT, action="reprepare_legacy_review")

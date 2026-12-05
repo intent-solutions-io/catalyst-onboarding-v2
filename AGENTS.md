@@ -48,7 +48,7 @@ A proposal is not an approval, and a synthetic gate pass is not authorization fo
 
 ## Working agreement (canonical: `009` section 2)
 
-Use the [evidence requirements in document 009 §2.1](000-docs/009-DR-STND-developer-workflow-and-quality-contract.md#21-evidence-for-material-claims) for engineering claims, reviewer eligibility, public disclosure and Bead closure.
+Use the [evidence requirements in document 009 §2.1](000-docs/009-DR-STND-developer-workflow-and-quality-contract.md#21-evidence-for-material-claims) for engineering claims, reviewer eligibility, public disclosure, canonical GitHub reports and Bead closure.
 
 The current authorized task sets scope and what may be published. Preserve unrelated work. Commit
 and push only the authorized change set; pull requests are drafts unless told otherwise; subagents

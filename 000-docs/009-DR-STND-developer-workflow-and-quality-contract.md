@@ -67,6 +67,11 @@ This is the single source for how work is authorized. `CLAUDE.md` and `AGENTS.md
 
 ### 2.1 Evidence for material claims
 
+GitHub is the authoritative engineering report record. File each public-safe remediation report in
+`000-docs/000-aars/`, index it and integrate it into main through the reviewed PR. Link the PR,
+required checks, merge record, register 090 and shared Bead. Keep protected evidence under a durable
+restricted reference. Send the owner links and the Markdown attachment after merge as a supplementary copy.
+
 This section governs commits, pull requests, Beads, status updates, after-action reports and releases.
 Record the requirement, Bead and observation date with each claim. Use the smallest set of primary
 records that allows another authorized reviewer to check it. Record unknown or pending fields explicitly.

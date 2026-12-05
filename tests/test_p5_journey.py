@@ -178,6 +178,15 @@ def test_p5_24_the_journey_from_intake_to_activation_and_from_withdrawal_to_revo
         app.stage == "active"
         and ProvisioningRequest.objects.get(pk=request.pk).status == "active"
     )
+    from datetime import timedelta
+    from config.onboarding_outcomes import report as onboarding_report
+
+    day = app.created_at.date()
+    cohort = onboarding_report(day, day + timedelta(days=1))
+    assert cohort["native_core_completed"] == 1
+    assert cohort["native_completed_with_staff_account_decision"] == 1
+    assert cohort["native_completed_with_recorded_recovery"] == 1
+    assert cohort["routine_chain_without_recorded_staff"] == 0
     assert ApprovedMessage.objects.filter(application=app, kind="welcome").count() == 1
     assert cl.server.messages[-1]["rcpts"] == ["ada@example.test"]
     page = operator.get(screen(app)).content.decode()
