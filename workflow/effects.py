@@ -393,7 +393,7 @@ REGISTRY = {
             by="provisioning.community_restore:read_members",
         )
     },
-    "provisioning.closure:close_locked": {
+    "provisioning.closure:_commit_closure": {
         "journal": Site(
             JOURNALED_BEFORE,
             "an application closure, prepared then recorded",

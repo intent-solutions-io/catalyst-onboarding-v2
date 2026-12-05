@@ -149,12 +149,19 @@ def try_resend(application) -> int | None:
     number = resends_used(application) + 1
     if number > settings.CATALYST_VERIFICATION_RESEND_LIMIT:
         return None
+    from workflow.models import PendingAction
+
     challenge = reissue_challenge(application)
+    send_id = PendingAction.objects.values_list("pk", flat=True).get(
+        kind="send_verification",
+        subject_id=application.public_ref,
+        input_ref=str(challenge.public_id),
+    )
     event(
         application,
         VERIFICATION_RESENT,
         {
-            "challenge": str(challenge.public_id),
+            "pending_action_id": send_id,
             "resend_number": number,
             "note": "agent: the previous link expired",
             "authority": authority.VERSION,

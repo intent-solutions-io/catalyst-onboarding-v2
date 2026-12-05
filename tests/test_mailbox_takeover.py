@@ -470,6 +470,7 @@ def test_bgl6_a_first_generation_reply_is_trusted_by_the_same_rules_and_a_subjec
     )
 
 
+@pytest.mark.usefixtures("runtime_agent")
 def test_bgl6_no_match_or_no_resolver_keeps_the_unmatched_item_for_staff(
     mailbox, resolver, settings
 ):

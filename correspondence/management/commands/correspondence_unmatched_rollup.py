@@ -29,7 +29,7 @@ class Command(BaseCommand):
         parser.add_argument("--apply", action="store_true")
 
     def handle(self, apply=False, **options):
-        if apply and not principals.delegated("file_unmatched_mail"):
+        if not principals.delegated("file_unmatched_mail"):
             raise CommandError("file_unmatched_mail is not live (config.authority)")
         counts = {
             "attached_to_applicant": 0,

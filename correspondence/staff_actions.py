@@ -300,12 +300,11 @@ def resend_verification(
             )  # checked under the lock, before the limit (9kg.41)
         if number > settings.CATALYST_VERIFICATION_RESEND_LIMIT:
             raise Refused("resend_limit_reached")
-        challenge = reissue_challenge(application)
+        reissue_challenge(application)
         event(
             application,
             VERIFICATION_RESENT,
             {
-                "challenge": str(challenge.public_id),
                 "resend_number": number,
                 "note": note,
             },

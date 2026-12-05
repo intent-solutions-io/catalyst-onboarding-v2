@@ -66,7 +66,7 @@ neither effective configuration nor production activity.
 | answer_from_knowledge_base | 1 / F | Correspondence group. Trusted linked human mail, read/act levels, approved purposes, daily model and message budgets, checked grounded draft. Recheck before model passes, freezing and fresh SMTP. Provider receipt records delivery separately. | test_agent_correspondence, test_outbound |
 | ask_follow_up_question | 1 / F | No independent discretionary sender. Native clarification uses assessment policy, bounded rounds, approved draft/check and its existing send gate. | test_routine_advance |
 | send_withdrawal_confirmation | 1 / E | Correspondence group, trusted case-bound intent, verified contact and open case. One link per message. Worker checks current delegation and pause at dispatch. Only the applicant's valid confirmation can complete this route. | test_lifecycle, test_p5_journey |
-| resend_verification | 1 / E | Correspondence group. Native, unverified intake with an expired current challenge, no bounce or pause and resend capacity. Case lock covers reissue; receipt binds the challenge. Fresh delivery checks current delegation. | test_lifecycle |
+| resend_verification | 1 / E | Correspondence group. Native, unverified intake with an expired current challenge, no bounce or pause and resend capacity. Case lock covers reissue; agent receipt binds the delivery action without recording a challenge identifier. Fresh delivery checks current delegation. | test_lifecycle |
 | close_verification_incomplete | 1 / E | Correspondence group. Native unstarted case, exhausted resends, last link delivered, expired quiet period and no bounce or pause. Closure service rechecks before the journal and state mutation. | test_lifecycle |
 | close_inactive | 1 / E | Correspondence group. Recheck lapsed stage, applicable quiet period and protected history under lock. Writes an administrative closure with its reason. | test_lifecycle |
 | challenge_new_address | 1 / G | Correspondence group. Matched outbound thread and human sender, existing verified contact, no conflicting identity or late signing stage. At most one pending and two changes per case. A pause can hold the prepared messages before dispatch. | test_address_change |
@@ -106,7 +106,7 @@ established contract and idempotency machinery.
 Human, applicant and provider waits retain their existing owners. A staff pause holds routine actions.
 A missing capability, exhausted technical recovery or missing next action has a technical reason and
 a deduplicated item where applicable. The digest reports technical recovery separately. Routine
-unmatched delivery and technical evidence gaps never authorize mailbox release. An unknown or
+unmatched delivery and technical evidence gaps never authorize mailbox release. A withdrawal confirmation cancelled before dispatch because of revocation is technical work. A successful authorized replacement resolves only the corresponding earlier known-unsent withdrawal jobs. An unknown or
 already-dispatched effect continues through the existing reconciliation mechanism.
 
 ## Review, verification and acceptance

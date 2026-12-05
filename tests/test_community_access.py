@@ -91,15 +91,11 @@ def environment(settings, monkeypatch, privileged_reset):
         stage="active",
         contact_verified_at=timezone.now(),
     )
-    reviewer = SimpleNamespace(
-        pk=17,
-        is_authenticated=True,
-        is_active=True,
-        is_superuser=False,
-        has_perm=lambda permission: (
-            permission == "provisioning.approve_community_access"
-        ),
-    )
+    from tests.test_agreements import grant
+    from tests.test_outbound import staff
+
+    env = SimpleNamespace(committed=privileged_reset)
+    reviewer = grant(env, staff(env, "community-reviewer"), "approve_community_access")
     return app, reviewer
 
 
@@ -155,13 +151,18 @@ def test_encrypted_identity_and_no_raw_ids_in_history_or_receipts(environment):
             assert cursor.fetchone()[0] == 0
 
 
-def test_named_staff_permission_and_independent_evidence_required(environment):
+def test_named_staff_permission_and_independent_evidence_required(
+    environment, privileged_reset
+):
+    from tests.test_outbound import staff
+
     app, reviewer = environment
-    reviewer.has_perm = lambda permission: False
+    unprivileged = staff(
+        SimpleNamespace(committed=privileged_reset), "community-unprivileged"
+    )
     with pytest.raises(PermissionDenied):
-        approve(environment)
+        approve((app, unprivileged))
     assert not CommunityAccess.objects.exists()
-    reviewer.has_perm = lambda permission: True
     with pytest.raises(CommunityError, match="independent"):
         approve(environment, certified_evidence="claimed in chat")
 
@@ -572,7 +573,11 @@ def test_erasure_waits_for_managed_removal_and_residual_review(
     with transaction.atomic():
         locked = Application.objects.select_for_update().get(pk=app.pk)
         closure._commit_closure(
-            locked, "closed", "synthetic verified closure", "user:17", "staff"
+            locked,
+            "closed",
+            "synthetic verified closure",
+            f"user:{reviewer.pk}",
+            "staff",
         )
     work()
     access.refresh_from_db()
@@ -649,7 +654,7 @@ def test_complete_reviewed_live_configuration_can_operate_with_grants_disabled(
 
 
 def test_staff_command_previews_and_applies_exact_review_without_provider_calls(
-    environment, tmp_path, monkeypatch
+    environment, tmp_path
 ):
     import json
     from io import StringIO
@@ -657,10 +662,6 @@ def test_staff_command_previews_and_applies_exact_review_without_provider_calls(
     from django.core.management.base import CommandError
 
     app, reviewer = environment
-    monkeypatch.setattr(
-        "provisioning.management.commands.catalyst_community_access.get_user_model",
-        lambda: SimpleNamespace(objects=SimpleNamespace(get=lambda **kwargs: reviewer)),
-    )
     path = tmp_path / "review.json"
     path.write_text(
         json.dumps(

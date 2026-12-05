@@ -269,7 +269,7 @@ class SendVerification:
                 sent_data["template_key"] = mail.key
             self.record(claim, "verification_sent", sent_data)
             settle_replaced_resends(
-                decision.application_id, decision.challenge_public_id
+                decision.application_id, decision.challenge_public_id, claim.id
             )
 
         try:
@@ -343,22 +343,18 @@ class SendVerification:
             from accounts.principals import delegated
             from .staff_actions import VERIFICATION_RESENT
 
-            resends = application.events.filter(kind=VERIFICATION_RESENT)
+            resends = application.events.filter(
+                kind=VERIFICATION_RESENT, actor_type=ApplicationEvent.ActorType.AGENT
+            )
+            # Older agent receipts lack an action reference. A receipt before this
+            # challenge was created cannot have authorized this send.
             agent_resend = resends.filter(
-                actor_type=ApplicationEvent.ActorType.AGENT,
-                data__challenge=str(challenge.public_id),
-            ).exists()
-            if (
-                not agent_resend
-                and resends.filter(actor_type=ApplicationEvent.ActorType.AGENT)
-                .exclude(data__has_key="challenge")
+                data__pending_action_id=claim.id
+            ).exists() or (
+                resends.exclude(data__has_key="pending_action_id")
+                .filter(occurred_at__gte=challenge.created_at)
                 .exists()
-            ):
-                # Old resends did not bind their challenge. A new staff-issued receipt disambiguates its own link.
-                agent_resend = not resends.filter(
-                    data__challenge=str(challenge.public_id),
-                    actor_type=ApplicationEvent.ActorType.STAFF,
-                ).exists()
+            )
             if agent_resend and not delegated("resend_verification"):
                 return skip("verification resend delegation unavailable")
             from .staff_items import hard_bounce_open
@@ -445,7 +441,7 @@ class SendVerification:
 # --- 9kg.66: the expiry of the only link -------------------------------------------------------------------------
 
 
-def settle_replaced_resends(application_id, delivered_challenge):
+def settle_replaced_resends(application_id, delivered_challenge, delivered_action_id):
     """Close only superseded agent-send blockers once the replacement's delivery is recorded."""
     from django.db.models import CharField, Value
     from django.db.models.functions import Cast, Concat
@@ -480,7 +476,7 @@ def settle_replaced_resends(application_id, delivered_challenge):
             actor_type=ApplicationEvent.ActorType.SYSTEM,
             effects={
                 "reason": item.reason_code,
-                "replacement": str(delivered_challenge),
+                "replacement_action_id": delivered_action_id,
             },
         )
 

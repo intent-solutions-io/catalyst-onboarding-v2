@@ -93,11 +93,6 @@ BASELINE: dict[str, str] = {
 }
 # Later migrations that contracting() flags but a reviewer found safe for the previous image, with the reason.
 EXPAND_SAFE: dict[str, str] = {
-    "accounts.0008_runtime_principal": (
-        "adds a boolean with a database default and marks the existing reserved service account; "
-        "the previous image omits this column on insert. The application role cannot update it. "
-        "Rolling back the enforcement code would restore the old permission semantics."
-    ),
     "workflow.0008_provider_retry_attempt_bound": (
         "t1x.4: adds a max_attempts ceiling of 64 that every existing row and every caller already meets (the "
         "largest configured bound is 8) and grants the application role UPDATE on max_attempts only; the previous "

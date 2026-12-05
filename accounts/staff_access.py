@@ -33,6 +33,7 @@ from django.db import IntegrityError, transaction
 from django.db.models import F
 from django.db.models.functions import Now
 from django.dispatch import receiver
+from django.http import HttpResponseForbidden
 from django.urls import reverse
 from django.utils import timezone
 from django_otp.admin import OTPAdminAuthenticationForm
@@ -77,6 +78,8 @@ class StaffAccess:
                 if reason is not None:
                     logger.info("staff session ended: %s", reason)
                     logout(request)
+                    if reason == "runtime_account":
+                        return HttpResponseForbidden()
                     return redirect_to_login(request.get_full_path(), login_url)
         return self.get_response(request)
 

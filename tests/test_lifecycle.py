@@ -429,17 +429,53 @@ def test_a05_revocation_after_resend_queueing_prevents_delivery(
     expire(p2, challenges(application)[-1])
     assert lifecycle.try_resend(application) == 1
     issued = resent_events(application).get()
+    assert "challenge" not in issued.data
     settings.CATALYST_AGENT_DISABLED_ACTIONS = ("resend_verification",)
     run_worker()
     run_worker()
     queued = PendingAction.objects.get(
-        kind="send_verification", input_ref=issued.data["challenge"]
+        kind="send_verification", pk=issued.data["pending_action_id"]
     )
     assert queued.status == "cancelled"
     assert "delegation" in queued.last_error
     from assessments import coordinator
 
     assert coordinator.classify(application).kind == coordinator.TECHNICAL
+
+
+def test_a05_historical_unbound_agent_resend_and_later_applicant_reissue(
+    p2, runtime_agent, settings
+):
+    from applications.services import reissue_challenge
+    from correspondence.staff_items import event
+
+    application = submit()
+    run_worker()
+    # Persist the original event shape and ordering without rewriting immutable history.
+    with transaction.atomic():
+        locked = Application.objects.select_for_update().get(pk=application.pk)
+        historic = reissue_challenge(locked)
+        event(
+            locked,
+            "verification_resent",
+            {"resend_number": 1, "note": "agent: the previous link expired"},
+            actor_type="agent",
+            actor_ref=lifecycle.ACTOR,
+        )
+    settings.CATALYST_AGENT_DISABLED_ACTIONS = ("resend_verification",)
+    run_worker()
+    historic_send = PendingAction.objects.get(input_ref=str(historic.public_id))
+    assert (
+        historic_send.status == "cancelled" and "delegation" in historic_send.last_error
+    )
+
+    assert submit().pk == application.pk
+    replacement = challenges(application)[-1]
+    assert replacement.pk != historic.pk
+    run_worker()
+    assert (
+        PendingAction.objects.get(input_ref=str(replacement.public_id)).status == "done"
+    )
 
 
 def test_a05_withdrawal_link_rechecks_delegation_after_queueing(
@@ -453,6 +489,26 @@ def test_a05_withdrawal_link_rechecks_delegation_after_queueing(
     row = WithdrawalConfirmation.objects.get(application=application)
     assert row.state == "pending"
     assert PendingAction.objects.get(input_ref=str(row.public_id)).status == "cancelled"
+    assert not application.events.filter(kind="application_closed").exists()
+    from assessments import coordinator
+    from correspondence.models import StaffItem
+    from provisioning.closure import request_withdrawal_link
+    from tests.test_agreements import grant
+
+    assert coordinator.classify(application).kind == coordinator.TECHNICAL
+    item = StaffItem.objects.get(
+        application=application, reason_code="agent_operational_blocker"
+    )
+    closer = grant(p2, staff(p2, "withdrawal-reviewer"), "close_application")
+    replacement = request_withdrawal_link(
+        application.pk, closer, "Synthetic applicant request"
+    )
+    item.refresh_from_db()
+    assert item.status == "open"
+    run_worker()
+    replacement.refresh_from_db()
+    item.refresh_from_db()
+    assert replacement.state == "sent" and item.status == "resolved"
     assert not application.events.filter(kind="application_closed").exists()
 
 

@@ -56,6 +56,7 @@ REVOKE = "provision_revoke"
 WITHDRAW_SEND = "provision_withdraw_send"
 ITEM_REVOCATION = "provisioning_revocation_needs_staff"
 ITEM_WITHDRAWAL = "provisioning_withdrawal_link_failed"
+WITHDRAWAL_DISABLED = "withdrawal_delegation_unavailable"
 OUTCOMES = ("withdrawn", "closed")
 MAILBOX_KINDS = ("password_rotation", "owned_forwarders", "sessions", "app_credentials")
 DOMAIN_KINDS = ("inbound_forwarders", "catch_all")
@@ -786,9 +787,9 @@ class SendWithdrawalLink(_Action):
                         claim,
                         self,
                         status=Status.CANCELLED,
-                        error="withdrawal_delegation_unavailable",
+                        error=WITHDRAWAL_DISABLED,
                         write=lambda: open_item(
-                            ITEM_WITHDRAWAL,
+                            "agent_operational_blocker",
                             f"withdrawal:{row.public_id}",
                             application=row.application,
                             pending_action_id=claim.id,
@@ -828,7 +829,7 @@ class SendWithdrawalLink(_Action):
 
         def write():
             if sent:
-                WithdrawalConfirmation.objects.filter(
+                delivered = WithdrawalConfirmation.objects.filter(
                     pk=row.pk, state="uncertain"
                 ).update(
                     state="sent",
@@ -837,6 +838,32 @@ class SendWithdrawalLink(_Action):
                     expires_at=Now()
                     + timedelta(seconds=settings.CATALYST_SETUP_LINK_SECONDS),
                 )
+                if delivered:
+                    # A fresh authorized link supersedes only earlier known-unsent
+                    # withdrawal jobs for this case. Uncertain exchanges stay open.
+                    from correspondence.models import StaffItem
+                    from correspondence.staff_items import resolve_item
+
+                    cancelled = PendingAction.objects.filter(
+                        kind=WITHDRAW_SEND,
+                        subject_type="application",
+                        subject_id=claim.subject_id,
+                        pk__lt=claim.id,
+                        status=Status.CANCELLED,
+                        last_error=WITHDRAWAL_DISABLED,
+                    )
+                    for item in StaffItem.objects.filter(
+                        application=row.application,
+                        status=StaffItem.Status.OPEN,
+                        reason_code="agent_operational_blocker",
+                        pending_action_id__in=cancelled.values("pk"),
+                    ):
+                        resolve_item(
+                            item,
+                            code="withdrawal_link_reissued",
+                            actor_ref=f"pending_action:{claim.id}",
+                            actor_type=ApplicationEvent.ActorType.SYSTEM,
+                        )
             else:
                 from correspondence.staff_items import open_item
 
