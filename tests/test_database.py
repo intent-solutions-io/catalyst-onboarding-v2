@@ -203,6 +203,8 @@ APPROVED_MIGRATIONS = {
     ),  # t1x.4: provider retries may raise the attempt bound
     ("correspondence", "0029_agent_reply"),
     ("correspondence", "0030_address_change"),
+    ("correspondence", "0031_mail_erasure_scope"),
+    ("erasure", "0010_subject_bound_erasure"),
     (
         "erasure",
         "0009_address_change",

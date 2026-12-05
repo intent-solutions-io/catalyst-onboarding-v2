@@ -9,8 +9,7 @@ Proved: an accepted entry becomes an active, paused application with one adoptio
 and, for an existing mailbox, a live reservation with an active checklist request; nothing is queued or sent and the
 import records are untouched; a re-run reports unchanged and creates nothing; a dry run writes nothing and sees the
 same refusals; every refusal is a code and leaves nothing behind; the output and the log carry no address, name or
-envelope id; the adopted cases are on the staff screens and in the health counts; and erasing an adopted person clears
-everything the adoption wrote about them.
+envelope id; the adopted cases are on the staff screens and in the health counts; and erasure preserves the adoption pause and historical agreement evidence pending authorized review.
 """
 
 import json
@@ -28,12 +27,15 @@ from django.urls import reverse
 from agreements.models import AgreementInstance, AgreementTemplateVersion, AgreementType
 from applications.models import Application, ApplicationEvent, MemberAgreementOnFile
 from config import system_health
+from correspondence import staff_actions
 from correspondence.models import ApprovedMessage, OutboundMessage
+from erasure import service
 from firstgen import adoption
 from firstgen.models import ImportedRecord
 from provisioning.models import AddressReservation, ProvisioningRequest
 from tests.firstgen_v1 import V1
 from tests.support import manage_as_owner, run
+from tests.test_agreements import grant
 from tests.test_erasure import decided, erase, owner_scan  # noqa: F401  (decided is a fixture)
 from tests.test_outbound import staff
 from workflow.models import AutomationPause, PendingAction
@@ -797,9 +799,22 @@ def test_dy7_5_erasing_an_adopted_member_clears_everything_the_adoption_wrote(
     owner.execute(
         "UPDATE applications_application SET stage = 'closed' WHERE id = %s", [app.pk]
     )  # erasure needs it
-    assert erase(privileged_reset, app.public_ref).status == "erased"
-    assert owner_scan(owner, *markers) == {}
+    with pytest.raises(service.Refused, match="protective_hold"):
+        erase(privileged_reset, app.public_ref)
+    assert owner_scan(owner, *markers) == before
+    assert AutomationPause.objects.filter(subject_id=app.public_ref).exists()
+
+    env = SimpleNamespace(committed=privileged_reset)
+    reviewer = staff(env, "adoption-privacy-reviewer")
+    grant(env, reviewer, "resume_automation")
+    grant(env, reviewer, "decide_uncertain_send")
+    staff_actions.resume(app.pk, reviewer, "Synthetic adoption restriction reviewed.")
+    outcome = erase(privileged_reset, app.public_ref)
+    assert outcome.status == "erased"
+    assert "historical_agreement_review" in outcome.retained
+    remaining = owner_scan(owner, *markers)
+    assert {key.split(":")[0] for key in remaining} == {
+        "applications_memberagreementonfile"
+    }
+    assert MemberAgreementOnFile.objects.filter(email_key=ZEPH[1]).exists()
     assert ApplicationEvent.objects.get(application=app, kind=adoption.EVENT).data == {}
-    assert AutomationPause.objects.filter(
-        subject_id=app.public_ref
-    ).exists()  # a restriction kept is safe
