@@ -19,3 +19,33 @@ def email_key(address: str) -> str:
     except UnicodeError as exc:
         raise ValueError("the domain cannot be converted to its ASCII form") from exc
     return f"{local}@{ascii_domain}"
+
+
+def lock_recipient(address):
+    """Both confirmation services lock the normalized destination after the case, until commit."""
+    from django.db import connection
+
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+            [email_key(address)],
+        )
+
+
+def current_address_cases(address):
+    """Read current recipient claims through the case relation. A case keeps its original intake key."""
+    from django.db.models import OuterRef, Q, Subquery
+    from .models import Application, OPEN_STAGES
+
+    key = email_key(address)
+    if not hasattr(Application, "address_changes"):
+        return Application.objects.filter(stage__in=OPEN_STAGES, email_key=key)
+    changes = Application._meta.get_field("address_changes").related_model
+    latest = changes.objects.filter(
+        application_id=OuterRef("pk"), state="confirmed"
+    ).order_by("-resolved_at", "-id")
+    return (
+        Application.objects.filter(stage__in=OPEN_STAGES)
+        .annotate(moved_to=Subquery(latest.values("new_address")[:1]))
+        .filter(Q(moved_to__iexact=key) | Q(moved_to__isnull=True, email_key=key))
+    )

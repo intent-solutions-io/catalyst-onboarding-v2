@@ -62,11 +62,18 @@ _MESSAGE_ID = re.compile(r"^<c([0-9a-f]{32})@")
 
 
 def _replayed(application, entry) -> None:
-    event(application, "restore_effect_replayed", {"kind": entry.kind, "seq": entry.seq}, actor_ref=ACTOR)
+    event(
+        application,
+        "restore_effect_replayed",
+        {"kind": entry.kind, "seq": entry.seq},
+        actor_ref=ACTOR,
+    )
 
 
 def _pause_row(public_ref):
-    return AutomationPause.objects.filter(subject_type="application", subject_id=public_ref)
+    return AutomationPause.objects.filter(
+        subject_type="application", subject_id=public_ref
+    )
 
 
 def _uuid(text: str):
@@ -85,7 +92,9 @@ def replay(entries, opener) -> dict:
     last_pause = {}
     for entry in entries:
         if entry.kind == "automation_pause":
-            last_pause[entry.key] = entry  # the last state per application decides (below)
+            last_pause[entry.key] = (
+                entry  # the last state per application decides (below)
+            )
         elif entry.kind == "staff_item_resolved":
             ref = _uuid(entry.key.removeprefix("item:"))
             item = StaffItem.objects.filter(public_id=ref).first() if ref else None
@@ -95,9 +104,14 @@ def replay(entries, opener) -> dict:
             if item.status != StaffItem.Status.OPEN:
                 count("reflected")
                 continue
-            resolve_item(item, code=str(entry.data.get("resolution") or "replayed"), actor_ref=ACTOR,
-                         note="replayed from the effect journal after a restore", effects={"journal_seq": entry.seq},
-                         actor_type=ApplicationEvent.ActorType.SYSTEM)
+            resolve_item(
+                item,
+                code=str(entry.data.get("resolution") or "replayed"),
+                actor_ref=ACTOR,
+                note="replayed from the effect journal after a restore",
+                effects={"journal_seq": entry.seq},
+                actor_type=ApplicationEvent.ActorType.SYSTEM,
+            )
             _replayed(item.application, entry)
             count("replayed")
         elif entry.kind == "question_withdrawn":
@@ -109,32 +123,84 @@ def replay(entries, opener) -> dict:
             if question.status == Question.Status.WITHDRAWN:
                 count("reflected")
                 continue
-            reason = entry.data.get("reason") if entry.data.get("reason") in staff_actions.WITHDRAW_REASONS else "no_longer_needed"
-            staff_actions.withdraw_question_as(question.pk, ACTOR, reason, "replayed from the effect journal after a restore")
+            reason = (
+                entry.data.get("reason")
+                if entry.data.get("reason") in staff_actions.WITHDRAW_REASONS
+                else "no_longer_needed"
+            )
+            staff_actions.withdraw_question_as(
+                question.pk,
+                ACTOR,
+                reason,
+                "replayed from the effect journal after a restore",
+            )
             _replayed(question.application, entry)
             count("replayed")
         elif entry.kind == "reply_link_outcome":
             _, question_ref, message_ref = entry.key.split(":", 2)
-            link = (QuestionReplyLink.objects.select_related("question__application")
-                    .filter(question__public_id=_uuid(question_ref), inbound_message__public_id=_uuid(message_ref)).first())
+            link = (
+                QuestionReplyLink.objects.select_related("question__application")
+                .filter(
+                    question__public_id=_uuid(question_ref),
+                    inbound_message__public_id=_uuid(message_ref),
+                )
+                .first()
+            )
             if link is None:
                 count("target_missing")
                 continue
             if link.state != "pending":
                 count("reflected")
                 continue
-            outcome = entry.data.get("outcome") if entry.data.get("outcome") in ("satisfied", "partial", "not_addressed") else ""
-            QuestionReplyLink.objects.filter(pk=link.pk).update(state="applied", outcome=outcome, actor_ref=ACTOR, updated_at=Now())
+            outcome = (
+                entry.data.get("outcome")
+                if entry.data.get("outcome")
+                in ("satisfied", "partial", "not_addressed")
+                else ""
+            )
+            from .proofs import ACCEPT, current_evidence
+
+            case = link.question.application
+            evidence = current_evidence(case)
+            if entry.data.get("authority") != "staff" and not (
+                entry.data.get("binding")
+                and case.events.filter(
+                    kind=ACCEPT,
+                    actor_type="applicant",
+                    data__binding=entry.data["binding"],
+                    data__version=evidence["version"],
+                    data__recipient_generation=evidence["recipient_generation"],
+                    data__message=message_ref,
+                    data__text_sha256=link.inbound_message.derived_text_sha256,
+                    data__outcomes__contains={question_ref: outcome},
+                ).exists()
+            ):
+                opener(
+                    "restore_effect_answer_unverified",
+                    entry.key,
+                    application=link.question.application,
+                )
+                count("items")
+                continue
+            QuestionReplyLink.objects.filter(pk=link.pk).update(
+                state="applied", outcome=outcome, actor_ref=ACTOR, updated_at=Now()
+            )
             refresh_question_status(Question.objects.get(pk=link.question_id))
             _replayed(link.question.application, entry)
             count("replayed")
         elif entry.kind == "uncertain_send_decided":
             count(_replay_decision(entry, opener))
-        elif entry.kind == "reminder_queued" or (entry.kind == "send_begun" and entry.data.get("kind") == "reminder"):
+        elif entry.kind == "reminder_queued" or (
+            entry.kind == "send_begun" and entry.data.get("kind") == "reminder"
+        ):
             count(_replay_reminder(entry))
     for key, entry in last_pause.items():
         public_ref = _uuid(key.removeprefix("pause:"))
-        application = Application.objects.filter(public_ref=public_ref).first() if public_ref else None
+        application = (
+            Application.objects.filter(public_ref=public_ref).first()
+            if public_ref
+            else None
+        )
         if application is None:
             count("target_missing")
             continue
@@ -144,10 +210,18 @@ def replay(entries, opener) -> dict:
                 count("reflected")
                 continue
             by = "system" if entry.data.get("by") == "system" else "staff"
-            AutomationPause.objects.create(subject_type="application", subject_id=public_ref,
-                                           reason="replayed from the effect journal after a restore",
-                                           actor_ref=f"system:{ACTOR}" if by == "system" else ACTOR)
-            event(application, "automation_paused", {"by": by, "reason": "replayed_after_restore"}, actor_ref=ACTOR)
+            AutomationPause.objects.create(
+                subject_type="application",
+                subject_id=public_ref,
+                reason="replayed from the effect journal after a restore",
+                actor_ref=f"system:{ACTOR}" if by == "system" else ACTOR,
+            )
+            event(
+                application,
+                "automation_paused",
+                {"by": by, "reason": "replayed_after_restore"},
+                actor_ref=ACTOR,
+            )
         else:
             if row is None or row.created_at >= entry.when:
                 count("reflected")
@@ -156,9 +230,17 @@ def replay(entries, opener) -> dict:
             # transaction: the actor is the journaled staff reference of the resume, or the owner who runs this step.
             actor = str(entry.data.get("actor") or f"owner:{ACTOR}")
             moved = scheduling.reschedule_on_resume(application)
-            event(application, "automation_resumed",
-                  {"rescheduled": moved, "note": "replayed from the effect journal after a restore", "journal_seq": entry.seq},
-                  actor_type=ApplicationEvent.ActorType.STAFF, actor_ref=actor)
+            event(
+                application,
+                "automation_resumed",
+                {
+                    "rescheduled": moved,
+                    "note": "replayed from the effect journal after a restore",
+                    "journal_seq": entry.seq,
+                },
+                actor_type=ApplicationEvent.ActorType.STAFF,
+                actor_ref=actor,
+            )
             _pause_row(public_ref).delete()
         _replayed(application, entry)
         count("replayed")
@@ -167,7 +249,13 @@ def replay(entries, opener) -> dict:
 
 def _replay_decision(entry, opener) -> str:
     ref = _uuid(entry.key.removeprefix("send:"))
-    message = ApprovedMessage.objects.select_related("application").filter(send_ref=ref).first() if ref else None
+    message = (
+        ApprovedMessage.objects.select_related("application")
+        .filter(send_ref=ref)
+        .first()
+        if ref
+        else None
+    )
     if message is None:
         return "target_missing"
     decision = entry.data.get("decision")
@@ -175,16 +263,29 @@ def _replay_decision(entry, opener) -> str:
         if message.disposition == Disposition.OPERATOR_ABANDONED:
             return "reflected"
         staff_actions._cancel_open_sends(message, "replayed_abandon_after_restore")
-        ApprovedMessage.objects.filter(pk=message.pk).update(disposition=Disposition.OPERATOR_ABANDONED, disposition_at=Now(),
-                                                             disposition_by=ACTOR)
+        ApprovedMessage.objects.filter(pk=message.pk).update(
+            disposition=Disposition.OPERATOR_ABANDONED,
+            disposition_at=Now(),
+            disposition_by=ACTOR,
+        )
         _replayed(message.application, entry)
         return "replayed"
     if decision == "authorize_resend":
         series = entry.data.get("series")
-        if message.disposition in staff_actions.CLOSED or PendingAction.objects.filter(
-                kind__in=outbound.SEND_KINDS, idempotency_key=outbound.send_key(message.send_ref, series or 0)).exists():
+        if (
+            message.disposition in staff_actions.CLOSED
+            or PendingAction.objects.filter(
+                kind__in=outbound.SEND_KINDS,
+                idempotency_key=outbound.send_key(message.send_ref, series or 0),
+            ).exists()
+        ):
             return "reflected"  # the restored record knows the series, or the message is already settled
-        opener(ITEM_RESEND, f"send:{message.send_ref}:{series}", application=message.application, approved_message=message)
+        opener(
+            ITEM_RESEND,
+            f"send:{message.send_ref}:{series}",
+            application=message.application,
+            approved_message=message,
+        )
         return "items"
     if decision == "revise":
         revised = _uuid(str(entry.data.get("revised_send_ref") or ""))
@@ -192,29 +293,59 @@ def _replay_decision(entry, opener) -> str:
             return "reflected"  # the revision is in the backup
         # The original's state is restored (cancelled sends, superseded) only when the revision's send is settled; the
         # revised copy may have left after the backup, so a decision-maker settles it (PR #89 review).
-        opener(ITEM_REVISE, f"send:{message.send_ref}:{entry.data.get('revised_send_ref') or ''}",
-               application=message.application, approved_message=message)
+        opener(
+            ITEM_REVISE,
+            f"send:{message.send_ref}:{entry.data.get('revised_send_ref') or ''}",
+            application=message.application,
+            approved_message=message,
+        )
         return "items"
     return "reflected"
 
 
 def _replay_reminder(entry) -> str:
-    question = Question.objects.select_related("application").filter(public_id=_uuid(str(entry.data.get("question", "")))).first()
+    question = (
+        Question.objects.select_related("application")
+        .filter(public_id=_uuid(str(entry.data.get("question", ""))))
+        .first()
+    )
     n = entry.data.get("n")
     if question is None or not isinstance(n, int) or n <= 0:
         return "target_missing" if question is None else "reflected"
-    send_ref = entry.data.get("send_ref") if entry.kind == "reminder_queued" else entry.key.removeprefix("send:")
-    if entry.kind == "reminder_queued" and ApprovedMessage.objects.filter(send_ref=_uuid(str(send_ref or ""))).exists():
+    send_ref = (
+        entry.data.get("send_ref")
+        if entry.kind == "reminder_queued"
+        else entry.key.removeprefix("send:")
+    )
+    if (
+        entry.kind == "reminder_queued"
+        and ApprovedMessage.objects.filter(send_ref=_uuid(str(send_ref or ""))).exists()
+    ):
         return "reflected"  # the reminder itself is in the backup: its own send is handled as any outward action
-    live = PendingAction.objects.filter(kind=scheduling.REMIND, idempotency_key=scheduling.remind_key(question, n),
-                                        status__in=scheduling.LIVE)
-    cancelled = live.update(status=Status.CANCELLED, last_error="replayed_sent_after_backup", completed_at=Now(), updated_at=Now())
+    live = PendingAction.objects.filter(
+        kind=scheduling.REMIND,
+        idempotency_key=scheduling.remind_key(question, n),
+        status__in=scheduling.LIVE,
+    )
+    cancelled = live.update(
+        status=Status.CANCELLED,
+        last_error="replayed_sent_after_backup",
+        completed_at=Now(),
+        updated_at=Now(),
+    )
     before = scheduling.reminder_actions(question).count()
     if question.status in scheduling.STILL_ASKED:
         if n + 1 <= settings.CATALYST_REMINDER_MAX:
-            scheduling._create(scheduling.REMIND, scheduling.remind_key(question, n + 1), question, f"{question.public_id}:{n + 1}")
+            scheduling._create(
+                scheduling.REMIND,
+                scheduling.remind_key(question, n + 1),
+                question,
+                f"{question.public_id}:{n + 1}",
+            )
         else:
-            scheduling.schedule_after_last(question)  # the escalation and, since bgl.7, the lapse
+            scheduling.schedule_after_last(
+                question
+            )  # the escalation and, since bgl.7, the lapse
         scheduling.sync_reminders(question, question.status)
     if cancelled or scheduling.reminder_actions(question).count() > before:
         _replayed(question.application, entry)
@@ -224,11 +355,14 @@ def _replay_reminder(entry) -> str:
 
 # --- the Sent-folder read ------------------------------------------------------------------------------------------
 
+
 def _highest_reminders(journal_entries) -> dict:
     """question public id -> the highest reminder number the journal says left or was queued."""
     highs: dict = {}
     for e in journal_entries:
-        if e.kind == "reminder_queued" or (e.kind == "send_begun" and e.data.get("kind") == "reminder"):
+        if e.kind == "reminder_queued" or (
+            e.kind == "send_begun" and e.data.get("kind") == "reminder"
+        ):
             q, n = str(e.data.get("question", "")), e.data.get("n")
             if q and isinstance(n, int):
                 highs[q] = max(highs.get(q, 0), n)
@@ -241,9 +375,16 @@ def _cancel_recreated_reminders(message, highs) -> None:
     for link in message.question_links.select_related("question"):
         top = highs.get(str(link.question.public_id), 0)
         for k in range(1, top + 1):
-            PendingAction.objects.filter(kind=scheduling.REMIND, idempotency_key=scheduling.remind_key(link.question, k),
-                                         status__in=scheduling.LIVE).update(
-                status=Status.CANCELLED, last_error="replayed_sent_after_backup", completed_at=Now(), updated_at=Now())
+            PendingAction.objects.filter(
+                kind=scheduling.REMIND,
+                idempotency_key=scheduling.remind_key(link.question, k),
+                status__in=scheduling.LIVE,
+            ).update(
+                status=Status.CANCELLED,
+                last_error="replayed_sent_after_backup",
+                completed_at=Now(),
+                updated_at=Now(),
+            )
 
 
 def read_sent(since, journal_entries, opener) -> dict:
@@ -251,54 +392,131 @@ def read_sent(since, journal_entries, opener) -> dict:
     "dropped": n}."""
     from config import guards
 
-    needed = settings.CATALYST_ENV in guards.LIVE_ENVIRONMENTS or PendingAction.objects.filter(
-        kind__in=outbound.SEND_KINDS, status__in=(Status.QUEUED, Status.RUNNING, Status.UNCERTAIN, Status.HELD)).exists()
-    needed = needed or any(e.kind in ("reminder_queued", "uncertain_send_decided", "send_begun", "question_approved",
-                                      "staff_message_confirmed") for e in journal_entries)
+    needed = (
+        settings.CATALYST_ENV in guards.LIVE_ENVIRONMENTS
+        or PendingAction.objects.filter(
+            kind__in=outbound.SEND_KINDS,
+            status__in=(Status.QUEUED, Status.RUNNING, Status.UNCERTAIN, Status.HELD),
+        ).exists()
+    )
+    needed = needed or any(
+        e.kind
+        in (
+            "reminder_queued",
+            "uncertain_send_decided",
+            "send_begun",
+            "question_approved",
+            "staff_message_confirmed",
+        )
+        for e in journal_entries
+    )
     source = outbound.evidence_source()
     if source is None:
-        return {"status": "ok" if not needed else "not_configured", "copies": 0, "accepted": 0, "items": 0, "dropped": 0}
-    reminders = {str(e.data.get("send_ref", "")).replace("-", "") for e in journal_entries if e.kind == "reminder_queued"}
-    reminders |= {e.key.removeprefix("send:").replace("-", "") for e in journal_entries
-                  if e.kind == "send_begun" and e.data.get("kind") == "reminder"}
-    questions = {str(e.data.get("send_ref", "")).replace("-", ""): str(e.data.get("question", ""))
-                 for e in journal_entries if e.kind == "question_approved"}
+        return {
+            "status": "ok" if not needed else "not_configured",
+            "copies": 0,
+            "accepted": 0,
+            "items": 0,
+            "dropped": 0,
+        }
+    reminders = {
+        str(e.data.get("send_ref", "")).replace("-", "")
+        for e in journal_entries
+        if e.kind == "reminder_queued"
+    }
+    reminders |= {
+        e.key.removeprefix("send:").replace("-", "")
+        for e in journal_entries
+        if e.kind == "send_begun" and e.data.get("kind") == "reminder"
+    }
+    questions = {
+        str(e.data.get("send_ref", "")).replace("-", ""): str(
+            e.data.get("question", "")
+        )
+        for e in journal_entries
+        if e.kind == "question_approved"
+    }
     highs = _highest_reminders(journal_entries)
     try:
         records = list(source.within(since))  # no lock is held here
     except Exception as exc:
         code = getattr(exc, "code", None) or type(exc).__name__.lower()
-        return {"status": f"unreachable:{code}", "copies": 0, "accepted": 0, "items": 0, "dropped": 0}
+        return {
+            "status": f"unreachable:{code}",
+            "copies": 0,
+            "accepted": 0,
+            "items": 0,
+            "dropped": 0,
+        }
     accepted = items = dropped = 0
     for record in records:
         if record.origin != "provider" or record.filed_by_catalyst:
             continue  # never evidence (016 A5)
         match = _MESSAGE_ID.match(record.message_id or "")
-        if not match or (since is not None and record.observed_at is not None and record.observed_at < since):
+        if not match or (
+            since is not None
+            and record.observed_at is not None
+            and record.observed_at < since
+        ):
             dropped += 1  # not Catalyst's, or before the window: a copy that cannot be an effect of this system
             continue
         send_ref = match.group(1)
-        message = ApprovedMessage.objects.select_related("application").filter(send_ref=_uuid(send_ref)).first()
+        message = (
+            ApprovedMessage.objects.select_related("application")
+            .filter(send_ref=_uuid(send_ref))
+            .first()
+        )
         if message is not None:
-            digests = {message.content_sha256, *message.attempts.values_list("rendered_sha256", flat=True)} - {""}
+            digests = outbound.evidence_digests(message, message.attempts)
             if outbound.admissible(record, message, digests):
                 if message.disposition == Disposition.ACTIVE:
                     with transaction.atomic():
-                        outbound.accept_by_evidence(message, record, ACTOR,
-                                                    send_statuses=(Status.UNCERTAIN, Status.QUEUED, Status.HELD, Status.RUNNING))
+                        outbound.accept_by_evidence(
+                            message,
+                            record,
+                            ACTOR,
+                            send_statuses=(
+                                Status.UNCERTAIN,
+                                Status.QUEUED,
+                                Status.HELD,
+                                Status.RUNNING,
+                            ),
+                        )
                         _cancel_recreated_reminders(message, highs)
-                        for item in StaffItem.objects.filter(approved_message=message, reason_code__in=(ITEM_RESEND, ITEM_REVISE),
-                                                             status=StaffItem.Status.OPEN):
-                            resolve_item(item, code="accepted_by_evidence", actor_ref=ACTOR,
-                                         actor_type=ApplicationEvent.ActorType.SYSTEM)
+                        for item in StaffItem.objects.filter(
+                            approved_message=message,
+                            reason_code__in=(ITEM_RESEND, ITEM_REVISE),
+                            status=StaffItem.Status.OPEN,
+                        ):
+                            resolve_item(
+                                item,
+                                code="accepted_by_evidence",
+                                actor_ref=ACTOR,
+                                actor_type=ApplicationEvent.ActorType.SYSTEM,
+                            )
                     accepted += 1
                 continue  # accepted before the backup, or the copy matches the restored message: nothing to do
         if send_ref in reminders:
             continue  # a reminder sent after the backup: its series position was replayed from the journal
         key = hashlib.sha256((record.message_id or "").encode()).hexdigest()[:32]
-        applications = [a for a in Application.objects.filter(contact_verified_at__isnull=False).order_by("id")
-                        if (verified_address(a) or "").lower() == record.recipient] if record.recipient else []
-        question = Question.objects.filter(public_id=_uuid(questions.get(send_ref, ""))).first() if send_ref in questions else None
+        applications = (
+            [
+                a
+                for a in Application.objects.filter(
+                    contact_verified_at__isnull=False
+                ).order_by("id")
+                if (verified_address(a) or "").lower() == record.recipient
+            ]
+            if record.recipient
+            else []
+        )
+        question = (
+            Question.objects.filter(
+                public_id=_uuid(questions.get(send_ref, ""))
+            ).first()
+            if send_ref in questions
+            else None
+        )
         with transaction.atomic():
             fields = {"application": applications[0] if applications else None}
             if question is not None:
@@ -306,8 +524,23 @@ def read_sent(since, journal_entries, opener) -> dict:
                 fields["application"] = question.application
             if opener(ITEM_UNKNOWN_SEND, f"sent:{key}", **fields):
                 items += 1
-                for application in applications or ([question.application] if question else []):
-                    event(application, "restore_effect_unknown_send",
-                          {"message_id_sha256": key, "content_sha256": record.content_sha256,
-                           "question": str(question.public_id) if question else ""}, actor_ref=ACTOR)
-    return {"status": "ok", "copies": len(records), "accepted": accepted, "items": items, "dropped": dropped}
+                for application in applications or (
+                    [question.application] if question else []
+                ):
+                    event(
+                        application,
+                        "restore_effect_unknown_send",
+                        {
+                            "message_id_sha256": key,
+                            "content_sha256": record.content_sha256,
+                            "question": str(question.public_id) if question else "",
+                        },
+                        actor_ref=ACTOR,
+                    )
+    return {
+        "status": "ok",
+        "copies": len(records),
+        "accepted": accepted,
+        "items": items,
+        "dropped": dropped,
+    }

@@ -4,9 +4,8 @@ Synthetic only: the scripted IMAP and SMTP servers of tests/test_inbound.py, `ex
 
 - a reply from another address, threaded to one of our messages, is held as `sender_mismatch` and Bob asks both
   addresses (one change per held reply); a subject-only or unthreaded reply starts nothing;
-- each side confirms only by a reply threaded to the message sent to that side: a forged verified-side "yes" threaded
-  to the new address's challenge, or an unrelated "yes", is not a confirmation;
-- when both confirm, the held reply and the confirmation reply go to normal processing and the item is resolved;
+- each side confirms by posting the single-use proof delivered to that destination; ordinary replies cannot confirm;
+- after both proofs, only the specifically bound held reply can return to routine processing;
 - a denial, contradictory words, no confirmation in time or a late-stage mismatch end in a Tier 3 item;
 - an automation pause holds Bob's two messages.
 """
@@ -17,6 +16,7 @@ from datetime import timedelta
 from django.utils import timezone
 
 from applications.models import ApplicationEvent
+from tests.mail_proof_helpers import confirm_delivered
 from config import authority
 from correspondence import address_change, staff_actions
 from correspondence.messages import verified_address
@@ -77,12 +77,32 @@ def test_t1x8_both_confirmations_move_the_case_and_release_the_held_reply(mailbo
     assert (
         "Bob is Intent Solutions' automated onboarding agent" in challenge.frozen_body
     )
+    from email import message_from_bytes, policy
+
+    candidate_wire = next(
+        m
+        for attempt in mailbox.server.messages
+        if (m := message_from_bytes(attempt["data"], policy=policy.default))["To"]
+        == NEW
+    )
+    assert all(
+        value not in candidate_wire.get_body().get_content()
+        for value in (
+            mailbox.app.display_name.split()[0],
+            asked.recipient,
+            mailbox.app.reference,
+        )
+    )
+    assert not candidate_wire["References"] and not candidate_wire["In-Reply-To"]
     started = ApplicationEvent.objects.get(kind="address_change_started")
     assert (started.actor_type, started.actor_ref) == (
         "agent",
         "agent:bob:address_change",
     )
     answer(mailbox, asked, "ada@example.test", "Yes, the other address is mine.")
+    change.refresh_from_db()
+    assert change.verified_confirmed_at is None
+    confirm_delivered(mailbox, asked)
     change.refresh_from_db()
     assert change.state == "pending" and change.verified_confirmed_at is not None
     assert (
@@ -91,6 +111,7 @@ def test_t1x8_both_confirmations_move_the_case_and_release_the_held_reply(mailbo
     answer(
         mailbox, challenge, NEW, "Confirming. Also: my project used Terraform and RDS."
     )
+    confirm_delivered(mailbox, challenge)
     change.refresh_from_db()
     held.refresh_from_db()
     assert change.state == "confirmed"
@@ -103,11 +124,22 @@ def test_t1x8_both_confirmations_move_the_case_and_release_the_held_reply(mailbo
     confirmation = (
         InboundMessage.objects.filter(from_normalized=NEW).exclude(pk=held.pk).get()
     )
-    assert (
-        confirmation.status != "exception"
-    )  # its content goes to normal processing, never swallowed
-    assert not StaffItem.objects.filter(
-        dedupe_key=f"inbound:{confirmation.public_id}", reason_code="sender_mismatch"
+    assert confirmation.status == "exception"
+    assert confirmation.trust_decision == "sender_mismatch"
+    assert StaffItem.objects.filter(
+        reason_code="address_change_reply",
+        dedupe_key=f"inbound:{confirmation.public_id}",
+        status="open",
+    ).exists()
+    mailbox.imap.deliver(
+        reply(asked, sender=NEW, in_reply_to=False, body="I have another question.")
+    )
+    collect()
+    assert InboundMessage.objects.filter(
+        application=mailbox.app,
+        from_address=NEW,
+        exception_reason="unmatched_known_applicant",
+        status="exception",
     ).exists()
 
 
@@ -304,17 +336,21 @@ def test_t1x8_only_a_conservative_ascii_address_is_accepted():
         assert address_change.safe_address(bad) is None
 
 
-@pytest.mark.parametrize("hold", ["delegation", "pause", "identity"])
+@pytest.mark.parametrize("hold", ["delegation", "pause", "identity", "stage"])
 def test_a05_finalization_rechecks_current_case_and_delegation(
     mailbox, runtime_agent, settings, hold
 ):
     _, held, change = held_change(mailbox)
-    answer(mailbox, change.new_address_challenge, NEW, "Confirmed.")
+    confirm_delivered(mailbox, change.new_address_challenge)
     if hold == "delegation":
         settings.CATALYST_AGENT_DISABLED_ACTIONS = ("accept_confirmed_address_change",)
     elif hold == "pause":
         operator = staff(mailbox, "case-operator", DECISION_MAKER)
         staff_actions.pause(mailbox.app.pk, operator, "Synthetic case hold")
+    elif hold == "stage":
+        from tests.test_coordinator import set_stage
+
+        set_stage(mailbox, mailbox.app, "agreements")
     else:
         from correspondence.staff_items import open_item
 
@@ -325,6 +361,16 @@ def test_a05_finalization_rechecks_current_case_and_delegation(
         "ada@example.test",
         "Yes, both addresses are mine.",
     )
+    if hold == "delegation":
+        confirm_delivered(mailbox, change.verified_request)
+    else:
+        from tests.mail_proof_helpers import delivered_path
+        from django.test import Client
+
+        assert (
+            Client().get(delivered_path(mailbox, change.verified_request)).status_code
+            == 410
+        )
     address_change.complete_if_ready(mailbox.app)
     change.refresh_from_db()
     held.refresh_from_db()
@@ -334,6 +380,7 @@ def test_a05_finalization_rechecks_current_case_and_delegation(
     assert not mailbox.app.events.filter(kind="address_change_confirmed").exists()
     if hold == "pause":
         staff_actions.resume(mailbox.app.pk, operator, "Synthetic review complete")
+        confirm_delivered(mailbox, change.verified_request)
         address_change.expire_due()
         assert verified_address(mailbox.app) == NEW
 
@@ -376,13 +423,9 @@ def test_a05_held_fully_confirmed_case_does_not_consume_recovery_batch(
         )
         collect()
         change = AddressChange.objects.get(application=mailbox.app)
-        answer(mailbox, change.new_address_challenge, new, "Confirmed.")
-        answer(
-            mailbox,
-            change.verified_request,
-            original.recipient,
-            "Yes, both addresses are mine.",
-        )
+        run_worker()
+        confirm_delivered(mailbox, change.new_address_challenge)
+        confirm_delivered(mailbox, change.verified_request)
         cases.append((mailbox.app, change))
     operator = staff(mailbox, "batch-operator", DECISION_MAKER)
     staff_actions.pause(cases[0][0].pk, operator, "Hold the older paired proof")
@@ -391,3 +434,141 @@ def test_a05_held_fully_confirmed_case_does_not_consume_recovery_batch(
     for _, change in cases:
         change.refresh_from_db()
     assert [change.state for _, change in cases] == ["pending", "confirmed"]
+
+
+def test_recipient_change_survives_a_physical_restore_boundary(
+    mailbox, runtime_agent, tmp_path
+):
+    """Restore the same two points to a second database. A lost confirmation keeps fresh dispatch held."""
+    import os
+    import sys
+
+    from django.conf import settings
+    from tests import support
+    from tests.test_backup_commands import (
+        drop,
+        hold_present,
+        new_database,
+        run_backup,
+        run_restore,
+    )
+    from tests.test_outbound import ask
+    from workflow import journal
+
+    _, _, change = held_change(mailbox)
+    _, frozen = ask(mailbox, "Which additional synthetic project can you describe?")
+    sets = tmp_path / "sets"
+    storage = tmp_path / "custody"
+    sets.mkdir()
+    storage.mkdir(mode=0o700)
+    result = run_backup(sets, storage, "before")
+    assert result.returncode == 0, result.stderr
+    confirm_delivered(mailbox, change.verified_request)
+    confirm_delivered(mailbox, change.new_address_challenge)
+    assert verified_address(mailbox.app) == NEW
+    assert [e.data for e in journal.read() if e.kind == "recipient_change"] == [
+        {"change": str(change.public_id)}
+    ]
+    result = run_backup(sets, storage, "confirmed")
+    assert result.returncode == 0, result.stderr
+    for point in ("before", "confirmed"):
+        target = new_database()
+        try:
+            result = run_restore(target, sets / point, tmp_path / ("restored-" + point))
+            assert result.returncode == 0, result.stderr
+            assert hold_present(target)
+            statement = (
+                "from config.post_restore import recipient_evidence_missing;"
+                "from applications.models import Application;"
+                "from correspondence.models import ApprovedMessage;"
+                "from correspondence.messages import verified_address;"
+                "from workflow.models import PendingAction;"
+                f"app=Application.objects.get(public_ref='{mailbox.app.public_ref}');"
+                f"frozen=ApprovedMessage.objects.get(send_ref='{frozen.send_ref}');"
+                "assert PendingAction.objects.filter(input_ref=str(frozen.send_ref),status='queued').exists();"
+                f"assert recipient_evidence_missing() is {point == 'before'};"
+                f"assert (verified_address(app)==frozen.recipient) is {point == 'before'}"
+            )
+            if point == "confirmed":
+                # A marker for another restore cannot authorize lifting this database's hold.
+                statement += (
+                    ";from workflow import journal;"
+                    "assert journal.append('restore','restore:unrelated',{'recipient_journal_version':1});"
+                    "assert recipient_evidence_missing()"
+                )
+            result = support.run(
+                [sys.executable, "manage.py", "shell", "-c", statement],
+                timeout=60,
+                CATALYST_DB_NAME=target,
+                CATALYST_DB_USER=settings.CATALYST_DB_ROLES["app"],
+                CATALYST_DB_PASSWORD=os.environ["CATALYST_DB_APP_PASSWORD"],
+            )
+            assert result.returncode == 0, result.stderr
+        finally:
+            drop(target)
+
+
+def test_address_change_refuses_destination_verified_on_another_open_case(
+    mailbox, runtime_agent
+):
+    from django.test import Client
+    from tests.mail_proof_helpers import delivered_path
+    from tests.test_outbound import verified_application
+
+    _, _, change = held_change(mailbox)
+    confirm_delivered(mailbox, change.verified_request)
+    # The new destination becomes independently verified on another open case before the final click.
+    other = verified_application(NEW)
+    confirm_delivered(mailbox, change.new_address_challenge)
+    change.refresh_from_db()
+    assert change.state == "conflict"
+    assert verified_address(mailbox.app) != verified_address(other)
+    assert (
+        Client().get(delivered_path(mailbox, change.new_address_challenge)).status_code
+        == 410
+    )
+
+
+def test_native_confirmation_keeps_a_new_case_distinct_from_a_confirmed_recipient(
+    mailbox, runtime_agent, monkeypatch
+):
+    from django.test import Client
+    from django.core import mail
+    from applications.models import Application
+    from tests.test_outbound import FORM, VALID
+    from urllib.parse import urlencode
+    from applications.identity import email_key
+    import re
+
+    typed = "ada.new@bücher.example.test"
+    monkeypatch.setattr(__name__ + ".NEW", email_key(typed))
+    _, _, change = held_change(mailbox)
+    confirm_delivered(mailbox, change.verified_request)
+    confirm_delivered(mailbox, change.new_address_challenge)
+    assert (
+        Client()
+        .post(
+            FORM,
+            urlencode({**VALID, "email": typed}),
+            content_type="application/x-www-form-urlencoded",
+        )
+        .status_code
+        == 302
+    )
+    second = Application.objects.get(email_key=NEW)
+    run_worker()
+    link = re.search(r"(/confirm/[^/\s]+/)", mail.outbox[-1].body).group(1)
+    client = Client()
+    page = client.get(link)
+    version = re.search(r'name="version" value="([^"]+)"', page.content.decode()).group(
+        1
+    )
+    assert client.post(link, {"version": version}).status_code == 410
+    assert Application.objects.get(pk=second.pk).contact_verified_at is None
+    assert (
+        second.staff_items.filter(
+            reason_code="identity_conflict", status="open"
+        ).count()
+        == 1
+    )
+    assert verified_address(mailbox.app) == NEW

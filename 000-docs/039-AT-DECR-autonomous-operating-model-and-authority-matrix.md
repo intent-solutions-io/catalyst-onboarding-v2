@@ -1,5 +1,9 @@
 # Autonomous operating model and authority matrix (2026-12-02)
 
+The A09 owner directive governs consequential use of mail and two-destination changes. See the
+[action and evidence matrix in report 099](000-aars/099-AA-AACR-remediation-a09-mail-trust-and-recovery.md).
+Deployment and effective production policy are recorded separately.
+
 | Field | Value |
 |---|---|
 | Document | 039-AT-DECR-autonomous-operating-model-and-authority-matrix |

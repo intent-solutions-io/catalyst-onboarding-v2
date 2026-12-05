@@ -366,6 +366,9 @@ def test_t1x7_under_the_agent_a_partial_answer_is_applied_and_the_reassessment_j
         c, monkeypatch, settings, interpretation(answer("partial")), valid()
     )
     run_worker()
+    from tests.mail_proof_helpers import approve_reading
+
+    approve_reading(c, app)
     run_worker()
     link = QuestionReplyLink.objects.get(question=q)
     assert (link.state, link.outcome, link.actor_ref) == (

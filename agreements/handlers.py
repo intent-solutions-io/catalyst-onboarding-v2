@@ -33,6 +33,7 @@ from django.db.models.functions import Now
 from applications.models import TERMINAL_STAGES, Application, ApplicationEvent, Stage
 from applications.stages import transition
 from assessments.models import QualificationDecision
+from correspondence.staff_items import identity_held
 from correspondence.messages import verified_address
 from correspondence.models import StaffItem
 from correspondence.staff_items import (
@@ -613,6 +614,12 @@ class _ProviderStep(_AgreementAction):
                 Decision(
                     Status.QUEUED, "automation_paused", refund=True, due_in=_poll()
                 ),
+            )
+        if identity_held(application):
+            return (
+                application,
+                instance,
+                Decision(Status.QUEUED, "identity_held", refund=True, due_in=_poll()),
             )
         if application.stage != Stage.AGREEMENTS:
             return application, instance, Decision(Status.CANCELLED, "stage_changed")

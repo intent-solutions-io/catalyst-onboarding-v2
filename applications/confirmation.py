@@ -153,90 +153,116 @@ def preview(challenge_uuid: UUID) -> Preview:
 def confirm(challenge_uuid: UUID, version_public_id: UUID) -> Confirmed:
     with transaction.atomic():
         application, challenge = _usable(challenge_uuid, lock=True)
-        version = SubmissionVersion.objects.filter(
-            public_id=version_public_id, application=application
+        from .identity import current_address_cases, lock_recipient
+
+        lock_recipient(challenge.email_at_issue)
+        if (
+            not current_address_cases(challenge.email_at_issue)
+            .exclude(pk=application.pk)
+            .exists()
+        ):
+            return _confirm_version(application, challenge, version_public_id)
+        attention = application.events.filter(
+            kind="needs_staff_attention",
+            data__reason="identity_conflict",
+            data__challenge=str(challenge.public_id),
         ).first()
-        if version is None:
-            raise Refused(
-                Refused.BAD_VERSION, "version does not belong to the application"
-            )
-        if invitations.required() and not invitations.consume(application):
-            # 9kg.43: the invitation is spent here, once; none live (expired, superseded, already spent by a concurrent
-            # confirmation that then lost on the challenge, or intake opened and closed meanwhile) is one refusal.
-            raise Refused(Refused.NO_LONGER_VALID, "invitation not live")
-        ContactChallenge.objects.filter(pk=challenge.pk).update(used_at=Now())
-        # Imported cases may already have questions, signing envelopes or a mailbox despite lacking
-        # recorded contact verification. Proving address control must not rewind that workflow or
-        # enqueue a second assessment. Staff reconcile its existing work after verification.
-        starting = application.stage == Stage.SUBMITTED
-        Application.objects.filter(pk=application.pk).update(
-            contact_verified_at=Now(),
-            stage=Stage.CONTACT_VERIFIED if starting else application.stage,
-            updated_at=Now(),
-        )
-        _after_verification_write()
-        VersionAdoption.objects.create(
-            application=application, submission_version=version, via_challenge=challenge
-        )
-        from . import geographic_review
-
-        geographic_review.ensure_hold(application)
-        number = version.version_number
-        event = dict(
-            application=application, actor_type=ApplicationEvent.ActorType.APPLICANT
-        )
-        ApplicationEvent.objects.create(
-            kind="contact_verified", data={"version_number": number}, **event
-        )
-        # Newer versions cannot appear meanwhile: intake needs the application lock held here.
-        newer = list(
-            application.versions.filter(version_number__gt=number)
-            .order_by("version_number")
-            .values_list("version_number", flat=True)
-        )
-        if newer:
+        if attention is None:
             attention = ApplicationEvent.objects.create(
+                application=application,
                 kind="needs_staff_attention",
+                actor_type="system",
                 data={
-                    "reason": "newer_unverified_version",
-                    "adopted_version_number": number,
-                    "unverified_version_numbers": newer,
+                    "reason": "identity_conflict",
+                    "challenge": str(challenge.public_id),
                 },
-                **event,
             )
-            open_staff_item(application, "newer_unverified_version", attention)
-        # Imported submissions require the recorded legacy-history review before new work.
-        # Even a still-submitted import must not queue an unreviewed assessment.
-        start_assessment = starting and not hasattr(application, "first_generation")
-        if start_assessment:
-            from config import parity
-            from django.conf import settings
+        open_staff_item(application, "identity_conflict", attention)
+    # The single protective item must commit even though the public confirmation is refused.
+    raise Refused(Refused.NO_LONGER_VALID, "overlapping recipient identity")
 
-            PendingAction.objects.create(
-                kind=START_EVIDENCE_COLLECTION,
-                subject_type="application",
-                subject_id=application.public_ref,
-                input_ref=str(version.public_id),
-                idempotency_key=start_evidence_collection_key(application.public_ref),
-                status=(
-                    PendingAction.Status.QUEUED
-                    if parity.automated_admission_enabled(settings)
-                    else PendingAction.Status.HELD
-                ),
-            )
-        else:
-            attention = ApplicationEvent.objects.create(
-                kind="needs_staff_attention",
-                data={
-                    "reason": "contact_verified_existing_workflow",
-                    "preserved_stage": Stage.CONTACT_VERIFIED
-                    if starting
-                    else application.stage,
-                    "adopted_version_number": number,
-                },
-                **event,
-            )
-            open_staff_item(
-                application, "contact_verified_existing_workflow", attention
-            )
+
+def _confirm_version(application, challenge, version_public_id):
+    version = SubmissionVersion.objects.filter(
+        public_id=version_public_id, application=application
+    ).first()
+    if version is None:
+        raise Refused(Refused.BAD_VERSION, "version does not belong to the application")
+    if invitations.required() and not invitations.consume(application):
+        # 9kg.43: the invitation is spent here, once; none live (expired, superseded, already spent by a concurrent
+        # confirmation that then lost on the challenge, or intake opened and closed meanwhile) is one refusal.
+        raise Refused(Refused.NO_LONGER_VALID, "invitation not live")
+    ContactChallenge.objects.filter(pk=challenge.pk).update(used_at=Now())
+    # Imported cases may already have questions, signing envelopes or a mailbox despite lacking
+    # recorded contact verification. Proving address control must not rewind that workflow or
+    # enqueue a second assessment. Staff reconcile its existing work after verification.
+    starting = application.stage == Stage.SUBMITTED
+    Application.objects.filter(pk=application.pk).update(
+        contact_verified_at=Now(),
+        stage=Stage.CONTACT_VERIFIED if starting else application.stage,
+        updated_at=Now(),
+    )
+    _after_verification_write()
+    VersionAdoption.objects.create(
+        application=application, submission_version=version, via_challenge=challenge
+    )
+    from . import geographic_review
+
+    geographic_review.ensure_hold(application)
+    number = version.version_number
+    event = dict(
+        application=application, actor_type=ApplicationEvent.ActorType.APPLICANT
+    )
+    ApplicationEvent.objects.create(
+        kind="contact_verified", data={"version_number": number}, **event
+    )
+    # Newer versions cannot appear meanwhile: intake needs the application lock held here.
+    newer = list(
+        application.versions.filter(version_number__gt=number)
+        .order_by("version_number")
+        .values_list("version_number", flat=True)
+    )
+    if newer:
+        attention = ApplicationEvent.objects.create(
+            kind="needs_staff_attention",
+            data={
+                "reason": "newer_unverified_version",
+                "adopted_version_number": number,
+                "unverified_version_numbers": newer,
+            },
+            **event,
+        )
+        open_staff_item(application, "newer_unverified_version", attention)
+    # Imported submissions require the recorded legacy-history review before new work.
+    # Even a still-submitted import must not queue an unreviewed assessment.
+    start_assessment = starting and not hasattr(application, "first_generation")
+    if start_assessment:
+        from config import parity
+        from django.conf import settings
+
+        PendingAction.objects.create(
+            kind=START_EVIDENCE_COLLECTION,
+            subject_type="application",
+            subject_id=application.public_ref,
+            input_ref=str(version.public_id),
+            idempotency_key=start_evidence_collection_key(application.public_ref),
+            status=(
+                PendingAction.Status.QUEUED
+                if parity.automated_admission_enabled(settings)
+                else PendingAction.Status.HELD
+            ),
+        )
+    else:
+        attention = ApplicationEvent.objects.create(
+            kind="needs_staff_attention",
+            data={
+                "reason": "contact_verified_existing_workflow",
+                "preserved_stage": Stage.CONTACT_VERIFIED
+                if starting
+                else application.stage,
+                "adopted_version_number": number,
+            },
+            **event,
+        )
+        open_staff_item(application, "contact_verified_existing_workflow", attention)
     return Confirmed(number, bool(newer) or not start_assessment)

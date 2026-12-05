@@ -27,7 +27,7 @@ from django.conf import settings
 from django.utils import timezone
 from django.db import transaction
 from django.db.models import CharField, Count, Exists, Min, OuterRef, Q, Subquery
-from django.db.models.functions import Cast, Now
+from django.db.models.functions import Cast
 
 from applications.models import (
     OPEN_STAGES,
@@ -206,7 +206,13 @@ def _without_open_closure_concerns(cases):
     ).filter(
         Q(reason_code__in=PROTECTIVE_REASONS)
         | Q(reason_code__startswith="agent_")
-        | Q(reason_code__in=("reply_needs_review", "unmatched_known_applicant"))
+        | Q(
+            reason_code__in=(
+                "reply_needs_review",
+                "unmatched_known_applicant",
+                "address_change_reply",
+            )
+        )
     )
     incoming = InboundMessage.objects.filter(
         application_id=OuterRef("pk"),
@@ -215,8 +221,10 @@ def _without_open_closure_concerns(cases):
             InboundMessage.Status.AWAITING_PROCESSING,
         ),
     )
-    return cases.filter(~Exists(disputed), ~Exists(incoming)).exclude(
-        withdrawals__state__in=("pending", "sent", "uncertain", "expired")
+    return (
+        cases.filter(~Exists(disputed), ~Exists(incoming))
+        .exclude(address_changes__state="pending")
+        .exclude(withdrawals__state__in=("pending", "sent", "uncertain", "expired"))
     )
 
 
@@ -246,7 +254,10 @@ def unverified_due():
     pause = AutomationPause.objects.filter(
         subject_type="application", subject_id=OuterRef("public_ref")
     )
-    cutoff = Now() - timedelta(days=settings.CATALYST_VERIFICATION_CLOSE_QUIET_DAYS)
+    through = collection_observed_through()
+    cutoff = (through or timezone.now()) - timedelta(
+        days=settings.CATALYST_VERIFICATION_CLOSE_QUIET_DAYS
+    )
     cases = (
         Application.objects.filter(
             stage=Stage.SUBMITTED,
@@ -263,7 +274,9 @@ def unverified_due():
             resend_count__gte=settings.CATALYST_VERIFICATION_RESEND_LIMIT,
         )
     )
-    return _without_open_closure_concerns(cases)
+    return (
+        _without_open_closure_concerns(cases) if through is not None else cases.none()
+    )
 
 
 def can_close_unverified(application):

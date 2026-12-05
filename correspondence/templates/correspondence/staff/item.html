@@ -11,6 +11,19 @@ classification {{ message.classification }}; trust {{ message.trust_decision }};
 sender matches the verified address: {{ message.from_matches_verified_address|yesno:"yes,no,unknown" }}.</p>
 <p><a href="{% url 'correspondence_staff:reply' message.public_id %}">Read the message{% if item.reason_code == "reply_needs_review" %} and confirm its outcome{% endif %}</a> before deciding.</p>
 {% endif %}
+{% if digest %}
+<h2>Unmatched correspondence review</h2>
+<p>The correspondence operator owns this queue. {{ digest.count }} unexamined.
+{{ digest.associated }} case-associated items and {{ digest.exceptional }} exceptional items await disposition.</p>
+<form method="post" action="{% url 'correspondence_staff:resolve' item.public_id %}">{% csrf_token %}
+{% for entry in digest.messages %}
+{% if forloop.first %}<p>Oldest unexamined message arrived {{ entry.received_at|date:"Y-m-d H:i" }} UTC.</p>{% endif %}
+<p><label><input type="checkbox" name="message" value="{{ entry.public_id }}"> Examined</label> <a href="{% url 'correspondence_staff:reply' entry.public_id %}">Read message received {{ entry.received_at|date:"Y-m-d H:i" }} UTC</a></p>
+{% endfor %}
+{% if digest.count %}
+<button name="code" value="examined">Examined, no action needed</button>
+<button name="code" value="needs_review">Keep open for individual review</button>{% endif %}</form>
+{% endif %}
 {% if sent %}
 <h2>The send</h2>
 <p>Kind {{ sent.kind }}; to <bdi>{{ sent.recipient|visible }}</bdi>; subject <bdi>{{ sent.frozen_subject|visible }}</bdi>; disposition {{ sent.disposition }}.</p>
@@ -40,5 +53,5 @@ sender matches the verified address: {{ message.from_matches_verified_address|ye
 <form method="post" action="{% url 'correspondence_staff:restart' cursor.public_id %}">{% csrf_token %}
 <label>Note <input name="note" maxlength="500"></label><button>Restart the collector</button></form>
 {% endif %}
-{% if item.status == "open" and not codes and not decide and not restart and not decided_on_screen and not decided_on_decision_screen %}<p>You hold no permission that resolves this item here.</p>{% endif %}
+{% if item.status == "open" and not digest and not codes and not decide and not restart and not decided_on_screen and not decided_on_decision_screen %}<p>You hold no permission that resolves this item here.</p>{% endif %}
 {% endblock %}

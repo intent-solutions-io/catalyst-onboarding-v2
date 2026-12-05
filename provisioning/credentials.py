@@ -83,6 +83,10 @@ def _outside_company(address: str) -> bool:
 def recipient_problem(application, setup) -> str:
     """023 11.8: at send time and at redemption the recipient is still the current verified contact, outside the
     company domain."""
+    from correspondence.staff_items import identity_held
+
+    if identity_held(application):
+        return "identity_held"
     current = verified_address(application)
     if not current or current != setup.recipient or not _outside_company(current):
         return "recipient_changed"

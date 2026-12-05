@@ -12,6 +12,7 @@ from django.conf import settings
 from django.db.models.functions import Now
 
 from applications.models import Application, Stage
+from correspondence.staff_items import identity_held
 from correspondence.messages import verified_address
 from correspondence.staff_items import event, hard_bounce_open, open_item
 from workflow.models import AutomationPause, PendingAction
@@ -97,6 +98,8 @@ def database_problem(
         return "paused"
     if request is not None and request.stop_requested_at is not None:
         return "stop_requested"
+    if identity_held(application):
+        return "identity_held"
     if verified_address(application) is None:
         return "contact_not_verified"
     if hard_bounce_open(application):

@@ -46,6 +46,7 @@ from django.views.decorators.debug import sensitive_variables
 from applications import notices
 from applications.models import Application
 from config.mail import from_header, reply_to
+from correspondence.staff_items import identity_held
 from correspondence.messages import only_duplicate_key, verified_address
 from correspondence.models import OutboundMessage
 from correspondence.staff_items import event, hard_bounce_open, open_item
@@ -79,9 +80,13 @@ def enqueue_signing_link(instance, series: int = 0) -> PendingAction | None:
     try:
         with transaction.atomic():
             return PendingAction.objects.create(
-                kind=KIND, subject_type="application", subject_id=instance.application.public_ref,
-                input_ref=str(instance.public_id), idempotency_key=action_key(instance, series),
-                max_attempts=settings.CATALYST_MAIL_SEND_ATTEMPTS)
+                kind=KIND,
+                subject_type="application",
+                subject_id=instance.application.public_ref,
+                input_ref=str(instance.public_id),
+                idempotency_key=action_key(instance, series),
+                max_attempts=settings.CATALYST_MAIL_SEND_ATTEMPTS,
+            )
     except IntegrityError as exc:
         only_duplicate_key(exc)
         return None
@@ -103,7 +108,9 @@ def resend_link(instance, *, actor_ref: str, series: int = 1) -> str:
     if not available():
         return NOT_AVAILABLE
     if series < 1:
-        raise ValueError("a reminder is series 1 or later; series 0 is the first delivery")
+        raise ValueError(
+            "a reminder is series 1 or later; series 0 is the first delivery"
+        )
     enqueue_signing_link(instance, series=series)
     return action_key(instance, series)
 
@@ -122,8 +129,14 @@ def wording(type_key: str, display_name: str, link: str) -> notices.Wording:
         if str(refused) != f"{key}_missing" or key not in SEED.TEMPLATES:
             raise
     subject, body, _ = SEED.TEMPLATES[key]
-    return notices.Wording(key, 1, SEED.digest(subject, body), subject,
-                           Template(body).substitute(display_name=display_name, link=link), approved=False)
+    return notices.Wording(
+        key,
+        1,
+        SEED.digest(subject, body),
+        subject,
+        Template(body).substitute(display_name=display_name, link=link),
+        approved=False,
+    )
 
 
 @dataclass(frozen=True)
@@ -150,12 +163,22 @@ class SendCountMismatch(Exception):
 
 
 def _series(claim) -> int | None:
-    key = PendingAction.objects.filter(pk=claim.id, status=Status.RUNNING, lease_token=claim.lease_token).values_list(
-        "idempotency_key", flat=True).first()
+    key = (
+        PendingAction.objects.filter(
+            pk=claim.id, status=Status.RUNNING, lease_token=claim.lease_token
+        )
+        .values_list("idempotency_key", flat=True)
+        .first()
+    )
     if key is None:
         return None  # the lease is gone
     parts = key.split(":")
-    if len(parts) != 3 or parts[0] != KIND or parts[1] != str(claim.input_ref) or not parts[2].isdigit():
+    if (
+        len(parts) != 3
+        or parts[0] != KIND
+        or parts[1] != str(claim.input_ref)
+        or not parts[2].isdigit()
+    ):
         return -1
     return int(parts[2])
 
@@ -166,82 +189,155 @@ class SendSigningLink:
     automated = True
 
     def lock_subject(self, claim) -> None:
-        application = Application.objects.select_for_update(of=("self",)).filter(public_ref=claim.subject_id).first()
+        application = (
+            Application.objects.select_for_update(of=("self",))
+            .filter(public_ref=claim.subject_id)
+            .first()
+        )
         if application is not None:
-            AgreementInstance.objects.select_for_update(of=("self",)).filter(public_id=claim.input_ref,
-                                                                             application=application).first()
+            AgreementInstance.objects.select_for_update(of=("self",)).filter(
+                public_id=claim.input_ref, application=application
+            ).first()
 
     def record(self, claim, kind, data) -> None:
         application = Application.objects.filter(public_ref=claim.subject_id).first()
         event(application, kind, data, actor_ref=f"pending_action:{claim.id}")
-        if application is not None and (kind == "action_attempts_exhausted" or (kind == "action_failed" and data.get("final"))):
-            open_item(LINK_SEND_FAILED, f"link:{claim.input_ref}", application=application, pending_action_id=claim.id)
+        if application is not None and (
+            kind == "action_attempts_exhausted"
+            or (kind == "action_failed" and data.get("final"))
+        ):
+            open_item(
+                LINK_SEND_FAILED,
+                f"link:{claim.input_ref}",
+                application=application,
+                pending_action_id=claim.id,
+            )
 
     @sensitive_variables("token", "link", "mail", "message")
     def run(self, claim) -> None:
         decision = self.check(claim)
         if decision is None:
-            logger.warning("action %s attempt %s: lease lost before sending; nothing sent", claim.id, claim.attempt)
+            logger.warning(
+                "action %s attempt %s: lease lost before sending; nothing sent",
+                claim.id,
+                claim.attempt,
+            )
             return
         if isinstance(decision, Stop):
             self._stop(claim, decision)
             return
         if connection.in_atomic_block:
-            raise RuntimeError("refusing to read the provider or send inside a transaction")
+            raise RuntimeError(
+                "refusing to read the provider or send inside a transaction"
+            )
         try:
             token = provider.signing_token(decision.envelope_id, decision.recipient)
         except provider.ProviderError as exc:  # a read: nothing was sent; retry within the attempt bound, then staff
             if claim.final:
                 self._stop(claim, Stop(Status.FAILED, exc.code))
             else:
-                self._stop(claim, Stop(Status.QUEUED, exc.code, exc.retry_after), refund=False)
+                self._stop(
+                    claim, Stop(Status.QUEUED, exc.code, exc.retry_after), refund=False
+                )
             return
         if token is None:
             self._stop(claim, Stop(Status.FAILED, "signer_not_on_envelope"))
             return
         try:
-            mail = wording(decision.type_key, decision.display_name, signing_link(token))
+            mail = wording(
+                decision.type_key, decision.display_name, signing_link(token)
+            )
         except notices.Unavailable as refused:  # no approvable wording here; wait for the owner's approval (D-29)
-            self._stop(claim, Stop(Status.QUEUED, str(refused)[:64], WORDING_RECHECK_SECONDS))
+            self._stop(
+                claim, Stop(Status.QUEUED, str(refused)[:64], WORDING_RECHECK_SECONDS)
+            )
             return
-        message_id = make_msgid(idstring=f"l{claim.attempt}", domain=urlsplit(settings.CATALYST_PUBLIC_BASE_URL).hostname)
+        message_id = make_msgid(
+            idstring=f"l{claim.attempt}",
+            domain=urlsplit(settings.CATALYST_PUBLIC_BASE_URL).hostname,
+        )
         # bgl.11 (parity integration): multipart/alternative (text, then HTML) when the approved version has an HTML
         # part, rendered by correspondence.rendering.render_html through applications.notices; text only otherwise.
-        message = EmailMultiAlternatives(subject=mail.subject_for(decision.reference), body=mail.display, to=[decision.recipient],
-                                         from_email=from_header(), reply_to=reply_to(),  # bgl.6: config.mail
-                                         headers={"Message-ID": message_id, "Auto-Submitted": "auto-generated"})
+        message = EmailMultiAlternatives(
+            subject=mail.subject_for(decision.reference),
+            body=mail.display,
+            to=[decision.recipient],
+            from_email=from_header(),
+            reply_to=reply_to(),  # bgl.6: config.mail
+            headers={"Message-ID": message_id, "Auto-Submitted": "auto-generated"},
+        )
         if mail.html:
             message.attach_alternative(mail.html, "text/html")
-        outbound = dict(application_id=decision.application_id, pending_action_id=claim.id, attempt_number=claim.attempt,
-                        template_key=mail.key, template_version=f"{mail.version}:{mail.sha256[:24]}",
-                        recipient=decision.recipient, message_id=message_id)
-        data = {"instance": str(claim.input_ref), "type": decision.type_key, "series": decision.series, "attempt": claim.attempt}
+        outbound = dict(
+            application_id=decision.application_id,
+            pending_action_id=claim.id,
+            attempt_number=claim.attempt,
+            template_key=mail.key,
+            template_version=f"{mail.version}:{mail.sha256[:24]}",
+            recipient=decision.recipient,
+            message_id=message_id,
+        )
+        data = {
+            "instance": str(claim.input_ref),
+            "type": decision.type_key,
+            "series": decision.series,
+            "attempt": claim.attempt,
+        }
         try:
             sent = message.send(fail_silently=False)
             if sent != 1:
                 raise SendCountMismatch(f"sent {sent}")
         except Exception as exc:
             error = type(exc).__name__
-            logger.warning("action %s attempt %s: signing link send failed (%s)", claim.id, claim.attempt, error)
+            logger.warning(
+                "action %s attempt %s: signing link send failed (%s)",
+                claim.id,
+                claim.attempt,
+                error,
+            )
 
             def write_failure():
-                OutboundMessage.objects.create(status=OutboundMessage.Status.FAILED, **outbound)
-                self.record(claim, "agreement_link_send_failed", {**data, "error": error, "final": claim.final})
+                OutboundMessage.objects.create(
+                    status=OutboundMessage.Status.FAILED, **outbound
+                )
+                self.record(
+                    claim,
+                    "agreement_link_send_failed",
+                    {**data, "error": error, "final": claim.final},
+                )
 
-            ledger.fail_or_retry(claim, self, f"send failed: {error}", write=write_failure)
+            ledger.fail_or_retry(
+                claim, self, f"send failed: {error}", write=write_failure
+            )
             return
 
         def write_success():
-            OutboundMessage.objects.create(status=OutboundMessage.Status.ACCEPTED, sent_at=Now(), **outbound)
-            self.record(claim, "agreement_link_sent", {**data, "template_version": mail.version, "template_sha256": mail.sha256,
-                                                       "draft": mail.draft})
+            OutboundMessage.objects.create(
+                status=OutboundMessage.Status.ACCEPTED, sent_at=Now(), **outbound
+            )
+            self.record(
+                claim,
+                "agreement_link_sent",
+                {
+                    **data,
+                    "template_version": mail.version,
+                    "template_sha256": mail.sha256,
+                    "draft": mail.draft,
+                },
+            )
 
         try:
-            recorded = ledger.finish(claim, self, status=Status.DONE, write=write_success)
+            recorded = ledger.finish(
+                claim, self, status=Status.DONE, write=write_success
+            )
         except Exception as exc:
             raise ledger.LeftForRecovery from exc  # the sink has the message; recording failed (D-20)
         if not recorded:
-            logger.warning("action %s attempt %s: sent, but a newer claim owns the action", claim.id, claim.attempt)
+            logger.warning(
+                "action %s attempt %s: sent, but a newer claim owns the action",
+                claim.id,
+                claim.attempt,
+            )
 
     def check(self, claim) -> Proceed | Stop | None:
         from .completion import stopped
@@ -249,11 +345,19 @@ class SendSigningLink:
         refuse = lambda reason: Stop(Status.FAILED, reason)  # noqa: E731
         skip = lambda reason: Stop(Status.CANCELLED, reason)  # noqa: E731
         with transaction.atomic():
-            application = Application.objects.select_for_update(of=("self",)).filter(public_ref=claim.subject_id).first()
+            application = (
+                Application.objects.select_for_update(of=("self",))
+                .filter(public_ref=claim.subject_id)
+                .first()
+            )
             if application is None:
                 return refuse("subject_application_not_found")
-            instance = (AgreementInstance.objects.select_for_update(of=("self",)).select_related("agreement_type")
-                        .filter(public_id=claim.input_ref, application=application).first())
+            instance = (
+                AgreementInstance.objects.select_for_update(of=("self",))
+                .select_related("agreement_type")
+                .filter(public_id=claim.input_ref, application=application)
+                .first()
+            )
             if instance is None:
                 return refuse("instance_not_found")
             series = _series(claim)
@@ -263,7 +367,9 @@ class SendSigningLink:
                 return refuse("idempotency_key_does_not_match_the_instance")
             if settings.CATALYST_AGREEMENT_DISTRIBUTION != "service":
                 return skip("provider_distributes")
-            if AutomationPause.objects.filter(subject_type="application", subject_id=application.public_ref).exists():
+            if AutomationPause.objects.filter(
+                subject_type="application", subject_id=application.public_ref
+            ).exists():
                 return Stop(Status.QUEUED, "automation_paused")
             if stopped(application) or instance.cancel_requested_at:
                 return skip("agreements_stopped")
@@ -274,23 +380,74 @@ class SendSigningLink:
             applicant = instance.recipients.filter(who="applicant").first()
             if applicant is None or applicant.email != verified_address(application):
                 return refuse("recipient_changed")
+            if identity_held(application):
+                return Stop(
+                    Status.QUEUED,
+                    "identity_held",
+                    settings.CATALYST_HARD_BOUNCE_RECHECK_SECONDS,
+                )
             if hard_bounce_open(application):
-                return Stop(Status.QUEUED, "hard_bounce_open", settings.CATALYST_HARD_BOUNCE_RECHECK_SECONDS)
-            return Proceed(application.pk, instance.pk, instance.envelope_id, applicant.email, application.display_name,
-                           instance.agreement_type.key, series, application.reference)
+                return Stop(
+                    Status.QUEUED,
+                    "hard_bounce_open",
+                    settings.CATALYST_HARD_BOUNCE_RECHECK_SECONDS,
+                )
+            return Proceed(
+                application.pk,
+                instance.pk,
+                instance.envelope_id,
+                applicant.email,
+                application.display_name,
+                instance.agreement_type.key,
+                series,
+                application.reference,
+            )
 
     def _stop(self, claim, decision: Stop, *, refund: bool = True) -> None:
         """A deferral (QUEUED) refunds the attempt when nothing was tried (a pause, a bounce, unapproved wording), and
         counts it when the provider read failed, so an outage ends with staff told, never a silent loop."""
         if decision.status == Status.QUEUED:
-            due = None if decision.due_seconds is None else timedelta(seconds=decision.due_seconds)
-            ledger.finish(claim, self, status=Status.QUEUED, error=decision.reason, refund_attempt=refund, due_in=due)
+            due = (
+                None
+                if decision.due_seconds is None
+                else timedelta(seconds=decision.due_seconds)
+            )
+            ledger.finish(
+                claim,
+                self,
+                status=Status.QUEUED,
+                error=decision.reason,
+                refund_attempt=refund,
+                due_in=due,
+            )
             return
-        name = "agreement_link_send_refused" if decision.status == Status.FAILED else "agreement_link_send_skipped"
+        name = (
+            "agreement_link_send_refused"
+            if decision.status == Status.FAILED
+            else "agreement_link_send_skipped"
+        )
 
         def write():
-            self.record(claim, name, {"instance": str(claim.input_ref), "attempt": claim.attempt, "reason": decision.reason})
+            self.record(
+                claim,
+                name,
+                {
+                    "instance": str(claim.input_ref),
+                    "attempt": claim.attempt,
+                    "reason": decision.reason,
+                },
+            )
             if decision.status == Status.FAILED:
-                application = Application.objects.filter(public_ref=claim.subject_id).first()
-                open_item(LINK_SEND_FAILED, f"link:{claim.input_ref}", application=application, pending_action_id=claim.id)
-        ledger.finish(claim, self, status=decision.status, error=decision.reason, write=write)
+                application = Application.objects.filter(
+                    public_ref=claim.subject_id
+                ).first()
+                open_item(
+                    LINK_SEND_FAILED,
+                    f"link:{claim.input_ref}",
+                    application=application,
+                    pending_action_id=claim.id,
+                )
+
+        ledger.finish(
+            claim, self, status=decision.status, error=decision.reason, write=write
+        )

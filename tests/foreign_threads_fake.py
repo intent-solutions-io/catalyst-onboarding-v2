@@ -16,10 +16,14 @@ def reset() -> None:
     CALLS.clear()
 
 
+def applications_for_message_ids(message_ids):
+    return {MESSAGE_IDS[m] for m in message_ids if m in MESSAGE_IDS}
+
+
 def application_for_message_ids(message_ids) -> int | None:
     ids = list(message_ids)
     CALLS.append(("message_ids", ids))
-    found = {MESSAGE_IDS[m] for m in ids if m in MESSAGE_IDS}
+    found = applications_for_message_ids(ids)
     return found.pop() if len(found) == 1 else None
 
 

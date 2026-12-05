@@ -421,7 +421,8 @@ def test_bgl6_a_first_generation_subject_reference_associates_when_no_message_id
     collect()
     message = only_inbound()
     assert (
-        message.application_id == mailbox.app.pk and message.trust_decision == "trusted"
+        message.application_id == mailbox.app.pk
+        and message.trust_decision == "unverified"
     )
     assert [kind for kind, _ in resolver.CALLS] == ["message_ids", "subject"]
 

@@ -51,6 +51,7 @@ from tests.test_inbound import (  # noqa: F401  (fixtures and helpers)
     sent_question,
     tls,
 )
+from tests.mail_proof_helpers import approve_reading
 from tests.test_outbound import p2, question_template, ready, run_worker, staff  # noqa: F401
 from workflow.models import AutomationPause, PendingAction
 
@@ -1401,6 +1402,7 @@ def test_9kg99_a_reading_that_satisfies_every_question_is_applied_and_the_case_i
         c, monkeypatch, settings, interpretation(answer()), valid()
     )
     run_worker()
+    approve_reading(c, app)
     run_worker()
     q.refresh_from_db()
     received.refresh_from_db()
@@ -1567,6 +1569,7 @@ def test_9kg99_a_satisfied_answer_in_the_last_round_returns_the_case_to_staff(
     queue_processing(received, app)
     script(monkeypatch, interpretation(answer()))
     run_worker()
+    approve_reading(c, app)
     app.refresh_from_db()
     q.refresh_from_db()
     assert q.status == "satisfied" and app.stage == "awaiting_decision"
@@ -1706,6 +1709,7 @@ def test_9kg99_an_answer_leads_to_reassessment_and_admission_with_no_person(
     )
     asked = app.events.order_by("-id").first().pk
     run_worker()
+    approve_reading(c, app)
     run_worker()
     app.refresh_from_db()
     q.refresh_from_db()
@@ -1758,6 +1762,7 @@ def test_9kg99_end_to_end_a_collected_reply_with_no_provider_result_is_read_and_
         k: v for k, v in handlers.items() if k != "run_assessment"
     }
     run_worker()
+    approve_reading(m, m.app)
     assert seen["calls"] == 1
     received.refresh_from_db()
     assert received.status == "processed"
@@ -1784,3 +1789,74 @@ def test_9kg99_end_to_end_a_collected_reply_with_no_provider_result_is_read_and_
         app.stage != "awaiting_answers"
     )  # the round was handed on (reassessment, or back to a person)
     assert not app.events.filter(kind="reply_reading_left_for_staff").exists()
+
+
+def test_action_confirmation_renews_once_without_another_interpretation(
+    c, monkeypatch, settings
+):
+    from django.test import Client
+    from datetime import timedelta
+    from correspondence import proofs
+    from tests.mail_proof_helpers import delivered_path, confirm_delivered
+
+    app, _, received, _ = answered(
+        c, monkeypatch, settings, interpretation(answer()), valid()
+    )
+    run_worker()
+    assert QuestionReplyLink.objects.get(inbound_message=received).state == "pending"
+    original = app.approved_messages.get(authorized_by="policy:reply_confirmation")
+    path = delivered_path(c, original)
+    client = Client(enforce_csrf_checks=True)
+    with monkeypatch.context() as shorter:
+        shorter.setattr(proofs, "LIFETIME", timedelta(0))
+        assert b"Request a fresh confirmation" in client.get(path).content
+        assert (
+            client.post(
+                path,
+                {
+                    "renew": "yes",
+                    "csrfmiddlewaretoken": client.cookies["csrftoken"].value,
+                },
+            ).status_code
+            == 200
+        )
+    assert client.get(path).status_code == 410
+    replacement = (
+        app.approved_messages.filter(authorized_by=original.authorized_by)
+        .exclude(pk=original.pk)
+        .get()
+    )
+    assert not app.events.filter(kind=proofs.ACCEPT).exists()
+    run_worker()
+    confirm_delivered(c, replacement)
+    assert QuestionReplyLink.objects.get(inbound_message=received).state == "applied"
+    assert ReplyInterpretation.objects.filter(message=received).count() == 1
+
+
+def test_withdrawing_question_invalidates_outstanding_answer_confirmation(
+    c, monkeypatch, settings
+):
+    from django.test import Client
+    from correspondence import proofs
+    from correspondence.staff_actions import withdraw_question
+    from tests.mail_proof_helpers import delivered_path
+
+    app, question, received, _ = answered(
+        c, monkeypatch, settings, interpretation(answer()), valid()
+    )
+    run_worker()
+    message = app.approved_messages.get(authorized_by="policy:reply_confirmation")
+    path = delivered_path(c, message)
+    client = Client(enforce_csrf_checks=True)
+    assert client.get(path).status_code == 200
+    withdraw_question(question.pk, c.author, "no_longer_needed")
+    assert (
+        client.post(
+            path, {"csrfmiddlewaretoken": client.cookies["csrftoken"].value}
+        ).status_code
+        == 410
+    )
+    assert not app.events.filter(kind=proofs.ACCEPT).exists()
+    assert not QuestionReplyLink.objects.filter(
+        inbound_message=received, state="applied"
+    ).exists()

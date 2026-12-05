@@ -59,6 +59,7 @@ or its access was removed again by hand). `--resolve <item> --note "..."` is the
 `restore_effect_*` item, recorded as the owner's; the note passes the staff-message content checks.
 """
 
+from django.conf import settings
 from django.contrib.sessions.models import Session
 from django.db import transaction
 from django.db.models import Count, Q
@@ -192,6 +193,9 @@ def close_outstanding_links(
             f"{cause}:confirmation:{application.public_ref}",
             application=application,
         )
+    from correspondence.proofs import invalidate_outstanding
+
+    invalidate_outstanding(cause)
     if signed_only:
         return
     setups = CredentialSetup.objects.filter(
@@ -520,6 +524,8 @@ def read_providers(report: dict, entries, opener) -> None:
         for name in ("sends", "envelopes", "mailboxes", "community")
         if effects[name]["status"] != "ok"
     ]
+    if effects.get("journal") == "ok" and recipient_evidence_missing():
+        blocked.append("recipient_identity")
     if effects.get("journal") != "ok":
         blocked.insert(0, "journal")
     effects["blocked"] = blocked
@@ -530,6 +536,47 @@ def read_providers(report: dict, entries, opener) -> None:
                 subject_id=RESTORE_HOLD[1],
                 reason=REVIEWED,
             ).update(reason=RECONCILED)
+
+
+def recipient_evidence_missing():
+    from correspondence.proofs import missing_recipient_proofs
+
+    if not journal.configured():
+        return settings.CATALYST_ENV not in ("test", "development")
+    entries = journal.read()
+    marker = next(
+        (entry for entry in reversed(entries) if entry.kind == "restore"), None
+    )
+    from workflow.models import AutomationPause
+
+    hold = AutomationPause.objects.filter(
+        subject_type=RESTORE_HOLD[0], subject_id=RESTORE_HOLD[1]
+    ).first()
+    if (
+        hold and hold.actor_ref.startswith("catalyst_restore|")
+    ) or settings.CATALYST_ENV not in ("test", "development"):
+        anchor = journal.parse_anchor(hold.actor_ref) if hold else None
+        if (
+            not anchor
+            or not anchor[0]
+            or not anchor[1]
+            or not marker
+            or marker.when < hold.created_at
+        ):
+            return True
+        if (
+            anchor
+            != (
+                marker.data.get("backup_journal_id"),
+                marker.data.get("backup_seq"),
+                marker.data.get("backup_head"),
+            )
+            or marker.data.get("recipient_journal_version") != 1
+            or marker.data.get("behind_shipped")
+        ):
+            return True
+        journal.verify_anchor(entries, *anchor)
+    return missing_recipient_proofs(entries)
 
 
 def open_effect_items() -> list[str]:
@@ -616,6 +663,10 @@ def run(
         _require_erasure_replay(
             row, verify=True
         )  # again, verified: an erasure made during the hold needs another replay
+        if recipient_evidence_missing():
+            raise PostRestoreError(
+                "recipient identity evidence must be reconstructed before lift"
+            )
         items = open_effect_items()
         if items:
             raise PostRestoreError(
