@@ -170,6 +170,16 @@ use the merge guard, verify main, record its SHA, reconcile register 090 and the
 integrated branch/worktree. Only then start the next explicitly authorized initiative. This supersedes
 earlier standing numbered-remediation merge instructions.
 
+### 2.4 Exceptional production operators
+
+D-10 reserves ordinary production workflow execution for the deployed worker. The bounded historical exception in 039 §7 ended with its authorized work. A coding agent may investigate read-only under its specific grant. Direct production writes require separate attributable authority, including after a session resumes. A runtime login, generated approval identifier or receipt label cannot provide that authority.
+
+Before a permitted exception begins, attach its existing decision and Bead references to a restricted record. Identify the authorizer and primary source, responsible operator and execution mechanism, start time, expiry or completion condition, exact cases/work items and permitted verbs, exclusions, expected effects, verification, reconciliation owner and stop conditions. Confirm the operating identity through independent host/session evidence where available. Store private correlation references outside GitHub. Use the least-privileged existing authorized service or command. A bulk command is eligible only if its actual target population fits the authorization. Stop if its scope cannot be bounded to the approved cases. Keep human decisions with the authorized human and routine work with the worker. Do not reuse Bob's identity to represent a human or an exceptional operator as autonomous.
+
+For each attempt capture UTC time, command/service and revision, effective principal, returned status, transaction or immutable business reference, resulting ledger action and independent provider receipt where applicable. Have the worker dispatch normal queued work. Record whether an effect was merely prepared, queued, dispatched, accepted, confirmed, refused or uncertain. Reconcile uncertain earlier effects before considering a fresh effect. Keep the decision-maker distinct from the person/process executing. A supplied approval reference and OS username identify a claim and mechanism; corroborate them with primary authorization and authenticated host/session records.
+
+End the exception as soon as its work completes, the time limit is reached or the owner revokes it. Stop on changed scope, identity conflict, unexpected effect, absent evidence or a new irreversible operation. A new grant requires a new primary instruction. Reconcile actual against expected work, document unresolved effects, close the restricted receipt with independent review, and preserve immutable history. Use the existing Bead and appropriate restricted evidence store. Ordinary policy-authorized runtime work needs no case-specific operator exception.
+
 ## 3. Beads discipline
 
 - One bead per bounded task, under an epic; plain-English titles; claim, note milestones, close with
@@ -550,6 +560,29 @@ job-ownership failures stay blocking. Reports state PASS, FAIL, SKIPPED, NOT RUN
 separately, with command, revision, environment and actual timing. Read the logs to tell a code
 failure from an infrastructure or account limit. No retry-until-green.
 
+### 5.7 Proportionate verification and reuse
+
+The December 5 owner directive applies to all initiatives. Sections 5.1–5.6 describe the installed gates and their history. Use this matrix to decide which checks to run during development. Existing required PR and release checks still run. Changes to mandatory coverage, rulesets or enforcement require a separately approved design with a demonstrated replacement and a fail-closed fallback.
+
+| Changed contract | Minimum relevant verification during development |
+|---|---|
+| Narrative documentation | Markdown, index, relative links, disclosure review and any tests consuming the specific document. Agent definition Markdown, templates, policies, generated inputs and release manifests may affect behavior. |
+| Comments or formatting | Review the complete diff and run the applicable formatter, lint and parser checks. Include behavioral tests if directives, templating, encoding or generated output could change. |
+| Isolated application behavior | Focused unit and PostgreSQL integration tests through the real entry point. Inspect callers and consumers before selecting tests. |
+| Cross-component or worker behavior | Exercise affected producer, ledger, registered handler, consumer and mapped business outcomes. Include relevant retry, concurrency and receipt behavior. |
+| Authorization, security or identity | Test the actual allow and deny boundaries and relevant broader regressions. Use the full suite when the affected scope crosses boundaries that cannot be isolated reliably. |
+| Models and migrations | PostgreSQL migration and integrity checks, deployment compatibility and realistic rollback or forward recovery. Broaden for shared models or mixed-version writes. |
+| Dependencies and build inputs | Validate locks, compatibility, relevant consumers, image contents and current vulnerability evidence. Check shared dependency changes across all consumers. |
+| Release candidate or uncertain scope | Full applicable regression, acceptance and release gates. Verify actual deployable digest and provenance; separate activation and operations evidence. |
+
+Run fast local checks, inspect the complete diff, review migrations and configuration, and fix reproducible failures before pushing. Use `scripts/select_tests.py` with the repository's Python runtime as a local hint. Inspect transitive production imports, settings callbacks, model relationships, templates, migrations, worker registration, providers, permissions and the acceptance map. A directory, file count or selector result alone cannot establish impact. Missing mappings require broader coverage. Independent reviewers inspect the exact revision and existing receipts, and reproduce consequential, disputed or insufficiently demonstrated behavior. Record the reason before commissioning another full run.
+
+**Evidence reuse.** Identify the producer, passing run and actual tested Git tree (including a PR test merge), base, head, commands, manifest, environment, settings, tools, dependency locks, fixtures, migrations, workflow and acceptance definitions. Compare the entire delta. Demonstrate that the changed inputs cannot reach the specific check; include tests that read project documents. Verify artifact digests, trust, freshness and scan/advisory inputs. A changed revision label or embedded commit changes image identity. A prior scan applies to its own digest and vulnerability data. Use fresh evidence on mismatch, missing provenance, changed base with material impact, stale evidence or unknown inputs. Label the result “reused from” with the source SHA and limitations. Only actually executed checks are reported as executed.
+
+**Bead and review evidence.** Record the change category, affected boundaries, selected checks, justification for a full run or fallback, omitted checks and evidence to reuse in the Bead acceptance criteria and PR. Prepare the complete candidate and AAR before triggering final CI. Use stable PR head/check records for results that arrive after publication. Review a proposed CI reduction against unique business assertions, security scans, main protection, exact-tree provenance, balanced shards, cancellation, cache identity and release safety. Record the approved owner of any change to enforcement.
+
+**Efficiency scorecard.** Every AAR includes the SDLC and CI/CD efficiency section in its template. State the UTC observation window, population and sources. Use measured runner job-seconds, workflow wall time, local duration, tests and category, cache-hit denominator, cancelled/superseded spend, retained artifact bytes, and time to verified readiness where available. Record attributable usage, billed amounts, escaped defects, security findings and agent compute only where there is supporting evidence; distinguish missing telemetry, gross usage and billed net. Link the decision and future Bead when a metric suggests a change. See [096](000-aars/096-AA-AACR-remediation-a06-operator-authority-effects-and-engineering-efficiency.md) for the first December baseline.
+
 ## 6. Product jobs are not development hooks
 
 The application's inbox polling, reminders, signing checks and provisioning are durable service jobs
@@ -648,7 +681,7 @@ is preserved first (bundle or push) and reported, not deleted.
 - **Where:** `000-docs/000-aars/NNN-AA-AACR-<slug>.md`, global `NNN` (filing standard v4.5
   §3.1.3).
 - **Template:** `000-docs/000-AA-TMPL-after-action-report.md`, a snapshot of the canonical
-  `/doc-filing` reference (v1.0.0, SemVer); the skill copy wins on any difference.
+  `/doc-filing` reference (v1.0.0, SemVer); the skill supplies the general layout; Catalyst-specific evidence, efficiency and review requirements in §§2 and 5.7 govern both lanes.
 - **Evidence:** section 4 is checked against the epic's acceptance test, with links.
 
 ## 11. Measured CI acceleration (2026-11-01, 9kg.95)

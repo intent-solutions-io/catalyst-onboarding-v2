@@ -131,3 +131,7 @@ writes a versioned system-policy event. Preserve that difference when classifyin
 excludes the agent from human mailbox-hold clearance. Clearance covers one case, message and hold;
 separate legal, security, identity, withdrawal, eligibility and pause conditions remain binding.
 The [A05 enforcement map](000-aars/095-AA-AACR-remediation-a05-bob-authority-and-case-ownership.md) records principal, final service, revocation and recovery for each action. Source availability in LIVE is an upper bound. The deployed profile, current database grants and case evidence govern each operation.
+
+## Historical operator scope and current controls
+
+A06 reconciles the bounded December 2 selection, separately dated directions and remaining effect gaps in [096](000-aars/096-AA-AACR-remediation-a06-operator-authority-effects-and-engineering-efficiency.md). Document 009 §2.4 governs future exceptions. The worker continues to use its existing approved grants. Historical classifications and provider receipts retain their original meanings.

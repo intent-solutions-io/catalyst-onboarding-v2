@@ -19,7 +19,7 @@
 - **Author:** <who>
 - **Template:** 000-AA-TMPL v1.0.0
 
-<!-- ── LIGHTWEIGHT LANE: use these five sections only, then stop ────────────────────────── -->
+<!-- ── LIGHTWEIGHT LANE: also include the shared efficiency section below ────────────────────────── -->
 
 ## What
 
@@ -42,7 +42,7 @@ measurements. "Verified" without a link does not count.>
 
 <Follow-on work, each with its bead or issue reference.>
 
-<!-- ── FULL LANE: use sections 1-9 instead of the five above ─────────────────────────────── -->
+<!-- ── FULL LANE: use sections 1-9 and the shared efficiency section below ─────────────────────────────── -->
 
 ## 1. Summary and business value
 
@@ -113,3 +113,7 @@ Include each field below even when it is pending, unavailable or inapplicable.
 Record the observed merge and later independent acceptance as dated entries in the Bead and register 090, using the stable implementation PR as the merge reference.
 
 Numbered remediations from A05 follow 009 §2.3. Publish the candidate AAR, PR URL, exact HEAD and verification results, then stop before merge. Keep the Bead open until independent pre-merge review and explicit owner authorization for that SHA, followed by guarded merge and verified main.
+
+## SDLC and CI/CD efficiency (both lanes)
+
+Record the risk and affected contracts, actual checks and reasons, reused evidence with source revision, omitted checks and reasons, and any full-suite justification. Link hosted runs and distinguish runner utilization, wall time and billed spend. Give local duration, agent usage if measured, duplicate or cancelled execution, remaining opportunities and any proposed changes to required controls. Mark unavailable measurements explicitly. Apply document 009 §5.7.

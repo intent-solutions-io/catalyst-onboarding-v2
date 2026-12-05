@@ -8,6 +8,8 @@ Catalyst v2 is the Django-native Solution Catalyst onboarding platform. This rep
 `AGENTS.md` and `CLAUDE.md` are separate entry points; keep their shared guidance aligned and use the
 canonical documents below for detailed requirements and decisions.
 
+Apply document 009 §§2.4 and 5.7 for exceptional operators, risk-based local checks, evidence reuse and the engineering efficiency section required in every AAR. Record the verification rationale in Beads.
+
 Numbered remediations from A05 follow 009 §2.3. Publish the candidate AAR, PR URL, exact HEAD and verification results, then stop before merge. Keep the Bead open until independent pre-merge review and explicit owner authorization for that SHA, followed by guarded merge and verified main.
 
 ## Sequential development

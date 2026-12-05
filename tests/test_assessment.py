@@ -1097,14 +1097,18 @@ def test_the_backfill_queues_waiting_applications_only(a, monkeypatch, settings)
         Application.objects.get(pk=app.pk).stage == "awaiting_decision"
         and seen["calls"] == 1
     )
-    assert (
-        ApplicationEvent.objects.filter(
-            application=app,
-            kind="assessment_activated",
-            data__approval_ref="3B.2 release",
-        ).count()
-        == 1
+    activated = ApplicationEvent.objects.get(
+        application=app, kind="assessment_activated"
     )
+    assert activated.actor_type == ApplicationEvent.ActorType.SYSTEM
+    assert activated.actor_ref == "operator_command:activate_assessment"
+    assert activated.data["approval_ref"] == "3B.2 release"
+    queued = ApplicationEvent.objects.get(
+        application=app, kind="assessment_queued", data__run=activated.data["run"]
+    )
+    job = PendingAction.objects.get(pk=queued.data["pending_action_id"])
+    assert job.kind == "run_assessment" and job.subject_id == app.public_ref
+    assert job.input_ref == activated.data["run"] and job.status == "done"
 
 
 def test_the_screen_shows_the_advisory_run_and_never_preselects_it(a, monkeypatch):
