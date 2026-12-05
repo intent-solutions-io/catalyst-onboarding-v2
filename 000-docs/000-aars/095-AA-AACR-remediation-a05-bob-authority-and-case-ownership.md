@@ -118,12 +118,42 @@ verification waits on an undelivered link. The candidate addresses those finding
 worker, grant checks, role migration and behavioral tests. The PR review and check records identify
 the final reviewed revision, remaining findings and exact test results.
 
-Verification uses `scripts/test.sh` with PostgreSQL, the application-role connection and synthetic
-providers. It includes the A02 native unattended and manual-countersignature controls, worker
-revocation, current human grants, address proof, queued mail, first-generation attribution, the
-pause guard and the effect reconciliation suite. Hosted CI runs its four runtime shards, aggregate
-acceptance gate, documentation and security checks. Local targeted runs on an evolving worktree
-are iteration evidence. Use the revision-specific check records for acceptance.
+The independent security, release-engineering and applicant-workflow reviewers examined the changed services and behavioral tests. Their findings led to changes in lease fencing, staff-session refusal, immutable receipt scope and classification of a known-unsent withdrawal link. The reviewers performed source review. The test executor ran the PostgreSQL suite. Owner acceptance remains separate from both.
+
+### Reproduce the checks
+
+Use a clean checkout of the reviewed runtime revision, `1b01fabdb6cfed947b5acc07b5c78452cd202f3d`. The existing `scripts/test.sh` provisions isolated database roles and uses synthetic providers. Four shards exercise the same full manifest. For a focused run of the final admission, ownership and revocation regressions:
+
+```bash
+PYTEST_ARGS='--tb=short tests/test_lifecycle.py::test_a05_withdrawal_link_rechecks_delegation_after_queueing tests/test_lifecycle.py::test_a05_historical_unbound_agent_resend_and_later_applicant_reissue tests/test_routine_advance.py::test_bgl12_only_the_policy_module_reads_the_advisory_fields_and_only_live_imports_the_client tests/test_onboarding_outcomes.py::test_native_intake_to_delivered_mailbox' scripts/test.sh
+```
+
+The focused run passed all five cases at runtime revision `1b01fab` in 159.55 seconds. Both A02 cases emitted the existing PydanticAI usage deprecation warning. The A02 journey starts with public intake, uses applicant confirmation and provider fakes, and drives the registered workers. Its manual comparison records a case-specific human countersignature. A passing synthetic journey provides no production observation. The historical resend fixture creates an original-format receipt and a later public reissue in service order. Earlier focused runs covered 95 compatibility cases plus a separate historical receipt case; those evolving runs are iteration evidence.
+
+| Acceptance area | Evidence |
+|---|---|
+| A04 acceptance and new owner gate | Accepted merge and closed Bead above; 009 §2, both agent instructions, PR and AAR instructions, and shared project memory record pre-merge review. |
+| Grants, human decisions and separate policy admission | The application checks persisted grants and case eligibility. Tests exercise named staff, a reserved runtime account, separate native admission and imported continuation. [Principal checks](../../accounts/principals.py), [admission](../../assessments/decisions.py), [legacy continuation](../../firstgen/review.py). |
+| Case ownership and technical recovery | Worker tests cover two concurrent coordinators, pausing during interpretation, cancelled delivery, protected legal and identity concerns, and successful replacement with unrelated holds retained. [Coordinator](../../assessments/coordinator.py), [withdrawal and closure](../../provisioning/closure.py), [verification](../../correspondence/verification.py). |
+| Dispatch, revocation and attribution | Synthetic tests distinguish refusal before dispatch from reconciliation of an uncertain SMTP outcome. Historical runner identity remains unresolved. [Behavioral evidence](../../tests/test_agent_correspondence.py), [address confirmation](../../tests/test_address_change.py), [runtime identity and audit](../../tests/test_authority.py). |
+| Source, runtime and publication | The action names in this report match all 30 entries in `config.authority.ACTIONS`; all 17 named test modules exist. The four-shard aggregate checks every selected test phase and acceptance group. GitHub records the candidate head, test merge and required checks. |
+
+### Verified runtime revision
+
+All three project specialists approved runtime commit `1b01fabdb6cfed947b5acc07b5c78452cd202f3d` after the blocking findings were resolved. Applicant-workflow QA also executed the existing policy architecture assertion against the reviewed source. The publication revision is identified by the PR head and its associated checks. This avoids putting a commit's own hash inside its contents.
+
+| Check | Result at the reviewed runtime revision |
+|---|---|
+| Full synthetic suite | Python 3.14.8 and PostgreSQL 16.15. All 3,009 tests executed exactly once across four shards and all 340 acceptance groups passed. Independent re-aggregation of the four downloaded artifacts reproduced the result. [Hosted CI](https://github.com/intent-solutions-io/catalyst-onboarding-v2/actions/runs/47476964549), [aggregate job](https://github.com/intent-solutions-io/catalyst-onboarding-v2/actions/runs/47476964549/job/145542126446). |
+| Revision binding | GitHub tested PR merge ref `520097d48b88da865d6ca6dfff916d1e0f6a0993`, with starting main and runtime head as its two parents. Its tree and the branch tree both equal `47882889e7a3875c29b9bca30859cd73d3f0b742`. The focused local run stamped the branch commit directly. |
+| Security and documentation | Image build and scan passed. Main-only image attestation was skipped for this PR. Ruff, whitespace, Markdown and index checks passed. The evidence-class disclosure scan found zero hits in ten changed Markdown files. Redacted Git history scanning and manual review supplemented the pattern scanner. [Image run](https://github.com/intent-solutions-io/catalyst-onboarding-v2/actions/runs/47476964592). |
+| Negative evidence | Earlier hosted revision `9d9f927` failed compatibility and architecture checks. Corrections preserved the existing human receipt schema, real reviewer grants, release and effect registries, applicant holds and policy rationale boundary. Those earlier runs provide no passing evidence for this revision. |
+
+To reproduce the independent aggregate after downloading the four artifacts from the runtime CI run:
+
+```bash
+python3 -m scripts.ci_shards shard-results --count 4 --commit 520097d48b88da865d6ca6dfff916d1e0f6a0993 --run-id 47476964549 --attempt 1
+```
 
 Architecture retains Django, PostgreSQL, one worker, one ledger and the existing applicant stages.
 The schema addition distinguishes the runtime principal independently of an actor label. Release
