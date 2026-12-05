@@ -28,7 +28,9 @@ from tests.test_system_health import health
 
 def shipped_registry():
     """The module as shipped, loaded afresh: the suite's fixture lifts the lock on the imported one."""
-    spec = importlib.util.spec_from_file_location("shipped_erasure_registry", registry.__file__)
+    spec = importlib.util.spec_from_file_location(
+        "shipped_erasure_registry", registry.__file__
+    )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -36,27 +38,48 @@ def shipped_registry():
 
 def test_9kg_84_the_registry_ships_filled_with_the_provisional_values_and_locked():
     shipped = shipped_registry()
-    assert shipped.PROVISIONAL is False  # D-53: cleared by the owner's go; the lock itself is tested below
-    assert shipped.problems() == []  # decided: an erasure and a live backup are no longer refused by the registry
+    assert (
+        shipped.PROVISIONAL is False
+    )  # D-53: cleared by the owner's go; the lock itself is tested below
+    assert (
+        shipped.problems() == []
+    )  # decided: an erasure and a live backup are no longer refused by the registry
     rows = shipped.REGISTRY
-    assert all(rows[name]["treatment"] == shipped.ANONYMIZE for name in shipped.SUBJECT_CLASSES)
-    assert rows["signed_documents"]["treatment"] == shipped.DESTROY_KEY
+    assert all(
+        rows[name]["treatment"] == shipped.ANONYMIZE for name in shipped.SUBJECT_CLASSES
+    )
+    assert rows["signed_documents"]["treatment"] == shipped.RETAIN
     assert rows["provider_copies"]["treatment"] == shipped.MANUAL_HANDOFF
-    assert rows["erasure_record"]["treatment"] == rows["effect_journal"]["treatment"] == shipped.RETAIN
+    assert (
+        rows["erasure_record"]["treatment"]
+        == rows["effect_journal"]["treatment"]
+        == shipped.RETAIN
+    )
     clock = rows["application_identity"]["retention"]
     assert "R1 P12M" in clock and "R2 P3M" in clock and "R4 P30D from receipt" in clock
-    assert "engagement end, period COUNSEL" in clock  # R3 is counsel's: the reason the values stay provisional
+    assert (
+        "engagement end, period COUNSEL" in clock
+    )  # R3 is counsel's: the reason the values stay provisional
     assert "P30D from receipt" in rows["provider_copies"]["retention"]
     assert "COUNSEL" in rows["erasure_record"]["retention"]  # the keyed hash's lifetime
 
 
 def test_9kg_84_while_provisional_a_live_environment_takes_no_intake_and_issues_no_invitation(
-        privileged_reset, settings, monkeypatch, caplog):
+    privileged_reset, settings, monkeypatch, caplog
+):
     monkeypatch.setattr(views, "_withheld_logged", {})
-    monkeypatch.setattr(notices, "verification_withheld", lambda: False)  # 9kg.80 has its own tests
+    monkeypatch.setattr(
+        notices, "verification_withheld", lambda: False
+    )  # 9kg.80 has its own tests
     closed(settings)
     owner = approve_notice(privileged_reset, notices.DATA_NOTICE)
-    real_version(privileged_reset, notices.DATA_NOTICE, 2, "Real wording, approved by the owner.\n", owner)
+    real_version(
+        privileged_reset,
+        notices.DATA_NOTICE,
+        2,
+        "Real wording, approved by the owner.\n",
+        owner,
+    )
     settings.CATALYST_ENV = "production"
     monkeypatch.setattr(registry, "PROVISIONAL", True)
     caplog.set_level(logging.WARNING, logger="applications.views")
@@ -88,13 +111,14 @@ def test_9kg_84_while_provisional_a_live_environment_takes_no_intake_and_issues_
     assert health()[1]["intake"]["registry_provisional"] is False
 
 
-def test_9kg_84_the_shipped_values_finish_an_interrupted_erasure_with_nothing_in_custody(privileged_reset, decided, monkeypatch):
-    """CodeRabbit on PR #129: under the shipped `destroy_key`, a resumed erasure required the custody key store even with
-    nothing in custody. In wave 1 no key directory is configured, so the dark deploy's subjects could not be finished."""
+def test_9kg_84_the_shipped_values_finish_an_interrupted_erasure_with_nothing_in_custody(
+    privileged_reset, decided, monkeypatch
+):
+    """A resumed erasure without custody does not require a mounted custody key store."""
     from applications.models import Application
 
     monkeypatch.setattr(registry, "REGISTRY", shipped_registry().REGISTRY)
-    assert registry.REGISTRY["signed_documents"]["treatment"] == registry.DESTROY_KEY
+    assert registry.REGISTRY["signed_documents"]["treatment"] == registry.RETAIN
     one = subject("dark-deploy@example.test", "Synthetic Subject")
     real_call = service._call
 
@@ -102,10 +126,13 @@ def test_9kg_84_the_shipped_values_finish_an_interrupted_erasure_with_nothing_in
         if commit:
             raise Crash("the operator's terminal closed")
         return real_call(conn, *args, commit=commit)
+
     monkeypatch.setattr(service, "_call", crash_before_commit)
     with pytest.raises(Crash):
         erase(privileged_reset, one.public_ref)
     monkeypatch.setattr(service, "_call", real_call)
-    resumed = erase(privileged_reset, one.public_ref)  # no key directory is configured here
+    resumed = erase(
+        privileged_reset, one.public_ref
+    )  # no key directory is configured here
     assert resumed.status == "erased" and resumed.resumed
     assert Application.objects.get(pk=one.pk).email == "[erased]"

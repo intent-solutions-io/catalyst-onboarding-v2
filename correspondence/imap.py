@@ -165,11 +165,37 @@ class MailboxClient:
     def append(self, folder: str, data: bytes) -> None:
         self._ok(self.imap.append(f'"{folder}"', None, None, data))
 
-    def select(self, folder: str) -> None:
+    def select(self, folder: str) -> int:
         """Writable selection (asa: deleting an erased person's copies)."""
         typ, _ = self.imap.select(f'"{folder}"')
         if typ != "OK":
             raise MailboxError("folder_missing")
+
+        validity = self.imap.untagged_responses.get("UIDVALIDITY", [None])[-1]
+        if validity is None:
+            raise MailboxError("protocol_error")
+        return int(validity)
+
+    def uids_between(self, first: int, last: int) -> list[int]:
+        """An inclusive, bounded UID range; an empty interval needs no mailbox search."""
+        if first > last:
+            return []
+        data = self._ok(self.imap.uid("SEARCH", "UID", f"{first}:{last}"))
+        return sorted(
+            {
+                uid
+                for token in (data[0] or b"").split()
+                if first <= (uid := int(token)) <= last
+            }
+        )
+
+    def contains_uid(self, uid: int) -> bool:
+        return bool(self.uids_between(uid, uid))
+
+    def require_scoped_expunge(self) -> None:
+        capabilities = set(b" ".join(self._ok(self.imap.capability())).upper().split())
+        if not capabilities.intersection({b"UIDPLUS", b"IMAP4REV2"}):
+            raise MailboxError("scoped_expunge_unavailable")
 
     def delete_uids(self, uids: list[int]) -> None:
         """asa: flag exactly these UIDs \\Deleted in the selected folder and expunge exactly them (RFC 4315 UID

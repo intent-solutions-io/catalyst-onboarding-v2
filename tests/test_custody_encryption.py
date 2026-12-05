@@ -537,8 +537,8 @@ def test_9kg_34_the_registry_admits_destroy_key_for_signed_documents_only(monkey
         }
     )
     assert (
-        registry.REGISTRY["signed_documents"]["treatment"] == registry.DESTROY_KEY
-    )  # 9kg.84, provisional
+        registry.REGISTRY["signed_documents"]["treatment"] == registry.RETAIN
+    )  # A11: the unresolved R3 clock cannot authorize key destruction
     assert set(catalog.TABLES["agreements_custodyenvelope"].columns().values()) == {
         "non_personal"
     }
@@ -546,6 +546,54 @@ def test_9kg_34_the_registry_admits_destroy_key_for_signed_documents_only(monkey
         "custody_key_destroyed" in journal.KINDS
         and "keys_destroyed" in journal.KINDS["erasure_complete"]
     )
+
+
+def test_a11_pending_custody_disposition_preserves_both_keys_and_the_signed_copy(
+    privileged_reset, decided, custody, settings, monkeypatch
+):
+    from tests.test_erasure_registry_lock import shipped_registry
+
+    monkeypatch.setattr(registry, "REGISTRY", shipped_registry().REGISTRY)
+    app = subject()
+    pdf = b"%PDF-1.7 synthetic retained agreement"
+    document = drill.synthetic_document(app, pdf)
+    ref = document.envelope.key_ref
+    result = erase(privileged_reset, app.public_ref)
+    assert result.retained == ["custody_documents", "linked_mail_review"]
+    assert result.keys_destroyed == 0
+    settings.CATALYST_ENV = (
+        "production"  # isolated key directories and synthetic document
+    )
+    with pytest.raises(
+        keystore.KeyStoreError, match="custody_retention_review_required"
+    ):
+        keystore.destroy(str(app.public_ref), [ref])
+    assert keystore.present(ref) == (True, True)
+    assert (
+        storage.read(
+            document.storage_key, document.sha256, document.size, document.envelope
+        )
+        == pdf
+    )
+    assert not any(e.kind == keystore.DESTROYED for e in journal.read())
+
+
+def test_a11_unexplained_missing_key_cannot_be_certified_as_destroyed(
+    privileged_reset, decided, custody, settings, monkeypatch
+):
+    monkeypatch.setattr(registry, "REGISTRY", DESTROYING)
+    app = subject()
+    document = drill.synthetic_document(app, b"%PDF-1.7 synthetic")
+    ref = document.envelope.key_ref
+    (Path(settings.CATALYST_CUSTODY_KEY_MIRROR_DIR) / f"{ref}.key").unlink()
+    with pytest.raises(keystore.KeyStoreError, match="key_needs_recovery"):
+        keystore.destroy(str(app.public_ref), [ref])
+    with pytest.raises(service.Refused, match="custody_key_needs_recovery"):
+        erase(privileged_reset, app.public_ref)
+    app.refresh_from_db()
+    assert app.email == "grace@example.test" and not erasure_entries()
+    assert keystore.present(ref) == (True, False)
+    assert not any(e.kind == keystore.DESTROYED for e in journal.read())
 
 
 def test_9kg_34_the_erasure_destroys_the_subjects_custody_keys_under_destroy_key_and_records_it(
@@ -563,7 +611,7 @@ def test_9kg_34_the_erasure_destroys_the_subjects_custody_keys_under_destroy_key
     )
     refs = [d.envelope.key_ref for d in documents]
     outcome = erase(privileged_reset, app.public_ref)
-    assert outcome.status == "erased" and outcome.retained == []
+    assert outcome.status == "erased" and outcome.retained == ["linked_mail_review"]
     assert (outcome.keys_destroyed, outcome.key_files_removed) == (
         2,
         4,
@@ -599,9 +647,9 @@ def test_9kg_34_the_erasure_destroys_the_subjects_custody_keys_under_destroy_key
         complete.data["custody"],
     ) == (2, 4, "keys_destroyed")
     assert complete.data["status"] == "erased"
-    assert (
-        record.fold(entries, KEY.encode())[str(app.public_ref)].retained == set()
-    )  # custody no longer retained
+    assert record.fold(entries, KEY.encode())[str(app.public_ref)].retained == {
+        "linked_mail_review"
+    }  # custody no longer retained
     count = len(journal.read())
     again = erase(
         privileged_reset, app.public_ref
@@ -616,7 +664,7 @@ def test_9kg_34_under_retain_custody_is_reported_retained_and_a_later_destroy_ke
     ref = drill.synthetic_document(app, b"%PDF-1.7 synthetic").envelope.key_ref
     first = erase(privileged_reset, app.public_ref)  # DECIDED: signed_documents retain
     assert (
-        first.retained == ["custody_documents"]
+        first.retained == ["custody_documents", "linked_mail_review"]
         and first.keys_destroyed == 0
         and keystore.present(ref) == (True, True)
     )
@@ -628,7 +676,7 @@ def test_9kg_34_under_retain_custody_is_reported_retained_and_a_later_destroy_ke
         second.keys_destroyed,
         second.key_files_removed,
         second.retained,
-    ) == ("erased", 0, 1, 2, [])
+    ) == ("erased", 0, 1, 2, ["linked_mail_review"])
     assert keystore.present(ref) == (False, False)
 
 
@@ -1253,6 +1301,16 @@ def test_9kg_34_reap_lists_then_removes_planted_orphans_and_status_is_unhealthy_
         "catalyst_custody_keys", "--reap-orphans"
     )  # too young: a write in progress is left alone
     assert report["orphan_keys"] == 0
+    env = settings.CATALYST_ENV
+    settings.CATALYST_ENV = (
+        "production"  # a restore can leave genuine keys without a current row
+    )
+    code, report = command(
+        "catalyst_custody_keys", "--reap-orphans", "--confirm", "--min-age-seconds", "0"
+    )
+    assert code == 1 and report["refused"] == "custody_retention_review_required"
+    assert keystore.present(orphan_key) == (True, True)
+    settings.CATALYST_ENV = env
     code, report = command(
         "catalyst_custody_keys", "--reap-orphans", "--confirm", "--min-age-seconds", "0"
     )
@@ -1287,6 +1345,12 @@ def test_9kg_34_the_erasure_refuses_while_a_migrated_documents_plaintext_lingers
     document = drill.synthetic_document(app, b"%PDF-1.7 synthetic legacy", sealed=False)
     _interrupted_migration(document)
     assert (custody / document.storage_key).exists()
+    moved = custody.with_name("custody-unmounted")
+    custody.rename(moved)
+    with pytest.raises(service.Refused, match="custody_storage_unavailable"):
+        erase(privileged_reset, app.public_ref)
+    assert not custody.exists() and not erasure_entries()
+    moved.rename(custody)
     with pytest.raises(service.Refused, match="custody_plaintext_lingering"):
         erase(privileged_reset, app.public_ref)
     assert (
@@ -1348,6 +1412,12 @@ def test_9kg_34_the_sweep_finishes_journaled_destructions_without_the_wrapping_k
 
     document = drill.synthetic_document(subject(), b"%PDF-1.7 synthetic")
     ref = document.envelope.key_ref
+    # A completed rotation re-encrypts the same data key with independently randomized nonces.
+    settings.CATALYST_CUSTODY_NEXT_WRAPPING_KEY = secrets.token_hex(32)
+    code, report = command("catalyst_custody_keys", "--rotate", "--expect-head", "none")
+    assert code == 0, report
+    settings.CATALYST_CUSTODY_WRAPPING_KEY = settings.CATALYST_CUSTODY_NEXT_WRAPPING_KEY
+    settings.CATALYST_CUSTODY_NEXT_WRAPPING_KEY = ""
     copies = {
         d: (Path(d) / f"{ref}.key").read_bytes()
         for d in (
@@ -1355,7 +1425,12 @@ def test_9kg_34_the_sweep_finishes_journaled_destructions_without_the_wrapping_k
             settings.CATALYST_CUSTODY_KEY_MIRROR_DIR,
         )
     }
-    keystore.destroy(str(document.application.public_ref), [ref])
+    assert len(set(copies.values())) == 2
+    leftover = Path(settings.CATALYST_CUSTODY_KEY_DIR) / f"{ref}.key.rotating"
+    leftover.write_bytes(next(iter(copies.values())))
+    leftover.chmod(0o600)
+    assert keystore.destroy(str(document.application.public_ref), [ref]) == 3
+    assert not leftover.exists()
     for directory, blob in copies.items():  # a restored volume brings both copies back
         (Path(directory) / f"{ref}.key").write_bytes(blob)
         (Path(directory) / f"{ref}.key").chmod(0o600)
@@ -1378,6 +1453,18 @@ def test_9kg_34_the_sweep_finishes_journaled_destructions_without_the_wrapping_k
     settings.CATALYST_ERASURE_KEY = erasure_key  # the lift holds it
     assert keystore.sweep(require_key=True) == {"status": "swept", "removed": 2}
     assert keystore.present(ref) == (False, False) and keystore.sweep()["removed"] == 0
+    primary = Path(settings.CATALYST_CUSTODY_KEY_DIR)
+    temporary = primary / f"{ref}.key.rotating"
+    unrelated = primary / f"{uuid.uuid4().hex}.key.rotating"
+    for file in (temporary, unrelated):
+        file.write_bytes(next(iter(copies.values())))
+        file.chmod(0o600)
+    assert service._pending([ref]) == [ref]
+    with pytest.raises(keystore.KeyStoreError, match="unresolved_key_store_files"):
+        keystore.sweep(require_key=True)
+    assert not temporary.exists() and unrelated.exists()
+    unrelated.unlink()  # stand in for an independently resolved synthetic store
+    assert keystore.sweep(require_key=True) == {"status": "swept", "removed": 0}
     (Path(settings.CATALYST_CUSTODY_KEY_MIRROR_DIR) / keystore.MARKER).unlink()
     settings.CATALYST_ERASURE_KEY = ""
     with pytest.raises(
@@ -1386,6 +1473,8 @@ def test_9kg_34_the_sweep_finishes_journaled_destructions_without_the_wrapping_k
         sweep_custody_keys()  # web and worker refuse to start rather than run with an unchecked store
     settings.CATALYST_CUSTODY_KEY_DIR = settings.CATALYST_CUSTODY_KEY_MIRROR_DIR = ""
     assert keystore.sweep() == {"status": "not_configured", "removed": 0}
+    with pytest.raises(keystore.KeyStoreError, match="key_store_unavailable"):
+        keystore.sweep(require_key=True)  # restore cannot attest to the two directories
     root = (
         Path(__file__).resolve().parent.parent
     )  # where it runs: the lift, the worker's start, the web's start
@@ -1599,7 +1688,11 @@ def test_9kg_34_a_document_left_in_the_clear_past_the_dry_run_is_refused_after_t
         )  # the resumed branch makes the same check
     assert command("catalyst_custody_keys", "--migrate", "--confirm")[1]["sealed"] == 1
     outcome = erase(privileged_reset, app.public_ref)
-    assert outcome.resumed and outcome.keys_destroyed == 2 and outcome.retained == []
+    assert (
+        outcome.resumed
+        and outcome.keys_destroyed == 2
+        and outcome.retained == ["linked_mail_review"]
+    )
     assert record.list_open()["open"] == []
 
 

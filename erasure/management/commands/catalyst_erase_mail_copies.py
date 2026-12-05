@@ -1,88 +1,205 @@
-"""Delete an erased person's mail copies through the worker (bead asa).
-
-    manage.py catalyst_erase_mail_copies --subject <public reference> --address <the person's address>
-    manage.py catalyst_erase_mail_copies --subject <public reference> --status
-
-Run by the owner (connected as the owner role, like the other setup commands; the retention login may not write the
-ledger). The first form checks that the application with that public reference is erased (its identity key is the
-erasure tombstone), then queues one `erase_mail_copies` action carrying only a keyed digest of the address
-(correspondence.erasure_mail). The address typed here is never stored or printed. The worker, the only process that may
-open the mailbox, deletes the matching copies from the filed-sent and collected folders. `--status` prints the action's
-state and its counts. Once it reads `done`, record each owed handoff with the retention login, as for any provider:
-`catalyst_erase --subject <ref> --handoff mail_sent --completed-on <date>` (and `mail_inbox`).
-Prints one JSON line; exit 0 on success, 1 when refused.
-"""
+"""Inventory a captured mailbox identity; separately record one reviewed owner decision."""
 
 import json
 import uuid
+from pathlib import Path
 
-from django.core.management.base import BaseCommand
-
-from applications.models import Application
+from django.core.management.base import BaseCommand, CommandError
+from applications.models import ApplicationEvent
 from config import runtime
-from correspondence import erasure_mail
+from correspondence import erasure_mail as mail
 from workflow.models import PendingAction
 
 
 class Command(BaseCommand):
-    help = "Queue the deletion of an erased person's mail copies by the worker, or show its state."
+    help = "Request a read-only inventory page, approve the exact reviewed UID, hold the subject, or show status."
 
     def add_arguments(self, parser):
-        parser.add_argument(
-            "--subject", required=True, help="the erased application's public reference"
+        parser.add_argument("--subject", required=True)
+        parser.add_argument("--request", help="Signed erasure intent digest")
+        identity = parser.add_mutually_exclusive_group()
+        identity.add_argument(
+            "--address", default="", help="Previously captured identity; never printed"
+        )
+        identity.add_argument(
+            "--address-file",
+            help="Read the identity from a restricted file without placing it in command history",
         )
         parser.add_argument(
-            "--address",
-            default="",
-            help="the person's address (never stored or printed)",
+            "--reconcile",
+            type=int,
+            help="Read-only check of a previously attempted approved decision ID",
+        )
+        parser.add_argument("--status", action="store_true")
+        parser.add_argument(
+            "--scope-id",
+            type=int,
+            help="Retire an exact stored lookup scope under its subject/request even during restore",
+        )
+        parser.add_argument("--folder", choices=["inbox", "sent"])
+        parser.add_argument(
+            "--scan-ref",
+            default="initial",
+            help="New bounded reference for a separately requested rescan",
         )
         parser.add_argument(
-            "--status", action="store_true", help="show the deletion's state"
+            "--previous",
+            type=int,
+            default=0,
+            help="Previous inventory page for a continuation",
+        )
+        parser.add_argument("--after", type=int, default=0)
+        parser.add_argument("--inventory-id", type=int)
+        parser.add_argument("--uid", type=int)
+        parser.add_argument(
+            "--approve",
+            help="Exact binding from the reviewed inventory; reviewer examined the complete message and established single-subject scope and release of holds",
+        )
+        parser.add_argument(
+            "--review", help="Restricted JSON decision record for this exact binding"
+        )
+        parser.add_argument(
+            "--retire",
+            action="store_true",
+            help="Remove the lookup tag when its authorized operational purpose ends",
+        )
+        parser.add_argument("--hold", action="store_true")
+        parser.add_argument(
+            "--approval-ref", help="Attributable primary case-specific decision"
         )
 
-    def refuse(self, code):
-        self.stderr.write(f"mail erasure refused: {code}")
-        raise SystemExit(1)
-
-    def handle(self, *args, subject, address, status, **options):
+    def handle(
+        self,
+        *args,
+        subject,
+        request,
+        address,
+        address_file,
+        scope_id,
+        status,
+        folder,
+        after,
+        previous,
+        scan_ref,
+        inventory_id,
+        reconcile,
+        uid,
+        approve,
+        hold,
+        retire,
+        review,
+        approval_ref,
+        **opts,
+    ):
         if runtime.process_kind() in runtime.ENFORCED_KINDS:
-            self.refuse("not_a_management_process")
+            raise CommandError("not_a_management_process")
         try:
             subject = str(uuid.UUID(subject))
         except ValueError:
-            self.refuse("malformed_request")
-        if bool(address) == bool(status):
-            self.refuse("give_either_address_or_status")
+            raise CommandError("malformed_request") from None
         if status:
-            action = PendingAction.objects.filter(
-                kind=erasure_mail.KIND, subject_id=subject
-            ).first()
-            if action is None:
-                self.refuse("not_queued")
+            actions = PendingAction.objects.filter(
+                kind=mail.KIND, subject_id=subject
+            ).order_by("id")
+            pages = ApplicationEvent.objects.filter(
+                application__public_ref=subject, kind=mail.INVENTORY
+            ).order_by("id")
             self.stdout.write(
                 json.dumps(
                     {
-                        "subject": subject,
-                        "state": action.status,
-                        "result": action.last_error,
-                        "attempts": action.attempts,
-                    },
-                    sort_keys=True,
+                        "actions": list(
+                            actions.values("id", "status", "last_error", "attempts")
+                        ),
+                        "inventories": list(pages.values("id", "data")),
+                        "scopes": list(
+                            mail.MailErasureScope.objects.filter(
+                                subject_ref=subject
+                            ).values("id", "request_ref")
+                        ),
+                        "decisions": list(
+                            mail.MailErasureDecision.objects.filter(
+                                scope__subject_ref=subject
+                            ).values(
+                                "id",
+                                "scope_id",
+                                "inventory_id",
+                                "uid",
+                                "decision",
+                                "binding",
+                                "evidence_sha256",
+                                "approval_ref",
+                            )
+                        ),
+                    }
                 )
             )
             return
-        application = Application.objects.filter(public_ref=subject).first()
-        if application is None or not application.email_key.startswith("erased:"):
-            self.refuse(
-                "not_erased"
-            )  # only an erased person's copies are deleted this way
         try:
-            action = erasure_mail.queue(subject, address)
-        except ValueError:
-            self.refuse("not_an_email_address")
+            if sum(bool(i) for i in (folder, approve, hold, retire, reconcile)) != 1:
+                raise mail.Refused("choose_inventory_approval_or_hold")
+            if scope_id and not retire:
+                raise mail.Refused("scope_id_for_retirement_only")
+            if retire and scope_id:
+                scope = mail.MailErasureScope.objects.filter(
+                    pk=scope_id, subject_ref=subject, request_ref=request
+                ).first()
+                if not scope:
+                    raise mail.Refused("scope_missing")
+            elif reconcile:
+                prior = (
+                    mail.MailErasureDecision.objects.select_related("scope")
+                    .filter(
+                        pk=reconcile,
+                        decision="approve",
+                        scope__subject_ref=subject,
+                        scope__request_ref=request,
+                    )
+                    .first()
+                )
+                if not prior:
+                    raise mail.Refused("approval_missing")
+                scope = prior.scope
+            else:
+                if address_file:
+                    with Path(address_file).open("rb") as source:
+                        raw = source.read(1025)
+                    if len(raw) > 1024:
+                        raise mail.Refused("invalid_identity")
+                    address = raw.decode("utf-8").strip()
+                scope = mail.scope_for(subject, request, address)
+            if reconcile:
+                row = mail.reconcile(scope, reconcile, scan_ref)
+            elif folder:
+                row = mail.inventory(scope, folder, after, previous, scan_ref)
+            elif hold or retire:
+                row = mail.decide(scope, "hold" if hold else "retire", approval_ref)
+            else:
+                event = ApplicationEvent.objects.filter(
+                    pk=inventory_id,
+                    kind=mail.INVENTORY,
+                    application__public_ref=subject,
+                ).first()
+                if not review:
+                    raise mail.Refused("case_specific_review_incomplete")
+                with Path(review).open("rb") as source:
+                    body = source.read(8193)
+                if len(body) > 8192:
+                    raise mail.Refused("review_record_too_large")
+                row = mail.decide(
+                    scope,
+                    "approve",
+                    approval_ref,
+                    event=event,
+                    uid=uid or 0,
+                    binding=approve,
+                    review=json.loads(body),
+                )
+        except mail.journal.JournalError:
+            raise CommandError("journal_unavailable") from None
+        except (mail.Refused, ValueError) as exc:
+            raise CommandError(
+                str(exc) if isinstance(exc, mail.Refused) else "invalid_identity"
+            ) from None
         self.stdout.write(
-            json.dumps(
-                {"status": "queued", "subject": subject, "state": action.status},
-                sort_keys=True,
-            )
+            json.dumps({"id": row.pk, "status": getattr(row, "status", "held")})
         )

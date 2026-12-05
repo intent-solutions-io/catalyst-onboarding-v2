@@ -340,6 +340,16 @@ TABLES = {
             " application_id supersedes_id template_version_id staff_draft_id"
         ),
     ),
+    # Restricted request-local lookup/binding material. These tags remain linkable under
+    # the application secret and are never classified as anonymous business fields.
+    "correspondence_mailerasurescope": Table(
+        other="id subject_ref request_ref", secret="address_tag"
+    ),
+    "correspondence_mailerasuredecision": Table(
+        other="id scope_id inventory_id uid decision approval_ref created_at",
+        secret="binding evidence_sha256",
+        staff="actor",
+    ),
     "correspondence_addresschange": Table(  # 039 slice G
         selector=APP,
         subject={"new_address": S("mail_derivatives")},
@@ -632,6 +642,9 @@ REFUSALS = {
     "CE006": "malformed_request",
     "CE007": "not_the_retention_role",
     "CE008": "no_restore_hold",
+    "CE009": "subject_scope_ambiguous",
+    "CE010": "protective_hold",
+    "CE011": "shared_derivative_review",
 }
 # config.backup.RESTORE_HOLD, the row a restore writes (tests pin that the two agree): the replay variant of the erase
 # function (9kg.25) runs only while it is present, so it can never skip the refusals on a database in service.
@@ -745,6 +758,20 @@ def update_statements(existing: dict) -> list[tuple[str, str, str]]:
     `delete` class."""
     out = []
     for table, spec in TABLES.items():
+        selector = spec.selector
+        if "correspondence_mailerasurescope" in existing:
+            if table == "applications_memberagreementonfile":
+                # A matching address cannot establish ownership of a historical agreement.
+                continue
+            if table == "applications_invitation":
+                selector = "public_id = p_subject OR application_id = ANY(v_apps)"
+            if table in {
+                "correspondence_inboundmessage",
+                "correspondence_replyinterpretation",
+            }:
+                # The collector does not persist a complete parties-and-ownership inventory.
+                # Preserve the received material and its direct interpretation for adjudication.
+                continue
         columns = _present(existing, table, subject_columns(table))
         by_class = {}
         for column, subject in columns.items():
@@ -755,7 +782,7 @@ def update_statements(existing: dict) -> list[tuple[str, str, str]]:
                     (
                         cls,
                         table,
-                        f"DELETE FROM public.{_q(table)} WHERE {spec.selector}",
+                        f"DELETE FROM public.{_q(table)} WHERE {selector}",
                     )
                 )
                 continue
@@ -767,7 +794,7 @@ def update_statements(existing: dict) -> list[tuple[str, str, str]]:
                 (
                     cls,
                     table,
-                    f"UPDATE public.{_q(table)} SET {sets} WHERE ({spec.selector})"
+                    f"UPDATE public.{_q(table)} SET {sets} WHERE ({selector})"
                     f" AND ROW({targets}) IS DISTINCT FROM ROW({values})",
                 )
             )
@@ -825,6 +852,100 @@ REPLAY_ORPHAN_KEY = """  -- 9kg.71: a verified address may find restored orphan 
 """
 
 
+# A11: only the retention login receives this transient result. The durable record holds one
+# keyed scope commitment. Addresses and orphan message identifiers are never journal payloads.
+SUBJECT_SCOPE = """
+  IF cardinality(v_apps) > 1 OR (cardinality(v_apps) > 0 AND NOT (p_subject = ANY(v_refs))
+      AND NOT EXISTS (SELECT 1 FROM public.applications_invitation i WHERE i.public_id = p_subject
+                      AND i.application_id = ANY(v_apps))) THEN
+    RAISE EXCEPTION 'erasure: multiple application subjects' USING ERRCODE = 'CE009';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.firstgen_importedrecord r WHERE r.application_id = ANY(v_apps)
+             AND r.v1_table IN ('inbound_message','outbound_message') AND r.data <> '{}'::jsonb) THEN
+    RAISE EXCEPTION 'erasure: imported mailbox records require scope review' USING ERRCODE = 'CE011';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.firstgen_importedcase c WHERE c.application_id = ANY(v_apps)) THEN
+    v_retained := v_retained || 'imported_identity_review'::text;
+  END IF;
+  SELECT ARRAY(SELECT DISTINCT lower(c.new_address) FROM public.correspondence_addresschange c
+         WHERE c.application_id = ANY(v_apps) AND c.state = 'confirmed' AND strpos(c.new_address,'@') > 0
+         ORDER BY 1) INTO v_history;
+  IF EXISTS (SELECT 1 FROM public.applications_application a WHERE NOT (a.id = ANY(v_apps))
+             AND (a.email_key = ANY(v_history) OR a.email_key = v_key))
+     OR EXISTS (SELECT 1 FROM public.correspondence_addresschange c WHERE NOT (c.application_id = ANY(v_apps))
+             AND c.state = 'confirmed' AND (lower(c.new_address) = ANY(v_history) OR lower(c.new_address) = v_key)) THEN
+    RAISE EXCEPTION 'erasure: identity also appears on another case' USING ERRCODE = 'CE009';
+  END IF;
+  SELECT ARRAY(
+    SELECT a.email_key FROM public.applications_application a WHERE a.id = ANY(v_apps)
+      AND a.contact_verified_at IS NOT NULL AND strpos(a.email_key, '@') > 0 AND EXISTS (
+        SELECT 1 FROM public.applications_contactchallenge c WHERE c.application_id = a.id
+          AND c.used_at IS NOT NULL AND c.superseded_at IS NULL AND lower(c.email_at_issue) = a.email_key)
+    UNION
+    SELECT lower(c.new_address) FROM public.correspondence_addresschange c
+      JOIN public.correspondence_approvedmessage o ON o.id = c.verified_request_id AND o.application_id = c.application_id
+      JOIN public.correspondence_approvedmessage n ON n.id = c.new_address_challenge_id AND n.application_id = c.application_id
+      WHERE c.application_id = ANY(v_apps) AND c.state = 'confirmed' AND lower(n.recipient) = lower(c.new_address)
+        AND strpos(c.new_address,'@') > 0 AND c.new_confirmed_at IS NOT NULL AND c.verified_confirmed_at IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM (VALUES ('old_address',o.send_ref),('new_address',n.send_ref)) AS side(purpose,send_ref)
+          WHERE NOT EXISTS (SELECT 1 FROM public.applications_applicationevent e WHERE e.application_id = c.application_id
+            AND e.actor_type = 'applicant' AND e.kind = 'mail_action_proof_confirmed'
+            AND e.data->>'subject' = c.public_id::text AND e.data->>'purpose' = side.purpose
+            AND e.data->>'send' = side.send_ref::text))
+      ORDER BY 1) INTO v_identities;
+  SELECT ARRAY(SELECT m.public_id FROM public.correspondence_inboundmessage m
+    WHERE m.application_id IS NULL AND (m.from_normalized = v_key OR m.from_normalized = ANY(v_history))
+    ORDER BY m.public_id) INTO v_orphans;
+  SELECT ARRAY(
+      SELECT 'invitation:' || i.public_id::text FROM public.applications_invitation i
+        WHERE i.public_id <> p_subject AND (i.application_id IS NULL OR NOT(i.application_id = ANY(v_apps)))
+          AND (i.email_key = v_key OR i.email_key = ANY(v_history))
+      UNION SELECT 'member:' || m.public_id::text FROM public.applications_memberagreementonfile m
+        WHERE m.email_key = v_key OR m.email_key = ANY(v_history)
+      ORDER BY 1) INTO v_unlinked;
+  IF EXISTS (SELECT 1 FROM public.applications_invitation i WHERE i.public_id <> p_subject
+             AND (i.application_id IS NULL OR NOT(i.application_id = ANY(v_apps)))
+             AND (i.email_key = v_key OR i.email_key = ANY(v_history))) THEN
+    v_retained := v_retained || 'unlinked_invitation'::text;
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.applications_memberagreementonfile m
+             WHERE m.email_key = v_key OR m.email_key = ANY(v_history)) THEN
+    v_retained := v_retained || 'historical_agreement_review'::text;
+  END IF;
+  SELECT ARRAY(SELECT m.public_id FROM public.correspondence_inboundmessage m WHERE m.application_id = ANY(v_apps)
+                AND (m.derived_text <> '[erased]' OR m.attachments <> '[]'::jsonb) ORDER BY m.public_id)
+    INTO v_linked;
+  IF cardinality(v_linked) > 0 THEN
+    v_retained := v_retained || 'linked_mail_review'::text;
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.correspondence_questionreplylink l JOIN public.correspondence_inboundmessage m
+             ON m.id=l.inbound_message_id WHERE m.application_id = ANY(v_apps) AND l.outcome <> '')
+      OR EXISTS (SELECT 1 FROM public.correspondence_replyinterpretation i
+                 WHERE i.application_id = ANY(v_apps) AND i.proposals <> '[]'::jsonb)
+      OR EXISTS (SELECT 1 FROM public.correspondence_agentreply r
+                 WHERE r.application_id = ANY(v_apps) AND r.approved_message_id IS NOT NULL) THEN
+    RAISE EXCEPTION 'erasure: correspondence-derived records require scope review' USING ERRCODE = 'CE011';
+  END IF;
+  IF cardinality(v_orphans) > 0 THEN
+    v_retained := v_retained || 'unattributed_mail'::text;
+  END IF;
+  IF cardinality(v_history) > 0 AND NOT (v_history <@ v_identities) THEN
+    v_retained := v_retained || 'historical_identity_review'::text;
+  END IF;
+"""
+
+CASE_HOLDS = """
+  IF EXISTS (SELECT 1 FROM public.workflow_automationpause h WHERE h.subject_type = 'application'
+             AND h.subject_id = ANY(v_refs))
+     OR EXISTS (SELECT 1 FROM public.correspondence_staffitem i WHERE i.application_id = ANY(v_apps)
+             AND i.status = 'open' AND i.reason_code IN ('identity_conflict','sanctions_concern','agent_identity_conflict',
+             'reply_unverified','reply_auth_failed','sender_mismatch','hard_bounce','restore_recipient_identity',
+             'agent_fraud_or_security','agent_legal_interpretation','legal_hold','security_incident','agreement_integrity_hold')) THEN
+    RAISE EXCEPTION 'erasure: outstanding protective hold' USING ERRCODE = 'CE010';
+  END IF;
+"""
+
+
 MODEL_PROVIDER_HANDOFF = """EXISTS (SELECT 1 FROM public.assessments_assessmentinvocation i
              WHERE i.application_id = ANY(v_apps) AND i.reserved_requests > 0)
      OR EXISTS (SELECT 1 FROM public.assessments_assessmentrun r
@@ -856,6 +977,7 @@ def erase_sql(retention_literal: str, existing: dict, replay: bool = False) -> s
     open_statuses = ", ".join(_lit(s) for s in OPEN_ACTION_STATUSES)
     final = ", ".join(_lit(s) for s in FINAL_REVOCATION_STATES)
     known = ", ".join(_lit(c) for c in sorted(classes_in_map()))
+    scoped = "correspondence_mailerasurescope" in existing
     blocks = []
     for cls, table, statement in update_statements(existing):
         blocks.append(
@@ -923,6 +1045,33 @@ def erase_sql(retention_literal: str, existing: dict, replay: bool = False) -> s
     signature = (
         "p_classes text[], p_key text DEFAULT NULL)" if replay else "p_classes text[])"
     )
+    scope_columns = ""
+    scope_gate = ""
+    scope_result = ""
+    agent_provider = ""
+    if scoped:
+        agent_provider = (
+            " OR EXISTS (SELECT 1 FROM public.correspondence_agentreply ar "
+            "WHERE ar.application_id = ANY(v_apps) AND ar.reserved_requests > 0)"
+        )
+        scope_columns = """
+  v_identities text[];
+  v_history text[];
+  v_orphans uuid[];
+  v_unlinked text[];
+  v_linked uuid[];
+"""
+        scope_gate = SUBJECT_SCOPE + CASE_HOLDS
+        scope_result = """, 'mail_addresses', pg_catalog.to_jsonb(v_identities),
+          'address_history', pg_catalog.to_jsonb(v_history), 'unattributed_mail', pg_catalog.to_jsonb(v_orphans),
+          'unlinked_records', pg_catalog.to_jsonb(v_unlinked), 'linked_mail', pg_catalog.to_jsonb(v_linked)"""
+        if not replay:
+            scope_gate += f"""
+  IF EXISTS (SELECT 1 FROM public.workflow_automationpause h WHERE h.subject_type = {_lit(RESTORE_HOLD_ROW[0])}
+             AND h.subject_id = {_lit(RESTORE_HOLD_ROW[1])}::uuid) THEN
+    RAISE EXCEPTION 'erasure: outstanding restore hold' USING ERRCODE = 'CE010';
+  END IF;
+"""
     return f"""CREATE OR REPLACE FUNCTION public.{"catalyst_erase_replay" if replay else "catalyst_erase"}(p_subject uuid, p_authority text, p_reason text,
                                                  {signature}
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $fn$
@@ -937,7 +1086,7 @@ DECLARE
   v_retained text[] := ARRAY[]::text[];
 {CUSTODY_BEGIN}  v_custody_keys text[] := ARRAY[]::text[];
   v_custody_plaintext bigint := 0;
-{CUSTODY_END}  v_tombstoned boolean;
+{CUSTODY_END}{scope_columns}  v_tombstoned boolean;
 BEGIN
   IF NOT pg_catalog.pg_has_role(session_user, {retention_literal}, 'MEMBER') THEN
     RAISE EXCEPTION 'erasure: refused for this login' USING ERRCODE = 'CE007';
@@ -973,7 +1122,7 @@ BEGIN
       FROM (SELECT a.id, a.public_ref FROM public.applications_application a WHERE a.email_key = v_key
             ORDER BY a.id FOR UPDATE) s;
   END IF;
-{gates}  -- Provider-held copies (211.7.1, QA finding 12): a manual handoff each, recorded in the durable erasure record.
+{gates}{scope_gate}  -- Provider-held copies (211.7.1, QA finding 12): a manual handoff each, recorded in the durable erasure record.
   IF EXISTS (SELECT 1 FROM public.agreements_agreementinstance i WHERE i.application_id = ANY(v_apps)
              AND i.envelope_id <> '') THEN
     v_handoffs := v_handoffs || 'documenso'::text;
@@ -983,7 +1132,7 @@ BEGIN
     v_handoffs := v_handoffs || 'mail_sent'::text;
   END IF;
   IF EXISTS (SELECT 1 FROM public.correspondence_inboundmessage m WHERE m.application_id = ANY(v_apps)
-             OR m.from_normalized = v_key) THEN
+             OR m.from_normalized = v_key{" OR m.public_id = ANY(v_orphans)" if scoped else ""}) THEN
     v_handoffs := v_handoffs || 'mail_inbox'::text;
   END IF;
   IF EXISTS (SELECT 1 FROM public.provisioning_addressreservation r WHERE r.application_id = ANY(v_apps)
@@ -991,7 +1140,7 @@ BEGIN
                          AND q.status NOT IN ('awaiting_approval', 'superseded'))) THEN
     v_handoffs := v_handoffs || 'mail_host_mailbox'::text;
   END IF;
-  IF {MODEL_PROVIDER_HANDOFF} THEN
+  IF {MODEL_PROVIDER_HANDOFF}{agent_provider} THEN
     v_handoffs := v_handoffs || 'model_provider'::text;  -- what the model provider kept of a request, if anything
   END IF;
 {twenty}  -- Not erased by this function: the custody PDFs (registry row signed_documents; 9kg.34 destroys their keys).
@@ -1017,13 +1166,13 @@ BEGIN
   EXCEPTION WHEN SQLSTATE 'CE001' THEN
     RETURN pg_catalog.jsonb_build_object('status', 'nothing_to_erase', 'changed', 0, 'tables', '{{}}'::jsonb,
                                          'handoffs', pg_catalog.to_jsonb(v_handoffs),
-                                         'retained', pg_catalog.to_jsonb(v_retained){CUSTODY_BEGIN},
+                                         'retained', pg_catalog.to_jsonb(v_retained){scope_result}{CUSTODY_BEGIN},
                                          'custody_keys', pg_catalog.to_jsonb(v_custody_keys),
                                          'custody_plaintext', v_custody_plaintext{CUSTODY_END});
   END;
   RETURN pg_catalog.jsonb_build_object('status', 'erased', 'changed', v_total, 'tables', v_tables,
                                        'handoffs', pg_catalog.to_jsonb(v_handoffs),
-                                       'retained', pg_catalog.to_jsonb(v_retained){CUSTODY_BEGIN},
+                                       'retained', pg_catalog.to_jsonb(v_retained){scope_result}{CUSTODY_BEGIN},
                                        'custody_keys', pg_catalog.to_jsonb(v_custody_keys),
                                        'custody_plaintext', v_custody_plaintext{CUSTODY_END});
 END $fn$"""

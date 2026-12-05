@@ -11,13 +11,13 @@ database and outside the application backup set: a restore rolls the tables back
   the subject was destroyed (9kg.34; each destruction is its own `custody_key_destroyed` entry, written before the
   key's files are unlinked): the outcome (`erased`, `already_erased`, `nothing_to_erase`, or `refused_<code>` when the
   transaction refused after the intent), the number of values changed and the number of key files removed;
-- `erasure_handoff`: the owner's completion of a manual provider deletion (211.7.1, QA finding 12), with its date.
+- `erasure_handoff`: a dated operator observation about a named provider obligation. New observations can bind a
+  restricted receipt by digest. Historical dated completion claims remain operator-reported.
 
 Every entry's key is `erasure:<public reference>` (the application's `public_ref`, or an invitation's `public_id` for
-a person who never applied): a random identifier, never a numeric id, which recurs after a restore. Nothing else
-identifies the person: `subject` is HMAC-SHA-256 of the normalized email key under the erasure key, so the record is
+a person who never applied): a random identifier, never a numeric id, which recurs after a restore. The record remains linkable. The `subject` field is HMAC-SHA-256 of the normalized email key under the erasure key, so the record is
 sensitive (it can confirm a guessed address to whoever holds the key) but minimal (no address, name, body or
-username, and no copy of anything erased). The journal's own content allow-list enforces that shape. Every erasure
+username, and no copy of anything erased). New intents also include keyed commitments to scoped evidence sets. The journal's own content allow-list enforces that shape. Every erasure
 entry also carries `mac`, HMAC-SHA-256 under the erasure key over its kind, key and data: `fold` with the key skips
 (and reports) an entry that does not verify, so an intent, a completion or a handoff cannot be forged or altered by
 anyone who can write the journal but lacks the key (PR #99 security review).
@@ -211,6 +211,28 @@ def _append(kind: str, subject_ref, data: dict, secret: bytes):
     return entry
 
 
+def scope_commitments(subject_ref, result, secret):
+    """Commit to each set without preserving its members in the journal. A different request
+    subject, kind or member changes the keyed commitment, including on restore."""
+    fields = {}
+    for key, source in (
+        ("address_scope", "mail_addresses"),
+        ("history_scope", "address_history"),
+        ("orphan_scope", "unattributed_mail"),
+        ("unlinked_scope", "unlinked_records"),
+        ("linked_scope", "linked_mail"),
+    ):
+        members = sorted(set(result[source] or []))
+        if members:
+            payload = json.dumps(
+                [str(subject_ref), key, members], separators=(",", ":")
+            ).encode()
+            fields[key] = hmac.new(
+                secret, b"catalyst-erasure-scope-v1\0" + payload, hashlib.sha256
+            ).hexdigest()
+    return fields
+
+
 def append_intent(
     subject_ref,
     subject: str,
@@ -221,11 +243,14 @@ def append_intent(
     handoffs,
     retained,
     secret,
+    *,
+    scope=None,
 ):
     return _append(
         "erasure_intent",
         subject_ref,
         {
+            **({"scope_version": 1, **scope} if scope is not None else {}),
             "subject": subject,
             "key_id": kid,
             "authority": authority,
@@ -249,6 +274,9 @@ def append_complete(
     keys_destroyed: int = 0,
     key_files_removed: int = 0,
     custody_destroyed: bool = False,
+    *,
+    observed_retained=(),
+    observed_handoffs=(),
 ):
     data = {
         "subject": subject,
@@ -257,6 +285,10 @@ def append_complete(
         "changed": int(changed),
         "phase": "done",
     }
+    if observed_retained:
+        data["retained"] = sorted(set(observed_retained))
+    if observed_handoffs:
+        data["handoffs"] = sorted(set(observed_handoffs))
     if custody_destroyed:  # 9kg.34: every custody key of the subject verified gone; other completions keep their shape
         data.update(
             custody="keys_destroyed",
@@ -277,19 +309,36 @@ def completion_date(text: str) -> str:
     return day.isoformat()
 
 
-def append_handoff(subject_ref, provider: str, completed_on: str, secret):
-    if provider not in HANDOFFS:
+# A retention operator can record these observations. Independent mailbox evidence belongs
+# to the exact reviewed UID. None of these observations certifies a provider-wide deletion.
+HANDOFF_DISPOSITIONS = (
+    "requested",
+    "in_progress",
+    "operator_reported_complete",
+    "provider_acknowledged",
+    "retained_under_authority",
+    "failed",
+    "unknown",
+)
+
+
+def append_handoff(
+    subject_ref, provider, observed_on, secret, *, disposition, evidence_sha256=""
+):
+    if provider not in HANDOFFS or disposition not in HANDOFF_DISPOSITIONS:
         raise RecordError("malformed")
-    return _append(
-        "erasure_handoff",
-        subject_ref,
-        {
-            "provider": provider,
-            "completed_on": completion_date(completed_on),
-            "phase": "done",
-        },
-        secret,
-    )
+    if evidence_sha256 or disposition != "operator_reported_complete":
+        if not re.fullmatch(r"[0-9a-f]{64}", evidence_sha256):
+            raise RecordError("handoff_evidence_required")
+    data = {
+        "provider": provider,
+        "observed_on": completion_date(observed_on),
+        "disposition": disposition,
+        "phase": "observation",
+    }
+    if evidence_sha256:
+        data["evidence_sha256"] = evidence_sha256
+    return _append("erasure_handoff", subject_ref, data, secret)
 
 
 @dataclass
@@ -299,8 +348,10 @@ class Erasure:
     ref: str
     intent: object = None  # the last intent
     complete: object = None  # the last completion after that intent
+    completed_intents: list = field(default_factory=list)
     handoffs_owed: set = field(default_factory=set)
-    handoffs_done: dict = field(default_factory=dict)
+    handoffs_reported: dict = field(default_factory=dict)
+    latest_handoff: dict = field(default_factory=dict)
     retained: set = field(default_factory=set)
 
     @property
@@ -309,13 +360,13 @@ class Erasure:
 
     @property
     def erased(self) -> bool:
-        return self.complete is not None and self.complete.data.get("status") in DONE
+        return bool(self.completed_intents)
 
     @property
     def outstanding(self) -> list:
-        return (
-            sorted(self.handoffs_owed - set(self.handoffs_done)) if self.erased else []
-        )
+        # A dated operator statement is attributable evidence of the report. It cannot
+        # discharge a provider-wide obligation or a separate historical address scope.
+        return sorted(self.handoffs_owed) if self.erased else []
 
 
 def any_erasure(entries) -> bool:
@@ -340,16 +391,29 @@ def fold(entries, secret: bytes | None, forged: list | None = None) -> dict:
         state = out.setdefault(ref, Erasure(ref))
         if entry.kind == "erasure_intent":
             state.intent, state.complete = entry, None
-            state.handoffs_owed = set(entry.data.get("handoffs") or [])
-            state.retained = set(entry.data.get("retained") or [])
+
         elif entry.kind == "erasure_complete" and state.intent is not None:
             state.complete = entry
+            if entry.data.get("status") in DONE:
+                state.completed_intents.append(state.intent)
+                state.handoffs_owed.update(state.intent.data.get("handoffs") or [])
+                state.retained.update(state.intent.data.get("retained") or [])
+                state.retained.update(entry.data.get("retained") or [])
+                state.handoffs_owed.update(entry.data.get("handoffs") or [])
             if (
                 entry.data.get("custody") == "keys_destroyed"
             ):  # 9kg.34: retained until every key is verified gone
                 state.retained.discard("custody_documents")
         elif entry.kind == "erasure_handoff":
-            state.handoffs_done[entry.data["provider"]] = entry.data["completed_on"]
+            provider = entry.data["provider"]
+            # The old signed entry proved the operator recorded a date. Preserve the
+            # original statement and its date when later observations are appended.
+            disposition = entry.data.get("disposition", "operator_reported_complete")
+            state.latest_handoff[provider] = disposition
+            if disposition == "operator_reported_complete":
+                state.handoffs_reported[provider] = (
+                    entry.data.get("observed_on") or entry.data["completed_on"]
+                )
     return out
 
 
@@ -379,6 +443,18 @@ def _report(entries, secret) -> dict:
         "erased": sum(1 for s in state.values() if s.erased),
         "open": sorted(ref for ref, s in state.items() if s.open),
         "handoffs_outstanding": sum(len(s.outstanding) for s in state.values()),
+        "handoffs_by_disposition": {
+            code: sum(
+                s.latest_handoff.get(provider, "outstanding") == code
+                for s in state.values()
+                if s.erased
+                for provider in s.outstanding
+            )
+            for code in ("outstanding", *HANDOFF_DISPOSITIONS)
+        },
+        "handoffs_operator_reported": sum(
+            len(s.handoffs_reported) for s in state.values()
+        ),
         "retained": sum(len(s.retained) for s in state.values() if s.erased),
     }
 
@@ -389,7 +465,11 @@ def verify(expected_head: str) -> dict:
     handoff, or `none` when no erasure was ever made. Raises RecordError; returns counts and the open references
     (public references, never an address)."""
     secret = key()
-    entries = _read()
+    return verify_entries(expected_head, _read(), secret)
+
+
+def verify_entries(expected_head, entries, secret):
+    """Validate the same immutable journal prefix that the replay will use."""
     if expected_head != "none":
         found = HEAD.fullmatch(expected_head or "")
         if found is None or int(found.group(2)) < 1:

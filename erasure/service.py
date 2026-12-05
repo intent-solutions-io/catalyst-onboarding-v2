@@ -25,12 +25,14 @@ own references, so a class added later reaches it.
 """
 
 import hmac
+from uuid import UUID
 from dataclasses import dataclass
 
 from django.conf import settings
 from psycopg import errors
 
 from agreements import keystore
+from config import runtime
 from erasure import catalog, record, registry
 from workflow import journal
 
@@ -99,20 +101,86 @@ def _call(conn, subject_ref, authority, reason, classes, *, commit: bool) -> dic
         conn.rollback()
         raise Refused(_code(exc)) from None
     if commit:
+        try:
+            if result["status"] == "erased":
+                _capture_mail_scope(conn, subject_ref, result)
+        except Exception:
+            conn.rollback()
+            raise
         conn.commit()
     else:
         conn.rollback()
     return result
 
 
-def erase(conn, subject_ref: str, authority: str, reason: str, rows=None) -> Outcome:
-    """Erase the person behind `subject_ref` (an application's public_ref, or an invitation's public_id). `conn` is a
-    psycopg connection as the retention role, not in a transaction. `rows` replaces the registry (tests).
+def _capture_mail_scope(conn, subject_ref, result):
+    # The function still holds the case lock. Scope capture and the local tombstones
+    # commit atomically. Historical intents never acquire new destructive scope here.
+    from correspondence.erasure_mail import capture
 
-    A new erasure needs a registry with no problem. Finishing an open intent does not (the erasure already began and
-    stopping halfway helps nobody), but it takes nothing from the journal on trust: the classes come from the registry
-    in force, the authority and reason from this command, and while the row still holds a real key the intent's hash
-    must be that key's hash under the erasure key (an intent is also verified by its mac when folded)."""
+    secret = record.key()
+    forged = []
+    state = record.fold(journal.read(), secret, forged).get(str(subject_ref))
+    if str(subject_ref) in forged:
+        raise Refused("record_forged_entry")
+    if not state or not state.open:
+        raise Refused("record_intent_missing")
+    intent = state.intent.data
+    if intent.get("scope_version") != 1:
+        return
+    # A new destination or retained category must be recoverable from the signed
+    # intent even if the process dies immediately after the SQL commit.
+    if any(
+        set(result.get(field) or []) != set(intent.get(field) or [])
+        for field in ("handoffs", "retained")
+    ):
+        raise Refused("record_obligations_changed")
+    key = record.subject_key(intent, secret)
+    expected = record.scope_commitments(subject_ref, result, key)
+    if any(
+        expected.get(k) != intent.get(k)
+        for k in (
+            "address_scope",
+            "history_scope",
+            "orphan_scope",
+            "unlinked_scope",
+            "linked_scope",
+        )
+    ):
+        raise Refused("record_mail_scope_changed")
+    if not {"mail_sent", "mail_inbox"}.intersection(intent.get("handoffs") or []):
+        return
+    capture(conn, str(subject_ref), state.intent.hash, result["mail_addresses"] or [])
+
+
+def erase(conn, subject_ref: str, authority: str, reason: str, rows=None) -> Outcome:
+    """Serialize one case on its retention connection across both transactions and journal appends."""
+    _role_check(conn)
+    try:
+        subject_ref = str(UUID(str(subject_ref)))
+    except ValueError:
+        raise Refused("malformed_request") from None
+    lock = "catalyst:local-erasure:" + subject_ref
+    acquired = conn.execute(
+        "SELECT pg_catalog.pg_try_advisory_lock(pg_catalog.hashtextextended(%s, 0))",
+        [lock],
+    ).fetchone()[0]
+    conn.rollback()  # session advisory locks survive transaction rollback
+    if not acquired:
+        raise Refused("erasure_in_progress")
+    try:
+        return _erase(conn, subject_ref, authority, reason, rows)
+    finally:
+        if not conn.closed:
+            conn.rollback()
+            conn.execute(
+                "SELECT pg_catalog.pg_advisory_unlock(pg_catalog.hashtextextended(%s, 0))",
+                [lock],
+            )
+            conn.commit()
+
+
+def _erase(conn, subject_ref, authority, reason, rows):
     rows = registry.current() if rows is None else rows
     if not catalog.CODE.fullmatch(authority or "") or not catalog.CODE.fullmatch(
         reason or ""
@@ -125,7 +193,6 @@ def erase(conn, subject_ref: str, authority: str, reason: str, rows=None) -> Out
         raise Refused(f"record_{exc.code}") from None
     except journal.JournalError as exc:
         raise Refused(f"record_{exc.code}") from None
-    _role_check(conn)
     forged = []
     state = record.fold(entries, secret, forged).get(str(subject_ref))
     if str(subject_ref) in forged:
@@ -180,15 +247,28 @@ def erase(conn, subject_ref: str, authority: str, reason: str, rows=None) -> Out
             _refuse_lingering_plaintext(conn, dry.get("custody_keys") or [])
         keys_left = destroy and bool(_pending(dry.get("custody_keys") or []))
         if dry["status"] == "nothing_to_erase" and not keys_left:
+            outstanding = set(state.outstanding if state else [])
+            retained = state.retained if state else set()
+            current_retained = _retained(
+                dry, destroy and _all_destroyed(dry.get("custody_keys") or [])
+            )
+            new_handoffs = set(dry.get("handoffs") or []) - outstanding
+            new_retained = set(current_retained) - retained
+            if new_handoffs or new_retained:
+                # A tombstone can acquire new provider evidence without any mutable
+                # local fields. Its existing receipt cannot cover that new scope.
+                raise Refused(
+                    "new_erasure_obligations_require_review",
+                    sorted(f"handoff:{code}" for code in new_handoffs)
+                    + sorted(f"retained:{code}" for code in new_retained),
+                )
             return Outcome(
                 "nothing_to_erase",
                 str(subject_ref),
                 0,
-                [],
+                sorted(outstanding),
                 record.head_string(),
-                retained=_retained(
-                    dry, destroy and _all_destroyed(dry.get("custody_keys") or [])
-                ),
+                retained=sorted(retained),
             )
         if real_key:
             subject = record.subject_hash(email_key, secret)
@@ -210,6 +290,9 @@ def erase(conn, subject_ref: str, authority: str, reason: str, rows=None) -> Out
                 dry.get("handoffs") or [],
                 _retained(dry, False),
                 secret,
+                scope=record.scope_commitments(
+                    subject_ref, dry, record.verification_keys(secret)[kid]
+                ),
             )
         except record.RecordError as exc:
             raise Refused(f"record_{exc.code}") from None
@@ -246,6 +329,7 @@ def erase(conn, subject_ref: str, authority: str, reason: str, rows=None) -> Out
     elif status == "nothing_to_erase" and performed:
         status = "erased"  # the tables were already tombstoned; the custody keys were not (9kg.34)
     keys = len(refs) if destroy else 0
+    baseline = state.intent.data if resumed else dry
     _complete(
         subject_ref,
         subject,
@@ -256,6 +340,12 @@ def erase(conn, subject_ref: str, authority: str, reason: str, rows=None) -> Out
         keys,
         files,
         custody_destroyed=destroy and bool(refs),
+        observed_retained=sorted(
+            set(result.get("retained") or []) - set(baseline.get("retained") or [])
+        ),
+        observed_handoffs=sorted(
+            set(result.get("handoffs") or []) - set(baseline.get("handoffs") or [])
+        ),
     )
     folded = record.fold(journal.read(), secret).get(str(subject_ref))
     return Outcome(
@@ -282,8 +372,8 @@ def _retained(result: dict, destroyed: bool) -> list:
 
 def _pending(refs) -> list:
     """The subject's custody keys not yet destroyed: not journaled as destroyed, or still present in a key directory
-    (an earlier erasure under `retain`, an interrupted destruction, a restored file). A reference absent but never
-    journaled is pending too: it is journaled and verified, never assumed. A key store that cannot be read refuses.
+    (an earlier erasure under `retain`, an interrupted destruction, a restored file). Unexplained missing or divergent
+    copies require recovery before a fresh intent or local scrub. A key store that cannot be read refuses.
     No references, nothing pending: the key store is not consulted (9kg.84)."""
     if not refs:
         return []
@@ -291,9 +381,7 @@ def _pending(refs) -> list:
         destroyed = keystore.journaled_destroyed(
             verify=True
         )  # the erase process holds the erasure key
-        return [
-            ref for ref in refs if ref not in destroyed or any(keystore.present(ref))
-        ]
+        return keystore.pending_destruction(refs, destroyed)
     except keystore.KeyStoreError as exc:
         raise Refused(f"custody_{exc.code}") from None
 
@@ -361,6 +449,8 @@ def _complete(
     keys_destroyed=0,
     key_files_removed=0,
     custody_destroyed=False,
+    observed_retained=(),
+    observed_handoffs=(),
 ):
     try:
         record.append_complete(
@@ -373,17 +463,31 @@ def _complete(
             keys_destroyed,
             key_files_removed,
             custody_destroyed,
+            observed_retained=observed_retained,
+            observed_handoffs=observed_handoffs,
         )
     except record.RecordError as exc:
         # The database transaction has committed; the intent stays open and the next run completes it.
         raise Refused(f"record_{exc.code}_after_commit") from None
 
 
-def handoff(subject_ref: str, provider: str, completed_on: str) -> str:
-    """Record the owner's completion of one manual provider deletion for an erased subject."""
+def handoff(
+    subject_ref: str,
+    provider: str,
+    completed_on: str,
+    *,
+    disposition="operator_reported_complete",
+    evidence_sha256="",
+) -> str:
+    """Record a management operator observation under the separately held erasure key."""
+    if runtime.process_kind() != "management":
+        raise Refused("not_a_management_process")
     try:
         secret = record.key()
-        state = record.fold(journal.read(), secret).get(str(subject_ref))
+        forged = []
+        state = record.fold(journal.read(), secret, forged).get(str(subject_ref))
+        if forged:
+            raise Refused("record_forged_entry")
     except record.RecordError as exc:
         raise Refused(f"record_{exc.code}") from None
     except journal.JournalError as exc:
@@ -393,7 +497,14 @@ def handoff(subject_ref: str, provider: str, completed_on: str) -> str:
     if provider not in state.handoffs_owed:
         raise Refused("handoff_not_owed")
     try:
-        record.append_handoff(subject_ref, provider, completed_on, secret)
+        record.append_handoff(
+            subject_ref,
+            provider,
+            completed_on,
+            secret,
+            disposition=disposition,
+            evidence_sha256=evidence_sha256,
+        )
     except record.RecordError as exc:
         raise Refused(f"record_{exc.code}") from None
     return record.head_string()

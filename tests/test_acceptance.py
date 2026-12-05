@@ -439,6 +439,8 @@ DATABASE_CONSTRAINTS = {
     "staff_draft_complete",
     # 039 slice G (t1x.8)
     "address_change_one_pending_per_application",
+    "mail_erasure_one_decision",
+    "mail_erasure_request_scope",
     "address_change_state_valid",
     "address_change_confirmed_needs_both_sides",
     "evidence_source_version_unique",

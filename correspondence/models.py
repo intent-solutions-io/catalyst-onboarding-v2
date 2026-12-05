@@ -1038,3 +1038,46 @@ class AgentReply(models.Model):
                 name="agent_reply_status_valid",
             ),
         ]
+
+
+class MailErasureScope(models.Model):
+    """Retention-login capture linked to one signed erasure request, before identity scrubbing."""
+
+    subject_ref = models.UUIDField()
+    request_ref = models.CharField(max_length=64)
+    address_tag = models.CharField(max_length=64, null=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("subject_ref", "request_ref", "address_tag"),
+                name="mail_erasure_request_scope",
+            ),
+        ]
+
+
+class MailErasureDecision(models.Model):
+    """Owner-only append. A review binds one inventory item; a hold covers the subject."""
+
+    scope = models.ForeignKey(MailErasureScope, on_delete=models.PROTECT)
+    inventory = models.ForeignKey(
+        "applications.ApplicationEvent", null=True, on_delete=models.PROTECT
+    )
+    uid = models.PositiveBigIntegerField()
+    decision = models.CharField(
+        max_length=8,
+        choices=(("approve", "Approve"), ("hold", "Hold"), ("retire", "Retire")),
+    )
+    binding = models.CharField(max_length=64)
+    evidence_sha256 = models.CharField(max_length=64)
+    approval_ref = models.CharField(max_length=64)
+    actor = models.CharField(max_length=128)
+    created_at = models.DateTimeField(db_default=Now())
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("scope", "binding", "decision"),
+                name="mail_erasure_one_decision",
+            ),
+        ]

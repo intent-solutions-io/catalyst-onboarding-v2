@@ -41,6 +41,8 @@ from tests.test_erasure import (  # noqa: F401  (the `decided` fixture)
     raises_sqlstate,
     subject,
 )
+from tests.test_inbound import mailbox, tls  # noqa: F401 (isolated provider fixtures)
+from tests.test_outbound import ready, p2  # noqa: F401 (native verified case)
 from tests.test_post_restore import LIFT, SENT
 from tests.test_post_restore import post_restore as run_post_restore
 from workflow import journal
@@ -101,10 +103,10 @@ def test_9kg_25_a_restore_of_an_older_backup_replays_every_later_erasure_and_not
     grace = subject("grace@example.test", "Grace Example", stage="submitted")
     work = queued_work(grace)
     owner = privileged_reset.connect("owner", autocommit=True)
-    owner.execute(
+    invitation_ref = owner.execute(
         "INSERT INTO applications_invitation (public_id, email_key, issued_by, note, expires_at)"
-        " VALUES (gen_random_uuid(), 'opal@example.test', 'owner', 'Invited: Opal Example', now() + interval '7 days')"
-    )
+        " VALUES (gen_random_uuid(), 'opal@example.test', 'owner', 'Invited: Opal Example', now() + interval '7 days') RETURNING public_id"
+    ).fetchone()[0]
     subject("ruth@example.test", "Ruth Control")
     sets, custody = tmp_path / "sets", tmp_path / "custody"
     sets.mkdir()
@@ -114,8 +116,8 @@ def test_9kg_25_a_restore_of_an_older_backup_replays_every_later_erasure_and_not
     assert journal.head()[0] > 0
     result = run_backup(sets, custody)
     assert result.returncode == 0, result.stderr
-    # After the backup: Grace is closed out (journaled, as every closure is) and erased; Opal applies and is erased by
-    # her application, which the backup does not hold; Iris applies and is erased. The record names all three.
+    # After this backup, each request names its own scope: the closed case, the exact invitation
+    # and an applicant absent from the backup.
     journal.append(
         "application_closed",
         f"application:{grace.public_ref}",
@@ -123,10 +125,9 @@ def test_9kg_25_a_restore_of_an_older_backup_replays_every_later_erasure_and_not
     )
     Application.objects.filter(pk=grace.pk).update(stage="withdrawn")
     PendingAction.objects.filter(pk=work.pk).update(status="done")
-    opal = subject("opal@example.test", "Opal Example")
     iris = subject("iris@example.test", "Iris Later")
-    for person in (grace, opal, iris):
-        assert erase(privileged_reset, person.public_ref).status == "erased"
+    for ref in (grace.public_ref, invitation_ref, iris.public_ref):
+        assert erase(privileged_reset, ref).status == "erased"
     head = record.head_string()
     database = new_database()
     sent = tmp_path / "sent"
@@ -169,16 +170,19 @@ def test_9kg_25_a_restore_of_an_older_backup_replays_every_later_erasure_and_not
             report["absent"],
         ) == (3, 2, 0, 1)
         assert (
-            report["matched_by_key"] == 1 and report["open"] == []
-        )  # Opal, found by her recorded hash on the invitation
+            report["matched_by_key"] == 0 and report["open"] == []
+        )  # Opal is found through the authorized invitation reference
         assert (
             "example.test" not in result.stdout and "Example" not in result.stdout
         )  # references and counts only
         assert replay.current_state() == "replayed"
         with admin(database) as conn:
-            assert (
-                owner_scan(conn, "grace", "opal", "Grace Example", "Opal Example") == {}
-            )
+            assert {
+                k.split(":")[0]
+                for k in owner_scan(
+                    conn, "grace", "opal", "Grace Example", "Opal Example"
+                )
+            } == {"correspondence_inboundmessage"}
             assert owner_scan(
                 conn, "ruth@example.test", "Ruth Control"
             )  # the control is untouched
@@ -197,12 +201,12 @@ def test_9kg_25_a_restore_of_an_older_backup_replays_every_later_erasure_and_not
             database, head
         )  # a second replay changes nothing and is harmless
         assert second.returncode == 0, second.stderr
-        # Opal's invitation is a tombstone now, so nothing of her matches any more: absent, like Iris.
+        # Both named records are tombstones now. Iris is absent.
         assert (
             printed(second)["erased"],
             printed(second)["already"],
             printed(second)["absent"],
-        ) == (0, 1, 2)
+        ) == (0, 2, 1)
 
         # The review replays Grace's closure, cancels her work, opens nothing for the erased and reaches reconciled. It
         # runs without the erasure key (it reads the providers); the lift verifies the marker with it.
@@ -239,9 +243,12 @@ def test_9kg_25_a_restore_of_an_older_backup_replays_every_later_erasure_and_not
                 0,
                 0,
             )  # no job and no staff item reaches an erased person
-            assert (
-                owner_scan(conn, "grace", "opal", "Grace Example", "Opal Example") == {}
-            )
+            assert {
+                k.split(":")[0]
+                for k in owner_scan(
+                    conn, "grace", "opal", "Grace Example", "Opal Example"
+                )
+            } == {"correspondence_inboundmessage"}
         keyless, _ = run_post_restore(
             *LIFT, db=database, replayed=False, **env, CATALYST_ERASURE_KEY=""
         )
@@ -309,7 +316,11 @@ def test_9kg_25_only_the_retention_role_runs_the_replay_function_and_only_under_
     result = retention.execute(call, args).fetchone()[0]
     retention.commit()
     assert result["status"] == "erased" and result["changed"] > 0
-    assert owner_scan(owner, "grace@example.test", "Grace Example") == {}
+    assert {
+        k.split(":")[0]
+        for k in owner_scan(owner, "grace@example.test", "Grace Example")
+    } == {"correspondence_inboundmessage"}
+    assert "linked_mail_review" in result["retained"]
     audit = (
         privileged_reset.connect("retention", autocommit=True)
         .execute(
@@ -370,14 +381,23 @@ def test_9kg_25_missing_corrupt_or_stale_erasure_evidence_keeps_the_restore_held
     assert replay.replay(conn, head, rows=DECIDED)["already"] == 1
     assert replay.current_state(since=placed) == "replayed"
     assert replay.current_state(since=placed, verify=False) == "replayed"
-    # An erasure made while the restore is held (a later entry) is not covered: stale until the next replay.
+    # Fresh erasure refuses on the restored database. A later recorded handoff
+    # still invalidates the replay receipt, even though the local scope is unchanged.
     opal = subject("opal@example.test", "Opal Example")
-    erase(privileged_reset, opal.public_ref)
+    with pytest.raises(service.Refused, match="protective_hold"):
+        erase(privileged_reset, opal.public_ref)
+    record.append_handoff(
+        str(grace.public_ref),
+        "mail_sent",
+        "2026-10-24",
+        KEY.encode(),
+        disposition="operator_reported_complete",
+    )
     assert replay.current_state(since=placed) == "stale"
     from config import post_restore
 
     assert post_restore.erasure_replay_problem() == "stale"
-    assert replay.replay(conn, record.head_string(), rows=DECIDED)["already"] == 2
+    assert replay.replay(conn, record.head_string(), rows=DECIDED)["already"] == 1
     assert replay.current_state(since=placed) == "replayed"
     # A marker for a later restore that does not verify (written without the key) is never taken as a replay.
     journal.append(
@@ -554,8 +574,8 @@ def test_9kg_25_the_restore_drill_pins_its_erasure_replay_legs():
 def test_9kg_25_a_key_found_only_on_a_member_record_is_erased_and_a_mismatched_key_refuses_before_anything(
     privileged_reset, decided
 ):
-    """Data review of PR #103: findings 1 (rows found by the recorded subject hash, here a first-generation member
-    record and no application or invitation) and 3 (a restored key that does not hash to the record refuses)."""
+    """The historical node ID is used by acceptance. A11 keeps an unlinked first-generation
+    record under review when only an address matches. A mismatched restored key also refuses."""
     from erasure import registry
 
     owner = privileged_reset.connect("owner", autocommit=True)
@@ -569,16 +589,16 @@ def test_9kg_25_a_key_found_only_on_a_member_record_is_erased_and_a_mismatched_k
     record.append_intent(later, june, kid, AUTHORITY, REASON, classes, [], [], secret)
     record.append_complete(later, june, kid, "erased", 5, secret)
     place_hold(privileged_reset)
-    found = replay.replay(
-        privileged_reset.connect("retention"), record.head_string(), rows=DECIDED
-    )
-    assert (found["erased"], found["absent"], found["matched_by_key"]) == (1, 0, 1)
+    with pytest.raises(service.Refused, match="replay_mail_scope_unreconciled"):
+        replay.replay(
+            privileged_reset.connect("retention"), record.head_string(), rows=DECIDED
+        )
     assert (
         owner.execute(
             "SELECT count(*) FROM applications_memberagreementonfile WHERE email_key LIKE %s",
             ["%june%"],
         ).fetchone()[0]
-        == 0
+        == 1
     )
     ruth = subject(
         "ruth@example.test", "Ruth Example"
@@ -596,11 +616,12 @@ def test_9kg_25_a_key_found_only_on_a_member_record_is_erased_and_a_mismatched_k
     assert (
         Application.objects.get(pk=ruth.pk).email == "ruth@example.test"
     )  # nothing was erased
-    assert replay.current_state() == "stale"  # the hold stays
+    assert replay.current_state() == "unreplayed"  # the hold stays
 
 
+@pytest.mark.parametrize("historical_destruction", [False, True])
 def test_9kg_25_a_restored_plaintext_copy_of_an_erased_subjects_document_withholds_the_marker(
-    privileged_reset, decided, custody
+    privileged_reset, decided, custody, historical_destruction
 ):
     """Data review of PR #103, finding 2: a set taken before the document was sealed brings its plaintext back; under
     `destroy_key` no marker is written while that file is on disk."""
@@ -611,16 +632,194 @@ def test_9kg_25_a_restored_plaintext_copy_of_an_erased_subjects_document_withhol
     document = drill.synthetic_document(
         app, b"%PDF-1.7 synthetic legacy", sealed=False
     )  # in the clear, before 9kg.34
+    if historical_destruction:
+        from agreements import keystore
+        from tests.test_custody_encryption import _interrupted_migration
+
+        envelope = _interrupted_migration(document)
+        keystore.destroy(str(app.public_ref), [envelope.key_ref])
+    rows = DECIDED if historical_destruction else DESTROYING
     erase(
         privileged_reset, app.public_ref
     )  # under `retain` (DECIDED): the document stays, as in the older set
     place_hold(privileged_reset)
     conn = privileged_reset.connect("retention")
     with pytest.raises(service.Refused, match="replay_custody_plaintext_restored"):
-        replay.replay(conn, record.head_string(), rows=DESTROYING)
+        replay.replay(conn, record.head_string(), rows=rows)
     assert replay.current_state() == "unreplayed"
     (
         custody / document.storage_key
     ).unlink()  # the owner removes the restored plaintext file
-    assert replay.replay(conn, record.head_string(), rows=DESTROYING)["already"] == 1
+    assert replay.replay(conn, record.head_string(), rows=rows)["already"] == 1
     assert replay.current_state() == "replayed"
+
+
+def test_a11_later_refusal_preserves_earlier_erasure_and_external_obligations(
+    privileged_reset, decided
+):
+    app = subject()
+    erase(privileged_reset, app.public_ref)
+    secret = KEY.encode()
+    before = record.fold(journal.read(), secret)[str(app.public_ref)]
+    signed = before.intent.data
+    record.append_intent(
+        app.public_ref,
+        signed["subject"],
+        signed["key_id"],
+        AUTHORITY,
+        REASON,
+        signed["classes"],
+        [],
+        [],
+        secret,
+    )
+    record.append_complete(
+        app.public_ref,
+        signed["subject"],
+        signed["key_id"],
+        "refused_protective_hold",
+        0,
+        secret,
+    )
+    state = record.fold(journal.read(), secret)[str(app.public_ref)]
+    assert state.erased and not state.open and state.outstanding == before.outstanding
+    assert state.retained == before.retained
+    place_hold(privileged_reset)
+    assert (
+        replay.replay(
+            privileged_reset.connect("retention"), record.head_string(), rows=DECIDED
+        )["already"]
+        == 1
+    )
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_a11_both_proven_addresses_survive_as_independent_scopes_and_old_backup_cannot_restore_retired_tags(
+    mailbox, decided, tmp_path
+):
+    from django.db.models.functions import Now
+    from correspondence import erasure_mail, processing, staff_actions
+    from correspondence.models import MailErasureScope
+    from provisioning import closure
+    from tests.mail_proof_helpers import confirm_delivered
+    from tests.test_address_change import NEW, hold
+    from correspondence.models import AddressChange
+    from tests.test_agreements import grant
+    from tests.test_outbound import run_worker, staff
+
+    original = mailbox.app.email_key
+    _, held = hold(mailbox, headers=("Cc: another-party@example.test",))
+    original_body, original_attachments = held.derived_text, held.attachments
+    change = AddressChange.objects.get(held_message=held)
+    run_worker()
+    confirm_delivered(mailbox, change.verified_request)
+    confirm_delivered(mailbox, change.new_address_challenge)
+    change.refresh_from_db()
+    assert change.state == "confirmed"
+    for question in mailbox.app.questions.all():
+        staff_actions.withdraw_question(
+            question.pk, mailbox.operator, "no_longer_needed"
+        )
+    held.refresh_from_db()
+    if held.status == "awaiting_processing":
+        processing.close_reply_without_outcome(
+            held.pk, mailbox.operator, reason="questions_withdrawn"
+        )
+    closer = grant(
+        mailbox, staff(mailbox, "scope-retention-closer"), "close_application"
+    )
+    closure.close_application(
+        mailbox.app.pk, closer, "closed", "Synthetic case completed."
+    )
+    PendingAction.objects.filter(
+        subject_id=mailbox.app.public_ref, status="queued"
+    ).update(due_at=Now())
+    run_worker()
+    outcome = erase(mailbox.committed, mailbox.app.public_ref)
+    assert "linked_mail_review" in outcome.retained
+    held.refresh_from_db()
+    assert (held.derived_text, held.attachments) == (
+        original_body,
+        original_attachments,
+    )
+    scopes = list(MailErasureScope.objects.filter(subject_ref=mailbox.app.public_ref))
+    assert len(scopes) == 2 and len({s.request_ref for s in scopes}) == 1
+    req = scopes[0].request_ref
+    assert {s.address_tag for s in scopes} == {
+        erasure_mail.address_tag(mailbox.app.public_ref, req, addr)
+        for addr in (original, NEW)
+    }
+    head = record.head_string()
+    sets, custody = tmp_path / "sets", tmp_path / "custody"
+    sets.mkdir()
+    custody.mkdir(mode=0o700)
+    saved = run_backup(sets, custody)
+    assert saved.returncode == 0, saved.stderr
+
+    def retire(scope, db=None):
+        return support.run(
+            [
+                sys.executable,
+                "manage.py",
+                "catalyst_erase_mail_copies",
+                "--subject",
+                str(mailbox.app.public_ref),
+                "--request",
+                req,
+                "--scope-id",
+                str(scope.pk),
+                "--retire",
+                "--approval-ref",
+                "synthetic-retirement",
+            ],
+            **({"CATALYST_DB_NAME": db} if db else {}),
+            CATALYST_DB_USER=ROLES["owner"],
+            CATALYST_DB_PASSWORD=os.environ["CATALYST_DB_OWNER_PASSWORD"],
+        )
+
+    from django.db import connection
+
+    for scope in scopes:
+        result = retire(scope, connection.settings_dict["NAME"])
+        assert result.returncode == 0, result.stderr
+    assert not MailErasureScope.objects.exclude(address_tag=None).exists()
+
+    database = new_database()
+    try:
+        restored = run_restore(database, sets / "set", tmp_path / "restored")
+        assert restored.returncode == 0, restored.stderr
+        blocked = replay_command(database, head)
+        assert (
+            blocked.returncode == 1
+            and "replay_mail_tags_require_retirement" in blocked.stderr
+        )
+        for scope in scopes:
+            result = retire(scope, database)
+            assert result.returncode == 0, result.stderr
+        with admin(database) as conn:
+            assert (
+                conn.execute(
+                    "SELECT count(*) FROM correspondence_mailerasurescope WHERE address_tag IS NOT NULL"
+                ).fetchone()[0]
+                == 0
+            )
+        # The owner supplies the original-address recovery hint via the retention service.
+        # Even that matching hint cannot attest to the missing newer recipient evidence.
+        import psycopg
+
+        with psycopg.connect(
+            host=connection.settings_dict["HOST"],
+            port=connection.settings_dict["PORT"],
+            dbname=database,
+            user=ROLES["retention"],
+            password=os.environ["CATALYST_DB_RETENTION_PASSWORD"],
+        ) as retained:
+            with pytest.raises(service.Refused, match="replay_mail_scope_unreconciled"):
+                replay.replay(
+                    retained,
+                    head,
+                    rows=DECIDED,
+                    recovery_addresses={str(mailbox.app.public_ref): original},
+                )
+    finally:
+        drop(database)
