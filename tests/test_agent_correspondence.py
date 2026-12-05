@@ -726,3 +726,32 @@ def test_pause_during_intent_read_stops_later_model_calls_and_mail(b, monkeypatc
     assert not ApprovedMessage.objects.filter(
         kind=ApprovedMessage.Kind.AGENT_ANSWER
     ).exists()
+
+
+def test_slow_repaired_answer_finishes_within_its_reserved_lease_budget(
+    b, monkeypatch, settings
+):
+    from types import SimpleNamespace
+    from workflow import keeper
+
+    settings.CATALYST_ASSESSMENT_REQUEST_TIMEOUT_SECONDS = 120
+    settings.CATALYST_WORKER_LEASE_SECONDS = 480
+    elapsed = 0
+
+    def slow_response(_seen):
+        nonlocal elapsed
+        elapsed += 110
+
+    monkeypatch.setattr(keeper, "time", SimpleNamespace(monotonic=lambda: elapsed))
+    seen = script(
+        monkeypatch, {}, reading(), {}, drafted(), {}, checked(), during=slow_response
+    )
+    message = email(b.app, FEES)
+    run_worker()
+    run_worker()
+    assert seen["calls"] == 6
+    assert elapsed > keeper.attempt_bound()
+    reply = AgentReply.objects.get(message=message)
+    assert elapsed < keeper.attempt_bound(reply.reserved_requests)
+    assert reply.status == "answered"
+    assert ApprovedMessage.objects.filter(kind="agent_answer").count() == 1

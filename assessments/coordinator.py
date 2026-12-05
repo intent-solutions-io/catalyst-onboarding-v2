@@ -31,7 +31,12 @@ from applications.models import TERMINAL_STAGES, Application, ApplicationEvent, 
 from accounts import principals
 from config import authority
 from correspondence.models import MailboxCursor, Question, StaffItem
-from correspondence.staff_items import blocking_items, open_item
+from correspondence.staff_items import (
+    INTERNAL_ONLY,
+    blocking_items,
+    open_item,
+    resolve_item,
+)
 from workflow import ledger
 from workflow.models import AutomationPause, PendingAction
 
@@ -92,114 +97,279 @@ def _open_items(application):
     return blocking_items(application)
 
 
-def classify(
-    application, *, mail_down: bool | None = None, inspect_import_history: bool = True
-) -> Verdict:
-    """What holds this case, by fixed rules in a fixed order. Read-only."""
-    from config.system_health import awaiting_signature
+def classify(application, *, mail_down=None, inspect_import_history=True) -> Verdict:
+    """Primary dispatch condition. Each mutation still enforces its domain prerequisites."""
+    return next(
+        _conditions(
+            application,
+            mail_down=mail_down,
+            inspect_import_history=inspect_import_history,
+        ),
+        Verdict(f"unowned_{application.stage}", NONE),
+    )
 
+
+def explain(application) -> list[Verdict]:
+    """The first condition is primary. Later conditions are concurrent work, never permission to act."""
+    conditions = list(
+        _conditions(application, mail_down=None, inspect_import_history=True)
+    )
+    if not conditions:
+        conditions.append(Verdict(f"unowned_{application.stage}", NONE))
+    internal = sorted(
+        set(
+            application.staff_items.filter(
+                status=StaffItem.Status.OPEN, reason_code__in=INTERNAL_ONLY
+            ).values_list("reason_code", flat=True)
+        )
+    )
+    if internal:
+        conditions.append(
+            Verdict("internal_followup", TECHNICAL, detail={"items": internal})
+        )
+    withdrawal_states = set(
+        application.withdrawals.filter(
+            state__in=("pending", "sent", "uncertain", "expired")
+        ).values_list("state", flat=True)
+    )
+    for state in sorted(withdrawal_states):
+        conditions.append(Verdict(f"withdrawal_confirmation_{state}", WAITING))
+    for state in (Status.UNCERTAIN, Status.FAILED):
+        kinds = sorted(
+            set(
+                PendingAction.objects.filter(
+                    subject_type="application",
+                    subject_id=application.public_ref,
+                    status=state,
+                ).values_list("kind", flat=True)
+            )
+        )
+        if kinds:
+            # A terminal action describes its own attempt. The domain may already have a later recovery receipt.
+            conditions.append(
+                Verdict(f"ledger_{state}", TECHNICAL, detail={"kinds": kinds})
+            )
+    return conditions
+
+
+def _recovered_assessment(application):
+    """Only this coordinator's own missing-assessment ticket and a subsequent run/job receipt qualify."""
+    item = application.staff_items.filter(
+        status="open",
+        reason_code="agent_operational_blocker",
+        dedupe_key=f"coordinator:{application.public_ref}",
+    ).first()
+    if (
+        not item
+        or not application.events.filter(
+            kind="needs_staff_attention",
+            actor_ref=ACTOR,
+            data__item=str(item.public_id),
+            data__facts__classification="assessment_missing",
+        ).exists()
+    ):
+        return None
+    receipt = (
+        application.events.filter(
+            kind="assessment_queued",
+            occurred_at__gte=item.opened_at,
+            data__has_key="pending_action_id",
+        )
+        .order_by("-pk")
+        .first()
+    )
+    if not receipt:
+        return None
+    from uuid import UUID
+    from .models import AssessmentRun
+
+    job_id = receipt.data.get("pending_action_id")
+    try:
+        run_id = UUID(str(receipt.data.get("run")))
+    except ValueError:
+        return None
+    if type(job_id) is not int or not 0 < job_id <= 2**63 - 1:
+        return None
+    job = PendingAction.objects.filter(
+        pk=job_id,
+        kind="run_assessment",
+        subject_type="application",
+        subject_id=application.public_ref,
+        input_ref=str(run_id),
+    ).first()
+    if not job or job.status not in (Status.QUEUED, Status.RUNNING, Status.DONE):
+        return None
+    run_statuses = (
+        [AssessmentRun.Status.SUCCEEDED]
+        if job.status == Status.DONE
+        else [AssessmentRun.Status.QUEUED, AssessmentRun.Status.RESERVED]
+    )
+    if not application.assessment_runs.filter(
+        public_id=run_id, status__in=run_statuses
+    ).exists():
+        return None
+    return item
+
+
+def _conditions(application, *, mail_down, inspect_import_history):
     from .models import AssessmentRun
 
     stage = application.stage
-    if stage in DONE_STAGES:
-        return Verdict("done", WAITING)
-    mail_down = collector_down() if mail_down is None else mail_down
+    done = stage in DONE_STAGES
+    if done:
+        yield Verdict("done", WAITING)
     if AutomationPause.objects.filter(
         subject_type="application", subject_id=application.public_ref
     ).exists():
-        return Verdict("paused", WAITING)
-    items = list(_open_items(application).values_list("reason_code", flat=True))
-    delegations = _open_items(application).filter(reason_code__startswith=TIER3_PREFIX)
-    tier3 = sorted(
-        delegations.exclude(technical_items()).values_list("reason_code", flat=True)
-    )
-    if tier3:
-        return Verdict(tier3[0], TIER3, detail={"items": tier3})
-    protected = sorted(
-        set(items).intersection({"identity_conflict", "sanctions_concern"})
-    )
-    if protected:
-        return Verdict(protected[0], STAFF, detail={"items": protected})
-    technical = delegations.filter(technical_items()).order_by("reason_code").first()
-    if technical:
-        return Verdict(technical.reason_code, TECHNICAL)
-    pending = sorted(set(_pending(application).values_list("kind", flat=True)))
-    if pending:
-        return Verdict("work_queued", QUEUED, detail={"kinds": pending})
-    held = sorted(
-        set(
-            PendingAction.objects.filter(
-                subject_type="application",
-                subject_id=application.public_ref,
-                status=Status.HELD,
-            ).values_list("kind", flat=True)
-        )
-    )
-    if held:  # held for an owner activation or release: a recorded waiting condition, not a stall
-        return Verdict("held_for_activation", WAITING, detail={"kinds": held})
-    if stage == Stage.LAPSED:
-        return Verdict("lapsed_waiting_on_applicant", WAITING)
-    if stage == Stage.ON_HOLD:
-        return Verdict("on_hold", WAITING)
-    if application.contact_verified_at is None:
-        # Any stage (an imported case too): a live verification link means the applicant holds the next step.
-        from applications.staff import active_challenge
+        yield Verdict("paused", WAITING)
 
-        challenge = active_challenge(application)
-        if challenge is not None and challenge.expires_at > _now() and not items:
-            # An open staff item still shows (it is classified below): the wait never hides it (PR #230 review).
-            return Verdict("waiting_on_applicant_verification", WAITING)
-    if stage == Stage.AWAITING_ANSWERS:
-        open_q = Question.objects.filter(
-            application=application,
-            approval_state=Question.Approval.APPROVED,
-            status__in=(Question.Status.OPEN, Question.Status.REPLY_PENDING),
+    if stage == Stage.ON_HOLD:
+        yield Verdict("on_hold", WAITING)
+    rows = list(
+        _open_items(application)
+        .annotate(operational=technical_items())
+        .values_list("reason_code", "operational")
+        .distinct()
+    )
+    items = {code for code, _ in rows}
+    technical = {code for code, operational in rows if operational}
+    tier3 = sorted(
+        {
+            code
+            for code, operational in rows
+            if not operational and code.startswith(TIER3_PREFIX)
+        }
+    )
+    protected = sorted(
+        items
+        & {
+            "identity_conflict",
+            "sanctions_concern",
+            "sender_mismatch",
+            "reply_unverified",
+            "reply_auth_failed",
+            "hard_bounce",
+        }
+    )
+    remaining = sorted(items - set(tier3) - set(protected) - technical)
+    if tier3:
+        yield Verdict(tier3[0], TIER3, detail={"items": tier3})
+    if protected:
+        yield Verdict(protected[0], STAFF, detail={"items": protected})
+
+    if technical:
+        if not done and _recovered_assessment(application):
+            yield Verdict("assessment_recovery_recorded", NEXT, action="reconcile_case")
+        yield Verdict(
+            sorted(technical)[0], TECHNICAL, detail={"items": sorted(technical)}
         )
-        if open_q.filter(status=Question.Status.REPLY_PENDING).exists() and mail_down:
-            return Verdict("collector_down", WAITING)
-        if open_q.exists():
-            return Verdict(
-                "collector_down" if mail_down else "waiting_on_applicant", WAITING
-            )
-    if stage in (Stage.AGREEMENTS, Stage.ADMITTED) and awaiting_signature(application):
-        return Verdict("waiting_on_signature", WAITING)
-    if stage in (Stage.AGREEMENTS_COMPLETE, Stage.PROVISIONING) and mail_down:
-        return Verdict("provider_outage", WAITING)
-    if (
-        stage == Stage.ASSESSING
-        and not AssessmentRun.objects.filter(
+    jobs = PendingAction.objects.filter(
+        subject_type="application", subject_id=application.public_ref
+    )
+    pending = sorted(set(_pending(application).values_list("kind", flat=True)))
+    held = sorted(set(jobs.filter(status=Status.HELD).values_list("kind", flat=True)))
+    if stage == Stage.ASSESSING:
+        runs = AssessmentRun.objects.filter(
             application=application,
             status__in=(AssessmentRun.Status.QUEUED, AssessmentRun.Status.RESERVED),
-        ).exists()
-    ):
-        return Verdict("assessment_missing", NEXT, action="requeue_missing_assessment")
-    if (
-        stage == Stage.AWAITING_DECISION
-        and hasattr(application, "first_generation")
-        and application.contact_verified_at
-        is not None  # a review needs verified contact (firstgen.review.prepare)
-    ):
-        if not inspect_import_history:
-            # Aggregate reports do not need the personal history used to verify a legacy snapshot.
-            return Verdict("imported_review_or_decision", STAFF if items else WAITING)
-        stale = _legacy_stale(application)
-        if stale:
-            return Verdict(stale, NEXT, action="reprepare_legacy_review")
-        if not AssessmentRun.objects.filter(
-            application=application, status=AssessmentRun.Status.SUCCEEDED
-        ).exists():
-            return Verdict(
-                "legacy_assessment_missing", NEXT, action="continue_imported_assessment"
+        )
+        run_refs = {str(ref) for ref in runs.values_list("public_id", flat=True)}
+        # A run is not an executor. A reserved provider call with no corresponding job needs reconciliation.
+        if run_refs:
+            inputs = set(
+                jobs.filter(
+                    kind="run_assessment",
+                    status__in=(Status.QUEUED, Status.RUNNING, Status.HELD),
+                ).values_list("input_ref", flat=True)
             )
-    if stage == Stage.CONTACT_VERIFIED and items and set(items) == {"claims_missing"}:
-        # 9kg.105: parked only because the submission had no claim fields; it now goes on with no evidence items.
-        return Verdict("claims_missing", NEXT, action="proceed_without_claims")
-    if items:
-        return Verdict(sorted(items)[0], STAFF, detail={"items": sorted(items)})
+            if run_refs - inputs:
+                yield Verdict("assessment_action_missing", TECHNICAL)
+    verification = None
+    if not done and application.contact_verified_at is None:
+        from applications.staff import active_challenge, verification_send
+
+        challenge = active_challenge(application)
+        if challenge:
+            if challenge.expires_at <= _now():
+                verification = Verdict("verification_expired", WAITING)
+            else:
+                send = verification_send(challenge)
+                if send and send.status == Status.DONE:
+                    verification = Verdict("waiting_on_applicant_verification", WAITING)
+                elif send is None or send.status in (
+                    Status.FAILED,
+                    Status.CANCELLED,
+                    Status.UNCERTAIN,
+                ):
+                    yield Verdict("verification_send_needs_recovery", TECHNICAL)
+    if pending:
+        yield Verdict("work_queued", QUEUED, detail={"kinds": pending})
+    if held:
+        yield Verdict("held_for_activation", WAITING, detail={"kinds": held})
+    if done:
+        if remaining:
+            yield Verdict(remaining[0], STAFF, detail={"items": remaining})
+        return
+
+    if stage == Stage.LAPSED:
+        yield Verdict("lapsed_waiting_on_applicant", WAITING)
+    if verification and not items:
+        yield verification
+    if stage == Stage.AWAITING_ANSWERS:
+        answers = set(
+            Question.objects.filter(
+                application=application, approval_state=Question.Approval.APPROVED
+            ).values_list("status", flat=True)
+        )
+        applicant_owes = bool(
+            answers & {Question.Status.OPEN, Question.Status.PARTIALLY_ANSWERED}
+        )
+        if applicant_owes and (collector_down() if mail_down is None else mail_down):
+            yield Verdict("collector_down", WAITING)
+        if Question.Status.REPLY_PENDING in answers:
+            yield Verdict("reply_awaiting_review", WAITING)
+        if applicant_owes:
+            yield Verdict("waiting_on_applicant", WAITING)
+    if stage in (Stage.ADMITTED, Stage.AGREEMENTS):
+        from config.system_health import signature_waits
+
+        for code in signature_waits(application):
+            yield Verdict(code, WAITING)
+
+    if stage == Stage.CONTACT_VERIFIED and items == {"claims_missing"}:
+        yield Verdict("claims_missing", NEXT, action="proceed_without_claims")
+        return
+    if remaining:
+        yield Verdict(remaining[0], STAFF, detail={"items": remaining})
+    if items and verification:
+        yield verification
+    if stage == Stage.ASSESSING and not run_refs:
+        yield Verdict("assessment_missing", NEXT, action="requeue_missing_assessment")
     if stage == Stage.AWAITING_DECISION:
-        # A native case the routine policy left for a person (needs_human): owned by the decision queue.
-        return Verdict(HUMAN_DECISION, WAITING)
-    return Verdict(f"unowned_{stage}", NONE)
+        if (
+            hasattr(application, "first_generation")
+            and application.contact_verified_at is not None
+        ):
+            if not inspect_import_history:
+                yield Verdict(
+                    "imported_review_or_decision", STAFF if items else WAITING
+                )
+                return
+            stale = _legacy_stale(application)
+            if stale:
+                yield Verdict(stale, NEXT, action="reprepare_legacy_review")
+                return
+            if not AssessmentRun.objects.filter(
+                application=application, status=AssessmentRun.Status.SUCCEEDED
+            ).exists():
+                yield Verdict(
+                    "legacy_assessment_missing",
+                    NEXT,
+                    action="continue_imported_assessment",
+                )
+                return
+        if application.contact_verified_at is not None:
+            yield Verdict(HUMAN_DECISION, WAITING)
 
 
 def _now():
@@ -238,18 +408,32 @@ def _proceed_without_claims(application) -> str:
     """9kg.105: resolve the `claims_missing` item and run evidence collection again, which now goes on with no evidence
     items (assessments.collection). The finished start action is queued once more under the application lock."""
     from applications.confirmation import START_EVIDENCE_COLLECTION
-    from correspondence.staff_items import resolve_item
 
     with transaction.atomic():
         Application.objects.select_for_update(of=("self",)).get(pk=application.pk)
-        requeued = PendingAction.objects.filter(
+        from applications.confirmation import start_evidence_collection_key
+
+        original = PendingAction.objects.filter(
             kind=START_EVIDENCE_COLLECTION,
             subject_type="application",
             subject_id=application.public_ref,
             status=Status.DONE,
-        ).update(status=Status.QUEUED, attempts=0, due_at=Now(), last_error="")
-        if not requeued:
+            idempotency_key=start_evidence_collection_key(application.public_ref),
+        ).first()
+        if original is None:
             return "no_finished_start_action"
+        recovery, created = PendingAction.objects.get_or_create(
+            idempotency_key=f"claims_missing_recovery:{original.pk}",
+            defaults={
+                "kind": original.kind,
+                "subject_type": original.subject_type,
+                "subject_id": original.subject_id,
+                "input_ref": original.input_ref,
+                "max_attempts": original.max_attempts,
+            },
+        )
+        if not created and recovery.status not in (Status.QUEUED, Status.RUNNING):
+            return "recovery_already_attempted"
         for item in _open_items(application).filter(reason_code="claims_missing"):
             resolve_item(
                 item,
@@ -361,6 +545,7 @@ def escalate(application, verdict, *, tried: list, recommendation: str):
         actor_ref=ACTOR,
         data={
             "reason": reason,
+            "item": str(item.public_id),
             "facts": {
                 "stage": application.stage,
                 "classification": verdict.code,
@@ -407,7 +592,17 @@ def coordinate(application, *, claim=None) -> Verdict:
             return classify(application)
         if attempted_today(application, verdict):
             return verdict  # nothing changed since today's attempt: no new event, no second try
-        if verdict.action == "continue_imported_assessment":
+        if verdict.code == "assessment_recovery_recorded":
+            item = _recovered_assessment(application)
+            if item:
+                resolve_item(
+                    item,
+                    code="assessment_action_restored",
+                    actor_ref=ACTOR,
+                    actor_type=ApplicationEvent.ActorType.AGENT,
+                )
+            outcome = "reconciled"
+        elif verdict.action == "continue_imported_assessment":
             outcome = _continue_imported(application, claim)
         else:
             outcome = CAPABILITIES[verdict.action](application)
@@ -448,8 +643,10 @@ def coordinate(application, *, claim=None) -> Verdict:
     return verdict
 
 
+@transaction.atomic
 def queue(application) -> bool:
     """Queue one coordinate_case for this case unless one is already queued or running."""
+    Application.objects.select_for_update().only("pk").get(pk=application.pk)
     if PendingAction.objects.filter(
         kind=KIND,
         subject_id=application.public_ref,
@@ -556,9 +753,12 @@ def schedule_sweep(n: int | None = None, delay: float = 0.0) -> bool:
     active = PendingAction.objects.filter(
         kind=SWEEP, status__in=(Status.QUEUED, Status.RUNNING)
     )
-    if n is None and active.exists():
-        return False
-    n = n if n is not None else PendingAction.objects.filter(kind=SWEEP).count() + 1
+    if n is None:
+        # Allocate before checking active work. Concurrent starters either see a live
+        # action or contend for the same unique key; a successor may overlap its parent.
+        n = PendingAction.objects.filter(kind=SWEEP).count() + 1
+        if active.exists():
+            return False
     try:
         with transaction.atomic():
             PendingAction.objects.create(

@@ -274,15 +274,47 @@ def next_steps(application) -> list[Step]:
                 attention=True,
             )
         )
+    from config.onboarding_outcomes import case_explanation
+
+    detailed_intake = application.contact_verified_at is None or (
+        application.stage == "contact_verified"
+        and not hasattr(application, "first_generation")
+    )
+    for condition in case_explanation(application):
+        if condition["code"] == "paused" or (
+            detailed_intake
+            and (
+                condition["kind"] in ("waiting", "none")
+                and not condition["code"].startswith("withdrawal_confirmation_")
+                or condition["kind"] == "work_queued"
+                and set(condition["reasons"]) <= {SEND_VERIFICATION}
+            )
+        ):
+            continue
+        if detailed_intake and condition["code"] == "verification_expired":
+            continue  # the verification step below gives the applicant the specific next step
+        reasons = ", ".join(condition["reasons"])
+        text = condition["text"] + (f" ({reasons})" if reasons else "")
+        steps.append(
+            Step(
+                condition["owner"],
+                text,
+                attention=condition["scope"] != "attempt_history"
+                and condition["owner"]
+                in ("Staff", "Technical recovery", "Authorized human"),
+            )
+        )
     if application.stage in TERMINAL_STAGES:
         return steps + [
             Step(
                 "Blocked",
-                f"The application is {application.stage}; nothing further runs",
+                f"The application is {application.stage}; membership progression has ended",
             )
         ]
     if application.contact_verified_at is None:
         return steps + [_verification_step(application, paused)]
+    if not detailed_intake:
+        return steps
     action = actions_for(application).filter(kind=START_EVIDENCE_COLLECTION).first()
     if action is None:
         return steps + [
@@ -290,53 +322,6 @@ def next_steps(application) -> list[Step]:
                 "Staff",
                 "Contact is verified but no start-evidence-collection action exists",
                 attention=True,
-            )
-        ]
-    if application.stage == "evidence":
-        return steps + [
-            Step("System", "Evidence is being collected from approved sources (P3)")
-        ]
-    if application.stage == "assessing":
-        if application.staff_items.filter(
-            status="open", reason_code__in=("assessment_suspended", "assessment_capped")
-        ).exists():
-            return steps + [
-                Step(
-                    "Staff",
-                    "The assessment is refused by suspension or capped: record a human-only decision on the"
-                    " decision screen",
-                    attention=True,
-                )
-            ]
-        return steps + [
-            Step(
-                "System",
-                "Assessing: a run is queued or waiting; a failed run opens a staff item",
-            )
-        ]
-    if (
-        application.stage == "awaiting_decision"
-    ):  # 9kg.50 review: the decision-maker owes the next step
-        return steps + [
-            Step(
-                "Staff",
-                "Awaiting the qualification decision: record it on the decision screen",
-                attention=True,
-            )
-        ]
-    if application.stage == "on_hold":
-        return steps + [
-            Step(
-                "Staff",
-                "On hold: the way on is an admit or a decline on the decision screen",
-                attention=True,
-            )
-        ]
-    if application.stage == "lapsed":  # bgl.7: quiet, not closed
-        return steps + [
-            Step(
-                "Applicant",
-                "Lapsed after the last reminder went unanswered; a reply or a signature reopens it",
             )
         ]
     if action.status == PendingAction.Status.HELD:
@@ -347,6 +332,12 @@ def next_steps(application) -> list[Step]:
             )
         ]
     return steps + [Step("Blocked", f"Start evidence collection is {action.status}")]
+
+
+def verification_send(challenge):
+    return PendingAction.objects.filter(
+        idempotency_key=send_verification_key(challenge.public_id)
+    ).first()
 
 
 def _verification_step(application, paused: bool) -> Step:
@@ -362,9 +353,7 @@ def _verification_step(application, paused: bool) -> Step:
             "The verification link expired; a new submission of the form issues a new one"
             " (or staff resend it from the correspondence screen)",
         )
-    send = PendingAction.objects.filter(
-        idempotency_key=send_verification_key(challenge.public_id)
-    ).first()
+    send = verification_send(challenge)
     Status = PendingAction.Status
     if send is None:
         return Step(

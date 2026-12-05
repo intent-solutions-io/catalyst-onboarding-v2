@@ -54,7 +54,7 @@ from correspondence.models import (
 from correspondence.rendering import canonical_digest, first_name
 from correspondence.staff_items import event, hard_bounce_open, open_item, resolve_item
 from workflow import ledger
-from workflow.keeper import LeaseKeeper
+from workflow.keeper import LeaseKeeper, attempt_bound
 from workflow.models import AutomationPause, PendingAction
 
 
@@ -329,7 +329,7 @@ class AgentReplyAction:
             return
         row, request, names = prepared
         try:
-            with LeaseKeeper(claim):
+            with LeaseKeeper(claim, max_seconds=attempt_bound(row.reserved_requests)):
                 result = self.passes(request, names, row.application_id)
         except ledger.LeaseLost:
             return

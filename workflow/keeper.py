@@ -45,11 +45,10 @@ def current():
     return _current.get()
 
 
-def attempt_bound() -> float:
-    """The default hard bound: one model attempt at the request timeout, plus a third of the lease as the margin."""
+def attempt_bound(requests: int = REQUESTS_PER_ATTEMPT) -> float:
+    """Bound the already-reserved calls at their configured timeout plus one renewal margin."""
     return (
-        REQUESTS_PER_ATTEMPT
-        * float(settings.CATALYST_ASSESSMENT_REQUEST_TIMEOUT_SECONDS)
+        requests * float(settings.CATALYST_ASSESSMENT_REQUEST_TIMEOUT_SECONDS)
         + settings.CATALYST_WORKER_LEASE_SECONDS / 3
     )
 

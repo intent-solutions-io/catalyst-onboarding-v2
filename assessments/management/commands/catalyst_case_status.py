@@ -23,7 +23,9 @@ class Command(BaseCommand):
 
     def handle(self, reference, timeline=False, as_json=False, **options):
         with transaction.atomic():
-            connection.cursor().execute("SET TRANSACTION READ ONLY")
+            connection.cursor().execute(
+                "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
+            )
             try:
                 application = case_status.find(reference)
             except Application.DoesNotExist:
@@ -38,11 +40,17 @@ class Command(BaseCommand):
             f"{out['reference']}  stage {out['stage']}  {out['state']} ({out['classification']})"
         )
         self.stdout.write(
-            f"  applied {out['applied'][:10]}; contact verified {out['contact_verified'][:16] or 'not yet'}"
+            f"  origin {out['origin']}; applied {out['applied'][:10]}; contact verified {out['contact_verified'][:16] or 'not yet'}"
         )
         self.stdout.write(
             f"  open staff items: {', '.join(out['open_staff_items']) or 'none'}"
         )
+        for condition in out["obligations"]:
+            reasons = ", ".join(condition["reasons"])
+            self.stdout.write(
+                f"  {condition['owner']} ({condition['scope']}): {condition['text']}"
+                + (f" [{reasons}]" if reasons else "")
+            )
         for row in out.get("timeline", []):
             facts = " ".join(
                 f"{k}={v}" for k, v in row.items() if k not in ("at", "source", "kind")

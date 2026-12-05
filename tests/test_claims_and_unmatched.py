@@ -97,7 +97,31 @@ def test_9kg105_the_coordinator_moves_a_parked_case_on(p2, monkeypatch):
     assert not StaffItem.objects.filter(
         application=app, reason_code="claims_missing", status="open"
     ).exists()
-    assert _evidence_start(app).status == "queued"
+    original = PendingAction.objects.get(
+        kind="start_evidence_collection", subject_id=app.public_ref, status="done"
+    )
+    recovery = PendingAction.objects.get(
+        idempotency_key=f"claims_missing_recovery:{original.pk}"
+    )
+    assert original.completed_at and original.attempts > 0
+    assert (recovery.status, recovery.input_ref) == ("queued", original.input_ref)
+    from assessments.collection import StartEvidenceCollection
+    from workflow import ledger
+
+    handler = StartEvidenceCollection()
+    assert ledger.run_one({handler.kind: handler})
+    recovery.refresh_from_db()
+    assert recovery.status == "done"
+    assert (
+        coordinator.CAPABILITIES["proceed_without_claims"](app)
+        == "recovery_already_attempted"
+    )
+    assert (
+        PendingAction.objects.filter(
+            kind=handler.kind, subject_id=app.public_ref
+        ).count()
+        == 2
+    )
     assert ApplicationEvent.objects.filter(
         application=app, kind="staff_item_resolved", actor_type="agent"
     ).exists()

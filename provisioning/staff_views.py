@@ -196,6 +196,10 @@ def _next_action(application, requests, items) -> tuple[str, str]:  # noqa: C901
     ):
         return "Resolve the open provisioning items below", "staff"
     if live is None:
+        from config.onboarding_outcomes import automatic_mailbox_handoff_pending
+
+        if automatic_mailbox_handoff_pending(application):
+            return "The queued automatic release checks mailbox prerequisites", "system"
         if PendingAction.objects.filter(
             kind=core.HANDOFF, subject_id=application.public_ref, status="held"
         ).exists():

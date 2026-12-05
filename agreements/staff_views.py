@@ -131,6 +131,10 @@ def _next_action(application, instances) -> tuple[str, str]:
     ).exists():
         return "Resolve the open agreement items below", "staff"
     if application.stage == "agreements_complete":
+        from config.onboarding_outcomes import automatic_mailbox_handoff_pending
+
+        if automatic_mailbox_handoff_pending(application):
+            return "The queued automatic release checks mailbox prerequisites", "system"
         return (
             "All agreements passed; the provisioning hand-off is held until the owner releases it"
             " (activate_provisioning)",
