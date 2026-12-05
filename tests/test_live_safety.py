@@ -910,8 +910,8 @@ def test_oc4_9_a_builder_that_sends_an_undeclared_field_fails_the_absence_check(
 
 
 BUILDER_PIN = (
-    "6",
-    "fdb505a46b7b933b5ad247ff3f154fe9724fc000c6d306d1a55238f63fa364f3",
+    "7",
+    "3391b23691cce90957196c3b645960e46bf15a1c770db26babae7b6efa58c10d",
 )  # (approval.BUILDER_VERSION, sha256 of the sources below)
 
 
@@ -945,6 +945,18 @@ def builder_source_digest():
                 if isinstance(n, ast.FunctionDef) and n.name == name
             )
             chunks.append(ast.get_source_segment(text, node))
+    event_source = (Path(support.ROOT) / "applications" / "models.py").read_text()
+    event_class = next(
+        node
+        for node in ast.parse(event_source).body
+        if isinstance(node, ast.ClassDef) and node.name == "ApplicationEvent"
+    )
+    comparison = next(
+        node
+        for node in event_class.body
+        if isinstance(node, ast.FunctionDef) and node.name == "recorded_atomically_with"
+    )
+    chunks.append(ast.get_source_segment(event_source, comparison))
     return hashlib.sha256("\n\n".join(chunks).encode()).hexdigest()
 
 

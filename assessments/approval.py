@@ -36,7 +36,7 @@ REPAIR_LIMIT = (
 )
 REQUESTS_PER_ATTEMPT = 1 + REPAIR_LIMIT
 BUILDER_VERSION = (
-    "6"  # assessment: frozen per-question provenance and submission origin
+    "7"  # assessment: per-question provenance with a unique, atomically recorded proof
 )
 CORRESPONDENCE_BUILDER_VERSION = "5"
 INTERPRET_SCHEMA_VERSION = "1"  # interpret.InterpretOutput.schema_version

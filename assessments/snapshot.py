@@ -156,7 +156,7 @@ def confirmed_answers(application, version) -> list:
         .select_related("question", "inbound_message__approved_message")
         .order_by("question_id", "inbound_message_id")
     )
-    decisions, confirmations = defaultdict(list), {}
+    decisions, confirmations = defaultdict(list), defaultdict(list)
     if links:
         messages = {str(link.inbound_message.public_id) for link in links}
         generation = proofs.current_evidence(application)["recipient_generation"]
@@ -175,9 +175,7 @@ def confirmed_answers(application, version) -> list:
                 and data.get("recipient_generation") == generation
                 and data.get("binding")
             ):
-                confirmations[
-                    (event.created_txid, data["message"], data.get("subject"))
-                ] = event
+                confirmations[(data["message"], data.get("subject"))].append(event)
 
     entries = []
     for link in links:
@@ -203,7 +201,12 @@ def confirmed_answers(application, version) -> list:
         for event in decisions[(message, link.actor_ref)]:
             data = event.data
             reading = data.get("interpretation")
-            confirmation = confirmations.get((event.created_txid, message, reading))
+            matching = [
+                candidate
+                for candidate in confirmations[(message, reading)]
+                if event.recorded_atomically_with(candidate)
+            ]
+            confirmation = matching[0] if len(matching) == 1 else None
             confirmed = bool(
                 confirmation
                 and reading

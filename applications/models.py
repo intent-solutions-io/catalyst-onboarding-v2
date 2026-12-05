@@ -229,6 +229,16 @@ class ApplicationEvent(models.Model):
     # the current transaction, as the decision backstop does (assessments 0008).
     created_txid = models.BigIntegerField(db_default=CurrentTransactionId())
 
+    def recorded_atomically_with(self, other):
+        """Compare persisted events on the same case without exposing the database marker."""
+        return (
+            not self._state.adding
+            and not other._state.adding
+            and self._state.db == other._state.db
+            and self.application_id == other.application_id
+            and self.created_txid == other.created_txid
+        )
+
     class Meta:
         indexes = [
             models.Index(
