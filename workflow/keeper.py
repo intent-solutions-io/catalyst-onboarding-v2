@@ -35,7 +35,9 @@ from . import heartbeat, ledger
 
 logger = logging.getLogger(__name__)
 _current = contextvars.ContextVar("catalyst_lease_keeper", default=None)
-REQUESTS_PER_ATTEMPT = 2  # the call and the one repair (assessments.approval.REQUESTS_PER_ATTEMPT)
+REQUESTS_PER_ATTEMPT = (
+    2  # the call and the one repair (assessments.approval.REQUESTS_PER_ATTEMPT)
+)
 
 
 def current():
@@ -45,14 +47,23 @@ def current():
 
 def attempt_bound() -> float:
     """The default hard bound: one model attempt at the request timeout, plus a third of the lease as the margin."""
-    return (REQUESTS_PER_ATTEMPT * float(settings.CATALYST_ASSESSMENT_REQUEST_TIMEOUT_SECONDS)
-            + settings.CATALYST_WORKER_LEASE_SECONDS / 3)
+    return (
+        REQUESTS_PER_ATTEMPT
+        * float(settings.CATALYST_ASSESSMENT_REQUEST_TIMEOUT_SECONDS)
+        + settings.CATALYST_WORKER_LEASE_SECONDS / 3
+    )
 
 
 class LeaseKeeper:
-    def __init__(self, claim, interval: float | None = None, max_seconds: float | None = None):
+    def __init__(
+        self, claim, interval: float | None = None, max_seconds: float | None = None
+    ):
         self.claim = claim
-        self.interval = interval if interval is not None else max(0.05, settings.CATALYST_WORKER_LEASE_SECONDS / 3)
+        self.interval = (
+            interval
+            if interval is not None
+            else max(0.05, settings.CATALYST_WORKER_LEASE_SECONDS / 3)
+        )
         self.max_seconds = max_seconds if max_seconds is not None else attempt_bound()
         self.lost = threading.Event()
         self._stop = threading.Event()
@@ -60,7 +71,9 @@ class LeaseKeeper:
         self._token = None
         self._owner = None
         self._deadline = None
-        self.renewals = 0  # heartbeat renewals that succeeded (evidence for tests and logs)
+        self.renewals = (
+            0  # heartbeat renewals that succeeded (evidence for tests and logs)
+        )
 
     def _expired(self) -> bool:
         return self._deadline is not None and time.monotonic() >= self._deadline
@@ -96,16 +109,24 @@ class LeaseKeeper:
             while not self._stop.wait(self.interval):
                 if self._expired():
                     self.lost.set()
-                    logger.warning("action %s (%s): the lease keeper reached its bound (%.0f s); renewals stop",
-                                   self.claim.id, self.claim.kind, self.max_seconds)
+                    logger.warning(
+                        "action %s (%s): the lease keeper reached its bound (%.0f s); renewals stop",
+                        self.claim.id,
+                        self.claim.kind,
+                        self.max_seconds,
+                    )
                     return
                 try:
                     self._renew()
                     self.renewals += 1
                 except Exception as exc:  # LeaseLost, or a database failure: either way the lease is not confirmed
                     self.lost.set()
-                    logger.warning("action %s (%s): lease not renewed (%s); no further request will be made",
-                                   self.claim.id, self.claim.kind, type(exc).__name__)
+                    logger.warning(
+                        "action %s (%s): lease not renewed (%s); no further request will be made",
+                        self.claim.id,
+                        self.claim.kind,
+                        type(exc).__name__,
+                    )
                     return
         finally:
             connections.close_all()
@@ -114,7 +135,9 @@ class LeaseKeeper:
         self._owner = threading.current_thread()
         self._deadline = time.monotonic() + self.max_seconds
         self._token = _current.set(self)
-        self._thread = threading.Thread(target=self._beat, name=f"lease-keeper-{self.claim.id}", daemon=True)
+        self._thread = threading.Thread(
+            target=self._beat, name=f"lease-keeper-{self.claim.id}", daemon=True
+        )
         self._thread.start()
         return self
 
@@ -123,6 +146,10 @@ class LeaseKeeper:
         # A renewal in progress finishes within the database's own timeouts; never wait on it without a bound.
         self._thread.join(timeout=self.interval + 10)
         if self._thread.is_alive():
-            logger.warning("action %s (%s): the lease keeper thread did not stop in time", self.claim.id, self.claim.kind)
+            logger.warning(
+                "action %s (%s): the lease keeper thread did not stop in time",
+                self.claim.id,
+                self.claim.kind,
+            )
         _current.reset(self._token)
         return False
