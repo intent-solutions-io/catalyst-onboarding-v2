@@ -199,7 +199,8 @@ def evaluate(application, run, pack):
     verdict = policy.decide(
         output, facts(application, run, pack), policy.Thresholds.from_settings(settings)
     )
-    return output, verdict
+    rationale = policy.rationale(output) if verdict.outcome == policy.ADVANCE else {}
+    return verdict, rationale
 
 
 class RoutineAdvance:
@@ -439,7 +440,7 @@ class RoutineAdvance:
         if state["run"] is None or state["run"].pk != run.pk or state["pack"] is None:
             return (Status.DONE, "superseded", None, None), None
         pack = state["pack"]
-        _, verdict = evaluate(application, run, pack)
+        verdict, _ = evaluate(application, run, pack)
         level = activation()
         event(
             application,

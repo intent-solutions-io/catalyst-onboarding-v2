@@ -709,10 +709,10 @@ def record_routine_admit(application, run) -> QualificationDecision:
     if state["manifest"].get("first_generation") and not delegated("routine_admit"):
         raise Refused("imported_admission_not_authorized")
     run = state["run"]
-    output, decision_policy = routine.evaluate(application, run, state["pack"])
+    decision_policy, rationale = routine.evaluate(application, run, state["pack"])
     if decision_policy.outcome != policy.ADVANCE:
         raise Refused(decision_policy.reason)
-    checked = _rationale(state["pack"], policy.rationale(output))
+    checked = _rationale(state["pack"], rationale)
     verdict = decision_policy.record()
     actor = routine.ACTOR
     inputs = {
