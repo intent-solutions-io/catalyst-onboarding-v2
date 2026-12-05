@@ -16,6 +16,7 @@ everything the adoption wrote about them.
 import json
 import os
 import sys
+from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -201,6 +202,17 @@ def test_dy7_5_an_existing_member_becomes_an_active_paused_case_with_agreements_
         None,
     )
     assert app.reference.startswith("CAT-") and not app.versions.exists()
+    from config.onboarding_outcomes import report as onboarding_report
+
+    day = app.created_at.date()
+    cohort = onboarding_report(day, day + timedelta(days=1))
+    assert cohort["origins"]["adopted"] == 2
+    assert (
+        cohort["native_core_completed"]
+        == cohort["routine_chain_without_recorded_staff"]
+        == 0
+    )
+
     # One adoption event, linking the import record that proved the envelope.
     event = ApplicationEvent.objects.get(application=app)
     proof = ImportedRecord.objects.get(v1_table="ua_details_capture", v1_id=OUTSIDE[0])

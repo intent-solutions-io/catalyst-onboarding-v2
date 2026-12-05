@@ -146,6 +146,9 @@ def test_unverified_import_can_receive_mail_confirm_and_reach_recorded_review(
     assert receipt.data["import_resume_event"] == resumed.pk
     application.refresh_from_db()
     assert application.stage == "awaiting_decision"
+    from assessments.coordinator import classify
+
+    assert classify(application, inspect_import_history=False).code == "paused"
     assert (
         AutomationPause.objects.get(subject_id=application.public_ref).actor_ref
         == f"user:{legacy.user.pk}"

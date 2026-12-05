@@ -7,7 +7,7 @@ Use [009 §2.1](009-DR-STND-developer-workflow-and-quality-contract.md#21-eviden
 | Report | Original document and title | Audit Bead | Historical finding | Evidence inputs | Remediation record |
 |---|---|---|---|---|---|
 | A01 | [040](000-aars/040-AA-AACR-audit-evidence-boundaries.md) · What evidence the Catalyst audit can use | `catalyst-v2-6dt.1` | Historical authorization needs primary evidence. The original promised retrieval by report number; report recovery and claim-level backing were subsequently checked separately. | — | [R1](#remediation-status) |
-| A02 | [041](000-aars/041-AA-AACR-community-onboarding-outcomes.md) · Community onboarding outcomes | `catalyst-v2-6dt.2` | The successful synthetic journey includes human steps. Aggregate active status cannot establish unattended completion. | A03 | [N](#remediation-status) |
+| A02 | [041](000-aars/041-AA-AACR-community-onboarding-outcomes.md) · Community onboarding outcomes | `catalyst-v2-6dt.2` | The successful synthetic journey includes human steps. Aggregate active status cannot establish unattended completion. | A03, A08, A13 | [R2](#remediation-status) |
 | A03 | 042 · restricted · Requirements and historical authority | `catalyst-v2-6dt.3` | The Django ledger survived the migration. Later operating decisions expanded delegated authority and require attributable scopes. | A01 | [N](#remediation-status) |
 | A04 | [043](000-aars/043-AA-AACR-december-change-register.md) · December change register | `catalyst-v2-6dt.4` | The baseline comparison was reproducible. Overlapping PRs incurred a migration collision; causation for the reported production regressions remained unproved. | A03 | [N](#remediation-status) |
 | A05 | 044 · restricted · Bob authority and case ownership | `catalyst-v2-6dt.5` | Bob uses the shared worker. Authority lookup alone did not establish enforcement at every consequential service boundary. | A03, A04 | [N](#remediation-status) |
@@ -46,8 +46,9 @@ Each row above inherits every field of its referenced record. A new owner direct
 
 | Record | Remediation Bead | Status | Implementation PR | Merge SHA | Verification evidence | Remediation AAR | Independent acceptance |
 |---|---|---|---|---|---|---|---|
-| R1 · A01 | `catalyst-v2-fex` | Awaiting review while PR open; Awaiting independent acceptance once merged | [PR #238](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/238) | After merge, see the PR merge record and shared Bead for the literal SHA | [Engineering evidence](000-aars/091-AA-AACR-remediation-a01-evidence-integrity-and-governance.md) | [091](000-aars/091-AA-AACR-remediation-a01-evidence-integrity-and-governance.md) | Pending separate owner review |
-| N · each of the remaining 32 reports | Unassigned | Not started | None | None | None | None | Pending future authorization |
+| R1 · A01 | `catalyst-v2-fex` | Accepted | [PR #238](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/238) | `584a203424c376c135502158ffc6317e405d2c03` | Owner accepted the implementation on December 4, 2026. Historical authorization and claim-level coverage (A03/A18), second-principal retrieval (A21) and backup restoration (A12) remain unverified. | [091](000-aars/091-AA-AACR-remediation-a01-evidence-integrity-and-governance.md) | Accepted within implementation scope |
+| R2 · A02 | `catalyst-v2-s76` | In progress | Pending | Pending | See the report for the intake cohort and synthetic verification | [092](000-aars/092-AA-AACR-remediation-a02-community-onboarding-outcomes.md) | Pending independent acceptance |
+| N · each of the remaining 31 reports | Unassigned | Not started | None | None | None | None | Pending future authorization |
 
 Allowed status values are Not started, Authorized, In progress, Blocked, Awaiting review, Merged, Awaiting operational verification, Awaiting independent acceptance and Accepted. After this candidate merges, the PR and shared Bead carry the dated merge and acceptance status. The custodian appends the actual SHA to the delivered AAR. Owner acceptance requires a separate dated decision.
 
