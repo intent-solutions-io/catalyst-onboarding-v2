@@ -24,16 +24,11 @@ from django.db.models.functions import Cast, Concat, Now
 
 from workflow.models import AutomationPause, PendingAction
 
-from .confirmation import START_EVIDENCE_COLLECTION
+from .confirmation import START_EVIDENCE_COLLECTION, accepted_verification_sends
 from .models import TERMINAL_STAGES, Application, ApplicationEvent, ContactChallenge
 from .services import SEND_VERIFICATION, send_verification_key
 
 ATTENTION = "needs_staff_attention"
-OK_SEND = (
-    PendingAction.Status.QUEUED,
-    PendingAction.Status.RUNNING,
-    PendingAction.Status.DONE,
-)
 REASONS = {
     "sanctions_concern": "Geographic review: adopted residence or phone prefix needs a human decision; no model call or automatic decline",
     "repeat_after_verification": "a submission arrived after the address was verified; it was not adopted",
@@ -150,10 +145,15 @@ def attention_q() -> Q:
     """The staff-attention rule (module docstring) as a filter on applications."""
     working_send = PendingAction.objects.filter(
         kind=SEND_VERIFICATION,
-        status__in=OK_SEND,
+        subject_type="application",
+        subject_id=OuterRef("application__public_ref"),
         idempotency_key=Concat(
             Value(f"{SEND_VERIFICATION}:"), Cast(OuterRef("public_id"), CharField())
         ),
+    )
+    working_send = working_send.filter(
+        Q(status__in=(PendingAction.Status.QUEUED, PendingAction.Status.RUNNING))
+        | Q(pk__in=accepted_verification_sends().values("pk"))
     )
     stuck_link = ContactChallenge.objects.filter(
         application=OuterRef("pk"),
@@ -369,6 +369,16 @@ def _verification_step(application, paused: bool) -> Step:
             f"The verification message is waiting to be sent (attempt {send.attempts} of {send.max_attempts} so far)",
         )
     if send.status == Status.DONE:
+        if (
+            not accepted_verification_sends()
+            .filter(pk=send.pk, subject_id=application.public_ref)
+            .exists()
+        ):
+            return Step(
+                "Staff",
+                "The completed verification send lacks its mail acceptance receipt",
+                attention=True,
+            )
         return Step(
             "Applicant",
             "Confirm the email address (the message was accepted by the configured mail backend, which is not proof of"

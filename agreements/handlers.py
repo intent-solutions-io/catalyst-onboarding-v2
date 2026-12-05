@@ -30,7 +30,7 @@ from django.conf import settings
 from django.db import transaction
 from django.db.models.functions import Now
 
-from applications.models import Application, ApplicationEvent, Stage
+from applications.models import TERMINAL_STAGES, Application, ApplicationEvent, Stage
 from applications.stages import transition
 from assessments.models import QualificationDecision
 from correspondence.messages import verified_address
@@ -386,6 +386,8 @@ class IssueAgreement(_AgreementAction):
         application = Application.objects.filter(public_ref=claim.subject_id).first()
         if application is None:
             return Decision(Status.FAILED, "application_not_found")
+        if application.stage in TERMINAL_STAGES:
+            return Decision(Status.CANCELLED, "application_closed")
         if paused(application):
             return Decision(
                 Status.QUEUED, "automation_paused", refund=True, due_in=_poll()

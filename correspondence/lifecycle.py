@@ -26,8 +26,8 @@ from datetime import timedelta
 from django.conf import settings
 from django.utils import timezone
 from django.db import transaction
-from django.db.models import Max, Q
-from django.db.models.functions import Now
+from django.db.models import CharField, Count, Exists, Min, OuterRef, Q, Subquery
+from django.db.models.functions import Cast, Now
 
 from applications.models import (
     OPEN_STAGES,
@@ -196,54 +196,78 @@ def _close(application, reason: str, data: dict) -> bool:
     return True
 
 
-def unverified_due():
-    """Open, unverified applications with no live link whose newest link expired at least the quiet period ago and
-    whose resends are used up."""
-    cutoff = Now() - timedelta(days=settings.CATALYST_VERIFICATION_CLOSE_QUIET_DAYS)
-    live = ContactChallenge.objects.filter(
-        used_at__isnull=True, superseded_at__isnull=True, expires_at__gt=Now()
+def _without_open_closure_concerns(cases):
+    """A queued or disputed incoming message cannot be counted as applicant silence."""
+    from .models import InboundMessage, StaffItem
+    from .staff_items import PROTECTIVE_REASONS
+
+    disputed = StaffItem.objects.filter(
+        application_id=OuterRef("pk"), status="open"
+    ).filter(
+        Q(reason_code__in=PROTECTIVE_REASONS)
+        | Q(reason_code__startswith="agent_")
+        | Q(reason_code__in=("reply_needs_review", "unmatched_known_applicant"))
     )
-    return (
+    incoming = InboundMessage.objects.filter(
+        application_id=OuterRef("pk"),
+        status__in=(
+            InboundMessage.Status.RECEIVED,
+            InboundMessage.Status.AWAITING_PROCESSING,
+        ),
+    )
+    return cases.filter(~Exists(disputed), ~Exists(incoming)).exclude(
+        withdrawals__state__in=("pending", "sent", "uncertain", "expired")
+    )
+
+
+def _sent_verification_challenges():
+    from applications.confirmation import accepted_verification_sends
+
+    receipt = accepted_verification_sends().filter(
+        subject_id=OuterRef("application__public_ref"),
+        input_ref=Cast(OuterRef("public_id"), CharField()),
+    )
+    # The database permits at most one unused, unsuperseded challenge per application.
+    return ContactChallenge.objects.filter(
+        used_at__isnull=True, superseded_at__isnull=True
+    ).filter(Exists(receipt))
+
+
+def last_link_delivered(application) -> bool:
+    """The current link has a case- and challenge-bound backend acceptance receipt."""
+    return _sent_verification_challenges().filter(application=application).exists()
+
+
+def unverified_due():
+    """Apply every eligibility condition before taking a bounded batch and again at commit."""
+    from .staff_actions import VERIFICATION_RESENT
+
+    current = _sent_verification_challenges().filter(application_id=OuterRef("pk"))
+    pause = AutomationPause.objects.filter(
+        subject_type="application", subject_id=OuterRef("public_ref")
+    )
+    cutoff = Now() - timedelta(days=settings.CATALYST_VERIFICATION_CLOSE_QUIET_DAYS)
+    cases = (
         Application.objects.filter(
             stage=Stage.SUBMITTED,
             contact_verified_at__isnull=True,
             first_generation__isnull=True,
         )
-        .exclude(pk__in=live.values("application_id"))
-        .annotate(last_expiry=Max("challenges__expires_at"))
-        .filter(last_expiry__lte=cutoff)
+        .alias(
+            last_expiry=Subquery(current.values("expires_at")[:1]),
+            resend_count=Count("events", filter=Q(events__kind=VERIFICATION_RESENT)),
+        )
+        .filter(
+            ~Exists(pause),
+            last_expiry__lte=cutoff,
+            resend_count__gte=settings.CATALYST_VERIFICATION_RESEND_LIMIT,
+        )
     )
-
-
-def last_link_delivered(application) -> bool:
-    """The newest link's send was accepted by the mail server (its `send_verification` action is done; a failed or
-    cancelled send is not). A case whose last link never went out is not closed for silence."""
-    from applications.services import SEND_VERIFICATION
-    from workflow.models import PendingAction
-
-    newest = application.challenges.order_by("-created_at", "-id").first()
-    return (
-        newest is not None
-        and PendingAction.objects.filter(
-            kind=SEND_VERIFICATION,
-            input_ref=str(newest.public_id),
-            status=PendingAction.Status.DONE,
-        ).exists()
-    )
+    return _without_open_closure_concerns(cases)
 
 
 def can_close_unverified(application):
-    from .staff_actions import resends_used
-    from .staff_items import hard_bounce_open
-
-    return (
-        not paused(application)
-        and native_unstarted(application)
-        and last_link_delivered(application)
-        and not hard_bounce_open(application)
-        and unverified_due().filter(pk=application.pk).exists()
-        and resends_used(application) >= settings.CATALYST_VERIFICATION_RESEND_LIMIT
-    )
+    return unverified_due().filter(pk=application.pk).exists()
 
 
 def close_unverified(limit: int = BATCH) -> int:
@@ -260,8 +284,6 @@ def close_unverified(limit: int = BATCH) -> int:
     ):
         with transaction.atomic():
             application = Application.objects.select_for_update(of=("self",)).get(pk=pk)
-            if not can_close_unverified(application):
-                continue
             closed += _close(
                 application,
                 VERIFICATION_INCOMPLETE,
@@ -270,29 +292,76 @@ def close_unverified(limit: int = BATCH) -> int:
     return closed
 
 
-def inactive_due():
-    """Native lapsed cases quiet past the second period, with no agreement instance and no question whose reply is
-    pending; anything else stays with a person."""
+def collection_observed_through():
+    """Latest common healthy watermark across monitored folders, bounded by the observation time."""
+    from .models import MailboxCursor
+
+    now = timezone.now()
+    cursors = MailboxCursor.objects.all()
+    watermark = cursors.aggregate(last=Min("complete_through_at"))["last"]
+    freshness = timedelta(
+        seconds=settings.CATALYST_MAIL_POLL_SECONDS
+        * settings.CATALYST_MAIL_COLLECTOR_STALE_FACTOR
+    )
+    if (
+        watermark is None
+        or watermark < now - freshness
+        or cursors.exclude(state=MailboxCursor.State.OK).exists()
+        or cursors.filter(complete_through_at__isnull=True).exists()
+    ):
+        return None
+    return min(now, watermark)
+
+
+def with_lapse_evidence(cases):
+    """Bind the note to this transition's frozen message and its own backend acceptance."""
     from .lapse import LAPSED_EVENT
+    from .models import OutboundMessage
+
+    lapse = ApplicationEvent.objects.filter(
+        application_id=OuterRef("pk"), kind=LAPSED_EVENT
+    ).order_by("-id")
+    accepted_note = OutboundMessage.objects.filter(
+        application_id=OuterRef("pk"),
+        approved_message__application_id=OuterRef("pk"),
+        approved_message__kind="lapse_note",
+        approved_message__authorized_by=OuterRef("lapse_actor"),
+        approved_message__authority="system_policy",
+        status=OutboundMessage.Status.ACCEPTED_BY_SERVER,
+        sent_at__gte=OuterRef("lapsed_at"),
+    ).order_by("sent_at")
+    return cases.alias(
+        lapsed_at=Subquery(lapse.values("occurred_at")[:1]),
+        lapse_actor=Subquery(lapse.values("actor_ref")[:1]),
+    ).annotate(
+        lapse_from=Subquery(lapse.values("data__from")[:1]),
+        lapse_note_accepted_at=Subquery(accepted_note.values("sent_at")[:1]),
+    )
+
+
+def inactive_due():
+    """Native cases quiet through a complete observation window after an accepted lapse notice."""
     from .models import Question
 
-    cutoff = Now() - timedelta(days=settings.CATALYST_INACTIVE_CLOSE_QUIET_DAYS)
-    pending = Question.objects.filter(status=Question.Status.REPLY_PENDING).values(
-        "application_id"
+    through = collection_observed_through()
+    if through is None:
+        return Application.objects.none()
+    cases = Application.objects.filter(
+        stage=Stage.LAPSED, first_generation__isnull=True, agreements__isnull=True
     )
-    return (
-        Application.objects.filter(
-            stage=Stage.LAPSED,
-            first_generation__isnull=True,
-            agreements__isnull=True,
-        )
-        .exclude(pk__in=pending)
-        .annotate(
-            lapsed_at=Max("events__occurred_at", filter=Q(events__kind=LAPSED_EVENT))
-        )
-        .filter(
-            Q(lapsed_at__lte=cutoff) | Q(lapsed_at__isnull=True, updated_at__lte=cutoff)
-        )
+    pending = Question.objects.filter(
+        application_id=OuterRef("pk"), status=Question.Status.REPLY_PENDING
+    )
+    pause = AutomationPause.objects.filter(
+        subject_type="application", subject_id=OuterRef("public_ref")
+    )
+    observed = with_lapse_evidence(cases).filter(
+        lapse_from=Stage.AWAITING_ANSWERS,
+        lapse_note_accepted_at__lte=through
+        - timedelta(days=settings.CATALYST_INACTIVE_CLOSE_QUIET_DAYS),
+    )
+    return _without_open_closure_concerns(
+        observed.filter(~Exists(pending), ~Exists(pause))
     )
 
 
@@ -304,8 +373,6 @@ def close_inactive(limit: int = BATCH) -> int:
     for pk in list(inactive_due().order_by("pk").values_list("pk", flat=True)[:limit]):
         with transaction.atomic():
             application = Application.objects.select_for_update(of=("self",)).get(pk=pk)
-            if paused(application) or not inactive_due().filter(pk=pk).exists():
-                continue
             closed += _close(application, INACTIVE, {})
     return closed
 

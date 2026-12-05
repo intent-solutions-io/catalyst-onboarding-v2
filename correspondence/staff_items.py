@@ -76,6 +76,19 @@ def blocking_items(application):
     ).exclude(reason_code__in=INTERNAL_ONLY)
 
 
+# Case-linked identity and delivery disputes requiring a human disposition.
+PROTECTIVE_REASONS = frozenset(
+    {
+        "identity_conflict",
+        "sanctions_concern",
+        "sender_mismatch",
+        "reply_unverified",
+        "reply_auth_failed",
+        "hard_bounce",
+    }
+)
+
+
 def hard_bounce_open(application) -> bool:
     """9kg.3: an unresolved hard bounce blocks every send to the applicant (P2 mail, staff messages, resends and
     Documenso distribution) until a decision-maker resolves it."""

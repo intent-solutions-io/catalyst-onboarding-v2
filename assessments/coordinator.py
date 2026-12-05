@@ -24,7 +24,7 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.db import IntegrityError, connection, transaction
-from django.db.models import Q
+from django.db.models import Case, F, Q, Value, When
 from django.db.models.functions import Now, TruncDate
 
 from applications.models import TERMINAL_STAGES, Application, ApplicationEvent, Stage
@@ -130,7 +130,13 @@ def explain(application) -> list[Verdict]:
     withdrawal_states = set(
         application.withdrawals.filter(
             state__in=("pending", "sent", "uncertain", "expired")
-        ).values_list("state", flat=True)
+        ).values_list(
+            Case(
+                When(state="sent", expires_at__lte=Now(), then=Value("expired")),
+                default=F("state"),
+            ),
+            flat=True,
+        )
     )
     for state in sorted(withdrawal_states):
         conditions.append(Verdict(f"withdrawal_confirmation_{state}", WAITING))
@@ -240,17 +246,9 @@ def _conditions(application, *, mail_down, inspect_import_history):
             if not operational and code.startswith(TIER3_PREFIX)
         }
     )
-    protected = sorted(
-        items
-        & {
-            "identity_conflict",
-            "sanctions_concern",
-            "sender_mismatch",
-            "reply_unverified",
-            "reply_auth_failed",
-            "hard_bounce",
-        }
-    )
+    from correspondence.staff_items import PROTECTIVE_REASONS
+
+    protected = sorted(items & PROTECTIVE_REASONS)
     remaining = sorted(items - set(tier3) - set(protected) - technical)
     if tier3:
         yield Verdict(tier3[0], TIER3, detail={"items": tier3})
@@ -295,7 +293,18 @@ def _conditions(application, *, mail_down, inspect_import_history):
             else:
                 send = verification_send(challenge)
                 if send and send.status == Status.DONE:
-                    verification = Verdict("waiting_on_applicant_verification", WAITING)
+                    from applications.confirmation import accepted_verification_sends
+
+                    if (
+                        accepted_verification_sends()
+                        .filter(pk=send.pk, subject_id=application.public_ref)
+                        .exists()
+                    ):
+                        verification = Verdict(
+                            "waiting_on_applicant_verification", WAITING
+                        )
+                    else:
+                        yield Verdict("verification_send_needs_recovery", TECHNICAL)
                 elif send is None or send.status in (
                     Status.FAILED,
                     Status.CANCELLED,
@@ -312,7 +321,24 @@ def _conditions(application, *, mail_down, inspect_import_history):
         return
 
     if stage == Stage.LAPSED:
-        yield Verdict("lapsed_waiting_on_applicant", WAITING)
+        from correspondence.lifecycle import (
+            collection_observed_through,
+            with_lapse_evidence,
+        )
+
+        origin, accepted = (
+            with_lapse_evidence(Application.objects.filter(pk=application.pk))
+            .values_list("lapse_from", "lapse_note_accepted_at")
+            .get()
+        )
+        if origin not in (Stage.AWAITING_ANSWERS, Stage.AGREEMENTS):
+            yield Verdict("lapse_origin_unknown", TECHNICAL)
+        elif accepted is None:
+            yield Verdict("lapse_note_unconfirmed", TECHNICAL)
+        elif origin == Stage.AWAITING_ANSWERS and collection_observed_through() is None:
+            yield Verdict("collector_down", WAITING)
+        else:
+            yield Verdict("lapsed_waiting_on_applicant", WAITING)
     if verification and not items:
         yield verification
     if stage == Stage.AWAITING_ANSWERS:

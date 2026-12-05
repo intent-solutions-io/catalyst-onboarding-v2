@@ -114,7 +114,12 @@ def _commit_closure(application, outcome, reason, actor_ref, actor_type):
         f"application:{application.public_ref}",
         {"outcome": outcome},
     )  # before commit
-    if application.stage == Stage.AGREEMENTS:
+    if (
+        application.stage == Stage.AGREEMENTS
+        or application.agreements.filter(issue_status__in=agreement_services.LIVE)
+        .exclude(signing_status="signing_complete_verified")
+        .exists()
+    ):
         try:
             agreement_services.stop_locked(
                 application, outcome, actor_ref, actor_type=actor_type
@@ -180,11 +185,12 @@ def _commit_closure(application, outcome, reason, actor_ref, actor_type):
         last_error="application_closed",
     )
     # 9kg.87: the evidence collection a confirmation holds for the owner's release never starts for a closed or
-    # withdrawn application; left held, it would keep the person's erasure refused (subject_has_open_work) for good.
+    # withdrawn application. The same applies to unissued admission work; both would otherwise keep erasure refused.
     from applications.confirmation import START_EVIDENCE_COLLECTION
+    from agreements.handlers import ISSUE_NDA
 
     PendingAction.objects.filter(
-        kind=START_EVIDENCE_COLLECTION,
+        kind__in=(START_EVIDENCE_COLLECTION, ISSUE_NDA),
         subject_type="application",
         subject_id=application.public_ref,
         status__in=(Status.QUEUED, Status.HELD),
