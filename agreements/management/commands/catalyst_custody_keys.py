@@ -67,28 +67,83 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         action = parser.add_mutually_exclusive_group(required=True)
-        action.add_argument("--provision", action="store_true", help="create the key directories and their markers")
-        action.add_argument("--status", action="store_true", help="report the keys' state (read-only)")
-        action.add_argument("--migrate", action="store_true", help="seal every document stored in the clear")
-        action.add_argument("--recover", action="store_true", help="re-align the key directory and its mirror")
-        action.add_argument("--reap-orphans", action="store_true", help="list (or with --confirm remove) orphans")
-        action.add_argument("--rotate", action="store_true", help="rewrap every live key under the next wrapping key")
-        action.add_argument("--retire-old-key", default="", help="record that the old wrapping key (by id) is destroyed")
-        parser.add_argument("--confirm", action="store_true", help="required with --migrate; acts with --reap-orphans")
-        parser.add_argument("--expect-head", default="",
-                            help="--recover, --rotate, --retire-old-key: the journal head kept out of band (PR #99)")
-        parser.add_argument("--min-age-seconds", type=int, default=3600, help="--reap-orphans: leave younger orphans")
+        action.add_argument(
+            "--provision",
+            action="store_true",
+            help="create the key directories and their markers",
+        )
+        action.add_argument(
+            "--status", action="store_true", help="report the keys' state (read-only)"
+        )
+        action.add_argument(
+            "--migrate",
+            action="store_true",
+            help="seal every document stored in the clear",
+        )
+        action.add_argument(
+            "--recover",
+            action="store_true",
+            help="re-align the key directory and its mirror",
+        )
+        action.add_argument(
+            "--reap-orphans",
+            action="store_true",
+            help="list (or with --confirm remove) orphans",
+        )
+        action.add_argument(
+            "--rotate",
+            action="store_true",
+            help="rewrap every live key under the next wrapping key",
+        )
+        action.add_argument(
+            "--retire-old-key",
+            default="",
+            help="record that the old wrapping key (by id) is destroyed",
+        )
+        parser.add_argument(
+            "--confirm",
+            action="store_true",
+            help="required with --migrate; acts with --reap-orphans",
+        )
+        parser.add_argument(
+            "--expect-head",
+            default="",
+            help="--recover, --rotate, --retire-old-key: the journal head kept out of band (PR #99)",
+        )
+        parser.add_argument(
+            "--min-age-seconds",
+            type=int,
+            default=3600,
+            help="--reap-orphans: leave younger orphans",
+        )
 
     def emit(self, report: dict, ok: bool):
-        self.stdout.write(json.dumps({"ok": ok, **report, "scope": custody_policy.SCOPE}, sort_keys=True))
+        self.stdout.write(
+            json.dumps(
+                {"ok": ok, **report, "scope": custody_policy.SCOPE}, sort_keys=True
+            )
+        )
         if not ok:
             raise SystemExit(1)
 
     def refuse(self, code: str):
         self.emit({"refused": code}, False)
 
-    def handle(self, *args, provision, status, migrate, recover, reap_orphans, rotate, retire_old_key, confirm,
-               min_age_seconds, expect_head, **options):
+    def handle(
+        self,
+        *args,
+        provision,
+        status,
+        migrate,
+        recover,
+        reap_orphans,
+        rotate,
+        retire_old_key,
+        confirm,
+        min_age_seconds,
+        expect_head,
+        **options,
+    ):
         if runtime.process_kind() in runtime.ENFORCED_KINDS:
             self.refuse("not_a_management_process")
         try:
@@ -101,7 +156,10 @@ class Command(BaseCommand):
                 if not confirm:
                     self.refuse("confirm_required")
                 report = migrate_plaintext()
-                self.emit(report, not (report["plaintext_cleanup_failed"] or report["seal_failed"]))
+                self.emit(
+                    report,
+                    not (report["plaintext_cleanup_failed"] or report["seal_failed"]),
+                )
             elif reap_orphans:
                 self.emit(reap(confirm, max(0, min_age_seconds)), True)
             elif rotate or retire_old_key:
@@ -127,7 +185,9 @@ def state() -> dict:
 
     primary, mirror = keystore.listing()
     try:
-        destroyed = keystore.destroyed_refs(journal.read()) if journal.configured() else set()
+        destroyed = (
+            keystore.destroyed_refs(journal.read()) if journal.configured() else set()
+        )
         journal_state = "ok" if journal.configured() else "not_configured"
     except journal.JournalError as exc:
         destroyed, journal_state = set(), exc.code
@@ -140,23 +200,45 @@ def state() -> dict:
         "keys_primary": len(primary),
         "keys_mirror": len(mirror),
         "mirror_missing": len(primary - mirror),
-        "primary_missing_recoverable": sum(1 for r in refs - primary if r in mirror and r not in destroyed),
+        "primary_missing_recoverable": sum(
+            1 for r in refs - primary if r in mirror and r not in destroyed
+        ),
         "lost": sum(1 for r in refs - primary - mirror if r not in destroyed),
         "destroyed_journaled": len(destroyed),
         "destroyed_still_present": len((primary | mirror) & destroyed),
-        "sealed_after_destruction": len(refs & destroyed),  # documents an erasure made unreadable (expected)
-        "orphan_keys": len((primary | mirror) - refs - destroyed),  # an interrupted write's key: never used
+        "sealed_after_destruction": len(
+            refs & destroyed
+        ),  # documents an erasure made unreadable (expected)
+        "orphan_keys": len(
+            (primary | mirror) - refs - destroyed
+        ),  # an interrupted write's key: never used
         "orphan_sealed_files": len(orphan_files(envelopes)),
-        "plaintext_lingering": sum(1 for e in envelopes if e.migrated and storage.exists(e.document.storage_key)),
+        "plaintext_lingering": sum(
+            1
+            for e in envelopes
+            if e.migrated and storage.exists(e.document.storage_key)
+        ),
         "journal": journal_state,
     }
     report["healthy"] = journal_state == "ok" and not any(
-        report[k] for k in ("in_the_clear", "mirror_missing", "primary_missing_recoverable", "lost",
-                            "destroyed_still_present", "plaintext_lingering", "orphan_keys", "orphan_sealed_files"))
+        report[k]
+        for k in (
+            "in_the_clear",
+            "mirror_missing",
+            "primary_missing_recoverable",
+            "lost",
+            "destroyed_still_present",
+            "plaintext_lingering",
+            "orphan_keys",
+            "orphan_sealed_files",
+        )
+    )
     return report
 
 
-MIGRATE_LOCK = 0x6B67_3334  # "9kg.34": one --migrate at a time (a session advisory lock)
+MIGRATE_LOCK = (
+    0x6B67_3334  # "9kg.34": one --migrate at a time (a session advisory lock)
+)
 
 
 def migrate_plaintext() -> dict:
@@ -172,28 +254,48 @@ def migrate_plaintext() -> dict:
 
 
 def _migrate() -> dict:
-    report = {"sealed": 0, "plaintext_removed": 0, "plaintext_already_gone": 0, "already_sealed": 0, "seal_failed": 0}
+    report = {
+        "sealed": 0,
+        "plaintext_removed": 0,
+        "plaintext_already_gone": 0,
+        "already_sealed": 0,
+        "seal_failed": 0,
+    }
     for document in StoredDocument.objects.filter(envelope__isnull=True).order_by("id"):
         try:  # a missing, unsafe or changed plaintext is counted and the run fails at the end; later documents still seal
-            sealed = storage.seal_existing(document.storage_key, document.sha256, document.size)
+            sealed = storage.seal_existing(
+                document.storage_key, document.sha256, document.size
+            )
         except storage.StorageError:
             report["seal_failed"] += 1
             continue
         try:
             with transaction.atomic():
-                CustodyEnvelope.objects.create(document=document, migrated=True, **sealed.fields())
+                CustodyEnvelope.objects.create(
+                    document=document, migrated=True, **sealed.fields()
+                )
         except IntegrityError:
-            storage.discard(sealed)  # sealed meanwhile by another run: ours is never recorded, so it goes
+            storage.discard(
+                sealed
+            )  # sealed meanwhile by another run: ours is never recorded, so it goes
             report["already_sealed"] += 1
             continue
         except BaseException:
-            storage.discard(sealed)  # an interrupted migration leaves no orphan it can still reach
+            storage.discard(
+                sealed
+            )  # an interrupted migration leaves no orphan it can still reach
             raise
         report["sealed"] += 1
-        report["plaintext_removed" if storage.dispose_plaintext(document.storage_key) else "plaintext_already_gone"] += 1
+        report[
+            "plaintext_removed"
+            if storage.dispose_plaintext(document.storage_key)
+            else "plaintext_already_gone"
+        ] += 1
     report["plaintext_cleanup_failed"] = 0
     destroyed = keystore.journaled_destroyed(verify=True)
-    for envelope in CustodyEnvelope.objects.filter(migrated=True).select_related("document"):
+    for envelope in CustodyEnvelope.objects.filter(migrated=True).select_related(
+        "document"
+    ):
         # A migration interrupted after its commit: the sealed copy is recorded; the plaintext goes now. Once the key is
         # journaled as destroyed the sealed copy can no longer be opened, and the plaintext goes without that check (a
         # lingering plaintext of an erased subject must never wait on a key it can no longer have; review of PR #102,
@@ -203,8 +305,12 @@ def _migrate() -> dict:
             if not storage.exists(document.storage_key):
                 continue
             if envelope.key_ref not in destroyed:
-                storage.read(document.storage_key, document.sha256, document.size, envelope)
-            report["plaintext_removed"] += int(storage.dispose_plaintext(document.storage_key))
+                storage.read(
+                    document.storage_key, document.sha256, document.size, envelope
+                )
+            report["plaintext_removed"] += int(
+                storage.dispose_plaintext(document.storage_key)
+            )
         except storage.StorageError:
             report["plaintext_cleanup_failed"] += 1
     return report
@@ -237,26 +343,57 @@ def reap(confirm: bool, min_age: int) -> dict:
     def old_enough(*paths) -> bool:
         return all(not p.exists() or p.stat().st_mtime <= cutoff for p in paths)
 
-    keys = [r for r in sorted((primary | mirror) - refs - destroyed)
-            if old_enough(primary_dir / f"{r}.key", mirror_dir / f"{r}.key")]
+    keys = [
+        r
+        for r in sorted((primary | mirror) - refs - destroyed)
+        if old_enough(primary_dir / f"{r}.key", mirror_dir / f"{r}.key")
+    ]
     files = [n for n in orphan_files(envelopes) if old_enough(storage.root() / n)]
-    names = {n for n in os.listdir(storage.root()) if storage.KEY.fullmatch(n)} if storage.root().is_dir() else set()
-    recorded = {e.storage_key for e in envelopes} | set(StoredDocument.objects.values_list("storage_key", flat=True))
+    names = (
+        {n for n in os.listdir(storage.root()) if storage.KEY.fullmatch(n)}
+        if storage.root().is_dir()
+        else set()
+    )
+    recorded = {e.storage_key for e in envelopes} | set(
+        StoredDocument.objects.values_list("storage_key", flat=True)
+    )
     plaintext = sorted(names - recorded - set(orphan_files(envelopes)))
-    report = {"orphan_keys": len(keys), "orphan_sealed_files": len(files), "unreferenced_other_files": len(plaintext),
-              "confirmed": confirm, "removed_keys": 0, "removed_files": 0}
+    report = {
+        "orphan_keys": len(keys),
+        "orphan_sealed_files": len(files),
+        "unreferenced_other_files": len(plaintext),
+        "confirmed": confirm,
+        "removed_keys": 0,
+        "removed_files": 0,
+    }
     if not confirm:
         return report
+    if keys or files:
+        # Absence from the current database cannot release a recovered or disputed document.
+        keystore.require_destruction_disposition()
     if not journal.configured():
         raise keystore.KeyStoreError("journal_unavailable")
     for ref in keys:
-        if journal.append("custody_orphan_reaped", f"custody_orphan:{ref}", {"kind": "key", "phase": "prepare"}) is None:
+        if (
+            journal.append(
+                "custody_orphan_reaped",
+                f"custody_orphan:{ref}",
+                {"kind": "key", "phase": "prepare"},
+            )
+            is None
+        ):
             raise keystore.KeyStoreError("journal_unavailable")
         keystore.discard(ref)
         report["removed_keys"] += 1
     for name in files:
-        if journal.append("custody_orphan_reaped", f"custody_orphan:{name[:-4]}",
-                          {"kind": "sealed_file", "phase": "prepare"}) is None:
+        if (
+            journal.append(
+                "custody_orphan_reaped",
+                f"custody_orphan:{name[:-4]}",
+                {"kind": "sealed_file", "phase": "prepare"},
+            )
+            is None
+        ):
             raise keystore.KeyStoreError("journal_unavailable")
         storage.discard_file(name)
         report["removed_files"] += 1
@@ -278,15 +415,21 @@ def rotate_keys(expected_head: str) -> dict:
         report = keystore.rotate(expected_head)
         destroyed = keystore.journaled_destroyed(verify=True)
         current = settings.CATALYST_CUSTODY_WRAPPING_KEY
-        settings.CATALYST_CUSTODY_WRAPPING_KEY = settings.CATALYST_CUSTODY_NEXT_WRAPPING_KEY  # verify under the next key
+        settings.CATALYST_CUSTODY_WRAPPING_KEY = (
+            settings.CATALYST_CUSTODY_NEXT_WRAPPING_KEY
+        )  # verify under the next key
         report.update(documents_opened=0, documents_failed=0)
         try:
-            for envelope in CustodyEnvelope.objects.select_related("document").order_by("id"):
+            for envelope in CustodyEnvelope.objects.select_related("document").order_by(
+                "id"
+            ):
                 if envelope.key_ref in destroyed:
                     continue
                 document = envelope.document
                 try:
-                    storage.read(document.storage_key, document.sha256, document.size, envelope)
+                    storage.read(
+                        document.storage_key, document.sha256, document.size, envelope
+                    )
                     report["documents_opened"] += 1
                 except storage.StorageError:
                     report["documents_failed"] += 1
@@ -294,9 +437,20 @@ def rotate_keys(expected_head: str) -> dict:
             settings.CATALYST_CUSTODY_WRAPPING_KEY = current
         if not report["documents_failed"]:
             key = f"custody_rotation:{report['from_key']}:{report['to_key']}"
-            if journal.append("custody_rotation", key, {"from_key": report["from_key"], "to_key": report["to_key"],
-                                                        "keys": report["keys"], "documents": report["documents_opened"],
-                                                        "phase": "done"}) is None:
+            if (
+                journal.append(
+                    "custody_rotation",
+                    key,
+                    {
+                        "from_key": report["from_key"],
+                        "to_key": report["to_key"],
+                        "keys": report["keys"],
+                        "documents": report["documents_opened"],
+                        "phase": "done",
+                    },
+                )
+                is None
+            ):
                 raise keystore.KeyStoreError("journal_unavailable")
         return report
     finally:

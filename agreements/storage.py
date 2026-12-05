@@ -59,18 +59,23 @@ def root() -> Path:
     return path
 
 
-def _open_dir() -> int:
+def _open_dir(*, create: bool = True) -> int:
     """The storage directory, opened once without following a link and checked through its descriptor; every file
     operation then works relative to that descriptor, so the directory cannot be swapped underneath (security review
     of PR #43)."""
     path = root()
     try:
-        os.makedirs(path, mode=0o700, exist_ok=True)
+        if create:
+            os.makedirs(path, mode=0o700, exist_ok=True)
         fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError:
         raise StorageError("storage_unavailable") from None
     info = os.fstat(fd)
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+    if (
+        not stat.S_ISDIR(info.st_mode)
+        or info.st_uid != os.getuid()
+        or info.st_mode & 0o077
+    ):
         os.close(fd)
         raise StorageError("storage_directory_unsafe")
     return fd
@@ -84,7 +89,11 @@ def _key(key: str) -> str:
 
 def _checked(fd: int, size: int | None = None) -> os.stat_result:
     info = os.fstat(fd)
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_uid != os.getuid()
+        or info.st_mode & 0o077
+    ):
         raise StorageError("stored_file_unsafe")
     if size is not None and info.st_size != size:
         raise StorageError("stored_file_size_mismatch")
@@ -99,7 +108,12 @@ def _read_all(fd: int) -> bytes:
 
 
 # Codes that mean the stored bytes themselves are wrong, as opposed to storage being unavailable.
-INTEGRITY = ("stored_file_missing", "stored_file_unsafe", "stored_file_size_mismatch", "stored_file_mismatch")
+INTEGRITY = (
+    "stored_file_missing",
+    "stored_file_unsafe",
+    "stored_file_size_mismatch",
+    "stored_file_mismatch",
+)
 # 9kg.34: the document's key was destroyed (an erasure): neither an outage nor corruption.
 DESTROYED = "custody_key_destroyed"
 
@@ -116,8 +130,14 @@ class Sealed:
     scheme: str = keystore.SCHEME
 
     def fields(self) -> dict:
-        return {"storage_key": self.storage_key, "key_ref": self.key_ref, "wrapping_key_id": self.wrapping_key_id,
-                "cipher_sha256": self.cipher_sha256, "cipher_size": self.cipher_size, "scheme": self.scheme}
+        return {
+            "storage_key": self.storage_key,
+            "key_ref": self.key_ref,
+            "wrapping_key_id": self.wrapping_key_id,
+            "cipher_sha256": self.cipher_sha256,
+            "cipher_size": self.cipher_size,
+            "scheme": self.scheme,
+        }
 
 
 def refuse_live_undecided() -> None:
@@ -126,7 +146,10 @@ def refuse_live_undecided() -> None:
 
     from . import custody_policy
 
-    if getattr(settings, "CATALYST_ENV", "") in LIVE_ENVIRONMENTS and custody_policy.problems():
+    if (
+        getattr(settings, "CATALYST_ENV", "") in LIVE_ENVIRONMENTS
+        and custody_policy.problems()
+    ):
         raise StorageError("custody_undecided")
 
 
@@ -134,7 +157,12 @@ def _write_new(key: str, data: bytes) -> None:
     directory = _open_dir()
     try:
         try:
-            fd = os.open(key, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+            fd = os.open(
+                key,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                0o600,
+                dir_fd=directory,
+            )
         except OSError:
             raise StorageError("storage_write_failed") from None
         try:
@@ -160,15 +188,25 @@ def _seal(data: bytes, key: str) -> Sealed:
     try:
         ref, wrapped_by, sealed = keystore.seal(data, key)
     except keystore.KeyStoreError as exc:
-        raise StorageError("custody_keys_not_configured" if exc.code in ("keys_not_configured", "wrapping_key_missing")
-                           else "custody_key_unavailable") from None
+        raise StorageError(
+            "custody_keys_not_configured"
+            if exc.code in ("keys_not_configured", "wrapping_key_missing")
+            else "custody_key_unavailable"
+        ) from None
     try:
         _write_new(key, sealed)
     except BaseException:
-        _discard_key(ref)  # no sealed file was recorded: the new key goes with it (review of PR #102, F2)
+        _discard_key(
+            ref
+        )  # no sealed file was recorded: the new key goes with it (review of PR #102, F2)
         raise
-    return Sealed(storage_key=key, key_ref=ref, wrapping_key_id=wrapped_by, cipher_sha256=sha256(sealed),
-                  cipher_size=len(sealed))
+    return Sealed(
+        storage_key=key,
+        key_ref=ref,
+        wrapping_key_id=wrapped_by,
+        cipher_sha256=sha256(sealed),
+        cipher_size=len(sealed),
+    )
 
 
 def _discard_key(ref: str) -> None:
@@ -190,7 +228,7 @@ def discard(sealed) -> None:
     try:
         os.unlink(_key(sealed.storage_key), dir_fd=directory)
         os.fsync(directory)
-    except (OSError, StorageError):
+    except OSError, StorageError:
         pass
     finally:
         os.close(directory)
@@ -204,7 +242,9 @@ def write(data: bytes) -> tuple[str, str, Sealed]:
         raise StorageError("custody_keys_not_configured")
     key = f"{uuid.uuid4().hex}.pdf"
     digest = sha256(data)
-    os.close(_open_dir())  # the directory first: no key is made for a write that cannot land
+    os.close(
+        _open_dir()
+    )  # the directory first: no key is made for a write that cannot land
     envelope = _seal(data, key)
     try:
         if read(key, digest, len(data), envelope) != data:
@@ -222,7 +262,9 @@ def seal_existing(key: str, expected_sha256: str, size: int) -> Sealed:
     refuse_live_undecided()
     data = read(key, expected_sha256, size)
     if data.startswith(keystore.MAGIC):
-        raise StorageError("stored_file_mismatch")  # sealed bytes where plaintext was recorded: never sealed twice
+        raise StorageError(
+            "stored_file_mismatch"
+        )  # sealed bytes where plaintext was recorded: never sealed twice
     new_key = f"{uuid.uuid4().hex}.pdf"
     envelope = _seal(data, new_key)
     try:
@@ -257,7 +299,8 @@ def discard_file(key: str) -> bool:
 
 
 def exists(key: str) -> bool:
-    directory = _open_dir()
+    """Check a known store. A missing mountpoint cannot establish that a file is absent."""
+    directory = _open_dir(create=False)
     try:
         os.stat(_key(key), dir_fd=directory, follow_symlinks=False)
         return True
@@ -275,7 +318,11 @@ def _read_verified(key: str, expected_sha256: str, size: int) -> bytes:
         except OSError as exc:
             # Missing, a link, or not ours is about the file; anything else (descriptor limits, I/O) is the
             # environment and never blames the document (reviews of PR #43).
-            code = "stored_file_missing" if exc.errno in (errno.ENOENT, errno.ELOOP, errno.EACCES) else "storage_unavailable"
+            code = (
+                "stored_file_missing"
+                if exc.errno in (errno.ENOENT, errno.ELOOP, errno.EACCES)
+                else "storage_unavailable"
+            )
             raise StorageError(code) from None
     finally:
         os.close(directory)
@@ -301,9 +348,13 @@ def read(key: str, expected_sha256: str, size: int, envelope=None) -> bytes:
     `stored_file_mismatch` (the document)."""
     if envelope is None:
         return _read_verified(key, expected_sha256, size)
-    sealed = _read_verified(envelope.storage_key, envelope.cipher_sha256, envelope.cipher_size)
+    sealed = _read_verified(
+        envelope.storage_key, envelope.cipher_sha256, envelope.cipher_size
+    )
     try:
-        data = keystore.open_sealed(sealed, envelope.storage_key, envelope.key_ref, expected_sha256)
+        data = keystore.open_sealed(
+            sealed, envelope.storage_key, envelope.key_ref, expected_sha256
+        )
     except keystore.KeyStoreError as exc:
         if exc.code == "key_destroyed":
             raise StorageError(DESTROYED) from None

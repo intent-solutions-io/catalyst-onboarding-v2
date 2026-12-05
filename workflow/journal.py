@@ -68,6 +68,7 @@ ISO = re.compile(r"\d{4}-\d{2}-\d{2}(T.*)?")
 LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.-]{0,79}")
 # The kinds the journal accepts and the data keys each may carry (codes, references, counts and digests only).
 KINDS = {
+    "mail_erasure_effect": {"phase"},
     "genesis": {"id"},
     "continues": {"seq", "hash"},
     "restore": {
@@ -107,6 +108,12 @@ KINDS = {
     # `mac` is HMAC-SHA-256 under the erasure key over the kind, the key and the rest of the data, so an entry cannot be
     # forged or altered without the key (PR #99 security review).
     "erasure_intent": {
+        "scope_version",
+        "address_scope",
+        "history_scope",
+        "orphan_scope",
+        "unlinked_scope",
+        "linked_scope",
         "subject",
         "key_id",
         "mac_key_id",
@@ -119,6 +126,8 @@ KINDS = {
         "mac",
     },
     "erasure_complete": {
+        "retained",
+        "handoffs",
         "subject",
         "key_id",
         "mac_key_id",
@@ -130,7 +139,16 @@ KINDS = {
         "phase",
         "mac",
     },
-    "erasure_handoff": {"provider", "completed_on", "phase", "mac", "key_id"},
+    "erasure_handoff": {
+        "provider",
+        "completed_on",
+        "observed_on",
+        "disposition",
+        "evidence_sha256",
+        "phase",
+        "mac",
+        "key_id",
+    },
     # 9kg.25 (erasure.replay): the erasures re-applied to a restored database, keyed `erasure_replay:<restore seq>` (the
     # seq of the `restore` entry it answers, 0 for a hold placed by hand): `through` is the seq of the last erasure
     # entry it covered, the rest are counts. The post-restore review and lift re-read it, verified by its `mac`.

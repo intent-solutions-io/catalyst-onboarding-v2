@@ -260,12 +260,13 @@ def _write(path: Path, ref: str, blob: bytes) -> None:
         os.close(directory)
 
 
-def _read(path: Path, ref: str) -> bytes | None:
+def _read(path: Path, ref: str, *, rotating: bool = False) -> bytes | None:
     """The wrapped key's bytes, or None when the file is absent. A link, a wrong owner or mode is refused."""
     directory = _open_dir(path)
     try:
         try:
-            fd = os.open(_name(ref), os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory)
+            name = _name(ref) + (".rotating" if rotating else "")
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory)
         except OSError as exc:
             if exc.errno == errno.ENOENT:
                 return None
@@ -289,23 +290,19 @@ def _read(path: Path, ref: str) -> bytes | None:
         os.close(fd)
 
 
-def _unlink(path: Path, ref: str) -> bool:
+def _unlink(path: Path, ref: str) -> int:
     directory = _open_dir(path)
     try:
-        try:
-            os.unlink(_name(ref), dir_fd=directory)
-            removed = True
-        except FileNotFoundError:
-            removed = False
-        except OSError:
-            raise KeyStoreError("key_store_unavailable") from None
-        try:  # an interrupted rotation's temporary copy of the same key goes with it (review of PR #104, F1)
-            os.unlink(f"{_name(ref)}.rotating", dir_fd=directory)
-            removed = True
-        except FileNotFoundError:
-            pass
-        except OSError:
-            raise KeyStoreError("key_store_unavailable") from None
+        removed = 0
+        name = _name(ref)
+        for filename in (name, f"{name}.rotating"):
+            try:
+                os.unlink(filename, dir_fd=directory)
+                removed += 1
+            except FileNotFoundError:
+                continue
+            except OSError:
+                raise KeyStoreError("key_store_unavailable") from None
         os.fsync(directory)
         return removed
     finally:
@@ -356,13 +353,17 @@ def _replace(path: Path, ref: str, blob: bytes) -> None:
         os.close(directory)
 
 
-def _listing(path: Path) -> set:
+def _listing(path: Path, *, include_rotations: bool = False) -> set:
     directory = _open_dir(path)
     try:
         return {
             m.group(1)
             for name in os.listdir(directory)
-            if (m := KEY_FILE.fullmatch(name))
+            if (
+                m := KEY_FILE.fullmatch(
+                    name.removesuffix(".rotating") if include_rotations else name
+                )
+            )
         }
     finally:
         os.close(directory)
@@ -388,8 +389,8 @@ def strays() -> int:
 @contextlib.contextmanager
 def store_lock(exclusive: bool):
     """An advisory lock on the primary key directory (review of PR #104, F2 and F5): a rotation holds it exclusively,
-    and creating or destroying a key holds it shared, so no key is created under the old wrapping key or destroyed
-    while a rotation reads and replaces it. A rotation that finds it held refuses (`custody_operation_in_progress`)."""
+    and creating a key holds it shared. Fresh destruction takes it exclusively while checking both copies and
+    journaling the decision. A competing exclusive operation refuses (`custody_operation_in_progress`)."""
     primary, _ = directories()
     directory = _open_dir(primary)
     try:
@@ -610,6 +611,48 @@ def _verified_destroyed(entries) -> set:
     return refs
 
 
+def require_destruction_disposition() -> None:
+    """Fresh live destruction awaits an attributable hold and retention release (A11).
+
+    Historic MAC-verified destruction entries still govern sweep, recovery and restore.
+    """
+    from config.guards import LIVE_ENVIRONMENTS
+
+    if settings.CATALYST_ENV in LIVE_ENVIRONMENTS:
+        raise KeyStoreError("custody_retention_review_required")
+
+
+def pending_destruction(refs, destroyed) -> list:
+    """Inspect both stores before an intent or unlink. Only prior authenticated work can lack copies."""
+    primary, mirror = directories()
+    pending = []
+    for ref in refs:
+        _name(ref)
+        original, backup = _read(primary, ref), _read(mirror, ref)
+        if ref in destroyed:
+            if (
+                original is not None
+                or backup is not None
+                or _read(primary, ref, rotating=True) is not None
+                or _read(mirror, ref, rotating=True) is not None
+            ):
+                pending.append(ref)
+            continue
+        require_destruction_disposition()
+        if original is None or backup is None:
+            raise KeyStoreError("key_needs_recovery")
+        # Rotation encrypts each copy with a fresh nonce. The erasure process has no wrapping key.
+        # Verify file scope and wrapping epoch; content authentication belongs to custody recovery.
+        wrap_id = wrapped_by(original)
+        if (
+            not re.fullmatch("[0-9a-f]{16}", wrap_id or "")
+            or wrapped_by(backup) != wrap_id
+        ):
+            raise KeyStoreError("key_corrupt")
+        pending.append(ref)
+    return pending
+
+
 def destroy(subject_ref: str, refs) -> int:
     """Destroy each key: journal it (before), unlink the mirror's copy, then the primary's, then verify that no file
     of any reference remains in either directory (`destruction_incomplete` otherwise). Idempotent. Returns how many key
@@ -619,6 +662,7 @@ def destroy(subject_ref: str, refs) -> int:
 
     from erasure.record import entry_mac, key_id
 
+    require_destruction_disposition()
     primary, mirror = directories()
     if not journal.configured():
         raise KeyStoreError("journal_unavailable")
@@ -628,11 +672,22 @@ def destroy(subject_ref: str, refs) -> int:
             "erasure_key_missing"
         )  # every destruction entry carries a mac under the erasure key
     removed = 0
-    with store_lock(
-        exclusive=False
-    ):  # never while a rotation reads and replaces the files (review of PR #104, F2)
-        for ref in sorted(set(refs)):
-            _name(ref)
+    refs = sorted(set(refs))
+    with store_lock(exclusive=True):
+        try:
+            entries = journal.read()
+        except journal.JournalError:
+            raise KeyStoreError("journal_unavailable") from None
+        already = _verified_destroyed(entries)
+        if any(
+            entry.kind == DESTROYED
+            and entry.key.partition(":")[2] in refs
+            and entry.data.get("subject") != str(subject_ref)
+            for entry in entries
+        ):
+            raise KeyStoreError("destruction_subject_mismatch")
+        pending_destruction(refs, already)
+        for ref in refs:
             key, data = (
                 f"custody_key:{ref}",
                 {
@@ -652,13 +707,28 @@ def destroy(subject_ref: str, refs) -> int:
                 raise KeyStoreError(
                     "journal_unavailable"
                 )  # never unlink what the record does not hold
-            removed += int(_unlink(mirror, ref))
-            removed += int(_unlink(primary, ref))
-    for ref in set(
-        refs
-    ):  # verified, not assumed: every reference is gone from both directories
-        if _read(mirror, ref) is not None or _read(primary, ref) is not None:
-            raise KeyStoreError("destruction_incomplete")
+            removed += _unlink(mirror, ref)
+            removed += _unlink(primary, ref)
+    if _remaining_files(refs, primary, mirror):
+        raise KeyStoreError("destruction_incomplete")
+    return removed
+
+
+def _remaining_files(refs, primary, mirror):
+    """Known refs with a canonical or interrupted-rotation file in either provisioned key store."""
+    return set(refs) & (
+        _listing(primary, include_rotations=True)
+        | _listing(mirror, include_rotations=True)
+    )
+
+
+def _finish_destructions(refs, primary, mirror):
+    remaining = _remaining_files(refs, primary, mirror)
+    removed = 0
+    for ref in sorted(remaining):
+        removed += _unlink(mirror, ref) + _unlink(primary, ref)
+    if remaining and _remaining_files(remaining, primary, mirror):
+        raise KeyStoreError("destruction_incomplete")
     return removed
 
 
@@ -669,9 +739,11 @@ def sweep(require_key: bool = False) -> dict:
     holds that key and passes `require_key` (`erasure_key_missing` without it), so a restored or copied key file never
     outlives its journaled destruction. The web and worker processes never hold it: at their start the sweep only checks
     (`checked`) and removes nothing, since an unverified entry may be forged; `load` refuses a journaled reference anyway.
-    Not configured: nothing to do. A missing directory, marker or journal refuses (`key_store_unavailable`,
+    A restore with a recorded destruction must identify both stores. A missing directory, marker or journal refuses (`key_store_unavailable`,
     `journal_unavailable`): fail closed, with or without the key."""
     if not configured():
+        if require_key and journaled_destroyed():
+            raise KeyStoreError("key_store_unavailable")
         return {"status": "not_configured", "removed": 0}
     primary, mirror = directories()
     if _erasure_secret() is None:
@@ -681,12 +753,10 @@ def sweep(require_key: bool = False) -> dict:
         _listing(primary), _listing(mirror)  # and so does a missing directory or marker
         return {"status": "checked", "removed": 0}
     destroyed = journaled_destroyed(verify=True)
-    in_primary, in_mirror = _listing(primary), _listing(mirror)
-    removed = 0
-    for ref in sorted((in_primary | in_mirror) & destroyed):
-        removed += int(_unlink(mirror, ref)) + int(_unlink(primary, ref))
-        if _read(mirror, ref) is not None or _read(primary, ref) is not None:
-            raise KeyStoreError("destruction_incomplete")
+    removed = _finish_destructions(destroyed, primary, mirror)
+    if require_key and destroyed and strays():
+        # Unknown files may be additional wrapped material. Preserve them for holder review.
+        raise KeyStoreError("unresolved_key_store_files")
     return {"status": "swept", "removed": removed}
 
 
@@ -707,11 +777,8 @@ def recover(expected_head: str) -> dict:
         "destruction_finished": 0,
         "unrecoverable": 0,
     }
+    report["destruction_finished"] = _finish_destructions(destroyed, primary, mirror)
     in_primary, in_mirror = _listing(primary), _listing(mirror)
-    for ref in sorted((in_primary | in_mirror) & destroyed):
-        report["destruction_finished"] += int(_unlink(mirror, ref)) + int(
-            _unlink(primary, ref)
-        )
     for ref in sorted((in_primary ^ in_mirror) - destroyed):
         source, target, field = (
             (mirror, primary, "copied_to_primary")
@@ -803,11 +870,8 @@ def _rotate(current: bytes, upcoming: bytes, expected_head: str) -> dict:
         "destruction_finished": 0,
         "unrecoverable": 0,
     }
+    report["destruction_finished"] = _finish_destructions(destroyed, primary, mirror)
     in_primary, in_mirror = _listing(primary), _listing(mirror)
-    for ref in sorted((in_primary | in_mirror) & destroyed):
-        report["destruction_finished"] += int(_unlink(mirror, ref)) + int(
-            _unlink(primary, ref)
-        )
     live_primary, live_mirror = in_primary - destroyed, in_mirror - destroyed
     if live_primary != live_mirror:
         raise KeyStoreError("key_needs_recovery")

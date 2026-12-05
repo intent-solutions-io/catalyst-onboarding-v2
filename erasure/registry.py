@@ -1,17 +1,15 @@
 """The erasure and retention decision registry (council record 030 Q3, D-51; POL-10, decision 211.7.1).
 
-Every retention value and every per-class treatment lives here, as one row per data class, and every row ships as
-`undecided`. While any value is undecided the erasure command refuses (`erasure.service`) and so does a backup in a
-live environment (`config.backup`): there is nothing to erase against, and no real personal data may be backed up
-under rules nobody has decided. Counsel's POL-10 decision changes rows of this table (a reviewed change, like every
-policy constant in this repository), never the schema: the database mechanism (`erasure.catalog`, migration
-`erasure.0002`) already supports every treatment a row may name.
+Each row contains a data-class treatment and its retention basis. An undecided row blocks a new
+erasure and a real backup. The existing clocks are owner-recorded interim operating values
+(031/033), pending counsel review. A nonblank row allows the engineering checks to proceed.
+It does not establish legal approval.
 
 Treatments a subject class may take:
 
-- `anonymize`: the class's personal columns are set to their tombstones by the audited erasure function. This is
-  the superset: an anonymized append-only row with a tombstone key satisfies a "delete" answer as well as an
-  "anonymize" one, so counsel choosing deletion changes nothing here.
+- `anonymize`: the database function tombstones the selected personal columns and keeps audit
+  references. The record that remains is pseudonymous. Counsel must decide the treatment of
+  backups, provider copies and any additional material in a particular case.
 - `retain`: the class is kept as it is (a legal hold or a retention obligation); the erasure function leaves it.
 
 Rows that are not database classes:
@@ -35,8 +33,8 @@ The values are provisional (9kg.84; council record 033 Q1 and Q2(a), D-52): 031 
 before counsel answers so that the dark deploy can be backed up, restored and erased. Filling them removes the
 registry's own refusal of a live backup, so `PROVISIONAL` replaces it at the door: while it is set, a live environment
 refuses to issue an invitation (`catalyst_invite`) and withholds the request form, and health reports
-`intake.registry_provisional`. No real person's data can enter while the values are provisional. A later reviewed
-release with counsel's values clears it, and merges only once the 032 section 1 protections are in place.
+`intake.registry_provisional`. D-53 cleared the intake lock for the authorized launch while counsel questions remained open.
+The due report labels the retention basis separately.
 """
 
 UNDECIDED = "undecided"
@@ -64,7 +62,12 @@ SUBJECT_CLASSES = (
     "throttle_keys",  # the intake throttle bucket keyed on the address (an unkeyed digest of the email key)
     "admin_log",  # the admin log's text for the subject's application
 )
-OTHER_CLASSES = ("signed_documents", "provider_copies", "erasure_record", "effect_journal")
+OTHER_CLASSES = (
+    "signed_documents",
+    "provider_copies",
+    "erasure_record",
+    "effect_journal",
+)
 
 # What each row may say once decided, besides UNDECIDED.
 ALLOWED = {
@@ -77,9 +80,11 @@ ALLOWED = {
 
 # 9kg.84: the provisional POL-10 values. One clock per person, chosen by how the case ended (031 section 2.2 as amended
 # by 033 Q1); every anonymized class shares it because one erasure applies them all.
-PERSON_CLOCK = ("per person by outcome: R1 P12M from the terminal event (declined or withdrawn, no agreement issued);"
-                " R2 P3M from the invitation's expiry (never applied); R3 from an owner-recorded engagement end, period"
-                " COUNSEL (agreements issued or on file); R4 P30D from receipt of an erasure request")
+PERSON_CLOCK = (
+    "per person by outcome: R1 P12M from the terminal event (declined or withdrawn, no agreement issued);"
+    " R2 P3M from the invitation's expiry (never applied); R3 from an owner-recorded engagement end, period"
+    " COUNSEL (agreements issued or on file); R4 P30D from receipt of an erasure request"
+)
 # The durable record outlives every erasure it records (the floor is fixed by design); the keyed hash's lifetime is
 # counsel's (033 Q1).
 RECORD_LIFE = "the deployment's life, never below the oldest restorable backup; the keyed hash's lifetime COUNSEL"
@@ -91,12 +96,23 @@ CLOCK_DAYS = {"R1": 365, "R2": 90, "R3": None, "R4": 30}
 PROVISIONAL = False
 
 REGISTRY = {
-    **{name: {"treatment": ANONYMIZE, "retention": PERSON_CLOCK} for name in SUBJECT_CLASSES},
-    "throttle_keys": {"treatment": ANONYMIZE, "retention": "one throttle window, swept hourly; or with the person's clock"},
-    # 033 Q1: an agreement-obligations hold stops key destruction until the R3 period has run (signing is off in wave 1).
-    "signed_documents": {"treatment": DESTROY_KEY, "retention": "R3, after any agreement-obligations hold is lifted"},
-    "provider_copies": {"treatment": MANUAL_HANDOFF,
-                        "retention": "P30D from receipt of the request; includes the owner's own mailbox copies"},
+    **{
+        name: {"treatment": ANONYMIZE, "retention": PERSON_CLOCK}
+        for name in SUBJECT_CLASSES
+    },
+    "throttle_keys": {
+        "treatment": ANONYMIZE,
+        "retention": "one throttle window, swept hourly; or with the person's clock",
+    },
+    # A11: no settled R3 expiry or independently recorded release of custody obligations.
+    "signed_documents": {
+        "treatment": RETAIN,
+        "retention": "R3 unresolved; retain pending owner and counsel disposition",
+    },
+    "provider_copies": {
+        "treatment": MANUAL_HANDOFF,
+        "retention": "P30D from receipt of the request; includes the owner's own mailbox copies",
+    },
     "erasure_record": {"treatment": RETAIN, "retention": RECORD_LIFE},
     "effect_journal": {"treatment": RETAIN, "retention": RECORD_LIFE},
 }
@@ -104,7 +120,12 @@ REGISTRY = {
 # The classes whose rows are found only through the subject's real email key. Once `application_identity` replaces the
 # key with a tombstone, these rows can never be found again, so anonymizing the identity while retaining any of them
 # would strand them (PR #99 data review).
-KEY_SELECTED_CLASSES = ("invitations", "member_on_file", "mail_derivatives", "throttle_keys")
+KEY_SELECTED_CLASSES = (
+    "invitations",
+    "member_on_file",
+    "mail_derivatives",
+    "throttle_keys",
+)
 
 
 def current() -> dict:
@@ -131,16 +152,25 @@ def problems(registry: dict | None = None) -> list[str]:
         if not isinstance(row, dict):
             found.append(f"{name}:missing")
             continue
-        treatment, retention = row.get("treatment", UNDECIDED), row.get("retention", UNDECIDED)
+        treatment, retention = (
+            row.get("treatment", UNDECIDED),
+            row.get("retention", UNDECIDED),
+        )
         if treatment == UNDECIDED:
             found.append(f"{name}.treatment:undecided")
         elif treatment not in ALLOWED[name]:
             found.append(f"{name}.treatment:unsupported")
-        if retention == UNDECIDED or not isinstance(retention, str) or not retention.strip():
+        if (
+            retention == UNDECIDED
+            or not isinstance(retention, str)
+            or not retention.strip()
+        ):
             found.append(f"{name}.retention:undecided")
     found += [f"{name}:unknown" for name in sorted(set(registry) - set(ALLOWED))]
     identity = (registry.get("application_identity") or {}).get("treatment")
-    if identity == ANONYMIZE and any((registry.get(n) or {}).get("treatment") == RETAIN for n in KEY_SELECTED_CLASSES):
+    if identity == ANONYMIZE and any(
+        (registry.get(n) or {}).get("treatment") == RETAIN for n in KEY_SELECTED_CLASSES
+    ):
         found.append("application_identity:retains_key_selected_classes")
     return found
 
@@ -148,4 +178,6 @@ def problems(registry: dict | None = None) -> list[str]:
 def anonymized_classes(registry: dict | None = None) -> list[str]:
     """The subject classes a decided registry anonymizes, in the catalog's order."""
     registry = current() if registry is None else registry
-    return [name for name in SUBJECT_CLASSES if registry[name]["treatment"] == ANONYMIZE]
+    return [
+        name for name in SUBJECT_CLASSES if registry[name]["treatment"] == ANONYMIZE
+    ]

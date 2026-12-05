@@ -4,32 +4,15 @@ A restore takes the tables back to the backup's time T; every erasure made after
 durable record in the effect journal (erasure.record), outside the backup's rollback domain, still names it. The
 order on a restored host is: restore, migrate, **replay**, review, lift (`catalyst_post_restore`).
 
-The replay, run by the owner with the retention role's login (`catalyst_erasure_replay --expect-head <head>`):
+The retention command verifies the signed erasure records against the out-of-band journal
+head. Under the global restore hold, it reapplies completed and still-open requests scoped
+to their original reference. A restored identity mismatch, unaccounted mailbox material,
+missing historical identity scope, restored matching tags or a readable copy of previously
+destroyed custody material keeps the hold in place. Reconciliation must protect separately
+attributable third-party interests. A later refused request never supersedes a completed one.
 
-1. verifies the record: the erasure key, the journal's chain, every entry's mac, and the head the owner kept out of
-   band from the last erasure (`erasure.record.verify`). An emptied, replaced, truncated or rolled-back journal, a
-   missing key or a forged entry refuses, and the restore stays held: missing, corrupt, stale or unavailable evidence
-   never releases restored records;
-2. folds the record and, for every subject with an erasure (completed or still open), calls
-   `public.catalyst_erase_replay` (erasure 0004) in its own transaction, with the classes of the registry in force and
-   the intent's authority and reason. The function is the erase function without its refusals for an open
-   application, work in flight and an unfinished access revocation (the erasure passed them when it ran; the restored
-   rows predate the closure), and it runs only while the restore hold is present. A subject the backup does not hold
-   (created after T) is satisfied (`absent`); one the backup already held erased changes nothing (`already`); one
-   whose restored key does not hash to the recorded subject is erased all the same, by its public reference, a random
-   identifier that never recurs for another person, and reported (`mismatched`);
-3. appends one `erasures_replayed` marker, with its mac, keyed by the restore it answers (the seq of the journal's
-   last `restore` entry, 0 for a hold placed by hand) and naming the seq of the last erasure entry it covered.
-
-The post-restore review and lift re-read the marker (`state`): both refuse until a verified marker for the current
-restore covers every erasure entry in the journal, so an erasure made during the hold (a later entry) needs another
-replay. A second replay is harmless (every subject is `already`) and writes another marker; an interrupted replay
-wrote no marker and is simply run again.
-
-What the refusals guarded is settled by the review, as the owner, before anything runs (config.post_restore
-`settle_erased`): the work of erased subjects is cancelled, and a subject still open or with an access revocation that
-is not final after the journal's replay gets a `restore_effect_*` item the lift waits for. Custody needs nothing here:
-a destroyed key is outside the rollback domain, and the lift's key sweep removes any key file journaled destroyed.
+The marker records the restore and last relevant sequence. The post-restore review and lift
+check marker freshness, settle the restored subject's open work, and verify custody separately.
 """
 
 import hmac
@@ -55,7 +38,14 @@ def marker_key(seq: int) -> str:
 
 
 def last_erasure_seq(entries) -> int:
-    return max((e.seq for e in entries if e.kind.startswith("erasure_")), default=0)
+    return max(
+        (
+            e.seq
+            for e in entries
+            if e.kind.startswith("erasure_") or e.kind == "custody_key_destroyed"
+        ),
+        default=0,
+    )
 
 
 def state(entries, secret: bytes | None, since=None) -> str:
@@ -197,7 +187,7 @@ def _refuse_unresolved_counters(conn, subjects, found, own):
         raise Refused("replay_address_required", unresolved)
 
 
-def _plaintext_restored(conn) -> list:
+def _plaintext_restored(conn, subject_refs=None) -> list:
     """Storage keys of erased subjects' documents restored with no envelope (stored in the clear before 9kg.34) whose
     file is back on disk: a copy no key destruction reaches (data review of PR #103, finding 2)."""
     from agreements import storage
@@ -205,7 +195,9 @@ def _plaintext_restored(conn) -> list:
     rows = conn.execute(
         "SELECT d.storage_key FROM agreements_storeddocument d JOIN applications_application a"
         " ON a.id = d.application_id LEFT JOIN agreements_custodyenvelope e ON e.document_id = d.id"
-        " WHERE e.id IS NULL AND a.email_key LIKE 'erased:%%' AND strpos(a.email_key, '@') = 0"
+        " WHERE (e.id IS NULL OR e.migrated) AND a.email_key LIKE 'erased:%%' AND strpos(a.email_key, '@') = 0"
+        " AND (%s::uuid[] IS NULL OR a.public_ref = ANY(%s::uuid[]))",
+        [subject_refs, subject_refs],
     ).fetchall()
     conn.rollback()
     if not rows:
@@ -221,11 +213,9 @@ def replay(conn, expected_head: str, rows=None, *, recovery_addresses=None) -> d
     not in a transaction; `expected_head` is the head printed by the last erasure or handoff (`none` before the first
     erasure); `rows` replaces the registry (tests). Raises Refused; returns counts and public references only."""
     try:
-        record.verify(
-            expected_head
-        )  # the key, the chain, every mac, and the out-of-band head
         secret = record.key()
-        entries = journal.read()
+        entries = record._read()
+        record.verify_entries(expected_head, entries, secret)
     except record.RecordError as exc:
         raise Refused(f"record_{exc.code}") from None
     except journal.JournalError as exc:
@@ -234,6 +224,27 @@ def replay(conn, expected_head: str, rows=None, *, recovery_addresses=None) -> d
     subjects = {
         ref: s for ref, s in record.fold(entries, secret).items() if s.erased or s.open
     }
+    for subject in subjects.values():
+        if not subject.open:
+            # A later refused attempt cannot suppress a completed request's authority.
+            subject.intent = subject.completed_intents[-1]
+    restored_at = restore_seq(entries)
+    if restored_at:
+        current_requests = [
+            e.hash
+            for e in entries
+            if e.kind == "erasure_intent"
+            and e.seq > restored_at
+            and record.verifies(e, secret)
+        ]
+        stale_tag = conn.execute(
+            "SELECT EXISTS(SELECT 1 FROM public.correspondence_mailerasurescope WHERE address_tag IS NOT NULL"
+            " AND NOT (request_ref = ANY(%s::text[])))",
+            [current_requests],
+        ).fetchone()[0]
+        conn.rollback()
+        if stale_tag:
+            raise Refused("replay_mail_tags_require_retirement")
     current, destroy = [], False
     if subjects:
         rows = registry.current() if rows is None else rows
@@ -269,26 +280,37 @@ def replay(conn, expected_head: str, rows=None, *, recovery_addresses=None) -> d
         _refuse_unresolved_counters(conn, subjects, by_subject, own)
     counts = {"erased": 0, "already": 0, "absent": 0}
     matched = 0
+    changed_recipients = {
+        e.key.removeprefix("case:") for e in entries if e.kind == "recipient_change"
+    }
     for ref, subject in sorted(subjects.items(), key=lambda item: item[1].intent.seq):
         intent = subject.intent.data
+        authorized = subject.completed_intents + (
+            [subject.intent] if subject.open else []
+        )
         # Finding 6: the classes the erasure anonymized when it ran, with those the registry anonymizes now.
         classes = [
             c
             for c in registry.SUBJECT_CLASSES
-            if c in current or c in (intent.get("classes") or [])
+            if c in current
+            or any(c in (request.data.get("classes") or []) for request in authorized)
         ]
         targets, covered = [], set()
         if own[ref] is not None:
             targets.append((ref, None))
             covered.add(own[ref])
-        for key, entry in by_subject.get(intent["subject"], {}).items():
+        for key in by_subject.get(intent["subject"], {}):
             if key not in covered:
-                targets.append(
-                    (entry, None) if entry else (ref, key)
-                )  # an entry point, or the key itself
+                # A matching address helps find the original subject's key-selected
+                # records. A candidate's own application/invitation is a different scope.
+                targets.append((ref, key))
                 covered.add(key)
         matched += max(0, len(targets) - (own[ref] is not None))
         statuses = []
+        observed_history = set()
+        observed_orphans = set()
+        observed_unlinked = set()
+        observed_linked = set()
         for target, key in targets:
             try:
                 result = conn.execute(
@@ -298,16 +320,64 @@ def replay(conn, expected_head: str, rows=None, *, recovery_addresses=None) -> d
             except errors.Error as exc:
                 conn.rollback()
                 code = _code(exc)
-                if code == "unknown_subject":
+                if code == "unknown_subject" and not statuses:
                     continue
                 raise Refused(f"replay_{code}", [ref]) from None
-            conn.commit()
+            observed_history.update(result["address_history"] or [])
+            observed_orphans.update(result["unattributed_mail"] or [])
+            observed_unlinked.update(result["unlinked_records"] or [])
+            observed_linked.update(result["linked_mail"] or [])
             statuses.append(result["status"])
+        # Before committing this subject or issuing a restore receipt, compare the
+        # retained material against the signed source inventory.
+        actual = record.scope_commitments(
+            ref,
+            {
+                "mail_addresses": [],
+                "address_history": observed_history,
+                "unattributed_mail": observed_orphans,
+                "unlinked_records": observed_unlinked,
+                "linked_mail": observed_linked,
+            },
+            record.subject_key(intent, secret),
+        )
+        # The retained sets may be absent in an older backup. Any that actually
+        # exist must match a previously signed scope. A lost confirmed address is
+        # itself consequential, so its absence requires reconciliation too.
+        saved = {
+            field: {r.data[field] for r in authorized if field in r.data}
+            for field in (
+                "linked_scope",
+                "unlinked_scope",
+                "orphan_scope",
+                "history_scope",
+            )
+        }
+        unknown_scope = any(
+            field in actual and actual[field] not in values
+            for field, values in saved.items()
+        )
+        history_missing = (
+            ref in changed_recipients or saved["history_scope"]
+        ) and "history_scope" not in actual
+        if unknown_scope or history_missing:
+            conn.rollback()
+            raise Refused("replay_mail_scope_unreconciled", [ref])
+        conn.commit()
         if not statuses:
             counts["absent"] += 1  # nothing of the person is in the restored tables
         else:
             counts["erased" if "erased" in statuses else "already"] += 1
-    if destroy and _plaintext_restored(conn):
+    prior_destructions = sorted(
+        {
+            entry.data["subject"]
+            for entry in entries
+            if entry.kind == "custody_key_destroyed" and record.verifies(entry, secret)
+        }
+    )
+    if (destroy or prior_destructions) and _plaintext_restored(
+        conn, None if destroy else prior_destructions
+    ):
         # The older set predates sealing: its plaintext copy of an erased subject's document is back. No marker until
         # the owner removes those files (catalyst_custody_keys --status lists lingering plaintext) and replays again.
         raise Refused("replay_custody_plaintext_restored")

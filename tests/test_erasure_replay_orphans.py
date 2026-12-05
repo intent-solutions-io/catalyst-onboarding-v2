@@ -85,7 +85,11 @@ def test_9kg_71_real_restore_replays_unmatched_mail_and_its_counter(
                 "SELECT from_normalized, derived_text, attachments"
                 " FROM correspondence_inboundmessage WHERE id = %s",
                 [erased_mail],
-            ).fetchone() == ("[erased]", "[erased]", [])
+            ).fetchone() == (
+                "orphan@example.test",
+                "A synthetic message from orphan@example.test",
+                [{"name": "synthetic.txt", "size": 10}],
+            )
             assert (
                 conn.execute(
                     "SELECT count(*) FROM accounts_requestthrottle WHERE key = %s",
@@ -217,20 +221,17 @@ def test_9kg_71_tombstoned_identity_does_not_hide_restored_orphan_mail(
     owner = privileged_reset.connect("owner", autocommit=True)
     mail, bucket = orphan(owner, "orphan@example.test")
     place_hold(privileged_reset)
-    report = replay.replay(
-        privileged_reset.connect("retention"), record.head_string(), rows=DECIDED
-    )
-    assert report["erased"] == 1 and report["matched_by_key"] == 1
+    with pytest.raises(service.Refused, match="replay_mail_scope_unreconciled"):
+        replay.replay(
+            privileged_reset.connect("retention"), record.head_string(), rows=DECIDED
+        )
+    assert replay.current_state() == "unreplayed"
     assert owner.execute(
-        "SELECT from_normalized FROM correspondence_inboundmessage WHERE id = %s",
-        [mail],
-    ).fetchone() == ("[erased]",)
-    assert (
-        owner.execute(
-            "SELECT count(*) FROM accounts_requestthrottle WHERE key = %s", [bucket]
-        ).fetchone()[0]
-        == 0
-    )
+        "SELECT from_normalized FROM correspondence_inboundmessage WHERE id=%s", [mail]
+    ).fetchone() == ("orphan@example.test",)
+    assert owner.execute(
+        "SELECT count(*) FROM accounts_requestthrottle WHERE key=%s", [bucket]
+    ).fetchone() == (1,)
 
 
 def test_9kg_71_command_reads_private_hints_from_stdin_without_echoing_them(
@@ -240,7 +241,12 @@ def test_9kg_71_command_reads_private_hints_from_stdin_without_echoing_them(
     from tests.test_erasure_lookup import _env
 
     owner = privileged_reset.connect("owner", autocommit=True)
-    orphan(owner, "orphan@example.test")
+    # Exercise private hints with only a counter on the backup. An unbound message now retains the hold.
+    bucket = hashlib.sha256(b"intake-address:orphan@example.test").hexdigest()
+    owner.execute(
+        "INSERT INTO accounts_requestthrottle (key,count,window_start,updated_at) VALUES (%s,1,now(),now())",
+        [bucket],
+    )
     ref = recorded_erasure("orphan@example.test")
     place_hold(privileged_reset)
     script = """

@@ -1,4 +1,4 @@
-"""Who is due for erasure under the decided retention clocks, for the owner's monthly procedure (9kg.75; 031 section
+"""Candidates for review under the interim retention clocks, for the owner's monthly procedure (9kg.75; 031 section
 2.5; the clocks of 033 Q1, `erasure.registry.CLOCK_DAYS`).
 
     manage.py catalyst_retention_due [--as-of YYYY-MM-DD]
@@ -17,7 +17,7 @@ line of public references and counts, never an address or a name.
 - A person with an open application is never due (the erasure itself refuses until every application is terminal);
   they are counted as `open`. Already-erased people are left out.
 
-Refuses while the registry is undecided (there is no clock to apply). Prints whether the values are provisional.
+Refuses while the registry is undecided (there is no clock to apply). Reports the provisional clock basis independently of the D-53 intake switch.
 Exit 0.
 """
 
@@ -62,7 +62,9 @@ def due(conn, now: datetime) -> dict:
     r1 = now - timedelta(days=registry.CLOCK_DAYS["R1"])
     r2 = now - timedelta(days=registry.CLOCK_DAYS["R2"])
     out = {"R1": [], "R2": [], "R3_counted": 0, "open": 0}
-    for ref, terminal, ended, agreements in conn.execute(PEOPLE, {"terminal": list(TERMINAL)}):
+    for ref, terminal, ended, agreements in conn.execute(
+        PEOPLE, {"terminal": list(TERMINAL)}
+    ):
         if not terminal:
             out["open"] += 1
         elif agreements:
@@ -79,33 +81,66 @@ class Command(BaseCommand):
     help = "List, by public reference only, the people due for erasure under the retention clocks (retention login)."
 
     def add_arguments(self, parser):
-        parser.add_argument("--as-of", type=date.fromisoformat, default=None,
-                            help="evaluate the clocks at the start of this UTC day (default: now)")
+        parser.add_argument(
+            "--as-of",
+            type=date.fromisoformat,
+            default=None,
+            help="evaluate the clocks at the start of this UTC day (default: now)",
+        )
 
     def handle(self, *args, as_of, **options):
         if runtime.process_kind() in runtime.ENFORCED_KINDS:
             raise CommandError("refused (not_a_management_process)")
         if registry.problems():
-            raise CommandError("refused (registry_undecided): there is no clock to apply")
-        now = datetime.combine(as_of, time(), timezone.utc) if as_of else datetime.now(timezone.utc)
+            raise CommandError(
+                "refused (registry_undecided): there is no clock to apply"
+            )
+        now = (
+            datetime.combine(as_of, time(), timezone.utc)
+            if as_of
+            else datetime.now(timezone.utc)
+        )
         db = settings.DATABASES["default"]
         try:
-            with psycopg.connect(host=db["HOST"], port=db.get("PORT") or "5432", dbname=db["NAME"], user=db["USER"],
-                                 password=db["PASSWORD"]) as conn:
+            with psycopg.connect(
+                host=db["HOST"],
+                port=db.get("PORT") or "5432",
+                dbname=db["NAME"],
+                user=db["USER"],
+                password=db["PASSWORD"],
+            ) as conn:
                 conn.read_only = True  # before the first statement opens a transaction
                 service._role_check(conn)
                 found = due(conn, now)
         except service.Refused as exc:
             raise CommandError(f"refused ({exc.code})") from None
-        except psycopg.Error as exc:  # the class and code only: a detail can quote a row
-            raise CommandError(f"refused (database_error {type(exc).__name__})") from None
+        except (
+            psycopg.Error
+        ) as exc:  # the class and code only: a detail can quote a row
+            raise CommandError(
+                f"refused (database_error {type(exc).__name__})"
+            ) from None
         found["R1"].sort()
         found["R2"].sort()
-        self.stdout.write(json.dumps({
-            "as_of": now.isoformat(), "provisional": registry.PROVISIONAL, "clock_days": registry.CLOCK_DAYS,
-            "due": {"R1": found["R1"], "R2": found["R2"]},
-            "counts": {"R1": len(found["R1"]), "R2": len(found["R2"]), "R3_not_computable": found["R3_counted"],
-                       "open": found["open"]},
-            "not_computable": {"R3": "engagement_end_not_recorded_and_period_is_counsels",
-                               "R4": "requests_are_not_received_by_the_service"},
-        }, sort_keys=True))
+        self.stdout.write(
+            json.dumps(
+                {
+                    "as_of": now.isoformat(),
+                    "provisional": True,
+                    "intake_locked": registry.intake_locked(),
+                    "clock_days": registry.CLOCK_DAYS,
+                    "due": {"R1": found["R1"], "R2": found["R2"]},
+                    "counts": {
+                        "R1": len(found["R1"]),
+                        "R2": len(found["R2"]),
+                        "R3_not_computable": found["R3_counted"],
+                        "open": found["open"],
+                    },
+                    "not_computable": {
+                        "R3": "engagement_end_not_recorded_and_period_is_counsels",
+                        "R4": "requests_are_not_received_by_the_service",
+                    },
+                },
+                sort_keys=True,
+            )
+        )

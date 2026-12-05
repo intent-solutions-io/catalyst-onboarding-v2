@@ -78,9 +78,9 @@ def test_key_history_verifies_old_records_and_signs_new_work_with_current_key(
     assert all(e.data["key_id"] == record.key_id(NEW.encode()) for e in recent)
     assert all(record.verifies(e, NEW.encode()) for e in recent)
     assert record.verify(record.head_string())["erased"] == 2
-    assert not record.fold(journal.read(), NEW.encode())[
-        str(old.public_ref)
-    ].outstanding
+    retained = record.fold(journal.read(), NEW.encode())[str(old.public_ref)]
+    assert retained.outstanding == ["mail_inbox", "mail_sent"]
+    assert set(retained.handoffs_reported) == {"mail_inbox", "mail_sent"}
 
 
 @pytest.mark.parametrize("committed", [False, True])
@@ -219,7 +219,7 @@ def test_key_history_real_restore_replays_old_orphan_and_current_subject(
             assert conn.execute(
                 "SELECT from_normalized FROM correspondence_inboundmessage WHERE id=%s",
                 [orphan_id],
-            ).fetchone() == ("[erased]",)
+            ).fetchone() == ("historical@example.test",)
             assert conn.execute(
                 "SELECT count(*) FROM accounts_requestthrottle WHERE key=%s", [bucket]
             ).fetchone() == (0,)

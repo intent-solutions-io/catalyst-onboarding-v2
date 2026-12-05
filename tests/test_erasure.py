@@ -31,7 +31,7 @@ from applications.models import (
     SubmissionVersion,
 )
 from config import backup
-from correspondence.models import InboundMessage, OutboundMessage
+from correspondence.models import InboundMessage, OutboundMessage, ReplyInterpretation
 from erasure import catalog, record, registry, service
 from tests import support
 from tests.support import manage_as_owner, run
@@ -722,19 +722,36 @@ def test_9kg_32_the_subject_is_gone_from_every_table_view_job_and_derivative_and
     assert not PendingAction.objects.filter(
         subject_id=app.public_ref, status__in=("queued", "running", "held", "uncertain")
     )
+    with pytest.raises(service.Refused, match="protective_hold"):
+        erase(cl.committed, app.public_ref)
+    from correspondence import staff_actions
+
+    reviewer = grant(cl, staff(cl, "erasure-pause-reviewer"), "resume_automation")
+    staff_actions.resume(app.pk, reviewer, "Authorized review completed")
     outcome = erase(cl.committed, app.public_ref)
     assert outcome.status == "erased" and outcome.changed > 20
     assert {"documenso", "mail_sent", "mail_inbox", "mail_host_mailbox"} <= set(
         outcome.handoffs
     )
     # Not erased here, and said so: the signed PDFs in custody (registry row signed_documents; 9kg.34 destroys keys).
-    assert outcome.retained == ["custody_documents"]
-    assert record.fold(journal.read(), KEY.encode())[str(app.public_ref)].retained == {
-        "custody_documents"
+    retained = {
+        "custody_documents",
+        "unattributed_mail",
+        "unlinked_invitation",
+        "historical_agreement_review",
     }
+    if InboundMessage.objects.filter(application=app).exists():
+        retained.add("linked_mail_review")
+    assert set(outcome.retained) == retained
     assert (
-        owner_scan(owner, *markers) == {}
-    )  # gone from every table: views, jobs, attachments, derivatives
+        record.fold(journal.read(), KEY.encode())[str(app.public_ref)].retained
+        == retained
+    )
+    assert {k.split(":")[0] for k in owner_scan(owner, *markers)} == {
+        "applications_invitation",
+        "applications_memberagreementonfile",
+        "correspondence_inboundmessage",
+    }
     assert (
         owner.execute(
             "SELECT count(*) FROM accounts_requestthrottle WHERE key = %s", [bucket]
@@ -749,7 +766,7 @@ def test_9kg_32_the_subject_is_gone_from_every_table_view_job_and_derivative_and
     )
     assert (
         erased.stage == "closed"
-        and AutomationPause.objects.filter(subject_id=app.public_ref).exists()
+        and not AutomationPause.objects.filter(subject_id=app.public_ref).exists()
     )
     # Staff views: every screen of the application, the admin and the queue.
     viewer = staff(
@@ -808,6 +825,7 @@ def test_9kg_32_a_second_erasure_is_harmless(privileged_reset, decided):
     )
     again = erase(privileged_reset, app.public_ref)
     assert again.status == "nothing_to_erase" and again.changed == 0
+    assert again.handoffs == first.handoffs and again.retained == first.retained
     assert (
         digests(owner) == state
         and erasure_entries() == entries
@@ -822,6 +840,24 @@ def test_9kg_32_a_second_erasure_is_harmless(privileged_reset, decided):
     ).fetchone()[0]
     retention.commit()
     assert result["status"] == "nothing_to_erase" and digests(owner) == state
+
+    # A newly discovered model request creates an external obligation even though
+    # the tombstoned case no longer has a mutable local field to erase.
+    ReplyInterpretation.objects.create(
+        application=app,
+        message=InboundMessage.objects.get(application=app),
+        attempt=1,
+        text_sha256="a" * 64,
+        status="unavailable",
+        finished_at=timezone.now(),
+        reserved_requests=1,
+    )
+    with pytest.raises(
+        service.Refused, match="new_erasure_obligations_require_review"
+    ) as raised:
+        erase(privileged_reset, app.public_ref)
+    assert raised.value.detail == ["handoff:model_provider"]
+    assert erasure_entries() == entries and audits(privileged_reset) == written
 
 
 def test_9kg_32_an_interrupted_erasure_resumes(privileged_reset, decided, monkeypatch):
@@ -960,7 +996,7 @@ def test_9kg_32_the_record_is_written_before_the_transaction_and_is_sensitive_an
     with open(os.path.join(journal.directory(), journal.FILE), "rb") as handle:
         assert b"grace" not in handle.read().lower()
     assert all(
-        v != app.pk for e in entries for v in e.data.values()
+        v != app.pk for e in entries for k, v in e.data.items() if k != "scope_version"
     )  # no numeric id anywhere
     with pytest.raises(
         journal.JournalError
@@ -978,7 +1014,8 @@ def test_9kg_32_the_record_is_written_before_the_transaction_and_is_sensitive_an
             registry.anonymized_classes(DECIDED),
         )
     ]
-    # The record is outside the backup: a backup set never carries the keyed hash (nor the erased address).
+    # The independent erasure signing material is outside the backup. The backup may
+    # contain retained third-party mail and must stay under its own access controls.
     out = tmp_path / "sets"
     out.mkdir(mode=0o700)
     storage = tmp_path / "custody"
@@ -989,10 +1026,7 @@ def test_9kg_32_the_record_is_written_before_the_transaction_and_is_sensitive_an
     blobs = b"".join(
         p.read_bytes() for p in (out / "after-erasure").rglob("*") if p.is_file()
     )
-    assert (
-        intent_data["subject"].encode() not in blobs
-        and b"grace@example.test" not in blobs
-    )
+    assert intent_data["subject"].encode() not in blobs and KEY.encode() not in blobs
 
 
 def test_9kg_32_the_record_verifies_against_the_out_of_band_head_and_an_emptied_store_is_refused(
@@ -1013,7 +1047,12 @@ def test_9kg_32_the_record_verifies_against_the_out_of_band_head_and_an_emptied_
         "erased": 1,
         "open": [],
         "handoffs_outstanding": 2,
-        "retained": 0,
+        "handoffs_operator_reported": 0,
+        "handoffs_by_disposition": {
+            "outstanding": 2,
+            **dict.fromkeys(record.HANDOFF_DISPOSITIONS, 0),
+        },
+        "retained": 1,
     }
     with pytest.raises(record.RecordError, match="journal_mismatch"):
         record.verify("none")  # erasures exist: the head kept out of band is required
@@ -1040,9 +1079,15 @@ def test_9kg_32_the_record_verifies_against_the_out_of_band_head_and_an_emptied_
 
 
 def test_9kg_32_provider_handoffs_are_recorded_with_their_completion_date(
-    privileged_reset, decided
+    privileged_reset, decided, monkeypatch
 ):
+    from config import runtime
+
     app = subject()
+    with monkeypatch.context() as patch:
+        patch.setattr(runtime, "process_kind", lambda: "worker")
+        with pytest.raises(service.Refused, match="not_a_management_process"):
+            service.handoff(str(app.public_ref), "mail_sent", "2026-10-24")
     with pytest.raises(service.Refused, match="not_erased"):
         service.handoff(str(app.public_ref), "mail_sent", "2026-10-24")
     outcome = erase(privileged_reset, app.public_ref)
@@ -1052,11 +1097,55 @@ def test_9kg_32_provider_handoffs_are_recorded_with_their_completion_date(
     with pytest.raises(service.Refused, match="record_malformed"):
         service.handoff(str(app.public_ref), "mail_sent", "24 October")
     head = service.handoff(str(app.public_ref), "mail_sent", "2026-10-24")
-    assert record.verify(head)["handoffs_outstanding"] == 1
+    assert record.verify(head)["handoffs_outstanding"] == 2
+    assert record.verify(head)["handoffs_operator_reported"] == 1
     state = record.fold(journal.read(), KEY.encode())[str(app.public_ref)]
-    assert state.handoffs_done == {"mail_sent": "2026-10-24"} and state.outstanding == [
-        "mail_inbox"
-    ]
+    assert state.handoffs_reported == {
+        "mail_sent": "2026-10-24"
+    } and state.outstanding == ["mail_inbox", "mail_sent"]
+
+    digest = "a" * 64
+    with pytest.raises(service.Refused, match="record_handoff_evidence_required"):
+        service.handoff(
+            str(app.public_ref),
+            "mail_sent",
+            "2026-10-24",
+            disposition="provider_acknowledged",
+        )
+    with pytest.raises(service.Refused, match="record_malformed"):
+        service.handoff(
+            str(app.public_ref),
+            "mail_sent",
+            "2026-10-24",
+            disposition="verified_complete",
+            evidence_sha256=digest,
+        )
+    for stage in (
+        "requested",
+        "in_progress",
+        "provider_acknowledged",
+        "failed",
+        "unknown",
+        "retained_under_authority",
+    ):
+        head = service.handoff(
+            str(app.public_ref),
+            "mail_sent",
+            "2026-10-24",
+            disposition=stage,
+            evidence_sha256=digest,
+        )
+        report = record.verify(head)
+        assert report["handoffs_by_disposition"][stage] == 1
+        assert report["handoffs_outstanding"] == 2
+        assert report["handoffs_operator_reported"] == 1
+    # The retained restricted receipt is addressable without publishing its body in the journal.
+    assert (
+        record.fold(journal.read(), record.key())[str(app.public_ref)].latest_handoff[
+            "mail_sent"
+        ]
+        == "retained_under_authority"
+    )
 
 
 def test_9kg_32_tombstoned_email_keys_are_unique_and_never_a_real_key(
@@ -1081,7 +1170,9 @@ def test_9kg_32_tombstoned_email_keys_are_unique_and_never_a_real_key(
     assert len(set(keys)) == 2 and all(
         k.startswith("erased:") and "@" not in k for k in keys
     )
-    invitation = Invitation.objects.get(email_key__startswith="erased:")
+    invitation = Invitation.objects.get(email_key="first@example.test")
+    assert erase(privileged_reset, invitation.public_id).status == "erased"
+    invitation.refresh_from_db()
     assert (
         invitation.email_key == f"erased:{invitation.public_id}"
         and invitation.used_at is None
@@ -1577,3 +1668,77 @@ def test_9kg_25_a_restore_hold_cannot_lift_while_the_journal_holds_an_unreplayed
         ).fetchone()[0]
         == 1
     )
+
+
+def test_a11_independent_subjects_on_one_address_are_preserved(
+    privileged_reset, decided
+):
+    first, second = subject(), subject("grace@example.test", "Separate Example")
+    with pytest.raises(service.Refused, match="subject_scope_ambiguous"):
+        erase(privileged_reset, first.public_ref)
+    assert not audits(privileged_reset) and not erasure_entries()
+    assert set(
+        Application.objects.filter(pk__in=(first.pk, second.pk)).values_list(
+            "display_name", flat=True
+        )
+    ) == {"Grace Example", "Separate Example"}
+
+
+def test_a11_material_from_a_linked_message_preserves_its_downstream_records(
+    privileged_reset, decided
+):
+    from correspondence.models import ReplyInterpretation
+
+    app = subject()
+    message = InboundMessage.objects.get(application=app)
+    interpretation = ReplyInterpretation.objects.create(
+        application=app,
+        message=message,
+        attempt=1,
+        text_sha256=message.derived_text_sha256,
+        status="completed",
+        finished_at=timezone.now(),
+        proposals=[{"note": "Shared material requires a scope decision."}],
+    )
+    with pytest.raises(service.Refused, match="shared_derivative_review"):
+        erase(privileged_reset, app.public_ref)
+    assert not audits(privileged_reset) and not erasure_entries()
+    assert InboundMessage.objects.get(pk=message.pk).attachments == message.attachments
+    assert (
+        ReplyInterpretation.objects.get(pk=interpretation.pk).proposals
+        == interpretation.proposals
+    )
+
+
+def test_a11_commit_refuses_new_provider_obligation_and_serializes_the_subject(
+    privileged_reset, decided, monkeypatch
+):
+    from tests.test_erasure_model_handoffs import reserved_run
+
+    app = subject()
+    real_call = service._call
+    other = privileged_reset.connect("retention")
+
+    def interleave(conn, ref, authority, reason, classes, *, commit):
+        if commit:
+            # Real independent PostgreSQL session while the first command has
+            # journaled its intent and its dry-run transaction has released its locks.
+            with pytest.raises(service.Refused, match="erasure_in_progress"):
+                service.erase(other, str(ref).upper(), authority, reason)
+            reserved_run(app)
+        return real_call(conn, ref, authority, reason, classes, commit=commit)
+
+    monkeypatch.setattr(service, "_call", interleave)
+    with pytest.raises(service.Refused, match="record_obligations_changed"):
+        erase(privileged_reset, app.public_ref)
+    assert not audits(privileged_reset)
+    assert Application.objects.get(pk=app.pk).email == app.email
+    state = record.fold(journal.read(), KEY.encode())[str(app.public_ref)]
+    assert (
+        not state.erased
+        and state.complete.data["status"] == "refused_record_obligations_changed"
+    )
+    monkeypatch.setattr(service, "_call", real_call)
+    completed = service.erase(other, str(app.public_ref), AUTHORITY, REASON)
+    assert completed.status == "erased" and "model_provider" in completed.handoffs
+    assert len(audits(privileged_reset)) == 1

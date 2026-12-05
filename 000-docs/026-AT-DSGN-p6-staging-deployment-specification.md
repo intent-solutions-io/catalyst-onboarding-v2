@@ -1788,7 +1788,12 @@ revised after the PR #99 data, security and release-operations reviews).**
 - **The restore's resurrection guard.** Until replay existed, a journal that held any erasure entry made the review
   open `restore_effect_erasure_unreplayed`, and the lift refused outright. `9kg.25` replaced it with the replay and
   its marker (record below).
-- **Operator runbook (production, after POL-10 and `9kg.25`):**
+- **A11 operator boundary (December 5, 2026).** The following procedure applies only to a separately authorized case.
+  Confirm the deployed revision, approved subject and request, current holds, custody obligations and each destination.
+  Shared or unproven records stay under restricted review. The deployed historical mail handler must not be used for
+  new permanent deletion. The A11 candidate requires separate inventory and approval for each exact UID. Its signed
+  document policy retains custody pending owner and counsel disposition. See the [A11 report and decision package](000-aars/101-AA-AACR-remediation-a11-agreement-custody-and-subject-bound-erasure.md).
+- **Operator runbook (after applicable authorization):**
   1. On the host's erase service, run `manage.py catalyst_erase --subject <public reference> --authority <code>
      --reason <code>`.
   2. Copy the printed `journal_head` and the subject's erasure entries to the off-host private store. The owner names
@@ -1797,8 +1802,10 @@ revised after the PR #99 data, security and release-operations reviews).**
      the signed PDFs stay. Under `destroy_key` (`9kg.34`) the output instead counts `keys_destroyed`: the subject's
      custody keys are verified gone from the key directory and its mirror, so a copy of those PDFs, in custody or in
      any backup, cannot be opened without a surviving copy of the wrapped key and the wrapping key (`9kg.34` record below).
-  4. For each handoff listed, delete the provider's copy by hand. Then run `catalyst_erase --subject <ref> --handoff
-     <provider> --completed-on <date>` and copy the new head off-host again.
+  4. For each handoff, confirm the authorized scope and the evidence available from the destination. Preserve
+     the underlying receipt in restricted custody. Record the actual disposition and retain the new journal head
+     off-host. A legacy `--completed-on` entry records what the operator reported. It cannot settle an unverified
+     provider-wide obligation or a separate historical address.
   5. Run `VACUUM` on the touched tables as the owner, so the old row versions leave the data files.
   6. `catalyst_erasure_record --expect-head <head>` checks the record. `--list-open` lists unfinished erasures with no
      head.

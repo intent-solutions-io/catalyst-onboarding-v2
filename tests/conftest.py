@@ -584,6 +584,10 @@ def protection_state(conn):
 
 # The protection the reset must find before it starts and leave behind (003 ADR-14 trigger inventory).
 EXPECTED_TRIGGERS = {
+    ("correspondence_mailerasurescope", "catalyst_append_only"),
+    ("correspondence_mailerasurescope", "catalyst_no_truncate"),
+    ("correspondence_mailerasuredecision", "catalyst_append_only"),
+    ("correspondence_mailerasuredecision", "catalyst_no_truncate"),
     ("agreements_countersignclaim", "catalyst_countersign_identity"),
     ("provisioning_communityaccess", "catalyst_no_truncate"),
     ("provisioning_communityreceipt", "catalyst_no_truncate"),

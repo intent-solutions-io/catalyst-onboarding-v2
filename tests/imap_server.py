@@ -94,7 +94,7 @@ class ScriptedIMAP:
 
             def dispatch(self, tag, verb, args):
                 if verb == "CAPABILITY":
-                    self.send(b"* CAPABILITY IMAP4rev1 AUTH=PLAIN")
+                    self.send(b"* CAPABILITY IMAP4rev1 UIDPLUS AUTH=PLAIN")
                     self.ok(tag)
                 elif verb == "LOGIN":
                     with outer._lock:
@@ -126,6 +126,7 @@ class ScriptedIMAP:
                 elif verb == "UID SEARCH":
                     folder = outer.folders[self.selected]
                     match = re.fullmatch(r"UID (\d+):\*", args.strip(), re.I)
+                    interval = re.fullmatch(r"UID (\d+):(\d+)", args.strip(), re.I)
                     since = re.fullmatch(
                         r"SINCE (\d{1,2}-[A-Za-z]{3}-\d{4})", args.strip(), re.I
                     )
@@ -136,6 +137,11 @@ class ScriptedIMAP:
                             uids = [
                                 folder.messages[-1][0]
                             ]  # the n:* quirk: the highest UID even when below n
+                    elif interval:
+                        first, last = map(int, interval.groups())
+                        uids = [
+                            uid for uid, _, _ in folder.messages if first <= uid <= last
+                        ]
                     elif since:  # RFC 9051: the internal date is on or after the day (the Sent reader, 9kg.49)
                         floor = datetime.strptime(since.group(1), "%d-%b-%Y").date()
                         uids = [

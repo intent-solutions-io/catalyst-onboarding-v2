@@ -235,14 +235,17 @@ REGISTRY = {
             by="correspondence.inbound:FileCopy.run",
         )
     },
-    # asa: deleting an erased person's mail copies. Idempotent by construction: it reads each message's address
-    # headers first and deletes exactly the matches, so a repeat (after a lost lease or a restore) deletes nothing more.
-    "correspondence.erasure_mail:EraseMailCopies.run": {
+    "correspondence.erasure_mail:EraseMailCopies.execute": {
+        "journal": Site(
+            JOURNALED_BEFORE,
+            "bind the dispatch to the approved UID before expunge and record its subsequent absence",
+            ("mail_erasure_effect",),
+        ),
         "imap": Site(
-            CHECKED_BEFORE,
-            "reads each message's address headers and deletes only the UIDs that match the erased person",
-            by="correspondence.erasure_mail:EraseMailCopies.run",
-        )
+            JOURNALED_BEFORE,
+            "a recorded dispatch requires reconciliation before another external operation",
+            via="correspondence.erasure_mail:EraseMailCopies.execute",
+        ),
     },
     "correspondence.outbound:approve_question": {
         "journal": Site(
