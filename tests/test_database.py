@@ -205,6 +205,7 @@ APPROVED_MIGRATIONS = {
     ("correspondence", "0030_address_change"),
     ("correspondence", "0031_mail_erasure_scope"),
     ("erasure", "0010_subject_bound_erasure"),
+    ("erasure", "0011_retention_review_facts"),
     (
         "erasure",
         "0009_address_change",

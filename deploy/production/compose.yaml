@@ -742,7 +742,7 @@
         "manage.py",
         "run_worker",
         "--exclude",
-        "fetch_evidence"
+        "fetch_evidence,erase_mail_copies"
       ],
       "networks": [
         "backend",

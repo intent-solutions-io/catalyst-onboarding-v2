@@ -742,6 +742,25 @@ def test_9kg_32_the_subject_is_gone_from_every_table_view_job_and_derivative_and
     }
     if InboundMessage.objects.filter(application=app).exists():
         retained.add("linked_mail_review")
+    # The ordinary dossier has been scrubbed. The separate retention report
+    # still accounts for each previously executed instrument under its opaque ID.
+    from erasure.management.commands.catalyst_retention_due import due
+
+    instances = set(
+        app.agreements.filter(signing_status="signing_complete_verified").values_list(
+            "public_id", flat=True
+        )
+    )
+    assert instances
+    review = due(cl.committed.connect("retention"), timezone.now())
+    assert {
+        r["reference"]
+        for r in review["records"]
+        if r["rule"] == "R3_executed"
+        and r["status"] == "held_for_review"
+        and r["trigger_at"] is None
+    } == {str(ref) for ref in instances}
+    assert str(app.public_ref) not in review["due"]["R1"]
     assert set(outcome.retained) == retained
     assert (
         record.fold(journal.read(), KEY.encode())[str(app.public_ref)].retained

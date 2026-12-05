@@ -55,13 +55,17 @@ def test_9kg_84_the_registry_ships_filled_with_the_provisional_values_and_locked
         == rows["effect_journal"]["treatment"]
         == shipped.RETAIN
     )
-    clock = rows["application_identity"]["retention"]
-    assert "R1 P12M" in clock and "R2 P3M" in clock and "R4 P30D from receipt" in clock
+    assert shipped.POLICY["version"] == "1.0.1"
+    assert shipped.POLICY["authority"] == "owner_adopted"
+    assert shipped.POLICY["independent_counsel_review"] == "pending"
+    assert shipped.CLOCKS["R1"]["closed_selection_months"] == 12
+    assert shipped.CLOCKS["R2"]["unused_or_incomplete_days"] == 90
+    assert shipped.CLOCKS["R3"]["executed_instrument_end_years"] == 7
     assert (
-        "engagement end, period COUNSEL" in clock
-    )  # R3 is counsel's: the reason the values stay provisional
-    assert "P30D from receipt" in rows["provider_copies"]["retention"]
-    assert "COUNSEL" in rows["erasure_record"]["retention"]  # the keyed hash's lifetime
+        "response deadline does not prove deletion"
+        in rows["provider_copies"]["retention"]
+    )
+    assert "affected recoverable copy" in rows["erasure_record"]["retention"]
 
 
 def test_9kg_84_while_provisional_a_live_environment_takes_no_intake_and_issues_no_invitation(

@@ -20,6 +20,10 @@ PR through reviewed merge and evidence-backed closure. Before editing, run the s
 Resume the active Bead after handoff. Inventory conflicts and preserve unique work. Owner-authorized
 exceptions require a recorded return path. This policy takes precedence over managed Beads defaults.
 
+## Privacy and retention
+
+Use the owner decision in [blueprint 011 §4.6](000-docs/011-PP-PLAN-master-blueprint.md#corporate-retention-and-privacy-decision-december-5-2026) and the published corporate retention policy for privacy work. Verify subject scope, record class, minimization, access, holds, third-party interests, provider evidence, retries, immutable receipts and restore suppression. Eligibility, case-specific authority, operational activation and external completion require separate evidence.
+
 ## Read first
 
 | Need | Document |
