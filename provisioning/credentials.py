@@ -86,7 +86,7 @@ def recipient_problem(application, setup) -> str:
     from correspondence.staff_items import identity_held
 
     if identity_held(application):
-        return "identity_held"
+        return core.STAFF_ITEM_OPEN
     current = verified_address(application)
     if not current or current != setup.recipient or not _outside_company(current):
         return "recipient_changed"

@@ -713,7 +713,14 @@ def test_9kg_33_a_restore_refuses_a_journal_of_another_lineage_and_an_empty_or_t
             report["effects"]["blocked"] == ["journal"]
             and post_restore(*LIFT)[0].returncode == 1
         )
-    path.write_bytes(lines)  # restored intact: the review proceeds
+    path.write_bytes(lines)
+    # This synthetic hold was created after the previous restore marker. Intact lineage
+    # alone cannot authorize this hold. Bind the marker to this restore as the command does.
+    result, report = post_restore(**with_sent(tmp_path))
+    assert report["effects"]["blocked"] == ["recipient_identity"]
+    assert post_restore(*LIFT)[0].returncode == 1
+    assert journal.append("restore", marker.key, marker.data)
+
     result, report = post_restore(**with_sent(tmp_path))
     assert report["effects"]["journal"] == "ok" and report["effects"]["blocked"] == []
 
