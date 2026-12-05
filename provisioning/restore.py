@@ -2,8 +2,8 @@
 
 From the effect journal, inside the post-restore transaction:
 
-- `application_closed`: a restored application that is not closed is closed again through `closure.close_locked`
-  (the same stop intents, cancellations and revocation obligations as the original closure), as the system actor.
+- `application_closed`: a restored application that is not closed is closed again through the existing locked closure service
+  (the same stop intents, cancellations and revocation obligations as the original closure), as the system actor. A conflicting or missing outcome opens a restore review item.
 - `access_revocation`: a restored obligation whose state is not final takes the journaled final state, so a
   removal that happened is not reported as outstanding and the review queues no round for it; a removal the journal
   lacks (the host calls come before the entry's transaction) stays open, and the round the review queues for it
@@ -54,14 +54,22 @@ def replay(entries, opener) -> dict:
             if application is None:
                 report["target_missing"] += 1
                 continue
-            if application.stage in TERMINAL_STAGES:
+            outcome = entry.data.get("outcome")
+            if outcome not in closure.OUTCOMES or (
+                application.stage in TERMINAL_STAGES and application.stage != outcome
+            ):
+                # A contradictory or absent disposition cannot authorize a new
+                # closure or be counted as replayed. Preserve the original events.
+                if opener(
+                    "restore_effect_closure_conflict",
+                    f"closure:{entry.seq}",
+                    application=application,
+                ):
+                    report["items"] += 1
+                continue
+            if application.stage == outcome:
                 report["reflected"] += 1
                 continue
-            outcome = (
-                entry.data.get("outcome")
-                if entry.data.get("outcome") in closure.OUTCOMES
-                else "closed"
-            )
             closure._commit_closure(
                 application,
                 outcome,

@@ -23,6 +23,8 @@ from tests.test_hold_and_resend import challenges, expire, expired_items, submit
 from tests.test_legacy_review import app as legacy_app
 from tests.test_legacy_review import legacy  # noqa: F401  (fixture)
 from tests.test_outbound import FORM, VALID, p2, run_worker, staff, verified_application  # noqa: F401
+from tests.test_reminders import mailbox, parity, ready, remind  # noqa: F401
+from tests.test_signing_reminder import a, c, d, ev, g, s, tls  # noqa: F401
 from workflow.models import PendingAction
 
 
@@ -171,26 +173,75 @@ def test_t1x6_resends_left_or_a_pause_keep_an_unverified_case_open(p2, settings)
 
 
 @pytest.mark.usefixtures("runtime_agent")
+def test_unverified_closure_batch_skips_unavailable_cases(p2, settings):
+    settings.CATALYST_VERIFICATION_RESEND_LIMIT = 0
+    held, eligible = submit("retained@example.test"), submit("eligible@example.test")
+    run_worker()
+    age_challenges(p2, held, 60)
+    age_challenges(p2, eligible, 40)
+    staff_actions.pause(
+        held.pk,
+        staff(p2, "closure-operator", "Correspondence operator"),
+        "Awaiting review",
+    )
+    assert lifecycle.close_unverified(limit=1) == 1
+    held.refresh_from_db()
+    eligible.refresh_from_db()
+    assert (held.stage, eligible.stage) == ("submitted", "closed")
+
+
+@pytest.mark.usefixtures("runtime_agent")
 def test_t1x6_a_lapsed_case_quiet_past_the_second_period_closes_as_inactive(
-    p2, settings
+    parity, settings, monkeypatch
 ):
-    from applications.stages import transition
+    from datetime import timedelta
+    from types import SimpleNamespace
+
+    from django.utils import timezone
     from correspondence.lapse import LAPSED_EVENT
+    from correspondence.models import MailboxCursor
+    from tests.test_reminders import fire, sent_question
 
     settings.CATALYST_INACTIVE_CLOSE_QUIET_DAYS = 30
-    app = verified_application("lapsed@example.test")
-    with transaction.atomic():
-        transition(
-            app.pk, (app.stage,), "lapsed", event_kind=LAPSED_EVENT, actor_ref="test"
-        )
+    app = parity.app
+    _, asked = sent_question(parity)
+    fire()
+    fire(kind="lapse")
+    app.refresh_from_db()
+    assert app.stage == "lapsed"
+    assert app.events.get(kind=LAPSED_EVENT).data["from"] == "awaiting_answers"
+    assert app.outbound_messages.filter(
+        approved_message__kind="lapse_note", status="accepted_by_server"
+    ).exists()
+    from assessments.coordinator import explain
+
+    assert "lapsed_waiting_on_applicant" in {row.code for row in explain(app)}
     assert lifecycle.close_inactive() == 0
-    age_events(p2, app, LAPSED_EVENT, 31)
+
+    # Advance the observation clock, retaining the independent, actual send receipt.
+    observed = timezone.now() + timedelta(days=31)
+    monkeypatch.setattr(lifecycle, "timezone", SimpleNamespace(now=lambda: observed))
+    assert lifecycle.close_inactive() == 0  # unread mailbox: no evidence of silence
+    MailboxCursor.objects.update(complete_through_at=observed, state="blocked")
+    assert lifecycle.close_inactive() == 0
+    MailboxCursor.objects.update(state="ok")
+    # A correlated message reaches the collector, but its sender needs a human decision.
+    from correspondence import processing
+    from tests.test_inbound import collect, reply
+
+    parity.imap.deliver(reply(asked, sender="other@example.test"))
+    collect()
+    MailboxCursor.objects.update(complete_through_at=observed)
+    dispute = app.staff_items.get(reason_code="sender_mismatch", status="open")
+    assert lifecycle.close_inactive() == 0
+    processing.resolve_exception(
+        dispute.pk, "dismiss", parity.decider, "Separate sender reviewed"
+    )
     assert lifecycle.close_inactive() == 1
     app.refresh_from_db()
-    assert (
-        app.stage == "closed"
-        and app.events.get(kind="application_closed").data["reason"] == "inactive"
-    )
+    assert app.stage == "closed"
+    assert app.events.get(kind="application_closed").data["reason"] == "inactive"
+    assert lifecycle.close_inactive() == 0
 
 
 def test_t1x6_the_withdrawal_matcher_reads_the_applicants_own_words():
@@ -379,8 +430,7 @@ def test_t1x6_a_native_case_past_intake_or_with_a_pending_reply_is_not_closed(
 def test_t1x6_a_case_lapsed_from_agreements_with_an_agreement_instance_is_left_to_a_person(
     p2, settings
 ):
-    """Independent review (blocking): close_locked stops agreements only from the `agreements` stage, so a case lapsed
-    from signing would keep a live envelope after closure. It is never closed automatically."""
+    """Outstanding signing work remains outside delegated inactivity closure."""
     from agreements.models import (
         AgreementInstance,
         AgreementTemplateVersion,
@@ -572,4 +622,151 @@ def test_repeat_intake_delivery_settles_only_the_superseded_resend_blocker(
             input_ref=str(challenges(application)[-1].public_id)
         ).status
         == "done"
+    )
+
+
+def test_confirmed_closure_of_lapsed_signing_reconciles_the_original_envelope(
+    s, monkeypatch, settings
+):
+    from provisioning import closure
+    from tests.test_signing_reminder import (
+        approve_lapse_wording,
+        collection_complete,
+        due_now,
+        grant,
+        issued,
+        nda,
+    )
+
+    from agreements import signing_mail
+    from correspondence.models import MessageTemplate, MessageTemplateVersion
+
+    settings.CATALYST_AGREEMENT_DISTRIBUTION = "service"
+    settings.CATALYST_AGREEMENT_SIGNING_BASE_URL = "https://sign.example.test"
+    signing_mail.SEED.create_templates(MessageTemplate, MessageTemplateVersion)
+    app = issued(s, monkeypatch)
+    instance = nda(app)
+    approve_lapse_wording(s)
+    collection_complete()
+    due_now("remind_signing")
+    due_now("lapse")
+    app.refresh_from_db()
+    assert app.stage == "lapsed" and instance.envelope_id
+    closer = grant(s, staff(s, "lapsed-case-closer"), "close_application")
+    closure.close_application(
+        app.pk, closer, "withdrawn", "Applicant confirmed withdrawal by phone"
+    )
+    app.refresh_from_db()
+    instance.refresh_from_db()
+    assert app.stage == "withdrawn" and instance.issue_status == "cancel_pending"
+    assert (
+        app.events.filter(kind="agreements_stopped", data__reason="withdrawn").count()
+        == 1
+    )
+    run_worker()
+    instance.refresh_from_db()
+    assert instance.issue_status == "cancelled"
+    assert app.agreements.count() == 1
+    assert not app.events.filter(kind="application_reopened").exists()
+
+
+@pytest.mark.parametrize("started", [False, True], ids=["held", "claimed"])
+def test_closure_retires_unissued_nda_without_a_provider_effect(
+    g, monkeypatch, started
+):
+    from agreements.handlers import ISSUE_NDA, IssueAgreement
+    from provisioning.closure import close_application
+    from tests.test_agreements import activate, admitted, approve, grant
+    from workflow import ledger
+
+    app = admitted(g, monkeypatch)
+    job = PendingAction.objects.get(kind=ISSUE_NDA, subject_id=app.public_ref)
+    assert job.status == "held"
+    handler = IssueAgreement()
+    if started:
+        approve(g)
+        activate()
+        claim = ledger.claim_next({ISSUE_NDA: handler})
+        assert claim and claim.id == job.pk
+    closer = grant(g, staff(g, "pre-issue-closer"), "close_application")
+    close_application(app.pk, closer, "closed", "Administrative case closure by staff")
+    if started:
+        handler.run(claim)
+    job.refresh_from_db()
+    assert (job.status, job.attempts) == ("cancelled", int(started))
+    assert not app.agreements.exists()
+
+
+def test_expired_sent_withdrawal_identifies_recovery_without_closing(p2):
+    from datetime import timedelta
+    from django.core import mail
+    from django.utils import timezone
+    from assessments.coordinator import explain
+    from provisioning import closure
+    from tests.test_closure import WITHDRAW_LINK
+    from tests.test_agreements import grant
+
+    app = verified_application()
+    closer = grant(p2, staff(p2, "link-reissuer"), "close_application")
+    closure.request_withdrawal_link(app.pk, closer, "Applicant requested withdrawal")
+    run_worker()
+    token = WITHDRAW_LINK.search(mail.outbox[-1].body).group(1).split("/")[2]
+    assert "withdrawal_confirmation_sent" in {v.code for v in explain(app)}
+    WithdrawalConfirmation.objects.filter(application=app).update(
+        expires_at=timezone.now() - timedelta(seconds=1)
+    )
+    assert not closure.confirm_withdrawal(token)
+    codes = {v.code for v in explain(app)}
+    assert "withdrawal_confirmation_sent" not in codes
+    assert "withdrawal_confirmation_expired" in codes
+    assert (
+        app.withdrawals.get().state == "sent"
+        and not app.events.filter(kind="application_withdrawn").exists()
+    )
+
+
+def test_restore_distinguishes_matching_conflicting_and_unknown_closure(p2):
+    from types import SimpleNamespace
+    from config.post_restore import EffectOpener
+    from provisioning import closure, restore
+    from tests.test_agreements import grant
+
+    app = verified_application()
+    closer = grant(p2, staff(p2, "restore-fixture-closer"), "close_application")
+    closure.close_application(
+        app.pk, closer, "withdrawn", "Confirmed applicant withdrawal"
+    )
+    opener = EffectOpener(None)
+
+    def replay(case, outcome, seq):
+        entry = SimpleNamespace(
+            kind="application_closed",
+            key=f"application:{case.public_ref}",
+            data={"outcome": outcome},
+            seq=seq,
+        )
+        with transaction.atomic():
+            return restore.replay([entry], opener)
+
+    assert replay(app, "withdrawn", 1)["reflected"] == 1
+    assert replay(app, "closed", 2) == {
+        "replayed": 0,
+        "reflected": 0,
+        "target_missing": 0,
+        "items": 1,
+    }
+    assert replay(app, "closed", 2)["items"] == 0
+    assert (
+        app.staff_items.filter(
+            reason_code="restore_effect_closure_conflict", status="open"
+        ).count()
+        == 1
+    )
+    other = verified_application("second@example.test")
+    original = other.stage
+    assert replay(other, None, 3)["items"] == 1
+    other.refresh_from_db()
+    assert (
+        other.stage == original
+        and not other.events.filter(kind="application_closed").exists()
     )

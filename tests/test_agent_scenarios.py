@@ -46,7 +46,7 @@ from tests.test_evidence import ev  # noqa: F401
 from tests.test_first_generation_import import v1  # noqa: F401
 from tests.test_inbound import mailbox, ready, tls  # noqa: F401
 from tests.test_legacy_review import legacy  # noqa: F401
-from tests.test_outbound import p2, verified_application  # noqa: F401
+from tests.test_outbound import p2, run_worker, verified_application  # noqa: F401
 
 PROSE = (
     "I run a multi-agent system: a lead router, specialist agents and approval gates."
@@ -217,6 +217,7 @@ def test_t1x10_scenario_10a_a_mixed_set_leaves_no_case_ownerless(p2):
     coordinator_t.set_stage(p2, waiting, "awaiting_decision")
     with transaction.atomic():
         reissue_challenge(waiting)
+    run_worker()  # The applicant owns the next step after the backend accepts the new link.
     coordinator_t.quiet(waiting)
     expected = {
         deciding.pk: ("awaiting_qualification_decision", coordinator.WAITING),

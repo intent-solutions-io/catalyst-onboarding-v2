@@ -11,7 +11,7 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import transaction
 
-from applications.models import ApplicationEvent
+from applications.models import Application, ApplicationEvent
 from assessments import case_status, coordinator
 from config import authority
 from correspondence.models import InboundMessage, StaffItem
@@ -59,7 +59,9 @@ def test_t1x9_the_classification_table(case, settings):
         coordinator.classify(app).kind == coordinator.NONE
     )  # contact_verified with nothing pending
     set_stage(env, app, "lapsed")
-    assert coordinator.classify(app).code == "lapsed_waiting_on_applicant"
+    assert (
+        coordinator.classify(app).code == "lapse_origin_unknown"
+    )  # this fixture has no lapse event
     set_stage(env, app, "assessing")
     verdict = coordinator.classify(app)
     assert (verdict.kind, verdict.action) == (
@@ -389,6 +391,9 @@ def test_t1x9_an_unverified_case_with_a_live_link_waits_on_the_applicant_in_any_
     set_stage(env, app, "awaiting_decision")
     with transaction.atomic():
         reissue_challenge(app)
+    from tests.test_outbound import run_worker
+
+    run_worker()  # record actual acceptance of the newly issued link
     quiet(app)
     verdict = coordinator.classify(app)
     assert (verdict.code, verdict.kind) == (
@@ -514,3 +519,12 @@ def test_unusable_challenge_send_is_owned_by_recovery(case):
     outcomes = case_status.summary(app)["obligations"]
     assert outcomes[0]["code"] == "verification_send_needs_recovery"
     assert "waiting_on_applicant_verification" not in {row["code"] for row in outcomes}
+    PendingAction.objects.filter(pk=send.pk).update(status="done")
+    assert not send.outbound_messages.exists()
+    assert coordinator.classify(app).code == "verification_send_needs_recovery"
+    assert staff._verification_step(app, False).attention
+    assert Application.objects.filter(staff.attention_q(), pk=app.pk).exists()
+    open_item("sender_mismatch", "unrelated-held-reply", application=app)
+    simultaneous = case_status.summary(app)["obligations"]
+    assert simultaneous[0]["code"] == "sender_mismatch"
+    assert "verification_send_needs_recovery" in {row["code"] for row in simultaneous}

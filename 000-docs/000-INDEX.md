@@ -70,9 +70,10 @@ Every document in this directory is **preliminary and subject to review** until 
 | [094-AA-AACR-remediation-a04-december-change-register.md](000-aars/094-AA-AACR-remediation-a04-december-change-register.md) | Catalyst Remediation A04 -- December Change Register and Implementation Accountability | See register 090 for acceptance |
 | [095-AA-AACR-remediation-a05-bob-authority-and-case-ownership.md](000-aars/095-AA-AACR-remediation-a05-bob-authority-and-case-ownership.md) | Catalyst Remediation A05 -- Bob Authority, Service-Boundary Enforcement and Case Ownership | Accepted within scope, see register 090 |
 | [096-AA-AACR-remediation-a06-operator-authority-effects-and-engineering-efficiency.md](000-aars/096-AA-AACR-remediation-a06-operator-authority-effects-and-engineering-efficiency.md) | Catalyst Remediation A06 -- Operator Authority, Production Effects and Engineering Efficiency | Accepted and merged, see register 090 |
-| [097-AA-AACR-remediation-a07-workflow-architecture-and-recovery.md](000-aars/097-AA-AACR-remediation-a07-workflow-architecture-and-recovery.md) | Catalyst Remediation A07 -- Workflow Architecture and Recovery | Candidate, see register 090 and PR checks |
+| [097-AA-AACR-remediation-a07-workflow-architecture-and-recovery.md](000-aars/097-AA-AACR-remediation-a07-workflow-architecture-and-recovery.md) | Catalyst Remediation A07 -- Workflow Architecture and Recovery | Accepted and merged, see register 090 |
+| [098-AA-AACR-remediation-a08-applicant-transitions-and-exceptions.md](000-aars/098-AA-AACR-remediation-a08-applicant-transitions-and-exceptions.md) | Catalyst Remediation A08 -- Applicant Transitions, Lifecycle Integrity and Exception Handling | Candidate, see register 090 and PR checks |
 
-Next free number: `096`. Numbers 040–086 are assigned to the historical audit, including the restricted originals in [register 090](090-RA-REFF-remediation-register.md).
+Next free number: `099`. Numbers 040–086 are assigned to the historical audit, including the restricted originals in [register 090](090-RA-REFF-remediation-register.md).
 
 **After-action reports** go in `000-aars/` inside this directory (filing standard v4.5 §3.1.3): global
 `NNN`, `NNN-AA-AACR-<slug>.md`, from the template above. The phase milestones were filed as 014, 017, 020, 022, 025 and 028. The table above and register 090 list subsequent filings. Cadence: `009` section 10.

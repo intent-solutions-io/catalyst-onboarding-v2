@@ -37,8 +37,8 @@ from uuid import UUID
 
 from django.core.signing import BadSignature
 from django.db import transaction
-from django.db.models import Q
-from django.db.models.functions import Now
+from django.db.models import F, Q, Value
+from django.db.models.functions import Concat, Now
 
 from workflow.models import PendingAction
 
@@ -53,9 +53,22 @@ from .models import (
     SubmissionVersion,
     VersionAdoption,
 )
-from .services import open_staff_item
+from .services import SEND_VERIFICATION, open_staff_item
 
 START_EVIDENCE_COLLECTION = "start_evidence_collection"
+
+
+def accepted_verification_sends():
+    """Completed challenge sends with a matching backend receipt for the same case."""
+    return PendingAction.objects.filter(
+        kind=SEND_VERIFICATION,
+        subject_type="application",
+        status="done",
+        idempotency_key=Concat(Value(f"{SEND_VERIFICATION}:"), F("input_ref")),
+        subject_id=F("outbound_messages__application__public_ref"),
+        outbound_messages__status="accepted",
+        outbound_messages__sent_at__isnull=False,
+    )
 
 
 def start_evidence_collection_key(application_public_ref) -> str:
