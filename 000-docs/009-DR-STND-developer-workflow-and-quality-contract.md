@@ -60,8 +60,8 @@ This is the single source for how work is authorized. `CLAUDE.md` and `AGENTS.md
 6. Approvals are separate acts: approving a commit or PR, approving an architecture decision, and
    approving a production deployment are three different authorizations. A merge does not by itself
    change product policy or authorize publishing private knowledge.
-7. Decisions need explicit authority. Reserved decisions (admission, decline, identity disputes,
-   legal text, retention) belong to the owner and counsel.
+7. Apply the named qualification authority to community admission (011 §4.6 and 039). Declines,
+   identity disputes, legal interpretation and retention policy require the appropriate human decision.
 8. Report outcomes as they are: PASS, FAIL, SKIPPED, NOT RUN or BLOCKED, never a summary that hides
    which.
 
@@ -70,7 +70,9 @@ This is the single source for how work is authorized. `CLAUDE.md` and `AGENTS.md
 GitHub is the authoritative engineering report record. File each public-safe remediation report in
 `000-docs/000-aars/`, index it and integrate it into main through the reviewed PR. Link the PR,
 required checks, merge record, register 090 and shared Bead. Keep protected evidence under a durable
-restricted reference. Send the owner links and the Markdown attachment after merge as a supplementary copy.
+restricted reference. Engineering reports are repository-only. After merge provide the path, PR URL, merge SHA
+and status in the current session. Do not email reports, create email editions or attachments, or perform SMTP
+acceptance or Sent-folder verification for them. Applicant correspondence and operational alerts retain their own contracts.
 
 This section governs commits, pull requests, Beads, status updates, after-action reports and releases.
 Record the requirement, Bead and observation date with each claim. Use the smallest set of primary
@@ -128,13 +130,33 @@ A reviewer verifies access under their own authority, retrieves the artifact and
 index. Record denied, missing and unreproducible observations explicitly. Never put a private path, access
 token or operational record in public Beads. Minimize retained data, apply the relevant authorized retention
 and hold decisions, and record release or deletion in the restricted index. If the retention period, hold,
-reviewer access or backup recovery is unknown, label it as such. An email copy is evidence of delivery only.
+reviewer access or backup recovery is unknown, label it as such. Index restricted evidence separately from the public engineering record.
 
 **Completion and amendments.** Link claims and evidence from the PR, Bead and AAR. Close a Bead only
 when its own criteria are met. Record deployment, operational verification and independent acceptance as
 separate pending states where applicable. A PR cannot contain its own future merge SHA. Use its stable PR
-link while open, then record the literal SHA and verified main in the shared Bead and delivered AAR. Use
-the same procedure for independent acceptance after delivery. A later decision requires a dated amendment.
+link while open, then record the literal SHA and verified main in the shared Bead. The merged AAR points to the stable PR record.
+Record subsequent independent acceptance in the shared Bead and register. A later decision requires a dated amendment.
+
+### 2.2 Recording consequential decisions
+
+Use the existing decision series in blueprint 011 or its linked domain register. Before exercising a
+consequential permission, record a unique decision ID, effective date, attributable decision-maker and
+source of authority, retrievable primary record, exact approved scope, exclusions, conditions and expiry,
+superseded decisions, verification required, and related Bead and PR. Record unknowns explicitly.
+Keep private originals under a restricted locator. Link the public decision from the Bead and PR.
+A citation to an agent summary can support only “recorded but independently unverified.”
+
+Record each permission separately: investigate, design, implement, merge, deploy, activate, or perform a
+specified live operation. For live operations identify the actor, allowed effects and stopping condition.
+The reviewer checks the primary decision against the proposed operation and any later amendment.
+An unresolved material conflict goes to the authorized decision-maker before exercising the disputed scope.
+
+Engineers may choose naming, tests, error handling, bounded refactors and implementation parameters that
+preserve approved behavior. Changes to admission, reserved judgment, agent powers, assurance or accepted
+security risk, agreements, retention, irreversible effects, architectural invariants, infrastructure commitments,
+production activation, employment or commercial decisions require the competent owner or legal authority.
+Technical implementation, independent QA, owner authorization and acceptance retain distinct records.
 
 ## 3. Beads discipline
 
@@ -761,6 +783,4 @@ readiness against the approved Bead. A generated summary alone does not satisfy 
 
 For interrupted work record the Bead, branch, PR URL or absence, SHA, completed and remaining work,
 test outcomes, outstanding reviews, blocker, approvals and exact next action. The next session resumes
-the same initiative. Separately record production deployment and observed effects. The audit mandate
-requires an indexed after-action report per epic and individual delivery to the owner. Keep mail receipts
-outside public history and reconcile a questionable delivery before retrying.
+the same initiative. Separately record production deployment and observed effects. Publish each engineering AAR under the repository-only rule in §2.1.

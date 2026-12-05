@@ -110,4 +110,4 @@ Include each field below even when it is pending, unavailable or inapplicable.
 | Owner decisions | Reserved decisions requiring the owner's judgment and the exact scope. |
 | Completion | State complete, partially complete, blocked or awaiting acceptance. Give the register status and next authorized action. |
 
-Record the observed merge and later independent acceptance as dated entries in the Bead and delivered report.
+Record the observed merge and later independent acceptance as dated entries in the Bead and register 090, using the stable implementation PR as the merge reference.

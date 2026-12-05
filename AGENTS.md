@@ -1,5 +1,7 @@
 # AGENTS.md
 
+Use the PRD (002 §7) for requirements, the blueprint (011 §4.6) for controlling decisions and 039 §9 for delegated actions. Engineering reports are repository-only under 009 §2.1. Publish the indexed AAR through its implementation PR, link register 090 and shared Beads, and report the path, PR, merge SHA and status in session. This rule covers engineering reports only.
+
 Entry point for Codex and other coding agents. Claude Code uses `CLAUDE.md`.
 
 Catalyst v2 is the Django-native Solution Catalyst onboarding platform. This repository is public.
@@ -38,7 +40,7 @@ A proposal is not an approval, and a synthetic gate pass is not authorization fo
   Background work uses one PostgreSQL-backed job system. Staff use Django admin and focused views.
 - MXroute, Documenso and MiniMax through PydanticAI are external integrations. Use local fakes or
   test models for ordinary development; live provider actions need separate authorization.
-- The first-generation service remains live. Preserve one writer per case, mailbox, envelope,
+- The November cutover superseded the parallel-build assumption. Preserve one writer per case, mailbox, envelope,
   callback and timer. Describe legacy behaviour from sanitized evidence; do not copy legacy code
   or read the private implementation without its separately authorized task.
 - No applicant data, agreement text, credentials, private paths, brain content or transcripts in

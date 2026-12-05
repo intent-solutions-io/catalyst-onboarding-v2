@@ -1,5 +1,7 @@
 # Status: Catalyst v2
 
+**Current reading (December 4, 2026).** The cutover table below describes its dated planning baseline. See blueprint 011 §4.6 for subsequent operating decisions, 039 §9 for the source-level permission map and register 090 for accepted engineering work. The deployment, attribution and timing limitations in AAR 092 remain open.
+
 **December 4, 2026.** The independent audit describes historical observations at its recorded revision. Current remediation status and pending acceptance are in [register 090](090-RA-REFF-remediation-register.md). Report all status claims under [009 §2.1](009-DR-STND-developer-workflow-and-quality-contract.md#21-evidence-for-material-claims).
 
 | Field | Value |
