@@ -112,7 +112,8 @@ def enqueue_assessment(
         return None
     digest = snapshot.snapshot_sha256(value)
     runs = AssessmentRun.objects.filter(application=application)
-    done = runs.filter(snapshot_sha256=digest, status=Run.SUCCEEDED)
+    historical = snapshot.snapshot_sha256(snapshot.historical_manifest(value))
+    done = runs.filter(snapshot_sha256__in=(digest, historical), status=Run.SUCCEEDED)
     if done.exists() and not reassess_under_new_markers(done):
         why.append("snapshot_already_assessed")
         return None
@@ -307,6 +308,15 @@ class RunAssessment:
                 claim.kind,
             )
             return
+        except agent.ModelRefused as exc:
+            self._end(
+                claim,
+                run,
+                Run.REFUSED,
+                str(exc),
+                staff="assessment_failed",
+                requests=exc.requests,
+            )
         except agent.ModelUnavailable as exc:
             self._end(claim, run, Run.REFUSED, str(exc), staff="assessment_failed")
         except agent.InvalidOutput as exc:
@@ -481,14 +491,25 @@ class RunAssessment:
                 None,
             )
         current = snapshot.manifest(application, pack)
-        if current is None or snapshot.snapshot_sha256(current) != run.snapshot_sha256:
+        refusal = ""
+        if run.snapshot.get("manifest_version") != 2:
+            refusal = "historical_builder_unavailable"
+        elif (
+            current is None
+            or snapshot.snapshot_sha256(current) != run.snapshot_sha256
+            or current != run.snapshot
+        ):
+            refusal = "input_changed"
+        elif current["answers"] and pack.name not in packs.PER_ANSWER_PACKS:
+            refusal = "answer_provenance_pack_required"
+        if refusal:
             return (
                 (
                     Status.DONE,
-                    "input_changed",
+                    refusal,
                     False,
                     lambda: (
-                        _finish_run(run, Run.REFUSED, error_code="input_changed"),
+                        _finish_run(run, Run.REFUSED, error_code=refusal),
                         _staff(application, "assessment_input_changed", run),
                     ),
                     None,
@@ -529,7 +550,7 @@ class RunAssessment:
                 None,
             )
         try:
-            request = snapshot.build_request(application, current, pack)
+            request = snapshot.build_request(application, run.snapshot, pack)
         except ValueError:  # a confirmed answer no longer matches the snapshot: refuse cleanly, nothing reserved
             return (
                 (

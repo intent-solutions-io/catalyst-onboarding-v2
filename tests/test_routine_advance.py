@@ -799,6 +799,31 @@ def test_bgl12_the_plain_fallback_holds_when_the_stored_questions_do_not_pass_to
     )
 
 
+def test_clarification_prompt_declares_the_criterion_on_the_question_and_the_rubric():
+    from assessments import approval, clarify, pack
+    from types import SimpleNamespace
+
+    rubric = pack.load("assessment_v5")
+    question = SimpleNamespace(
+        criterion_id="work_quality",
+        text="What did you build?",
+        evidence_gap="The work example is missing.",
+        alternative_route="",
+    )
+    prompt, fields = clarify.build_inputs(rubric, [question], [], "synthetic")
+    assert "G1 criterion=work_quality" in prompt
+    assert f"work_quality: {rubric.criteria[0]['definition']}" in prompt
+    assert fields == {
+        "rubric.criteria[].id",
+        "rubric.criteria[].definition",
+        "proposed_questions[].criterion_id",
+        "proposed_questions[].text",
+        "proposed_questions[].why_needed",
+    }
+    for purpose in ("clarification_draft", "clarification_check"):
+        assert fields <= set(approval.FIELDS[purpose])
+
+
 def test_bgl12_the_plain_body_numbers_several_questions_and_refuses_what_the_screen_refuses():
     one = types.SimpleNamespace(
         text="Which part did you write yourself?", alternative_route=""
@@ -986,3 +1011,18 @@ def test_bgl12_only_the_policy_module_reads_the_advisory_fields_and_only_live_im
     assert not any(
         "ALLOW_MODEL_REQUESTS = True" in t for n, t in code.items() if n != "live.py"
     )
+
+
+def test_explicit_filtered_clarification_enters_review_without_a_new_attempt(
+    r, monkeypatch
+):
+    def filtered(*args):
+        raise agent.ModelRefused(1)
+
+    monkeypatch.setattr(clarify, "draft", filtered)
+    app, run, _ = assessed(r, monkeypatch, ask())
+    job = action(run)
+    assert job.status == "done" and job.attempts == 1
+    assert events(app, "routine_model_refused")
+    assert app.stage == "awaiting_decision"
+    assert not ApprovedMessage.objects.filter(application=app, kind="question").exists()

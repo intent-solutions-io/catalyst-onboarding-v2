@@ -1312,3 +1312,7 @@ retention, and a check that the triggers are present, are entry criteria for the
 
 **Not built, by design:** the live provider client and model branch, an owner screen for approvals, and any change
 to the daily budget's default of 0.
+
+## A10 assessment contract and release prerequisites
+
+[Report 100](000-aars/100-AA-AACR-remediation-a10-assessment-evidence-and-inference-efficiency.md) records manifest version 2, the per-answer request builder, the applicable pack and approval terms, legacy refusal and current review paths. Check the recorded candidate and release status before using this contract.

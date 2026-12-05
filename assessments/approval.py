@@ -36,8 +36,9 @@ REPAIR_LIMIT = (
 )
 REQUESTS_PER_ATTEMPT = 1 + REPAIR_LIMIT
 BUILDER_VERSION = (
-    "5"  # 9kg.108: answers say who accepted them; existing approvals become stale
+    "6"  # assessment: frozen per-question provenance and submission origin
 )
+CORRESPONDENCE_BUILDER_VERSION = "5"
 INTERPRET_SCHEMA_VERSION = "1"  # interpret.InterpretOutput.schema_version
 # bgl.12: the clarification draft and its check are two more purposes through the same checked-run path, each needing
 # its own recorded approval; nothing of the applicant's leaves in them (assessments.clarify).
@@ -68,11 +69,19 @@ FIELDS = {
         "confirmed_answers[].question_texts",
         "confirmed_answers[].outcomes",
         "confirmed_answers[].reply_own_text",
+        "confirmed_answers[].acceptor_class",
+        "confirmed_answers[].applicant_confirmation",
+        "submission_source",
+        "evidence_captures[].claim",
         "evidence_captures[].derived_text",
         "evidence_captures[].names_applicant",
         "evidence_captures[].truncated",
         "evidence_captures[].outcome",
         "missing_evidence[].claim_status",
+        "rubric.version",
+        "rubric.criteria[].id",
+        "rubric.criteria[].required",
+        "rubric.criteria[].basis",
         "rubric.criteria[].definition",
     ),
     "interpretation": (
@@ -80,6 +89,8 @@ FIELDS = {
         "reply.derived_text_outside_quoted_and_own_text",
     ),
     "clarification_draft": (
+        "proposed_questions[].criterion_id",
+        "rubric.criteria[].id",
         "proposed_questions[].text",
         "proposed_questions[].why_needed",
         "proposed_questions[].alternative_route",
@@ -87,6 +98,8 @@ FIELDS = {
         "questions[].text",
     ),
     "clarification_check": (
+        "proposed_questions[].criterion_id",
+        "rubric.criteria[].id",
         "proposed_questions[].text",
         "proposed_questions[].why_needed",
         "proposed_questions[].alternative_route",
@@ -100,10 +113,12 @@ FIELDS = {
     ),
     "knowledge_answer_draft": (
         "applicant_questions[].quote",
+        "knowledge[].entry_id",
         "knowledge[].answer",
     ),
     "knowledge_answer_check": (
         "applicant_questions[].quote",
+        "knowledge[].entry_id",
         "knowledge[].answer",
         "draft.body",
     ),
@@ -190,14 +205,16 @@ def parse_model(value: str):
     return provider, model_id
 
 
-def builder() -> dict:
+def builder(purpose: str) -> dict:
     """How a request is built, as terms: the builder version (bumped with the cleaning, scrubbing, fencing and prompt
     text; `tests/test_live_safety.py` pins the source of those functions), every size cap that decides what is sent,
     and the model settings and request limits it goes out under."""
     from . import agent, interpret, snapshot, schema
 
     return {
-        "version": BUILDER_VERSION,
+        "version": BUILDER_VERSION
+        if purpose == "assessment"
+        else CORRESPONDENCE_BUILDER_VERSION,
         "caps": {
             "snapshot.ITEM_CHARS": snapshot.ITEM_CHARS,
             "snapshot.MAX_ITEMS": snapshot.MAX_ITEMS,
@@ -225,7 +242,7 @@ def terms(use: Use, provider: str, model_id: str) -> dict:
         "provider": provider,
         "model_id": model_id,
         "fields": list(FIELDS[use.purpose]),
-        "builder": builder(),
+        "builder": builder(use.purpose),
         **{k: v for k, v in asdict(use).items() if k != "purpose"},
         "budgets": {name: getattr(settings, name) for name in BUDGETS},
         "request_timeout_seconds": float(

@@ -32,6 +32,7 @@ from django.conf import settings
 from django.db import connections, transaction
 
 from . import heartbeat, ledger
+from .models import AutomationPause
 
 logger = logging.getLogger(__name__)
 _current = contextvars.ContextVar("catalyst_lease_keeper", default=None)
@@ -92,6 +93,11 @@ class LeaseKeeper:
                 raise ledger.LeaseLost
             try:
                 self._renew()
+                if AutomationPause.objects.filter(
+                    subject_type=self.claim.subject_type,
+                    subject_id=self.claim.subject_id,
+                ).exists():
+                    raise ledger.SubjectPaused
             except ledger.LeaseLost:
                 self.lost.set()
                 raise

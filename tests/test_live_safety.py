@@ -834,12 +834,21 @@ def populated(a, monkeypatch, settings):
     monkeypatch.setattr(
         snapshot,
         "_answer_texts",
-        lambda answers: [
+        lambda application, answers: [
             (
-                ["Which part did you write?"],
-                ["satisfied"],
+                [
+                    (
+                        "Which part did you write?",
+                        {
+                            "outcome": "satisfied",
+                            "provenance": {
+                                "accepted_by": "staff",
+                                "confirmation_event": None,
+                            },
+                        },
+                    )
+                ],
                 "I wrote the synthetic tokenizer.",
-                "staff",
             )
         ],
     )
@@ -866,7 +875,8 @@ def test_oc4_9_a_fully_populated_record_emits_exactly_the_approved_fields(
     app, request, _ = populated(a, monkeypatch, settings)
     assert (
         request.fields
-        == set(approval.FIELDS["assessment"]) - {"submitted_fields.reason"}
+        == set(approval.FIELDS["assessment"])
+        - {"submitted_fields.reason", "submission_source"}
     )  # historical pack excludes the production practice-goal field; every other field is reachable, nothing else
     prompt, fields = interpreter_prompt(app)
     assert fields == set(approval.FIELDS["interpretation"]) and "tokenizer" in prompt
@@ -892,15 +902,16 @@ def test_oc4_9_a_builder_that_sends_an_undeclared_field_fails_the_absence_check(
     )
     app, request, _ = populated(a, monkeypatch, settings)
     assert request.fields == set(approval.FIELDS["assessment"]) - {
-        "submitted_fields.reason"
-    }  # the declaration looks fine
+        "submitted_fields.reason",
+        "submission_source",
+    }  # Native synthetic input has no imported source label or practice goal.
     with pytest.raises(AssertionError, match="reached a prompt"):
         assert_absent(SENTINELS, request.prompt)
 
 
 BUILDER_PIN = (
-    "5",
-    "9cc68d84863dc5c1a2acb179d6192060adc561ea5c11a936737c3af408188560",
+    "6",
+    "fdb505a46b7b933b5ad247ff3f154fe9724fc000c6d306d1a55238f63fa364f3",
 )  # (approval.BUILDER_VERSION, sha256 of the sources below)
 
 
@@ -908,7 +919,21 @@ def builder_source_digest():
     """The source of the functions that decide what a request contains, read as text (no import side effects)."""
     chunks = []
     for module, names in (
-        ("snapshot", ("clean", "scrub", "_fence", "build_request")),
+        (
+            "snapshot",
+            (
+                "clean",
+                "scrub",
+                "_fence",
+                "_redaction_sources",
+                "_redaction_digest",
+                "_name_patterns",
+                "acceptor_label",
+                "confirmed_answers",
+                "_answer_texts",
+                "build_request",
+            ),
+        ),
         ("interpret", ("build_prompt",)),
     ):
         text = (Path(support.ROOT) / "assessments" / f"{module}.py").read_text()
@@ -1148,19 +1173,77 @@ def test_oc4_9_only_the_agent_module_builds_a_pydantic_ai_agent():
     assert found == ["assessments/agent.py"]
 
 
-def test_t1x7_every_model_use_purpose_can_be_recorded():
-    """t1x.7 follow-up: each purpose in approval.PURPOSES fits the record and passes its purpose check, so the owner's
-    approval of a new purpose is never refused at deploy (the slice F purposes once were)."""
-    from assessments import approval
-    from assessments.models import ModelUseApproval
-
-    field = ModelUseApproval._meta.get_field("purpose")
-    check = next(
-        c
-        for c in ModelUseApproval._meta.constraints
-        if c.name == "model_use_purpose_valid"
-    )
-    allowed = set(dict(check.condition.children)["purpose__in"])
+def test_t1x7_every_model_use_purpose_can_be_recorded(privileged_reset, settings):
+    """Exercise the migrated purpose/length constraints and the same digest readback used before each live call."""
+    settings.CATALYST_ASSESSMENT_MODEL = LIVE
     for purpose in approval.PURPOSES:
-        assert len(purpose) <= field.max_length, purpose
-        assert purpose in allowed, purpose
+        record_approval(privileged_reset, purpose=purpose)
+        use = approval.Use.current(purpose)
+        row = approval.require(use)
+        assert row.purpose == purpose and row.terms_sha256 == approval.digest(row.terms)
+
+
+def test_staff_pause_during_invalid_response_prevents_repair_and_preserves_attempt(
+    a, monkeypatch, settings
+):
+    from correspondence import staff_actions
+    from correspondence.roles import OPERATOR
+    from tests.test_outbound import staff
+
+    app, run, _ = queued(a, monkeypatch, settings, valid())
+    operator = staff(a, "pause-between-requests", OPERATOR)
+    broken = valid(quote="This sentence is absent from the supplied evidence.")
+
+    def pause_case(_seen):
+        from django.db import connections
+
+        try:
+            staff_actions.pause(app.pk, operator, "Review before another model call")
+        finally:
+            connections.close_all()  # The synthetic provider calls back on its own thread.
+
+    seen = scripted(monkeypatch, broken, during=pause_case)
+    registry = {runs.KIND: runs.RunAssessment()}
+    assert ledger.run_one(registry)
+    action = PendingAction.objects.get(kind=runs.KIND, input_ref=str(run.public_id))
+    assert (seen["calls"], action.status, action.last_error, action.attempts) == (
+        1,
+        "queued",
+        "automation_paused",
+        1,
+    )
+    assert not ledger.run_one(registry)
+    assert (
+        AssessmentInvocation.objects.get(run=run).reserved_requests
+        == approval.REQUESTS_PER_ATTEMPT
+    )
+    staff_actions.resume(app.pk, operator, "Review complete, continue the assessment")
+    PendingAction.objects.filter(pk=action.pk).update(due_at=Now())
+    resumed = scripted(monkeypatch, valid())
+    assert ledger.run_one(registry)
+    run.refresh_from_db()
+    assert resumed["calls"] == 1 and run.status == "succeeded"
+    assert list(
+        AssessmentInvocation.objects.filter(run=run)
+        .order_by("attempt")
+        .values_list("status", flat=True)
+    ) == ["abandoned", "completed"]
+
+
+def test_explicit_provider_content_filter_stops_without_schema_repair_or_decline(
+    a, monkeypatch, settings
+):
+    app, run, _ = queued(a, monkeypatch, settings, valid())
+    calls = []
+
+    def filtered(messages, info):
+        calls.append(1)
+        return ModelResponse(parts=[], finish_reason="content_filter")
+
+    monkeypatch.setattr(agent, "TEST_MODEL", FunctionModel(filtered))
+    assert ledger.run_one({runs.KIND: runs.RunAssessment()})
+    run.refresh_from_db()
+    app.refresh_from_db()
+    assert (len(calls), run.status, run.requests_used) == (1, "refused", 1)
+    assert run.error_code == "model_content_filtered"
+    assert app.stage == Stage.ASSESSING and run.output is None

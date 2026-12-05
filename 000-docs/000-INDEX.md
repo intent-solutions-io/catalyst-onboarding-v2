@@ -73,6 +73,7 @@ Every document in this directory is **preliminary and subject to review** until 
 | [097-AA-AACR-remediation-a07-workflow-architecture-and-recovery.md](000-aars/097-AA-AACR-remediation-a07-workflow-architecture-and-recovery.md) | Catalyst Remediation A07 -- Workflow Architecture and Recovery | Accepted and merged, see register 090 |
 | [098-AA-AACR-remediation-a08-applicant-transitions-and-exceptions.md](000-aars/098-AA-AACR-remediation-a08-applicant-transitions-and-exceptions.md) | Catalyst Remediation A08 -- Applicant Transitions, Lifecycle Integrity and Exception Handling | Accepted within engineering scope, see register 090 |
 | [099-AA-AACR-remediation-a09-mail-trust-and-recovery.md](000-aars/099-AA-AACR-remediation-a09-mail-trust-and-recovery.md) | Catalyst Remediation A09 -- Mail Trust, Identity Assurance, Correspondence Integrity and Unattended Recovery | Accepted within engineering scope, see register 090 |
+| [100-AA-AACR-remediation-a10-assessment-evidence-and-inference-efficiency.md](000-aars/100-AA-AACR-remediation-a10-assessment-evidence-and-inference-efficiency.md) | Catalyst Remediation A10 -- Assessment Evidence, Model Engineering, AI Evaluation and Inference Efficiency | Candidate, see register 090 and PR checks |
 
 Next free number: `100`. Numbers 040–086 are assigned to the historical audit, including the restricted originals in [register 090](090-RA-REFF-remediation-register.md).
 

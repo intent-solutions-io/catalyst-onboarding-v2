@@ -70,7 +70,9 @@ def build_inputs(rubric, proposals, earlier: list[str], nonce: str) -> tuple[str
     """The shared part of both prompts and the source fields it carries (approval.FIELDS names). `rubric` is the
     assessment pack the run was frozen under; `proposals` are the stored proposed `Question` rows the policy chose."""
     used = {
+        "rubric.criteria[].id",
         "rubric.criteria[].definition",
+        "proposed_questions[].criterion_id",
         "proposed_questions[].text",
         "proposed_questions[].why_needed",
     }

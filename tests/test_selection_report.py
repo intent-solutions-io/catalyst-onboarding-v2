@@ -70,6 +70,10 @@ def test_selection_report_preserves_zero_unknowns_and_rejects_writes(privileged_
     assert [row["label"] for row in rows] == list(ROW_LABELS)
     assert len(rows) == 15
     assert rows[0]["known"] and ("Decided cases", "0") in rows[0]["records"][0]
+    assert ("Mean wait (days)", "Not measured") in rows[0]["records"][0]
+    assert ("Mean questions per application asked", "Not measured") in rows[1][
+        "records"
+    ][0]
     assert not rows[2]["known"] and rows[2]["reason"]
     page = response.content.decode()
     assert "Private case notice" not in page
@@ -109,6 +113,10 @@ def test_selection_report_matches_existing_queries_without_identifiers_or_effect
     app = ready_app(d, monkeypatch)
     decide(d, app, "hold")
     expected = scorecard.scorecard()
+    usage = expected["rows"]["insufficient_evidence_outcomes"]["value"]
+    assert usage["succeeded_runs"] == 1
+    assert usage["accounted_requests_on_success"] == 1
+    assert usage["successes_with_multiple_requests"] == 0
 
     def refuse(*args, **kwargs):
         pytest.fail("report attempted model work")

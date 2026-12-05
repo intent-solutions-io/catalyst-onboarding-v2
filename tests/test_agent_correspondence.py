@@ -758,3 +758,17 @@ def test_slow_repaired_answer_finishes_within_its_reserved_lease_budget(
     assert elapsed < keeper.attempt_bound(reply.reserved_requests)
     assert reply.status == "answered"
     assert ApprovedMessage.objects.filter(kind="agent_answer").count() == 1
+
+
+def test_revoked_knowledge_capability_stops_schema_repair(b, monkeypatch, settings):
+    def revoke(_seen):
+        settings.CATALYST_AGENT_DISABLED_ACTIONS = ("answer_from_knowledge_base",)
+
+    seen = script(monkeypatch, {}, reading(), during=revoke)
+    message = email(b.app, FEES)
+    run_worker()
+    assert seen["calls"] == 1
+    assert AgentReply.objects.get(message=message).code == "agent_authority_unavailable"
+    assert not ApprovedMessage.objects.filter(
+        kind=ApprovedMessage.Kind.AGENT_ANSWER
+    ).exists()

@@ -9,7 +9,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent / "prompts"
-CURRENT = "assessment_v3"
+CURRENT = (
+    "assessment_v7"  # synthetic rubric; production selects an approved pack explicitly
+)
+PER_ANSWER_PACKS = {"assessment_v6", "assessment_v7"}
 INTERPRET = "interpret_v1"  # 3B.3: the reply-interpretation pack (system prompt only, no rubric)
 CLARIFY = "clarify_v1"  # bgl.12: the clarification draft pack (system prompt only), used only under the routine activation
 CHECK = "check_v1"  # bgl.12: the second pass that checks a draft before it may be sent
@@ -21,6 +24,8 @@ ANSWER_CHECK = (
 )
 # The digest of each pack version as reviewed. Recomputed at every load; a mismatch refuses the run (TEST-P3-33).
 PINNED = {
+    "assessment_v7": "dbfd7774c57a42aab5acb5f0932cd7c02389a8b4f2e133a522d84ae135c4cd16",
+    "assessment_v6": "d60d35db3d777947d82f40cb9ac1f3c5f564c49ba50094485c2f2523b53cee62",
     "assessment_v5": "e8d52ba5b0e030a1ae21e464c43468b1302254f048897c4fbb4f3e32c4a684db",  # 9kg.108: A blocks say who accepted the answer (staff or the reply policy)
     "assessment_v4": "a029eb9120b63af43e5592310fad1cf01713efced3df31bf71bc84f2eb7d8f28",
     "assessment_v3": "75e5859c746e62f14d1c99a4bdbb75a4dec1eecdedefe035c24291847ead931f",

@@ -65,6 +65,14 @@ class ModelUnavailable(Exception):
     """No model may be used here; the message is a reason code."""
 
 
+class ModelRefused(ModelUnavailable):
+    """The provider returned a typed content-filter response during this attempt."""
+
+    def __init__(self, requests):
+        super().__init__("model_content_filtered")
+        self.requests = requests
+
+
 class InvalidOutput(Exception):
     def __init__(self, code: str, problems=()):
         super().__init__(code)
@@ -338,8 +346,19 @@ class _Guarded(WrapperModel):
     def __init__(self, wrapped, *, fence, check, after, timeout: float):
         super().__init__(wrapped)
         self.fence, self.check, self.after, self.timeout = fence, check, after, timeout
+        self.responses = 0
 
     async def request(self, messages, model_settings, model_request_parameters):
+        if rate_limits.enabled():
+            try:
+                delay = await asyncio.wait_for(
+                    asyncio.to_thread(_request_capacity, self.timeout),
+                    timeout=self.timeout,
+                )
+            except TimeoutError:
+                raise ProviderError("rate_store_timeout", retry_after=60) from None
+            if delay:
+                raise ProviderError("rate_limited", retry_after=delay)
         if self.fence is not None:
             try:
                 await asyncio.wait_for(
@@ -356,22 +375,15 @@ class _Guarded(WrapperModel):
                 )
             except TimeoutError:
                 raise approval.NotApproved("approval_check_timeout") from None
-        if rate_limits.enabled():
-            try:
-                delay = await asyncio.wait_for(
-                    asyncio.to_thread(_request_capacity, self.timeout),
-                    timeout=self.timeout,
-                )
-            except TimeoutError:
-                raise ProviderError("rate_store_timeout", retry_after=60) from None
-            if delay:
-                raise ProviderError("rate_limited", retry_after=delay)
         response = await asyncio.wait_for(
             self.wrapped.request(messages, model_settings, model_request_parameters),
             timeout=self.timeout,
         )
         if self.after is not None:
             self.after()
+        self.responses += 1
+        if response.finish_reason == "content_filter":
+            raise ModelRefused(self.responses)
         return response
 
     def request_stream(self, *args, **kwargs):
@@ -415,13 +427,19 @@ def usage_limits():
     return limits
 
 
-def _recheck(use):
+def _recheck(use, *, live_model, agent_level):
     """Per request, for a live model: the approval still stands for this use. `approval.require` checks the recorded
     terms, field list included, against the code's, and `run_checked` has already held `fields` inside that list."""
 
     def check():
         try:
-            approval.require(use)
+            if agent_level:
+                from . import agent_reply
+
+                if agent_reply.activation() < agent_level or not agent_reply.enabled():
+                    raise ModelUnavailable("agent_authority_unavailable")
+            if live_model:
+                approval.require(use)
         finally:
             connections.close_all()  # always a worker thread: close the connection it opened
 
@@ -484,10 +502,21 @@ def run_checked(
     if is_live and use is None:
         raise ModelUnavailable("model_use_not_approved")
     timeout = float(settings.CATALYST_ASSESSMENT_REQUEST_TIMEOUT_SECONDS)
+    agent_level = (
+        {
+            "agent_interpretation": 1,
+            "knowledge_answer_draft": 2,
+            "knowledge_answer_check": 2,
+        }.get(use.purpose, 0)
+        if use and keeper is not None
+        else 0
+    )
     guarded = _Guarded(
         model,
         fence=keeper.fence if keeper is not None else None,
-        check=_recheck(use) if is_live else None,
+        check=_recheck(use, live_model=is_live, agent_level=agent_level)
+        if is_live or agent_level
+        else None,
         after=keeper.beat if keeper is not None else None,
         timeout=timeout,
     )

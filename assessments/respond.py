@@ -298,7 +298,9 @@ def draft(questions, entries, names: tuple):
     use = approval.Use(
         "knowledge_answer_draft", pack.name, pack.sha256, None, DRAFT_SCHEMA_VERSION
     )
-    fields = frozenset({"applicant_questions[].quote", "knowledge[].answer"})
+    fields = frozenset(
+        {"applicant_questions[].quote", "knowledge[].entry_id", "knowledge[].answer"}
+    )
     return agent.run_checked(
         pack.system, prompt, KnowledgeDraft, check, use, fields=fields
     )
@@ -328,7 +330,12 @@ def check(questions, entries, names: tuple, body: str):
         "knowledge_answer_check", pack.name, pack.sha256, None, CHECK_SCHEMA_VERSION
     )
     fields = frozenset(
-        {"applicant_questions[].quote", "knowledge[].answer", "draft.body"}
+        {
+            "applicant_questions[].quote",
+            "knowledge[].entry_id",
+            "knowledge[].answer",
+            "draft.body",
+        }
     )
     return agent.run_checked(
         pack.system, prompt, KnowledgeCheck, verify, use, fields=fields
