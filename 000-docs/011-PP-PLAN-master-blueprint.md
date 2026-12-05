@@ -960,3 +960,7 @@ emergency exception terms are in the [workflow contract](009-DR-STND-developer-w
 Deployment, activation and verified applicant outcomes have separate evidence.
 
 Apply [009 §2.1](009-DR-STND-developer-workflow-and-quality-contract.md#21-evidence-for-material-claims) to authority, delivery and acceptance claims.
+
+## Numbered remediation approval amendment (effective A05)
+
+Document 009 §2.3 supersedes earlier standing merge authority for numbered initiatives. The owner must authorize the reviewed HEAD after independent pre-merge review.

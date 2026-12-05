@@ -33,6 +33,7 @@ from django.db import IntegrityError, transaction
 from django.db.models import F
 from django.db.models.functions import Now
 from django.dispatch import receiver
+from django.http import HttpResponseForbidden
 from django.urls import reverse
 from django.utils import timezone
 from django_otp.admin import OTPAdminAuthenticationForm
@@ -63,7 +64,9 @@ class StaffAccess:
         self.get_response = get_response
 
     def __call__(self, request):
-        if request.path_info.startswith(STAFF_PREFIX):  # path_info: a script prefix can never move the gate
+        if request.path_info.startswith(
+            STAFF_PREFIX
+        ):  # path_info: a script prefix can never move the gate
             login_url = reverse("admin:login")
             if not request.user.is_authenticated:
                 # Only the login page answers an anonymous request, so a staff view added later without its own
@@ -75,13 +78,20 @@ class StaffAccess:
                 if reason is not None:
                     logger.info("staff session ended: %s", reason)
                     logout(request)
+                    if reason == "runtime_account":
+                        return HttpResponseForbidden()
                     return redirect_to_login(request.get_full_path(), login_url)
         return self.get_response(request)
 
     @staticmethod
     def refusal(request) -> str | None:
+        if request.user.reserved_for_runtime:
+            return "runtime_account"
         login_at = request.session.get(LOGIN_AT)
-        if not isinstance(login_at, int) or time.time() - login_at > settings.CATALYST_STAFF_SESSION_MAX_SECONDS:
+        if (
+            not isinstance(login_at, int)
+            or time.time() - login_at > settings.CATALYST_STAFF_SESSION_MAX_SECONDS
+        ):
             return "absolute_lifetime"
         if two_factor_required() and not request.user.is_verified():
             return "not_verified"
@@ -98,11 +108,20 @@ class StaffLoginForm(OTPAdminAuthenticationForm):
 
     def confirm_login_allowed(self, user):
         super().confirm_login_allowed(user)
+        if user.reserved_for_runtime:
+            from django.core.exceptions import ValidationError
+
+            raise ValidationError(
+                "A runtime account cannot sign in to the staff site.",
+                code="runtime_account",
+            )
         if two_factor_required() and user.is_superuser:
             from django.core.exceptions import ValidationError
 
-            raise ValidationError("A superuser account cannot sign in to the staff site; the owner uses manage.py.",
-                                  code="superuser")
+            raise ValidationError(
+                "A superuser account cannot sign in to the staff site; the owner uses manage.py.",
+                code="superuser",
+            )
 
     def clean(self):
         if two_factor_required():
@@ -124,11 +143,15 @@ class ThrottledModelBackend(ModelBackend):
             # computed so a locked username answers no faster than an open one.
             get_user_model()().set_password(password or "")
             return None
-        user = super().authenticate(request, username=username, password=password, **kwargs)
+        user = super().authenticate(
+            request, username=username, password=password, **kwargs
+        )
         if user is None:
             record_failure(key)
         else:
-            LoginThrottle.objects.filter(key=key).update(failures=0, locked_until=None, updated_at=Now())
+            LoginThrottle.objects.filter(key=key).update(
+                failures=0, locked_until=None, updated_at=Now()
+            )
         return user
 
 
@@ -141,14 +164,22 @@ def record_failure(key: str) -> None:
                 LoginThrottle.objects.create(key=key)
         except IntegrityError:
             pass  # another request created it first
-        LoginThrottle.objects.filter(key=key).update(failures=F("failures") + 1, updated_at=Now())
-        locked = LoginThrottle.objects.filter(key=key, failures__gte=settings.CATALYST_STAFF_LOGIN_FAILURE_LIMIT).update(
-            failures=0, locked_until=Now() + timedelta(seconds=settings.CATALYST_STAFF_LOGIN_LOCK_SECONDS))
+        LoginThrottle.objects.filter(key=key).update(
+            failures=F("failures") + 1, updated_at=Now()
+        )
+        locked = LoginThrottle.objects.filter(
+            key=key, failures__gte=settings.CATALYST_STAFF_LOGIN_FAILURE_LIMIT
+        ).update(
+            failures=0,
+            locked_until=Now()
+            + timedelta(seconds=settings.CATALYST_STAFF_LOGIN_LOCK_SECONDS),
+        )
     if locked:
         logger.warning("staff login locked after repeated failures")
 
 
 # --- scheduled session clean-up -----------------------------------------------------------------------------
+
 
 def _cleanup_key(n: int) -> str:
     return f"{CLEAR_SESSIONS}:{n}"
@@ -158,16 +189,27 @@ def schedule_session_cleanup(n: int | None = None, delay: float = 0.0) -> bool:
     """Queue the next clean-up unless one is already queued or running; True when it queued one. Idempotent."""
     from workflow.models import PendingAction
 
-    active = PendingAction.objects.filter(kind=CLEAR_SESSIONS, status__in=(PendingAction.Status.QUEUED,
-                                                                            PendingAction.Status.RUNNING))
+    active = PendingAction.objects.filter(
+        kind=CLEAR_SESSIONS,
+        status__in=(PendingAction.Status.QUEUED, PendingAction.Status.RUNNING),
+    )
     if n is None and active.exists():
         return False
-    n = n if n is not None else PendingAction.objects.filter(kind=CLEAR_SESSIONS).count() + 1
+    n = (
+        n
+        if n is not None
+        else PendingAction.objects.filter(kind=CLEAR_SESSIONS).count() + 1
+    )
     try:
         with transaction.atomic():
-            PendingAction.objects.create(kind=CLEAR_SESSIONS, subject_type=CLEANUP_SUBJECT[0],
-                                         subject_id=CLEANUP_SUBJECT[1], input_ref="", idempotency_key=_cleanup_key(n),
-                                         due_at=Now() + timedelta(seconds=delay))
+            PendingAction.objects.create(
+                kind=CLEAR_SESSIONS,
+                subject_type=CLEANUP_SUBJECT[0],
+                subject_id=CLEANUP_SUBJECT[1],
+                input_ref="",
+                idempotency_key=_cleanup_key(n),
+                due_at=Now() + timedelta(seconds=delay),
+            )
     except IntegrityError:
         return False
     return True
@@ -176,16 +218,23 @@ def schedule_session_cleanup(n: int | None = None, delay: float = 0.0) -> bool:
 def _number(claim) -> int:
     from workflow.models import PendingAction
 
-    key = PendingAction.objects.filter(pk=claim.id).values_list("idempotency_key", flat=True).first() or ""
+    key = (
+        PendingAction.objects.filter(pk=claim.id)
+        .values_list("idempotency_key", flat=True)
+        .first()
+        or ""
+    )
     try:
         return int(key.rsplit(":", 1)[1])
-    except (IndexError, ValueError):
+    except IndexError, ValueError:
         return 0
 
 
 class ClearSessions:
     kind = CLEAR_SESSIONS
-    redeliverable = True  # internal and idempotent: deletes rows that have already expired
+    redeliverable = (
+        True  # internal and idempotent: deletes rows that have already expired
+    )
     automated = True
 
     def lock_subject(self, claim) -> None:
@@ -193,8 +242,12 @@ class ClearSessions:
 
     def record(self, claim, kind, data) -> None:
         """The chain survives a final failure: the next clean-up is queued anyway."""
-        if kind == "action_attempts_exhausted" or (kind == "action_failed" and data.get("final")):
-            schedule_session_cleanup(_number(claim) + 1, settings.CATALYST_SESSION_CLEANUP_SECONDS)
+        if kind == "action_attempts_exhausted" or (
+            kind == "action_failed" and data.get("final")
+        ):
+            schedule_session_cleanup(
+                _number(claim) + 1, settings.CATALYST_SESSION_CLEANUP_SECONDS
+            )
 
     def run(self, claim) -> None:
         from django.contrib.sessions.models import Session
@@ -208,9 +261,16 @@ class ClearSessions:
 
         Session.objects.filter(expire_date__lt=timezone.now()).delete()
         # Throttle rows for usernames nobody has tried for a day, and that are not locked, would otherwise only grow.
-        LoginThrottle.objects.filter(updated_at__lt=timezone.now() - timedelta(days=1)).exclude(
-            locked_until__gt=timezone.now()).delete()
+        LoginThrottle.objects.filter(
+            updated_at__lt=timezone.now() - timedelta(days=1)
+        ).exclude(locked_until__gt=timezone.now()).delete()
         throttle.sweep()  # 9kg.29: the public-endpoint buckets nobody touched for a day
         n = _number(claim)
-        ledger.finish(claim, self, status=PendingAction.Status.DONE,
-                      write=lambda: schedule_session_cleanup(n + 1, settings.CATALYST_SESSION_CLEANUP_SECONDS))
+        ledger.finish(
+            claim,
+            self,
+            status=PendingAction.Status.DONE,
+            write=lambda: schedule_session_cleanup(
+                n + 1, settings.CATALYST_SESSION_CLEANUP_SECONDS
+            ),
+        )

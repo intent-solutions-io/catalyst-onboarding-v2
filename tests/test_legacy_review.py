@@ -348,13 +348,7 @@ def test_legacy_review_routine_admit_is_refused_only_for_provider_history(legacy
     prepare(application, legacy.user)
     application.refresh_from_db()
     with pytest.raises(decisions.Refused, match="no_valid_assessment"):
-        decisions.record_routine_admit(
-            application,
-            SimpleNamespace(pk=1),
-            rationale={},
-            verdict={},
-            actor="policy:test",
-        )
+        decisions.record_routine_admit(application, SimpleNamespace(pk=1))
     state = review.source_state(application)
     assert review.continuable(state)
     for table in review.PROVIDER_TABLES:
@@ -649,3 +643,25 @@ def test_t1x5_continue_assessment_needs_the_rerun_permission(legacy):
         review.continue_assessment(
             application.pk, legacy.user, note="Reviewed; continue normally."
         )
+
+
+def test_a05_coordinator_continuation_is_lease_bound_and_records_runtime_actor(
+    legacy, runtime_agent, settings
+):
+    from assessments import coordinator
+    from workflow import ledger
+
+    application = app()
+    prepare(application, legacy.user)
+    staff_actions.resume(
+        application.pk, legacy.user, "Confirmed transfer of case ownership"
+    )
+    settings.CATALYST_QUALIFICATION_AUTHORITY = "explicit_permission"
+    coordinator.queue(application)
+    claim = ledger.claim_next({coordinator.KIND: coordinator.CoordinateCase()})
+    assert claim is not None and claim.kind == coordinator.KIND
+    coordinator.CoordinateCase().run(claim)
+    event = application.events.get(kind="legacy_assessment_continued")
+    assert (event.actor_type, event.actor_ref) == ("agent", "agent:bob:coordinator")
+    with pytest.raises(Refused, match="coordinator_claim_required"):
+        review.continue_from_coordinator(application.pk, claim)

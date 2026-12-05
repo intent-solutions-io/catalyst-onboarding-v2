@@ -24,6 +24,7 @@ import re
 from datetime import timedelta
 
 from django.conf import settings
+from django.utils import timezone
 from django.db import transaction
 from django.db.models import Max, Q
 from django.db.models.functions import Now
@@ -35,6 +36,7 @@ from applications.models import (
     ContactChallenge,
     Stage,
 )
+from accounts import principals
 from config import authority
 from firstgen.models import ImportedCase
 from workflow.models import AutomationPause
@@ -118,6 +120,7 @@ def withdrawal_intent(text: str) -> bool:
 # --- verification re-send ------------------------------------------------------------------------------------------
 
 
+@transaction.atomic
 def try_resend(application) -> int | None:
     """Inside the caller's transaction with the application locked: re-issue the verification link for an expired one,
     as the agent, when permitted. Returns the resend number, or None when the caller should fall back to the staff
@@ -128,20 +131,37 @@ def try_resend(application) -> int | None:
     from .staff_actions import VERIFICATION_RESENT, resends_used
     from .staff_items import event, hard_bounce_open
 
-    if not authority.permitted("resend_verification") or paused(application):
+    application = Application.objects.select_for_update().get(pk=application.pk)
+    if not principals.delegated("resend_verification") or paused(application):
         return None
     if not native_unstarted(application):
         return None  # an import or a case past intake keeps the staff item (production dry count, 2026-12-02)
     if hard_bounce_open(application) or notices.verification_withheld():
         return None
+    latest = application.challenges.order_by("-created_at", "-id").first()
+    if (
+        latest is None
+        or latest.used_at
+        or latest.superseded_at
+        or latest.expires_at > timezone.now()
+    ):
+        return None
     number = resends_used(application) + 1
     if number > settings.CATALYST_VERIFICATION_RESEND_LIMIT:
         return None
-    reissue_challenge(application)
+    from workflow.models import PendingAction
+
+    challenge = reissue_challenge(application)
+    send_id = PendingAction.objects.values_list("pk", flat=True).get(
+        kind="send_verification",
+        subject_id=application.public_ref,
+        input_ref=str(challenge.public_id),
+    )
     event(
         application,
         VERIFICATION_RESENT,
         {
+            "pending_action_id": send_id,
             "resend_number": number,
             "note": "agent: the previous link expired",
             "authority": authority.VERSION,
@@ -157,10 +177,10 @@ def try_resend(application) -> int | None:
 
 def _close(application, reason: str, data: dict) -> bool:
     from provisioning import services as provisioning_services
-    from provisioning.closure import close_locked
+    from provisioning.closure import close_administratively
 
     try:
-        close_locked(application, "closed", reason, ACTOR, AGENT)
+        close_administratively(application.pk, reason)
     except provisioning_services.Refused as exc:
         logger.info("lifecycle closure refused (%s) for an application", exc)
         return False
@@ -212,12 +232,25 @@ def last_link_delivered(application) -> bool:
     )
 
 
-def close_unverified(limit: int = BATCH) -> int:
-    """Close each due unverified case as `verification_incomplete`, re-checked under the application lock."""
+def can_close_unverified(application):
     from .staff_actions import resends_used
     from .staff_items import hard_bounce_open
 
-    if not authority.permitted("close_verification_incomplete"):
+    return (
+        not paused(application)
+        and native_unstarted(application)
+        and last_link_delivered(application)
+        and not hard_bounce_open(application)
+        and unverified_due().filter(pk=application.pk).exists()
+        and resends_used(application) >= settings.CATALYST_VERIFICATION_RESEND_LIMIT
+    )
+
+
+def close_unverified(limit: int = BATCH) -> int:
+    """Close each due unverified case as `verification_incomplete`, re-checked under the application lock."""
+    from .staff_actions import resends_used
+
+    if not principals.delegated("close_verification_incomplete"):
         return 0
     closed = 0
     for pk in list(
@@ -227,15 +260,7 @@ def close_unverified(limit: int = BATCH) -> int:
     ):
         with transaction.atomic():
             application = Application.objects.select_for_update(of=("self",)).get(pk=pk)
-            if (
-                paused(application)
-                or not native_unstarted(application)
-                or not last_link_delivered(application)
-                or hard_bounce_open(application)
-                or not unverified_due().filter(pk=pk).exists()
-                or resends_used(application)
-                < settings.CATALYST_VERIFICATION_RESEND_LIMIT
-            ):
+            if not can_close_unverified(application):
                 continue
             closed += _close(
                 application,
@@ -273,7 +298,7 @@ def inactive_due():
 
 def close_inactive(limit: int = BATCH) -> int:
     """Close each lapsed case quiet past the second period as `inactive`, re-checked under the application lock."""
-    if not authority.permitted("close_inactive"):
+    if not principals.delegated("close_inactive"):
         return 0
     closed = 0
     for pk in list(inactive_due().order_by("pk").values_list("pk", flat=True)[:limit]):
@@ -288,16 +313,26 @@ def close_inactive(limit: int = BATCH) -> int:
 # --- withdrawal intent ---------------------------------------------------------------------------------------------
 
 
+@transaction.atomic
 def act_on_withdrawal_intent(application, message) -> bool:
     """Inside the caller's transaction with the application locked: for a trusted reply stating a withdrawal, queue
     the one-time confirmation link once per reply. True when a link was queued."""
     from provisioning import services as provisioning_services
-    from provisioning.closure import withdrawal_link_locked
+    from provisioning.closure import _queue_withdrawal_link
 
     from .processing import strip_quotes
 
-    if message.trust_decision != "trusted" or not authority.permitted(
-        "send_withdrawal_confirmation"
+    from .models import InboundMessage
+
+    application = Application.objects.select_for_update().get(pk=application.pk)
+    message = InboundMessage.objects.filter(
+        pk=message.pk, application=application, classification="human"
+    ).first()
+    if (
+        message is None
+        or message.trust_decision != "trusted"
+        or paused(application)
+        or not principals.delegated("send_withdrawal_confirmation")
     ):
         return False
     if application.stage not in OPEN_STAGES or not withdrawal_intent(
@@ -311,7 +346,7 @@ def act_on_withdrawal_intent(application, message) -> bool:
     ).exists():
         return False  # idempotent: one link per reply
     try:
-        withdrawal_link_locked(
+        _queue_withdrawal_link(
             application,
             ACTOR,
             "agent: withdrawal stated in a trusted reply",

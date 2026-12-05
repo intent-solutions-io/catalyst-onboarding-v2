@@ -100,7 +100,7 @@ Include each field below even when it is pending, unavailable or inapplicable.
 
 | Section | Required content |
 |---|---|
-| Identification | Original audit ID and document, remediation Bead, branch, PR, starting commit, final implementation commit, merge SHA and date. |
+| Identification | Original audit ID and document, remediation Bead, branch, PR, starting commit, published candidate revision and date. Record merge SHA after authorization and verified integration. |
 | Findings addressed | For every original finding give the problem, verified root cause, corrective action, files and line references, evidence, limitations and disposition. |
 | Engineering verification | Exact commands, revision and environment, observed results, CI links, independent reviewer and outstanding findings. |
 | Architecture impact | Components added, removed or simplified and affected invariants. |
@@ -111,3 +111,5 @@ Include each field below even when it is pending, unavailable or inapplicable.
 | Completion | State complete, partially complete, blocked or awaiting acceptance. Give the register status and next authorized action. |
 
 Record the observed merge and later independent acceptance as dated entries in the Bead and register 090, using the stable implementation PR as the merge reference.
+
+Numbered remediations from A05 follow 009 §2.3. Publish the candidate AAR, PR URL, exact HEAD and verification results, then stop before merge. Keep the Bead open until independent pre-merge review and explicit owner authorization for that SHA, followed by guarded merge and verified main.

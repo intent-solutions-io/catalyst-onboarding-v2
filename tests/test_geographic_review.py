@@ -202,6 +202,4 @@ def test_geographic_rule_change_invalidates_model_reliance_and_shown_decision(
     with pytest.raises(Refused, match="changed_since_shown"):
         decide(d, app, expected_digest=before["digest"])
     with pytest.raises(Refused, match="no_valid_assessment"):
-        decisions.record_routine_admit(
-            app, run, rationale={}, verdict={}, actor="policy:synthetic"
-        )
+        decisions.record_routine_admit(app, run)

@@ -46,18 +46,35 @@ def replay(entries, opener) -> dict:
     report = {"replayed": 0, "reflected": 0, "items": 0, "target_missing": 0}
     for entry in entries:
         if entry.kind == "application_closed":
-            application = Application.objects.select_for_update(of=("self",)).filter(
-                public_ref=_uuid(entry.key.removeprefix("application:"))).first()
+            application = (
+                Application.objects.select_for_update(of=("self",))
+                .filter(public_ref=_uuid(entry.key.removeprefix("application:")))
+                .first()
+            )
             if application is None:
                 report["target_missing"] += 1
                 continue
             if application.stage in TERMINAL_STAGES:
                 report["reflected"] += 1
                 continue
-            outcome = entry.data.get("outcome") if entry.data.get("outcome") in closure.OUTCOMES else "closed"
-            closure.close_locked(application, outcome, "replayed from the effect journal after a restore", ACTOR,
-                                 ApplicationEvent.ActorType.SYSTEM)
-            event(application, "restore_effect_replayed", {"kind": entry.kind, "seq": entry.seq}, actor_ref=ACTOR)
+            outcome = (
+                entry.data.get("outcome")
+                if entry.data.get("outcome") in closure.OUTCOMES
+                else "closed"
+            )
+            closure._commit_closure(
+                application,
+                outcome,
+                "replayed from the effect journal after a restore",
+                ACTOR,
+                ApplicationEvent.ActorType.SYSTEM,
+            )
+            event(
+                application,
+                "restore_effect_replayed",
+                {"kind": entry.kind, "seq": entry.seq},
+                actor_ref=ACTOR,
+            )
             report["replayed"] += 1
         elif entry.kind == "access_revocation":
             _, request_ref, kind = entry.key.split(":", 2)
@@ -65,19 +82,31 @@ def replay(entries, opener) -> dict:
             if state not in closure.FINAL:
                 report["reflected"] += 1
                 continue
-            if not AccessRevocation.objects.filter(request__public_id=_uuid(request_ref), kind=kind).exists():
+            if not AccessRevocation.objects.filter(
+                request__public_id=_uuid(request_ref), kind=kind
+            ).exists():
                 report["target_missing"] += 1
                 continue
-            rows = AccessRevocation.objects.filter(request__public_id=_uuid(request_ref), kind=kind).exclude(state__in=closure.FINAL)
+            rows = AccessRevocation.objects.filter(
+                request__public_id=_uuid(request_ref), kind=kind
+            ).exclude(state__in=closure.FINAL)
             row = rows.select_related("request__application").first()
             if row is None:
                 report["reflected"] += 1
                 continue
             fields = {"state": state}
             if state == "exception":
-                fields.update(decided_by=ACTOR, note="replayed from the effect journal after a restore")
+                fields.update(
+                    decided_by=ACTOR,
+                    note="replayed from the effect journal after a restore",
+                )
             rows.update(**fields)
-            event(row.request.application, "restore_effect_replayed", {"kind": entry.kind, "seq": entry.seq}, actor_ref=ACTOR)
+            event(
+                row.request.application,
+                "restore_effect_replayed",
+                {"kind": entry.kind, "seq": entry.seq},
+                actor_ref=ACTOR,
+            )
             report["replayed"] += 1
     return report
 
@@ -86,15 +115,26 @@ def read_mailboxes(opener) -> dict:
     """The provider read, outside any transaction. Returns {"status": "ok" | "not_configured" | "unreachable:<code>",
     "checked": n, "items": n}."""
     # 9kg.25: an erased subject's reserved name is a tombstone, so a read by it says nothing (the mailbox is a handoff).
-    requests = list(ProvisioningRequest.objects.select_related("reservation", "application").filter(status__in=MAY_HOLD)
-                    .exclude(Q(application__email_key__startswith="erased:") & ~Q(application__email_key__contains="@")))
+    requests = list(
+        ProvisioningRequest.objects.select_related("reservation", "application")
+        .filter(status__in=MAY_HOLD)
+        .exclude(
+            Q(application__email_key__startswith="erased:")
+            & ~Q(application__email_key__contains="@")
+        )
+    )
     if not requests:
         return {"status": "ok", "checked": 0, "items": 0}
     try:
         host = adapter.host()
     except adapter.AdapterError as exc:
-        return {"status": "not_configured" if exc.code == "no_adapter_configured" else f"unreachable:{exc.code}",
-                "checked": 0, "items": 0}
+        return {
+            "status": "not_configured"
+            if exc.code == "no_adapter_configured"
+            else f"unreachable:{exc.code}",
+            "checked": 0,
+            "items": 0,
+        }
     items = 0
     for request in requests:
         domain, local = request.reservation.domain, request.reservation.local_part
@@ -102,15 +142,38 @@ def read_mailboxes(opener) -> dict:
             mailbox = host.read(domain, local)
         except adapter.AdapterError as exc:
             return {"status": f"unreachable:{exc.code}", "checked": 0, "items": items}
-        except Exception as exc:  # an adapter defect reads as unreachable, never as "absent"
-            return {"status": f"unreachable:{type(exc).__name__.lower()}", "checked": 0, "items": items}
+        except (
+            Exception
+        ) as exc:  # an adapter defect reads as unreachable, never as "absent"
+            return {
+                "status": f"unreachable:{type(exc).__name__.lower()}",
+                "checked": 0,
+                "items": items,
+            }
         present = mailbox is not None
-        expected = closure.proven_ours(request) or request.status in ("found_by_evidence", "created", "verify_uncertain",
-                                                                      "verified", "active")
+        expected = closure.proven_ours(request) or request.status in (
+            "found_by_evidence",
+            "created",
+            "verify_uncertain",
+            "verified",
+            "active",
+        )
         if present != expected:
             with transaction.atomic():
-                if opener(ITEM_MAILBOX, f"provisioning:{request.public_id}", application=request.application):
-                    event(request.application, "restore_effect_mailbox",
-                          {"request": str(request.public_id), "present": present, "expected": expected}, actor_ref=ACTOR)
+                if opener(
+                    ITEM_MAILBOX,
+                    f"provisioning:{request.public_id}",
+                    application=request.application,
+                ):
+                    event(
+                        request.application,
+                        "restore_effect_mailbox",
+                        {
+                            "request": str(request.public_id),
+                            "present": present,
+                            "expected": expected,
+                        },
+                        actor_ref=ACTOR,
+                    )
                     items += 1
     return {"status": "ok", "checked": len(requests), "items": items}

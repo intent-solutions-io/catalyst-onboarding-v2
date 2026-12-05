@@ -70,7 +70,7 @@ This is the single source for how work is authorized. `CLAUDE.md` and `AGENTS.md
 GitHub is the authoritative engineering report record. File each public-safe remediation report in
 `000-docs/000-aars/`, index it and integrate it into main through the reviewed PR. Link the PR,
 required checks, merge record, register 090 and shared Bead. Keep protected evidence under a durable
-restricted reference. Engineering reports are repository-only. After merge provide the path, PR URL, merge SHA
+restricted reference. Engineering reports are repository-only. For numbered remediations from A05, provide the candidate references under §2.3 before merge. Following an authorized merge provide the path, PR URL, merge SHA
 and status in the current session. Do not email reports, create email editions or attachments, or perform SMTP
 acceptance or Sent-folder verification for them. Applicant correspondence and operational alerts retain their own contracts.
 
@@ -157,6 +157,18 @@ preserve approved behavior. Changes to admission, reserved judgment, agent power
 security risk, agreements, retention, irreversible effects, architectural invariants, infrastructure commitments,
 production activation, employment or commercial decisions require the competent owner or legal authority.
 Technical implementation, independent QA, owner authorization and acceptance retain distinct records.
+
+### 2.3 Numbered remediation pre-merge acceptance
+
+For A05 and every subsequent numbered initiative, implementation permission ends at a reviewed,
+tested, published candidate. Commit the indexed AAR on the single feature branch and open its PR.
+Record independent engineering dispositions, passing required hosted checks, the candidate AAR URL,
+PR URL and exact HEAD in the current session and shared Bead. Keep the PR open and the Bead incomplete.
+Independent ChatGPT review and an explicit owner merge instruction naming that revision are required.
+Substantive changes require renewed review. When authorized, verify unchanged HEAD and valid checks,
+use the merge guard, verify main, record its SHA, reconcile register 090 and the Bead, then clean the
+integrated branch/worktree. Only then start the next explicitly authorized initiative. This supersedes
+earlier standing numbered-remediation merge instructions.
 
 ## 3. Beads discipline
 

@@ -8,6 +8,7 @@ import os
 import re
 from urllib.parse import urlsplit
 
+from config.authority import ACTIONS as DELEGATION_ACTIONS
 from django.core.exceptions import ImproperlyConfigured
 
 from config.guards import (
@@ -771,6 +772,17 @@ CATALYST_ASSESSMENT_ROUNDS = usage_quota("CATALYST_ASSESSMENT_ROUNDS", "3")
 # "explicit_permission" (assessments.record_qualification_decision, granted to named people only, by
 # `grant_staff_role`); the guard refuses any other (config.guards.decision_problems). Configuration-driven since
 # 9kg.30 (029 section 5.2): the launch host sets it when `211.7.8` names the holders, with no code change.
+# Optional deny-only release profile. Durable owner role revocation is checked separately.
+
+CATALYST_AGENT_DISABLED_ACTIONS = tuple(
+    name.strip()
+    for name in os.environ.get("CATALYST_AGENT_DISABLED_ACTIONS", "").split(",")
+    if name.strip()
+)
+if set(CATALYST_AGENT_DISABLED_ACTIONS) - DELEGATION_ACTIONS.keys():
+    raise ImproperlyConfigured(
+        "CATALYST_AGENT_DISABLED_ACTIONS contains an unknown action"
+    )
 CATALYST_QUALIFICATION_AUTHORITY = (
     os.environ.get("CATALYST_QUALIFICATION_AUTHORITY", "").strip() or None
 )

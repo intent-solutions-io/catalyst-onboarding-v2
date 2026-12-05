@@ -403,7 +403,8 @@ def report(start, end):
             durations.append((finished - application.created_at).total_seconds())
             history = events.filter(occurred_at__lte=finished)
             owner_command = history.filter(
-                actor_ref__startswith="owner_command"
+                Q(actor_ref__startswith="owner_command")
+                | Q(actor_ref__startswith="operator_command:")
             ).exists()
             account_activity = (
                 owner_command

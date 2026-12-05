@@ -34,6 +34,7 @@ from django.db.models.functions import Now
 from django.utils import timezone
 
 from applications.models import TERMINAL_STAGES, Application, ApplicationEvent
+from accounts import principals
 from config import authority
 
 from . import association
@@ -127,6 +128,25 @@ def is_change_message(message) -> bool:
     )
 
 
+def send_allowed(message, application):
+    from django.db.models import Q
+    from .messages import verified_address
+
+    return (
+        principals.delegated("challenge_new_address")
+        and not identity_held(application)
+        and application.stage not in (*LATE_STAGES, *TERMINAL_STAGES)
+        and AddressChange.objects.filter(
+            application=application,
+            state=AddressChange.State.PENDING,
+            expires_at__gt=Now(),
+            verified_request__recipient=verified_address(application),
+        )
+        .filter(Q(verified_request=message) | Q(new_address_challenge=message))
+        .exists()
+    )
+
+
 def challenge_allows(message) -> bool:
     """The P2 sender's recipient re-check (outbound): the one message sent to the new address of a pending change."""
     return AddressChange.objects.filter(
@@ -140,6 +160,8 @@ def _freeze(application, recipient, subject, body):
     from .outbound import enqueue_send
     from .rendering import canonical_digest
 
+    # EmailMessage.set_content terminates its plain-text part. Freeze those same bytes for evidence matching.
+    body = body.rstrip("\n") + "\n"
     digest = canonical_digest(subject, body)
     draft = StaffMessageDraft.objects.create(
         application=application,
@@ -186,20 +208,44 @@ def _escalate_late(message, application) -> None:
     )
 
 
+IDENTITY_HOLDS = (
+    "identity_conflict",
+    "agent_identity_conflict",
+    "agent_fraud_or_security",
+)
+
+
+def identity_held(application):
+    return StaffItem.objects.filter(
+        application=application,
+        status=StaffItem.Status.OPEN,
+        reason_code__in=IDENTITY_HOLDS,
+    ).exists()
+
+
+@transaction.atomic
 def start(message, application):
     """Inside the collector's transaction with the application locked, for a reply just held as `sender_mismatch`.
     Returns the change (new or existing for this message), or None when slice G may not act here."""
     from .messages import verified_address
 
+    application = Application.objects.select_for_update().get(pk=application.pk)
+    if identity_held(application):
+        return None
     existing = AddressChange.objects.filter(held_message=message).first()
     if existing is not None:
         return existing
-    if not authority.permitted("challenge_new_address"):
+    if not principals.delegated("challenge_new_address"):
         return None
     message = InboundMessage.objects.get(pk=message.pk)
     # Only a reply threaded to one of our own Message-IDs (never a subject-only or first-generation association), with
     # no provider failure, starts anything.
-    if message.approved_message_id is None or message.classification != "human":
+    if (
+        message.approved_message_id is None
+        or message.approved_message.application_id != application.pk
+        or message.application_id != application.pk
+        or message.classification != "human"
+    ):
         return None
     if message.auth_evidence in BAD_EVIDENCE:
         return None
@@ -267,7 +313,7 @@ def start(message, application):
     return change
 
 
-def observe(message, application, *, trusted: bool) -> bool:
+def observe(message, application) -> bool:
     """Inside the collector's transaction with the application locked, for a person's reply associated with it.
     Records a confirmation or a denial for the pending change, each only from a reply threaded to the message sent to
     that side. Returns True when the reply was the new address's confirmation: the caller files it as
@@ -285,7 +331,15 @@ def observe(message, application, *, trusted: bool) -> bool:
     message = InboundMessage.objects.get(pk=message.pk)
     if message.auth_evidence in BAD_EVIDENCE or message.classification != "human":
         return False
-    if trusted and message.approved_message_id == change.verified_request_id:
+    if message.application_id != application.pk:
+        return False
+    if (
+        message.trust_decision == association.TRUSTED
+        and message.approved_message_id == change.verified_request_id
+        and association.from_matches(
+            [message.from_address], change.verified_request.recipient
+        )
+    ):
         verdict = reading(strip_quotes(message.derived_text or ""))
         if verdict == "contradictory":
             conflict(change, "contradictory_reply", message)
@@ -298,7 +352,7 @@ def observe(message, application, *, trusted: bool) -> bool:
             complete_if_ready(application)
         return False
     if (
-        not trusted
+        message.trust_decision == association.SENDER_MISMATCH
         and message.approved_message_id == change.new_address_challenge_id
         and association.from_matches(
             [message.from_address] if message.from_address else [], change.new_address
@@ -310,14 +364,35 @@ def observe(message, application, *, trusted: bool) -> bool:
     return False
 
 
+@transaction.atomic
 def complete_if_ready(application) -> None:
-    """When both sides have confirmed: the case moves to the new address and every reply held from it is released."""
+    """Confirm the two-sided proof under the current case lock and effective delegated authority."""
+    from .messages import verified_address
+
+    application = Application.objects.select_for_update().get(pk=application.pk)
+    from workflow.models import AutomationPause
+
+    if (
+        AutomationPause.objects.filter(
+            subject_type="application", subject_id=application.public_ref
+        ).exists()
+        or not principals.delegated("accept_confirmed_address_change")
+        or identity_held(application)
+        or hard_bounce_open(application)
+        or application.stage in (*TERMINAL_STAGES, *LATE_STAGES)
+    ):
+        return
     change = (
         AddressChange.objects.select_for_update(of=("self",))
         .filter(application=application, state=AddressChange.State.PENDING)
         .first()
     )
-    if change is None or not (change.verified_confirmed_at and change.new_confirmed_at):
+    if (
+        change is None
+        or change.expires_at <= timezone.now()
+        or verified_address(application) != change.verified_request.recipient
+        or not (change.verified_confirmed_at and change.new_confirmed_at)
+    ):
         return
     AddressChange.objects.filter(
         pk=change.pk, state=AddressChange.State.PENDING
@@ -349,6 +424,17 @@ def complete_if_ready(application) -> None:
 
 def _release(message, application, change) -> bool:
     """A reply held only because its sender was not yet the verified address goes through the collector's own step."""
+    if (
+        message.application_id != application.pk
+        or message.classification != "human"
+        or message.approved_message_id is None
+        or message.approved_message.application_id != application.pk
+        or association.trust_decision(
+            message.auth_evidence, sender_ok=True, threaded=True
+        )
+        != association.TRUSTED
+    ):
+        return False
     from workflow.models import PendingAction
 
     from .inbound import PROCESS_REPLY, admit_trusted_reply
@@ -427,6 +513,36 @@ def conflict(change, reason: str, message=None) -> None:
 
 def expire_due(limit: int = 100) -> int:
     """From the verification sweep: a change not confirmed in time becomes a Tier 3 conflict. Returns the count."""
+    ready = AddressChange.objects.filter(
+        state=AddressChange.State.PENDING,
+        expires_at__gt=Now(),
+        new_confirmed_at__isnull=False,
+        verified_confirmed_at__isnull=False,
+    )
+    from workflow.models import AutomationPause
+
+    # Filter known holds before spending the bounded batch; the final service rechecks under lock.
+    ready = (
+        ready.exclude(application__stage__in=(*TERMINAL_STAGES, *LATE_STAGES))
+        .exclude(
+            application__public_ref__in=AutomationPause.objects.filter(
+                subject_type="application"
+            ).values("subject_id")
+        )
+        .exclude(
+            application_id__in=StaffItem.objects.filter(
+                status=StaffItem.Status.OPEN,
+                reason_code__in=(*IDENTITY_HOLDS, "hard_bounce"),
+            )
+            .exclude(application_id=None)
+            .values("application_id")
+        )
+    )
+    if principals.delegated("accept_confirmed_address_change"):
+        for change in ready.select_related("application").order_by("expires_at", "pk")[
+            :limit
+        ]:
+            complete_if_ready(change.application)
     due = list(
         AddressChange.objects.filter(
             state=AddressChange.State.PENDING, expires_at__lte=timezone.now()
@@ -440,6 +556,11 @@ def expire_due(limit: int = 100) -> int:
             Application.objects.select_for_update(of=("self",)).get(pk=application_id)
             change = AddressChange.objects.select_for_update(of=("self",)).get(pk=pk)
             if change.state == AddressChange.State.PENDING:
-                conflict(change, "not_confirmed_in_time")
+                reason = (
+                    "confirmed_but_held"
+                    if change.verified_confirmed_at and change.new_confirmed_at
+                    else "not_confirmed_in_time"
+                )
+                conflict(change, reason)
                 n += 1
     return n

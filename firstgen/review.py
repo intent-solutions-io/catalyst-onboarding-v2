@@ -343,47 +343,92 @@ def continue_assessment(application_id, user, *, note):
     human-only decision. Refused with a reason code when the review no longer holds (`legacy_review_stale` or
     `legacy_review_missing`), when first-generation provider records exist, while the case is paused, after native
     progress, or when the assessment cannot be queued (the run's own reason). Nothing changes on a refusal."""
+    return _continue(application_id, user=user, note=note)
+
+
+def continue_from_coordinator(application_id, claim):
+    return _continue(
+        application_id,
+        claim=claim,
+        note="Agent coordinator continued the reviewed case.",
+    )
+
+
+@transaction.atomic
+def _continue(application_id, *, user=None, claim=None, note):
+    from accounts.principals import delegated
+    from config import authority
     from assessments.runs import enqueue_assessment
     from assessments.services import actor_ref, require
+    from workflow import ledger
 
-    require(user, "rerun_assessment")
+    application = Application.objects.select_for_update().get(pk=application_id)
+    if claim is None:
+        require(user, "rerun_assessment")
+        principal, who = ApplicationEvent.ActorType.STAFF, actor_ref(user)
+    else:
+        try:
+            ledger.fence_subject(
+                claim,
+                kind="coordinate_case",
+                subject_type="application",
+                subject_id=application.public_ref,
+            )
+        except ledger.LeaseLost:
+            raise Refused("coordinator_claim_required") from None
+        if (
+            not delegated("reconcile_case")
+            or not delegated("routine_admit")
+            or not delegated("requeue_missing_assessment")
+        ):
+            raise Refused("imported_continuation_not_authorized")
+        principal, who = (
+            ApplicationEvent.ActorType.AGENT,
+            authority.actor_ref("coordinator"),
+        )
     note = clean_note(note)
     if len(note) < 10:
         raise Refused("review_note_required")
-    with transaction.atomic():
-        application = Application.objects.select_for_update().get(pk=application_id)
-        state = source_state(application)
-        if state is None:
-            raise Refused("not_an_imported_case")
-        if application.stage != Stage.AWAITING_DECISION:
-            raise Refused("stage_not_awaiting_decision")
-        reason = stale_reason(application)
-        if reason:
-            raise Refused(reason)
-        if not continuable(state):
-            raise Refused("legacy_provider_operations_require_reconciliation")
-        if AutomationPause.objects.filter(
-            subject_type="application", subject_id=application.public_ref
-        ).exists():
-            raise Refused("continue_refused_while_paused")
-        if (
-            application.agreements.exists()
-            or application.qualification_decisions.exclude(outcome="hold").exists()
-        ):
-            raise Refused("native_progress_requires_separate_review")
-        transition(
-            application.pk,
-            (Stage.AWAITING_DECISION,),
-            Stage.ASSESSING,
-            event_kind="legacy_assessment_continued",
-            actor_type=ApplicationEvent.ActorType.STAFF,
-            actor_ref=actor_ref(user),
-            data={"version": state["version"], "note": note},
-        )
-        why = []
-        run = enqueue_assessment(
-            Application.objects.get(pk=application.pk), "legacy_review_current", why=why
-        )
-        if run is None:
-            raise Refused(why[0] if why else "nothing_to_assess")
+    state = source_state(application)
+    if state is None:
+        raise Refused("not_an_imported_case")
+    if application.stage != Stage.AWAITING_DECISION:
+        raise Refused("stage_not_awaiting_decision")
+    reason = stale_reason(application)
+    if reason:
+        raise Refused(reason)
+    if not continuable(state):
+        raise Refused("legacy_provider_operations_require_reconciliation")
+    if AutomationPause.objects.filter(
+        subject_type="application", subject_id=application.public_ref
+    ).exists():
+        raise Refused("continue_refused_while_paused")
+    if (
+        application.agreements.exists()
+        or application.qualification_decisions.exclude(outcome="hold").exists()
+    ):
+        raise Refused("native_progress_requires_separate_review")
+    transition(
+        application.pk,
+        (Stage.AWAITING_DECISION,),
+        Stage.ASSESSING,
+        event_kind="legacy_assessment_continued",
+        actor_type=principal,
+        actor_ref=who,
+        data={
+            "version": state["version"],
+            "note": note,
+            **(
+                {"pending_action": claim.id, "matrix_version": authority.VERSION}
+                if claim
+                else {}
+            ),
+        },
+    )
+    why = []
+    run = enqueue_assessment(
+        Application.objects.get(pk=application.pk), "legacy_review_current", why=why
+    )
+    if run is None:
+        raise Refused(why[0] if why else "nothing_to_assess")
     return run

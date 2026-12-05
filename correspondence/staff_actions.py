@@ -67,22 +67,37 @@ Disposition = ApprovedMessage.Disposition
 Status = PendingAction.Status
 DECISIONS = ("abandon", "authorize_resend", "revise")
 # 9kg.67: the words on each decision button; the code stays the submitted value and the recorded decision.
-DECISION_LABELS = {"abandon": "Abandon further attempts", "authorize_resend": "Authorize a resend",
-                   "revise": "Revise from the current template"}
-CLOSED = (Disposition.ACCEPTED_BY_SERVER, Disposition.ACCEPTED_BY_EVIDENCE, Disposition.SUPERSEDED,
-          Disposition.OPERATOR_ABANDONED)
+DECISION_LABELS = {
+    "abandon": "Abandon further attempts",
+    "authorize_resend": "Authorize a resend",
+    "revise": "Revise from the current template",
+}
+CLOSED = (
+    Disposition.ACCEPTED_BY_SERVER,
+    Disposition.ACCEPTED_BY_EVIDENCE,
+    Disposition.SUPERSEDED,
+    Disposition.OPERATOR_ABANDONED,
+)
 
 
 def _cancel_open_sends(message, reason: str) -> list[int]:
     """Queued or held sends of this message become cancelled. Uncertain and finished actions are history
     and are never touched."""
-    actions = PendingAction.objects.filter(kind__in=SEND_KINDS, input_ref=str(message.send_ref), status__in=(Status.QUEUED, Status.HELD))
+    actions = PendingAction.objects.filter(
+        kind__in=SEND_KINDS,
+        input_ref=str(message.send_ref),
+        status__in=(Status.QUEUED, Status.HELD),
+    )
     ids = list(actions.values_list("pk", flat=True))
-    actions.update(status=Status.CANCELLED, last_error=reason, completed_at=Now(), updated_at=Now())
+    actions.update(
+        status=Status.CANCELLED, last_error=reason, completed_at=Now(), updated_at=Now()
+    )
     return ids
 
 
-def decide_uncertain_send(message_id: int, user, decision: str, note: str = "") -> ApprovedMessage:
+def decide_uncertain_send(
+    message_id: int, user, decision: str, note: str = ""
+) -> ApprovedMessage:
     require(user, "decide_uncertain_send")
     if decision not in DECISIONS:
         raise Refused("unknown_decision")
@@ -90,26 +105,51 @@ def decide_uncertain_send(message_id: int, user, decision: str, note: str = "") 
     message = ApprovedMessage.objects.get(pk=message_id)
     with transaction.atomic():
         application = _lock_application(message.application_id)
-        questions = list(Question.objects.select_for_update(of=("self",))
-                         .filter(message_links__approved_message=message).order_by("id"))
-        message = ApprovedMessage.objects.select_for_update(of=("self",)).get(pk=message_id)
-        items = list(StaffItem.objects.select_for_update(of=("self",)).filter(
-            approved_message=message, status=StaffItem.Status.OPEN, reason_code__in=DECIDABLE).order_by("id"))
+        questions = list(
+            Question.objects.select_for_update(of=("self",))
+            .filter(message_links__approved_message=message)
+            .order_by("id")
+        )
+        message = ApprovedMessage.objects.select_for_update(of=("self",)).get(
+            pk=message_id
+        )
+        items = list(
+            StaffItem.objects.select_for_update(of=("self",))
+            .filter(
+                approved_message=message,
+                status=StaffItem.Status.OPEN,
+                reason_code__in=DECIDABLE,
+            )
+            .order_by("id")
+        )
         if not items:
             raise Refused("nothing_to_decide")
         if message.disposition in CLOSED:
             raise Refused("message_already_closed")
-        unknown = OutboundMessage.objects.filter(approved_message=message, status=OutboundMessage.Status.UNKNOWN).exists()
-        effects = {"send_ref": str(message.send_ref), "decision": decision, "unknown_attempts": unknown}
+        unknown = OutboundMessage.objects.filter(
+            approved_message=message, status=OutboundMessage.Status.UNKNOWN
+        ).exists()
+        effects = {
+            "send_ref": str(message.send_ref),
+            "decision": decision,
+            "unknown_attempts": unknown,
+        }
 
         if decision == "abandon":
-            effects["cancelled_actions"] = _cancel_open_sends(message, "operator_abandoned")
+            effects["cancelled_actions"] = _cancel_open_sends(
+                message, "operator_abandoned"
+            )
             ApprovedMessage.objects.filter(pk=message.pk).update(
-                disposition=Disposition.OPERATOR_ABANDONED, disposition_at=Now(), disposition_by=actor)
+                disposition=Disposition.OPERATOR_ABANDONED,
+                disposition_at=Now(),
+                disposition_by=actor,
+            )
             result = message
 
         elif hard_bounce_open(application):
-            raise Refused("hard_bounce_open")  # a resend or a revision is no bypass (9kg.3)
+            raise Refused(
+                "hard_bounce_open"
+            )  # a resend or a revision is no bypass (9kg.3)
 
         elif decision == "authorize_resend":
             if message.disposition == Disposition.REJECTED_PERMANENT:
@@ -118,12 +158,26 @@ def decide_uncertain_send(message_id: int, user, decision: str, note: str = "") 
                 raise Refused("recipient_no_longer_verified")
             if any(q.status == Question.Status.WITHDRAWN for q in questions):
                 raise Refused("question_withdrawn")
-            effects["cancelled_actions"] = _cancel_open_sends(message, "superseded_by_resend")
-            series = (OutboundMessage.objects.filter(approved_message=message).aggregate(s=Max("attempt_series"))["s"] or 0) + 1
-            existing = PendingAction.objects.filter(kind__in=SEND_KINDS, input_ref=str(message.send_ref)).count()
-            series = max(series, existing)  # a series that never reached an attempt row still owns its key
+            effects["cancelled_actions"] = _cancel_open_sends(
+                message, "superseded_by_resend"
+            )
+            series = (
+                OutboundMessage.objects.filter(approved_message=message).aggregate(
+                    s=Max("attempt_series")
+                )["s"]
+                or 0
+            ) + 1
+            existing = PendingAction.objects.filter(
+                kind__in=SEND_KINDS, input_ref=str(message.send_ref)
+            ).count()
+            series = max(
+                series, existing
+            )  # a series that never reached an attempt row still owns its key
             ApprovedMessage.objects.filter(pk=message.pk).update(
-                disposition=Disposition.ACTIVE, disposition_at=Now(), disposition_by=actor)
+                disposition=Disposition.ACTIVE,
+                disposition_at=Now(),
+                disposition_by=actor,
+            )
             effects["series"] = series
             effects["action"] = enqueue_send(message, series).pk
             result = message
@@ -138,29 +192,61 @@ def decide_uncertain_send(message_id: int, user, decision: str, note: str = "") 
             version = current_template_version(QUESTION_TEMPLATE)
             if version is None:
                 raise Refused("no_approved_template_version")
-            effects["cancelled_actions"] = _cancel_open_sends(message, "superseded_by_revision")
+            effects["cancelled_actions"] = _cancel_open_sends(
+                message, "superseded_by_revision"
+            )
             ApprovedMessage.objects.filter(pk=message.pk).update(
-                disposition=Disposition.SUPERSEDED, disposition_at=Now(), disposition_by=actor)
+                disposition=Disposition.SUPERSEDED,
+                disposition_at=Now(),
+                disposition_by=actor,
+            )
             try:
-                revised = _freeze(application, message.kind, message.recipient, version,
-                                  {"display_name": application.display_name, "question_text": sent_text(questions[0])},
-                                  actor, ApprovedMessage.Authority.STAFF, supersedes=message)
+                revised = _freeze(
+                    application,
+                    message.kind,
+                    message.recipient,
+                    version,
+                    {
+                        "display_name": application.display_name,
+                        "question_text": sent_text(questions[0]),
+                    },
+                    actor,
+                    ApprovedMessage.Authority.STAFF,
+                    supersedes=message,
+                )
             except TemplateRefused as exc:
                 raise Refused(str(exc)) from None
             for question in questions:
-                ApprovedMessageQuestion.objects.create(approved_message=revised, question=question,
-                                                       purpose=ApprovedMessageQuestion.Purpose.REVISION)
+                ApprovedMessageQuestion.objects.create(
+                    approved_message=revised,
+                    question=question,
+                    purpose=ApprovedMessageQuestion.Purpose.REVISION,
+                )
             enqueue_send(revised, 0)
             effects["revised_send_ref"] = str(revised.send_ref)
             result = revised
 
         for item in items:
-            resolve_item(item, code=decision, actor_ref=actor, note=note, effects=effects)
-        event(application, f"message_{decision}", effects, actor_type=ApplicationEvent.ActorType.STAFF, actor_ref=actor)
+            resolve_item(
+                item, code=decision, actor_ref=actor, note=note, effects=effects
+            )
+        event(
+            application,
+            f"message_{decision}",
+            effects,
+            actor_type=ApplicationEvent.ActorType.STAFF,
+            actor_ref=actor,
+        )
         # 9kg.33: the decision outlives a restore (replayed by correspondence.restore; a resend is verified there).
-        journal.record("uncertain_send_decided", f"send:{message.send_ref}",
-                       {"decision": decision, "series": effects.get("series"),
-                        "revised_send_ref": effects.get("revised_send_ref", "")})
+        journal.record(
+            "uncertain_send_decided",
+            f"send:{message.send_ref}",
+            {
+                "decision": decision,
+                "series": effects.get("series"),
+                "revised_send_ref": effects.get("revised_send_ref", ""),
+            },
+        )
     result.refresh_from_db()
     return result
 
@@ -168,7 +254,9 @@ def decide_uncertain_send(message_id: int, user, decision: str, note: str = "") 
 VERIFICATION_RESENT = "verification_resent"
 
 
-def resend_verification(application_id: int, user, note: str = "", expected_number: int | None = None) -> int:
+def resend_verification(
+    application_id: int, user, note: str = "", expected_number: int | None = None
+) -> int:
     """9kg.50 (029 section 5.2): staff queue the verification message again for an applicant who has no working link
     (a failed or cancelled send, an expired link). Under the staff-send permission, one locked transaction: the
     application must be open with contact unverified, no hard bounce may be open (every send path, 9kg.3), and the
@@ -187,7 +275,9 @@ def resend_verification(application_id: int, user, note: str = "", expected_numb
 
     require(user, "send_staff_message")
     if expected_number is not None and expected_number < 1:
-        raise Refused("page_out_of_date")  # a form without the offered number never acts (9kg.41)
+        raise Refused(
+            "page_out_of_date"
+        )  # a form without the offered number never acts (9kg.41)
     note = clean_note(note)
     actor = actor_ref(user)
     with transaction.atomic():
@@ -198,19 +288,46 @@ def resend_verification(application_id: int, user, note: str = "", expected_numb
             raise Refused("application_closed")
         if hard_bounce_open(application):
             raise Refused("hard_bounce_open")
-        number = ApplicationEvent.objects.filter(application=application, kind=VERIFICATION_RESENT).count() + 1
+        number = (
+            ApplicationEvent.objects.filter(
+                application=application, kind=VERIFICATION_RESENT
+            ).count()
+            + 1
+        )
         if expected_number is not None and expected_number != number:
-            raise Refused("resend_already_recorded")  # checked under the lock, before the limit (9kg.41)
+            raise Refused(
+                "resend_already_recorded"
+            )  # checked under the lock, before the limit (9kg.41)
         if number > settings.CATALYST_VERIFICATION_RESEND_LIMIT:
             raise Refused("resend_limit_reached")
         reissue_challenge(application)
-        event(application, VERIFICATION_RESENT, {"resend_number": number, "note": note},
-              actor_type=ApplicationEvent.ActorType.STAFF, actor_ref=actor)
+        event(
+            application,
+            VERIFICATION_RESENT,
+            {
+                "resend_number": number,
+                "note": note,
+            },
+            actor_type=ApplicationEvent.ActorType.STAFF,
+            actor_ref=actor,
+        )
         # 9kg.66: a resend answers the expired-link item, so it resolves it, recorded as this staff member's act.
-        for item in StaffItem.objects.select_for_update(of=("self",)).filter(
-                application=application, reason_code=EXPIRED_ITEM, status=StaffItem.Status.OPEN).order_by("id"):
-            resolve_item(item, code=VERIFICATION_RESENT, actor_ref=actor, note=note,
-                         effects={"reason": EXPIRED_ITEM, "resend_number": number})
+        for item in (
+            StaffItem.objects.select_for_update(of=("self",))
+            .filter(
+                application=application,
+                reason_code=EXPIRED_ITEM,
+                status=StaffItem.Status.OPEN,
+            )
+            .order_by("id")
+        ):
+            resolve_item(
+                item,
+                code=VERIFICATION_RESENT,
+                actor_ref=actor,
+                note=note,
+                effects={"reason": EXPIRED_ITEM, "resend_number": number},
+            )
     return number
 
 
@@ -225,7 +342,9 @@ def usable_verification_link(application) -> bool:
 
 
 def resends_used(application) -> int:
-    return ApplicationEvent.objects.filter(application=application, kind=VERIFICATION_RESENT).count()
+    return ApplicationEvent.objects.filter(
+        application=application, kind=VERIFICATION_RESENT
+    ).count()
 
 
 def restart_collector(cursor_id: int, user, note: str = ""):
@@ -237,14 +356,31 @@ def restart_collector(cursor_id: int, user, note: str = ""):
         cursor = MailboxCursor.objects.select_for_update(of=("self",)).get(pk=cursor_id)
         if cursor.state != MailboxCursor.State.BLOCKED:
             raise Refused("cursor_not_blocked")
-        state = MailboxCursor.State.RECOVERY if cursor.uidvalidity is None else MailboxCursor.State.OK
-        MailboxCursor.objects.filter(pk=cursor.pk).update(state=state, blocked_reason="", consecutive_failures=0,
-                                                          pass_number=cursor.pass_number + 1)
+        state = (
+            MailboxCursor.State.RECOVERY
+            if cursor.uidvalidity is None
+            else MailboxCursor.State.OK
+        )
+        MailboxCursor.objects.filter(pk=cursor.pk).update(
+            state=state,
+            blocked_reason="",
+            consecutive_failures=0,
+            pass_number=cursor.pass_number + 1,
+        )
         enqueue_pass(cursor, cursor.pass_number + 1)
         for item in StaffItem.objects.select_for_update(of=("self",)).filter(
-                status=StaffItem.Status.OPEN, dedupe_key=f"cursor:{cursor.public_id}"):
-            resolve_item(item, code="restart_collector", actor_ref=actor, note=note,
-                         effects={"cursor": str(cursor.public_id), "previous_reason": cursor.blocked_reason})
+            status=StaffItem.Status.OPEN, dedupe_key=f"cursor:{cursor.public_id}"
+        ):
+            resolve_item(
+                item,
+                code="restart_collector",
+                actor_ref=actor,
+                note=note,
+                effects={
+                    "cursor": str(cursor.public_id),
+                    "previous_reason": cursor.blocked_reason,
+                },
+            )
     cursor.refresh_from_db()
     return cursor
 
@@ -252,19 +388,32 @@ def restart_collector(cursor_id: int, user, note: str = ""):
 # --- 2B.4: pause, resume, withdrawal and staff messages (016 F, E4, 3.3, 3.4) -------------------------------
 
 PAUSE_REASON_MIN = 10
-WITHDRAW_REASONS = ("no_longer_needed", "asked_in_error", "replaced_by_new_question", "no_response")
+WITHDRAW_REASONS = (
+    "no_longer_needed",
+    "asked_in_error",
+    "replaced_by_new_question",
+    "no_response",
+)
 SUBJECT_LIMIT, BODY_LIMIT = 200, 5000
 # Defence in depth, never authorization (016 3.4 step 4): refuses obvious credentials, not every secret.
-_CREDENTIAL = re.compile(r"(?i)(password|passwd|api[_-]?key|secret|token)\s*[:=]|\b[A-Za-z0-9+/_-]{40,}\b")
+_CREDENTIAL = re.compile(
+    r"(?i)(password|passwd|api[_-]?key|secret|token)\s*[:=]|\b[A-Za-z0-9+/_-]{40,}\b"
+)
 
 
 def _has_control(text: str) -> bool:
     """Any control or format character except newline and tab (the categories the `visible` filter marks)."""
-    return any(ch not in "\n\t" and unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Co", "Zl", "Zp") for ch in text)
+    return any(
+        ch not in "\n\t"
+        and unicodedata.category(ch) in ("Cc", "Cf", "Cs", "Co", "Zl", "Zp")
+        for ch in text
+    )
 
 
 def _pause_row(application):
-    return AutomationPause.objects.filter(subject_type="application", subject_id=application.public_ref)
+    return AutomationPause.objects.filter(
+        subject_type="application", subject_id=application.public_ref
+    )
 
 
 def pause(application_id: int, user, reason: str) -> AutomationPause:
@@ -279,16 +428,38 @@ def pause(application_id: int, user, reason: str) -> AutomationPause:
         application = _lock_application(application_id)
         existing = _pause_row(application).first()
         if existing is not None:
-            event(application, "automation_pause_requested_while_paused", {"reason": reason},
-                  actor_type=ApplicationEvent.ActorType.STAFF, actor_ref=actor)
+            event(
+                application,
+                "automation_pause_requested_while_paused",
+                {"reason": reason},
+                actor_type=ApplicationEvent.ActorType.STAFF,
+                actor_ref=actor,
+            )
             return existing
-        journal.prepare("automation_pause", f"pause:{application.public_ref}", {"state": "paused", "by": "staff"})
-        row = AutomationPause.objects.create(subject_type="application", subject_id=application.public_ref,
-                                             reason=reason, actor_ref=actor)
+        journal.prepare(
+            "automation_pause",
+            f"pause:{application.public_ref}",
+            {"state": "paused", "by": "staff"},
+        )
+        row = AutomationPause.objects.create(
+            subject_type="application",
+            subject_id=application.public_ref,
+            reason=reason,
+            actor_ref=actor,
+        )
         # The reason lives in the append-only history too: resume deletes the pause row (2B.4 review).
-        event(application, "automation_paused", {"by": "staff", "reason": reason},
-              actor_type=ApplicationEvent.ActorType.STAFF, actor_ref=actor)
-        journal.record("automation_pause", f"pause:{application.public_ref}", {"state": "paused", "by": "staff", "phase": "done"})
+        event(
+            application,
+            "automation_paused",
+            {"by": "staff", "reason": reason},
+            actor_type=ApplicationEvent.ActorType.STAFF,
+            actor_ref=actor,
+        )
+        journal.record(
+            "automation_pause",
+            f"pause:{application.public_ref}",
+            {"state": "paused", "by": "staff", "phase": "done"},
+        )
     return row
 
 
@@ -296,14 +467,23 @@ def pause(application_id: int, user, reason: str) -> AutomationPause:
 # pause is never resumed while one of them is open, whoever paused first, so a later system cause hidden behind an
 # earlier staff pause is not cleared by that staff resume. Resuming never resolves these items: identity, delivery
 # and agreement-integrity blocks each keep their own resolution path.
-PAUSE_CAUSES = ("hard_bounce", "loop_threshold", "agreement_declined", "agreement_cancelled_at_provider",
-                "agreement_expired")
+PAUSE_CAUSES = (
+    "hard_bounce",
+    "loop_threshold",
+    "agreement_declined",
+    "agreement_cancelled_at_provider",
+    "agreement_expired",
+)
 SYSTEM_RESUME_REASON_MIN = 10
 
 
 def is_system_pause(row) -> bool:
     # The old importer used a non-system spelling. Its pause has the same handover-review requirement.
-    return row.actor_ref == "import:first-generation" or row.actor_ref == "system" or row.actor_ref.startswith("system:")
+    return (
+        row.actor_ref == "import:first-generation"
+        or row.actor_ref == "system"
+        or row.actor_ref.startswith("system:")
+    )
 
 
 def resume(application_id: int, user, note: str = "") -> int:
@@ -323,9 +503,15 @@ def resume(application_id: int, user, note: str = "") -> int:
         if row is None:
             raise Refused("not_paused")
         system = is_system_pause(row)
-        open_causes = sorted(set(StaffItem.objects.filter(application=application, reason_code__in=PAUSE_CAUSES,
-                                                          status=StaffItem.Status.OPEN)
-                                 .values_list("reason_code", flat=True)))
+        open_causes = sorted(
+            set(
+                StaffItem.objects.filter(
+                    application=application,
+                    reason_code__in=PAUSE_CAUSES,
+                    status=StaffItem.Status.OPEN,
+                ).values_list("reason_code", flat=True)
+            )
+        )
         if system and not can(user, "decide_uncertain_send"):
             refused = "decision_maker_review_required"
         elif system and len(note) < SYSTEM_RESUME_REASON_MIN:
@@ -333,34 +519,61 @@ def resume(application_id: int, user, note: str = "") -> int:
         elif open_causes:
             refused = "pause_cause_open"
         if refused is None:
-            prior = {"paused_by": row.actor_ref, "paused_at": row.created_at.isoformat(), "pause_reason": row.reason,
-                     "system_pause": system}
+            prior = {
+                "paused_by": row.actor_ref,
+                "paused_at": row.created_at.isoformat(),
+                "pause_reason": row.reason,
+                "system_pause": system,
+            }
             _pause_row(application).delete()
             moved = reschedule_on_resume(application)
-            event(application, "automation_resumed", {**prior, "rescheduled": moved, "note": note},
-                  actor_type=ApplicationEvent.ActorType.STAFF, actor_ref=actor)
-            journal.record("automation_pause", f"pause:{application.public_ref}",
-                           {"state": "resumed", "by": "staff", "phase": "done", "actor": journal.staff_ref(user.get_username())})
+            event(
+                application,
+                "automation_resumed",
+                {**prior, "rescheduled": moved, "note": note},
+                actor_type=ApplicationEvent.ActorType.STAFF,
+                actor_ref=actor,
+            )
+            journal.record(
+                "automation_pause",
+                f"pause:{application.public_ref}",
+                {
+                    "state": "resumed",
+                    "by": "staff",
+                    "phase": "done",
+                    "actor": journal.staff_ref(user.get_username()),
+                },
+            )
     if refused is not None:
         # 9kg.2: a refused resume is audited too (who, why, the causes still open), in its own transaction.
         with transaction.atomic():
-            event(_lock_application(application_id), "automation_resume_refused",
-                  {"code": refused, "system_pause": system, "open_causes": open_causes},
-                  actor_type=ApplicationEvent.ActorType.STAFF, actor_ref=actor)
+            event(
+                _lock_application(application_id),
+                "automation_resume_refused",
+                {"code": refused, "system_pause": system, "open_causes": open_causes},
+                actor_type=ApplicationEvent.ActorType.STAFF,
+                actor_ref=actor,
+            )
         raise Refused(refused)
     return moved
 
 
-def withdraw_question(question_id: int, user, reason_code: str, note: str = "") -> Question:
+def withdraw_question(
+    question_id: int, user, reason_code: str, note: str = ""
+) -> Question:
     """3.3 (A-8): an explicit staff disposition, never an answer and never reopened. One transaction: the
     application, the question, then its links and actions."""
     require(user, "withdraw_question")
     if reason_code not in WITHDRAW_REASONS:
         raise Refused("unknown_withdrawal_reason")
-    return withdraw_question_as(question_id, actor_ref(user), reason_code, clean_note(note))
+    return withdraw_question_as(
+        question_id, actor_ref(user), reason_code, clean_note(note)
+    )
 
 
-def withdraw_question_as(question_id: int, actor: str, reason_code: str, note: str = "") -> Question:
+def withdraw_question_as(
+    question_id: int, actor: str, reason_code: str, note: str = ""
+) -> Question:
     """The withdrawal itself, for a staff actor (above) or the post-restore replay of a journaled withdrawal
     (9kg.33, correspondence.restore), which carries no user."""
     question = Question.objects.get(pk=question_id)
@@ -371,38 +584,94 @@ def withdraw_question_as(question_id: int, actor: str, reason_code: str, note: s
             return question  # withdrawing twice does nothing more
         if question.status == Question.Status.SATISFIED:
             raise Refused("question_already_satisfied")
-        journal.prepare("question_withdrawn", f"question:{question.public_id}", {"reason": reason_code})
+        journal.prepare(
+            "question_withdrawn",
+            f"question:{question.public_id}",
+            {"reason": reason_code},
+        )
         Question.objects.filter(pk=question.pk).update(
-            status=Question.Status.WITHDRAWN, withdrawn_by=actor, withdrawn_reason=f"{reason_code}: {note}"[:200].rstrip(": "),
-            withdrawn_at=Now(), updated_at=Now())
+            status=Question.Status.WITHDRAWN,
+            withdrawn_by=actor,
+            withdrawn_reason=f"{reason_code}: {note}"[:200].rstrip(": "),
+            withdrawn_at=Now(),
+            updated_at=Now(),
+        )
         question.refresh_from_db()
-        voided = list(QuestionReplyLink.objects.filter(question=question, state="pending").values_list("inbound_message_id", flat=True))
-        QuestionReplyLink.objects.filter(question=question, state="pending").update(state="void_withdrawn", actor_ref=actor,
-                                                                                   updated_at=Now())
-        refresh_question_status(question)  # E3: its queued and held reminders and escalation are cancelled
-        held = PendingAction.objects.filter(kind="interpret_reply", status=Status.HELD,
-                                            idempotency_key__endswith=f":{question.public_id}")
-        cancelled_interpretations = held.update(status=Status.CANCELLED, last_error="question_withdrawn",
-                                                completed_at=Now(), updated_at=Now())
+        voided = list(
+            QuestionReplyLink.objects.filter(
+                question=question, state="pending"
+            ).values_list("inbound_message_id", flat=True)
+        )
+        QuestionReplyLink.objects.filter(question=question, state="pending").update(
+            state="void_withdrawn", actor_ref=actor, updated_at=Now()
+        )
+        refresh_question_status(
+            question
+        )  # E3: its queued and held reminders and escalation are cancelled
+        held = PendingAction.objects.filter(
+            kind="interpret_reply",
+            status=Status.HELD,
+            idempotency_key__endswith=f":{question.public_id}",
+        )
+        cancelled_interpretations = held.update(
+            status=Status.CANCELLED,
+            last_error="question_withdrawn",
+            completed_at=Now(),
+            updated_at=Now(),
+        )
         resolved = []
-        for item in StaffItem.objects.select_for_update(of=("self",)).filter(status=StaffItem.Status.OPEN, question_id=question.pk):
-            resolve_item(item, code="question_withdrawn", actor_ref=actor, note=note,
-                         effects={"question": str(question.public_id)})
+        for item in StaffItem.objects.select_for_update(of=("self",)).filter(
+            status=StaffItem.Status.OPEN, question_id=question.pk
+        ):
+            resolve_item(
+                item,
+                code="question_withdrawn",
+                actor_ref=actor,
+                note=note,
+                effects={"question": str(question.public_id)},
+            )
             resolved.append(str(item.public_id))
         # The reply itself is never dropped: its reply_needs_review item stays open for D3 or D4. Queued P3
         # message-level interpretation of those replies is cancelled; a running one re-checks its questions.
-        still_asked = set(QuestionReplyLink.objects.filter(inbound_message_id__in=voided, state="pending").values_list(
-            "inbound_message_id", flat=True))  # a reply still answering another question keeps its interpretation
-        for message_ref in InboundMessage.objects.filter(pk__in=set(voided) - still_asked).values_list("public_id", flat=True):
+        still_asked = set(
+            QuestionReplyLink.objects.filter(
+                inbound_message_id__in=voided, state="pending"
+            ).values_list("inbound_message_id", flat=True)
+        )  # a reply still answering another question keeps its interpretation
+        for message_ref in InboundMessage.objects.filter(
+            pk__in=set(voided) - still_asked
+        ).values_list("public_id", flat=True):
             cancelled_interpretations += PendingAction.objects.filter(
-                kind="interpret_message", status=Status.QUEUED, input_ref__startswith=f"{message_ref}:").update(
-                status=Status.CANCELLED, last_error="question_withdrawn", completed_at=Now(), updated_at=Now())
-        event(application, "question_withdrawn", {
-            "question": str(question.public_id), "reason": reason_code, "voided_links": len(voided),
-            "cancelled_interpretations": cancelled_interpretations, "resolved_items": resolved},
-            actor_type=ApplicationEvent.ActorType.STAFF, actor_ref=actor)
-        answers_settled(application)  # P3 3B.3: the last open question withdrawn may end a clarification round
-        journal.record("question_withdrawn", f"question:{question.public_id}", {"reason": reason_code, "phase": "done"})
+                kind="interpret_message",
+                status=Status.QUEUED,
+                input_ref__startswith=f"{message_ref}:",
+            ).update(
+                status=Status.CANCELLED,
+                last_error="question_withdrawn",
+                completed_at=Now(),
+                updated_at=Now(),
+            )
+        event(
+            application,
+            "question_withdrawn",
+            {
+                "question": str(question.public_id),
+                "reason": reason_code,
+                "voided_links": len(voided),
+                "cancelled_interpretations": cancelled_interpretations,
+                "resolved_items": resolved,
+            },
+            actor_type=ApplicationEvent.ActorType.STAFF,
+            actor_ref=actor,
+        )
+        answers_settled(
+            application
+        )  # P3 3B.3: the last open question withdrawn may end a clarification round
+        journal.record(
+            "question_withdrawn",
+            f"question:{question.public_id}",
+            {"reason": reason_code, "phase": "done"},
+        )
     question.refresh_from_db()
     return question
 
@@ -412,7 +681,12 @@ def _check_staff_content(subject: str, body: str) -> None:
         raise Refused("subject_and_body_are_required")
     if len(subject) > SUBJECT_LIMIT or len(body) > BODY_LIMIT:
         raise Refused("message_too_long")
-    if "\n" in subject or "\t" in subject or _has_control(subject) or _has_control(body):
+    if (
+        "\n" in subject
+        or "\t" in subject
+        or _has_control(subject)
+        or _has_control(body)
+    ):
         raise Refused("control_characters_refused")
     # The same decoding as inbound redaction (percent-encoding, HTML references, any case) finds a link.
     if mime.redact(body)[1] or mime.redact(subject)[1] or CONFIRM_PATH in body.lower():
@@ -421,7 +695,9 @@ def _check_staff_content(subject: str, body: str) -> None:
         raise Refused("credential_like_text_refused")
 
 
-def preview_staff_message(application_id: int, user, subject: str, body: str) -> StaffMessageDraft:
+def preview_staff_message(
+    application_id: int, user, subject: str, body: str
+) -> StaffMessageDraft:
     """3.4 steps 1 and 2: the exact content and recipient (the verified address, never typed) as a new draft."""
     require(user, "send_staff_message")
     body = body.replace("\r\n", "\n")
@@ -433,9 +709,14 @@ def preview_staff_message(application_id: int, user, subject: str, body: str) ->
         recipient = verified_address(application)
         if recipient is None:
             raise Refused("contact_not_verified")
-        return StaffMessageDraft.objects.create(application=application, author=actor_ref(user), subject=subject,
-                                                body=body, recipient=recipient,
-                                                content_sha256=canonical_digest(subject, body))
+        return StaffMessageDraft.objects.create(
+            application=application,
+            author=actor_ref(user),
+            subject=subject,
+            body=body,
+            recipient=recipient,
+            content_sha256=canonical_digest(subject, body),
+        )
 
 
 def confirm_staff_message(draft_id: int, digest: str, user) -> ApprovedMessage:
@@ -448,10 +729,18 @@ def confirm_staff_message(draft_id: int, digest: str, user) -> ApprovedMessage:
         application = _lock_application(draft.application_id)
         if draft.author != actor:
             raise Refused("only_the_author_confirms")
-        if StaffMessageDraft.objects.filter(pk=draft.pk, created_at__lt=Now() - timedelta(
-                seconds=settings.CATALYST_STAFF_DRAFT_TTL_SECONDS)).exists():
-            raise Refused("preview_expired")  # an old preview is never sent: preview again (2B.4 review)
-        if digest != draft.content_sha256 or canonical_digest(draft.subject, draft.body) != draft.content_sha256:
+        if StaffMessageDraft.objects.filter(
+            pk=draft.pk,
+            created_at__lt=Now()
+            - timedelta(seconds=settings.CATALYST_STAFF_DRAFT_TTL_SECONDS),
+        ).exists():
+            raise Refused(
+                "preview_expired"
+            )  # an old preview is never sent: preview again (2B.4 review)
+        if (
+            digest != draft.content_sha256
+            or canonical_digest(draft.subject, draft.body) != draft.content_sha256
+        ):
             raise Refused("digest_mismatch")
         if application.stage in TERMINAL_STAGES:
             raise Refused("application_closed")
@@ -463,12 +752,32 @@ def confirm_staff_message(draft_id: int, digest: str, user) -> ApprovedMessage:
             raise Refused("draft_already_confirmed")
         _check_staff_content(draft.subject, draft.body)
         message = ApprovedMessage.objects.create(
-            kind=ApprovedMessage.Kind.STAFF_MESSAGE, application=application, recipient=draft.recipient,
-            frozen_subject=draft.subject, frozen_body=draft.body, content_sha256=draft.content_sha256,
-            authorized_by=actor, authority=ApprovedMessage.Authority.STAFF, staff_draft=draft)
-        enqueue_send(message, 0)  # its own non-automated kind: it runs while paused (M5, J-09)
-        event(application, "staff_message_confirmed", {"send_ref": str(message.send_ref), "draft": str(draft.public_id)},
-              actor_type=ApplicationEvent.ActorType.STAFF, actor_ref=actor)
-        journal.record("staff_message_confirmed", f"send:{message.send_ref}",
-                       {"send_ref": str(message.send_ref), "content_sha256": message.content_sha256})
+            kind=ApprovedMessage.Kind.STAFF_MESSAGE,
+            application=application,
+            recipient=draft.recipient,
+            frozen_subject=draft.subject,
+            frozen_body=draft.body,
+            content_sha256=draft.content_sha256,
+            authorized_by=actor,
+            authority=ApprovedMessage.Authority.STAFF,
+            staff_draft=draft,
+        )
+        enqueue_send(
+            message, 0
+        )  # its own non-automated kind: it runs while paused (M5, J-09)
+        event(
+            application,
+            "staff_message_confirmed",
+            {"send_ref": str(message.send_ref), "draft": str(draft.public_id)},
+            actor_type=ApplicationEvent.ActorType.STAFF,
+            actor_ref=actor,
+        )
+        journal.record(
+            "staff_message_confirmed",
+            f"send:{message.send_ref}",
+            {
+                "send_ref": str(message.send_ref),
+                "content_sha256": message.content_sha256,
+            },
+        )
     return message

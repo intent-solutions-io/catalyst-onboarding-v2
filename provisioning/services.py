@@ -41,13 +41,9 @@ class Refused(Exception):
 
 
 def can(user, permission: str) -> bool:
-    return (
-        user is not None
-        and user.is_authenticated
-        and user.is_active
-        and not user.is_superuser
-        and user.has_perm(f"provisioning.{permission}")
-    )
+    from accounts.principals import human_permission
+
+    return human_permission(user, f"provisioning.{permission}")
 
 
 def require(user, permission: str) -> None:

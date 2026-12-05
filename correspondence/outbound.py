@@ -590,6 +590,17 @@ class SendMessage:
             series = _parse_series(key, message.send_ref)
             if series is None:
                 return refuse("idempotency_key_does_not_match_the_message")
+            pending = list(
+                OutboundMessage.objects.filter(
+                    approved_message=message,
+                    attempt_series=series,
+                    status__in=(Attempt.SENDING, Attempt.UNKNOWN),
+                ).values_list("pk", flat=True)
+            )
+            if pending:
+                return Reconcile(
+                    tuple(pending)
+                )  # an exchange already happened: reconciling sends nothing
             if (
                 self.automated
                 and AutomationPause.objects.filter(
@@ -607,6 +618,26 @@ class SendMessage:
             ):
                 # 039: an agent's message (slice G's address-change pair) is automated: a pause holds it
                 return Stop(Status.QUEUED, "automation_paused")
+            from accounts.principals import delegated
+            from . import address_change
+            from .models import AgentReply
+
+            if message.kind == ApprovedMessage.Kind.AGENT_ANSWER and (
+                not AgentReply.objects.filter(
+                    approved_message=message,
+                    application=application,
+                    status=AgentReply.Status.ANSWERED,
+                    message__trust_decision="trusted",
+                    message__application=application,
+                ).exists()
+                or settings.CATALYST_AGENT_CORRESPONDENCE_ACTIVATION != 2
+                or not delegated("answer_from_knowledge_base")
+            ):
+                return refuse("agent_correspondence_not_authorized")
+            if address_change.is_change_message(
+                message
+            ) and not address_change.send_allowed(message, application):
+                return refuse("address_challenge_not_authorized")
             if message.disposition != Disposition.ACTIVE:
                 return skip("message_not_active")
             if application.stage in TERMINAL_STAGES and not declined_notice(
@@ -640,17 +671,6 @@ class SendMessage:
 
                 if not challenge_allows(message):
                     return refuse("recipient_changed")
-            pending = list(
-                OutboundMessage.objects.filter(
-                    approved_message=message,
-                    attempt_series=series,
-                    status__in=(Attempt.SENDING, Attempt.UNKNOWN),
-                ).values_list("pk", flat=True)
-            )
-            if pending:
-                return Reconcile(
-                    tuple(pending)
-                )  # an exchange already happened: reconciling sends nothing
             if hard_bounce_open(
                 application
             ):  # every kind, staff messages and resends included (9kg.3)

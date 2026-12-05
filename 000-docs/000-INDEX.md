@@ -68,8 +68,9 @@ Every document in this directory is **preliminary and subject to review** until 
 | [092-AA-AACR-remediation-a02-community-onboarding-outcomes.md](000-aars/092-AA-AACR-remediation-a02-community-onboarding-outcomes.md) | Catalyst Remediation A02 -- Community Onboarding Outcomes | See register 090 for acceptance |
 | [093-AA-AACR-remediation-a03-requirements-and-historical-authority.md](000-aars/093-AA-AACR-remediation-a03-requirements-and-historical-authority.md) | Catalyst Remediation A03 -- Requirements and Historical Authority | See register 090 for acceptance |
 | [094-AA-AACR-remediation-a04-december-change-register.md](000-aars/094-AA-AACR-remediation-a04-december-change-register.md) | Catalyst Remediation A04 -- December Change Register and Implementation Accountability | See register 090 for acceptance |
+| [095-AA-AACR-remediation-a05-bob-authority-and-case-ownership.md](000-aars/095-AA-AACR-remediation-a05-bob-authority-and-case-ownership.md) | Catalyst Remediation A05 -- Bob Authority, Service-Boundary Enforcement and Case Ownership | Candidate, see register 090 and PR checks |
 
-Next free number: `095`. Numbers 040–086 are assigned to the historical audit, including the restricted originals in [register 090](090-RA-REFF-remediation-register.md).
+Next free number: `096`. Numbers 040–086 are assigned to the historical audit, including the restricted originals in [register 090](090-RA-REFF-remediation-register.md).
 
 **After-action reports** go in `000-aars/` inside this directory (filing standard v4.5 §3.1.3): global
 `NNN`, `NNN-AA-AACR-<slug>.md`, from the template above. The phase milestones were filed as 014, 017, 020, 022, 025 and 028. The table above and register 090 list subsequent filings. Cadence: `009` section 10.

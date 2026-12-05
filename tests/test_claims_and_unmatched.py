@@ -53,6 +53,7 @@ def _run_start(app):
     app.refresh_from_db()
 
 
+@pytest.mark.usefixtures("runtime_agent")
 def test_9kg105_a_case_with_no_claims_goes_on_to_assessment_instead_of_parking(p2):
     app = verified_application()
     _strip_claims(p2, app)
@@ -67,6 +68,7 @@ def test_9kg105_a_case_with_no_claims_goes_on_to_assessment_instead_of_parking(p
     assert started.data["claims"] == "absent_proceeding" and started.data["items"] == 0
 
 
+@pytest.mark.usefixtures("runtime_agent")
 def test_9kg105_without_slice_j_a_case_with_no_claims_still_parks(p2, monkeypatch):
     monkeypatch.setattr(authority, "LIVE", authority.LIVE - {"J"})
     app = verified_application()
@@ -78,6 +80,7 @@ def test_9kg105_without_slice_j_a_case_with_no_claims_still_parks(p2, monkeypatc
     ).exists()
 
 
+@pytest.mark.usefixtures("runtime_agent")
 def test_9kg105_the_coordinator_moves_a_parked_case_on(p2, monkeypatch):
     monkeypatch.setattr(authority, "LIVE", authority.LIVE - {"J"})
     app = verified_application()
@@ -112,6 +115,7 @@ def _stranger(message, n):
     )
 
 
+@pytest.mark.usefixtures("runtime_agent")
 def test_9kg106_unthreaded_mail_from_an_open_applicant_is_attached_to_that_case(
     mailbox,
 ):
@@ -129,6 +133,7 @@ def test_9kg106_unthreaded_mail_from_an_open_applicant_is_attached_to_that_case(
     assert items.count() == 1
 
 
+@pytest.mark.usefixtures("runtime_agent")
 def test_9kg106_mail_from_unknown_senders_opens_one_rolling_digest_item(mailbox):
     _, message = sent_question(mailbox)
     for n in range(3):
@@ -145,6 +150,7 @@ def test_9kg106_mail_from_unknown_senders_opens_one_rolling_digest_item(mailbox)
     )
 
 
+@pytest.mark.usefixtures("runtime_agent")
 def test_9kg106_the_rollup_refiles_existing_unmatched_items(mailbox, monkeypatch):
     monkeypatch.setattr(authority, "LIVE", authority.LIVE - {"J"})
     _, message = sent_question(mailbox)

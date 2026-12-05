@@ -107,12 +107,14 @@ def test_t1x10_scenario_5_an_import_with_first_generation_provider_history_never
     )
 
 
+@pytest.mark.usefixtures("runtime_agent")
 def test_t1x10_scenario_6a_an_expired_link_is_re_sent_by_the_agent(p2, settings):
     lifecycle_t.test_t1x6_an_expired_link_is_resent_by_the_agent_up_to_the_limit_then_opens_the_item(
         p2, settings
     )
 
 
+@pytest.mark.usefixtures("runtime_agent")
 def test_t1x10_scenario_6b_a_dead_native_case_closes_never_declined_and_may_reapply(
     p2, settings
 ):
@@ -122,6 +124,7 @@ def test_t1x10_scenario_6b_a_dead_native_case_closes_never_declined_and_may_reap
 
 
 @pytest.mark.parametrize("legacy", ["unverified"], indirect=True)
+@pytest.mark.usefixtures("runtime_agent")
 def test_t1x10_scenario_6c_an_imported_signing_stage_case_is_never_closed(
     legacy, settings
 ):
@@ -130,6 +133,7 @@ def test_t1x10_scenario_6c_an_imported_signing_stage_case_is_never_closed(
     )
 
 
+@pytest.mark.usefixtures("runtime_agent")
 def test_t1x10_scenario_7_a_stated_withdrawal_queues_one_link_and_a_negated_one_does_nothing(
     p2,
 ):
@@ -178,6 +182,7 @@ def test_t1x10_scenario_8d_an_injected_promise_is_blocked_by_the_grounding_scree
     )
 
 
+@pytest.mark.usefixtures("runtime_agent")
 def test_t1x10_scenario_9a_a_second_address_is_trusted_only_after_both_confirmations(
     mailbox,
 ):
@@ -186,12 +191,14 @@ def test_t1x10_scenario_9a_a_second_address_is_trusted_only_after_both_confirmat
     )
 
 
+@pytest.mark.usefixtures("runtime_agent")
 def test_t1x10_scenario_9b_a_forged_confirmation_moves_nothing(mailbox):
     address_change_t.test_t1x8_a_forged_verified_yes_threaded_to_the_challenge_is_not_a_confirmation(
         mailbox
     )
 
 
+@pytest.mark.usefixtures("runtime_agent")
 def test_t1x10_scenario_10a_a_mixed_set_leaves_no_case_ownerless(p2):
     """Three cases the production dry run met on 2026-12-03: a native case awaiting a decision (the decision queue owns
     it), an assessing case with no run (the agent re-queues it), an unverified case past intake with a live link (the
@@ -225,6 +232,7 @@ def test_t1x10_scenario_10a_a_mixed_set_leaves_no_case_ownerless(p2):
     assert "0 with no owner" in out.getvalue()
 
 
+@pytest.mark.usefixtures("runtime_agent")
 def test_t1x10_scenario_10b_a_refused_action_escalates_once(case, monkeypatch):
     coordinator_t.test_t1x9_a_persistently_refused_action_escalates_once_and_stops_requeuing(
         case, monkeypatch

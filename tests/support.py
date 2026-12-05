@@ -11,12 +11,30 @@ ROOT = Path(__file__).resolve().parent.parent
 # that submits the form beside its own name, email and reason. The phone is a reserved fictional number (the UK's
 # drama range), the country a real code, the "none" ticks stand in for education and certification rows; a test about
 # rows posts them and clears the matching tick. STORED_ANSWERS is what the service records for INTAKE_ANSWERS.
-INTAKE_ANSWERS = {"residence_country": "GB", "phone_country": "GB", "phone": "+44 20 7946 0958", "interest_track": "cert_only",
-                  "age_attested": "on", "no_degree": "on", "no_certifications": "on", "verification_consent": "on"}
-STORED_ANSWERS = {"residence_country": "GB", "phone_e164": "+442079460958", "phone_country": "GB", "interest_track": "cert_only",
-                  "marketing_opt_in": False, "marketing_wording_version": "marketing-updates.v1", "age_attested": True,
-                  "education": [], "no_degree": True, "no_certifications": True, "verification_consent": True,
-                  "verification_wording_version": "credential-verification.v1"}
+INTAKE_ANSWERS = {
+    "residence_country": "GB",
+    "phone_country": "GB",
+    "phone": "+44 20 7946 0958",
+    "interest_track": "cert_only",
+    "age_attested": "on",
+    "no_degree": "on",
+    "no_certifications": "on",
+    "verification_consent": "on",
+}
+STORED_ANSWERS = {
+    "residence_country": "GB",
+    "phone_e164": "+442079460958",
+    "phone_country": "GB",
+    "interest_track": "cert_only",
+    "marketing_opt_in": False,
+    "marketing_wording_version": "marketing-updates.v1",
+    "age_attested": True,
+    "education": [],
+    "no_degree": True,
+    "no_certifications": True,
+    "verification_consent": True,
+    "verification_wording_version": "credential-verification.v1",
+}
 ADMIN_PREFIX = "CATALYST_DB_ADMIN_"
 # 6hl.10: the test process never holds CATALYST_DB_ADMIN_* (compose.yaml and ci.yml give it to the provisioning
 # step alone). The superuser-refusal probes, and the tests that must act as the administrator, take the login from
@@ -47,7 +65,14 @@ def child_env(**overrides):
 
 
 def run(cmd, timeout=60, **overrides):
-    return subprocess.run(cmd, cwd=ROOT, env=child_env(**overrides), capture_output=True, text=True, timeout=timeout)
+    return subprocess.run(
+        cmd,
+        cwd=ROOT,
+        env=child_env(**overrides),
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
 
 
 def manage_as_owner(*args):
@@ -67,8 +92,15 @@ def manage_as_owner(*args):
 
 
 # Settings a spawned worker receives, and nothing else: no owner, retention or administrator login.
-WORKER_SETTINGS = ("CATALYST_SECRET_KEY", "CATALYST_DB_HOST", "CATALYST_DB_PORT", "CATALYST_CHALLENGE_LIFETIME_SECONDS",
-                   "CATALYST_PUBLIC_BASE_URL", "CATALYST_VERIFICATION_KEY", "CATALYST_EFFECT_JOURNAL_DIR")
+WORKER_SETTINGS = (
+    "CATALYST_SECRET_KEY",
+    "CATALYST_DB_HOST",
+    "CATALYST_DB_PORT",
+    "CATALYST_CHALLENGE_LIFETIME_SECONDS",
+    "CATALYST_PUBLIC_BASE_URL",
+    "CATALYST_VERIFICATION_KEY",
+    "CATALYST_EFFECT_JOURNAL_DIR",
+)
 
 
 def worker_env(sink_dir, **overrides):
@@ -80,11 +112,18 @@ def worker_env(sink_dir, **overrides):
     env = {name: os.environ[name] for name in ("PATH", "LANG") if name in os.environ}
     env.update({name: os.environ[name] for name in WORKER_SETTINGS})
     env.update(
-        HOME="/tmp", PYTHONDONTWRITEBYTECODE="1", DJANGO_SETTINGS_MODULE="config.settings", CATALYST_ENV="test",
+        HOME="/tmp",
+        PYTHONDONTWRITEBYTECODE="1",
+        DJANGO_SETTINGS_MODULE="config.settings",
+        CATALYST_ENV="test",
         CATALYST_DB_NAME=connection.settings_dict["NAME"],
-        CATALYST_DB_USER=settings.CATALYST_DB_ROLES["app"], CATALYST_DB_PASSWORD=os.environ["CATALYST_DB_APP_PASSWORD"],
-        CATALYST_EMAIL_BACKEND="django.core.mail.backends.filebased.EmailBackend", CATALYST_EMAIL_FILE_PATH=str(sink_dir),
-        CATALYST_WORKER_LEASE_SECONDS="2", CATALYST_WORKER_POLL_SECONDS="0.1", CATALYST_WORKER_RETRY_SECONDS="0",
+        CATALYST_DB_USER=settings.CATALYST_DB_ROLES["app"],
+        CATALYST_DB_PASSWORD=os.environ["CATALYST_DB_APP_PASSWORD"],
+        CATALYST_EMAIL_BACKEND="django.core.mail.backends.filebased.EmailBackend",
+        CATALYST_EMAIL_FILE_PATH=str(sink_dir),
+        CATALYST_WORKER_LEASE_SECONDS="2",
+        CATALYST_WORKER_POLL_SECONDS="0.1",
+        CATALYST_WORKER_RETRY_SECONDS="0",
         CATALYST_EMAIL_TIMEOUT_SECONDS="1",
     )
     env.update(overrides)
@@ -94,9 +133,19 @@ def worker_env(sink_dir, **overrides):
 def worker_process(sink_dir, *args, module=None, **overrides):
     """Start a worker subprocess: the real `manage.py run_worker`, or `module` (a test child that installs
     a fault seam and then runs the same command)."""
-    cmd = [sys.executable, "-m", module] if module else [sys.executable, "manage.py", "run_worker"]
-    return subprocess.Popen([*cmd, *args], cwd=ROOT, env=worker_env(sink_dir, **overrides),
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    cmd = (
+        [sys.executable, "-m", module]
+        if module
+        else [sys.executable, "manage.py", "run_worker"]
+    )
+    return subprocess.Popen(
+        [*cmd, *args],
+        cwd=ROOT,
+        env=worker_env(sink_dir, **overrides),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
 
 
 def resume_pauses(*applications, note="synthetic resume (test setup)") -> int:
@@ -117,9 +166,18 @@ def resume_pauses(*applications, note="synthetic resume (test setup)") -> int:
         for row in rows:
             application = Application.objects.get(public_ref=row.subject_id)
             ApplicationEvent.objects.create(
-                application=application, kind="automation_resumed", actor_type=ApplicationEvent.ActorType.STAFF,
-                actor_ref="user:test-setup", data={"note": note, "paused_by": row.actor_ref, "pause_reason": row.reason,
-                                                   "system_pause": row.actor_ref == "system" or row.actor_ref.startswith("system:")})
+                application=application,
+                kind="automation_resumed",
+                actor_type=ApplicationEvent.ActorType.STAFF,
+                actor_ref="user:test-setup",
+                data={
+                    "note": note,
+                    "paused_by": row.actor_ref,
+                    "pause_reason": row.reason,
+                    "system_pause": row.actor_ref == "system"
+                    or row.actor_ref.startswith("system:"),
+                },
+            )
         return rows.delete()[0]
 
 
@@ -148,8 +206,33 @@ def place_restore_hold(reason="restore hold (test)", actor_ref="test") -> int:
 
     from config.backup import RESTORE_HOLD
 
-    with psycopg.connect(host=connection.settings_dict["HOST"], port=connection.settings_dict["PORT"],
-                         dbname=connection.settings_dict["NAME"], user=settings.CATALYST_DB_ROLES["owner"],
-                         password=os.environ["CATALYST_DB_OWNER_PASSWORD"], autocommit=True) as conn:
-        return conn.execute("INSERT INTO workflow_automationpause (subject_type, subject_id, reason, actor_ref, created_at)"
-                            " VALUES (%s, %s, %s, %s, now()) RETURNING id", [*RESTORE_HOLD, reason, actor_ref]).fetchone()[0]
+    with psycopg.connect(
+        host=connection.settings_dict["HOST"],
+        port=connection.settings_dict["PORT"],
+        dbname=connection.settings_dict["NAME"],
+        user=settings.CATALYST_DB_ROLES["owner"],
+        password=os.environ["CATALYST_DB_OWNER_PASSWORD"],
+        autocommit=True,
+    ) as conn:
+        return conn.execute(
+            "INSERT INTO workflow_automationpause (subject_type, subject_id, reason, actor_ref, created_at)"
+            " VALUES (%s, %s, %s, %s, now()) RETURNING id",
+            [*RESTORE_HOLD, reason, actor_ref],
+        ).fetchone()[0]
+
+
+def bootstrap_runtime_agent(*args, expect=0):
+    import os
+    import sys
+    from django.conf import settings
+    from django.db import connection
+
+    result = run(
+        [sys.executable, "manage.py", "catalyst_agent_account", *args],
+        CATALYST_DB_NAME=connection.settings_dict["NAME"],
+        CATALYST_DB_USER=settings.CATALYST_DB_ROLES["owner"],
+        CATALYST_DB_PASSWORD=os.environ["CATALYST_DB_OWNER_PASSWORD"],
+        CATALYST_QUALIFICATION_AUTHORITY="explicit_permission",
+    )
+    assert result.returncode == expect, (result.stdout, result.stderr)
+    return result.stdout + result.stderr

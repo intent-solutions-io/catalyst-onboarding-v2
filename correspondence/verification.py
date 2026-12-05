@@ -268,6 +268,9 @@ class SendVerification:
             if mail.key != TEMPLATE_KEY:  # bgl.5: the receipt was the verification mail
                 sent_data["template_key"] = mail.key
             self.record(claim, "verification_sent", sent_data)
+            settle_replaced_resends(
+                decision.application_id, decision.challenge_public_id, claim.id
+            )
 
         try:
             recorded = ledger.finish(
@@ -337,6 +340,23 @@ class SendVerification:
                 or application.stage not in OPEN_STAGES
             ):
                 return skip("contact already verified or application closed")
+            from accounts.principals import delegated
+            from .staff_actions import VERIFICATION_RESENT
+
+            resends = application.events.filter(
+                kind=VERIFICATION_RESENT, actor_type=ApplicationEvent.ActorType.AGENT
+            )
+            # Older agent receipts lack an action reference. A receipt before this
+            # challenge was created cannot have authorized this send.
+            agent_resend = resends.filter(
+                data__pending_action_id=claim.id
+            ).exists() or (
+                resends.exclude(data__has_key="pending_action_id")
+                .filter(occurred_at__gte=challenge.created_at)
+                .exists()
+            )
+            if agent_resend and not delegated("resend_verification"):
+                return skip("verification resend delegation unavailable")
             from .staff_items import hard_bounce_open
 
             if hard_bounce_open(
@@ -378,14 +398,37 @@ class SendVerification:
             if decision.status == Status.FAILED
             else "verification_send_skipped"
         )
+
+        def record_stop():
+            self.record(
+                claim, event, {"attempt": claim.attempt, "reason": decision.reason}
+            )
+            if decision.reason == "verification resend delegation unavailable":
+                from .staff_items import open_item
+
+                if not ContactChallenge.objects.filter(
+                    application__public_ref=claim.subject_id,
+                    application__stage__in=OPEN_STAGES,
+                    application__contact_verified_at__isnull=True,
+                    public_id=claim.input_ref,
+                    superseded_at__isnull=True,
+                    used_at__isnull=True,
+                    expires_at__gt=Now(),
+                ).exists():
+                    return
+                open_item(
+                    "agent_operational_blocker",
+                    f"verification:{claim.input_ref}",
+                    application=Application.objects.get(public_ref=claim.subject_id),
+                    pending_action_id=claim.id,
+                )
+
         if ledger.finish(
             claim,
             self,
             status=decision.status,
             error=decision.reason,
-            write=lambda: self.record(
-                claim, event, {"attempt": claim.attempt, "reason": decision.reason}
-            ),
+            write=record_stop,
         ):
             if decision.status == Status.FAILED:
                 logger.warning(
@@ -396,6 +439,46 @@ class SendVerification:
 
 
 # --- 9kg.66: the expiry of the only link -------------------------------------------------------------------------
+
+
+def settle_replaced_resends(application_id, delivered_challenge, delivered_action_id):
+    """Close only superseded agent-send blockers once the replacement's delivery is recorded."""
+    from django.db.models import CharField, Value
+    from django.db.models.functions import Cast, Concat
+    from .models import StaffItem
+    from .staff_items import resolve_item
+
+    if not ContactChallenge.objects.filter(
+        application_id=application_id,
+        public_id=delivered_challenge,
+        superseded_at__isnull=True,
+    ).exists():
+        return
+    previous = (
+        ContactChallenge.objects.filter(
+            application_id=application_id, superseded_at__isnull=False
+        )
+        .annotate(
+            item_key=Concat(Value("verification:"), Cast("public_id", CharField()))
+        )
+        .values("item_key")
+    )
+    for item in StaffItem.objects.select_for_update().filter(
+        application_id=application_id,
+        status=StaffItem.Status.OPEN,
+        reason_code="agent_operational_blocker",
+        dedupe_key__in=previous,
+    ):
+        resolve_item(
+            item,
+            code=SUPERSEDED,
+            actor_ref="system:verification_send",
+            actor_type=ApplicationEvent.ActorType.SYSTEM,
+            effects={
+                "reason": item.reason_code,
+                "replacement_action_id": delivered_action_id,
+            },
+        )
 
 
 def expired_item_key(challenge_public_id) -> str:
@@ -426,7 +509,14 @@ def close_moot_items() -> int:
     from .staff_items import resolve_item
 
     moot = (
-        StaffItem.objects.filter(reason_code=EXPIRED_ITEM, status=StaffItem.Status.OPEN)
+        StaffItem.objects.filter(
+            Q(reason_code=EXPIRED_ITEM)
+            | Q(
+                reason_code="agent_operational_blocker",
+                dedupe_key__startswith="verification:",
+            ),
+            status=StaffItem.Status.OPEN,
+        )
         .filter(
             Q(application__contact_verified_at__isnull=False)
             | ~Q(application__stage__in=OPEN_STAGES)
@@ -454,7 +544,7 @@ def close_moot_items() -> int:
                 item,
                 code=SUPERSEDED,
                 actor_ref=f"system:{EXPIRY_SWEEP}",
-                effects={"reason": EXPIRED_ITEM, "because": reason},
+                effects={"reason": item.reason_code, "because": reason},
                 actor_type=ApplicationEvent.ActorType.SYSTEM,
             ):
                 closed += 1

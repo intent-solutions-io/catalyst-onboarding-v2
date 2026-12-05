@@ -692,7 +692,7 @@ def _on_hold(app, monkeypatch):
 def _closed(app, monkeypatch):
     with transaction.atomic():
         locked = Application.objects.select_for_update(of=("self",)).get(pk=app.pk)
-        closure.close_locked(
+        closure._commit_closure(
             locked,
             "closed",
             "Synthetic closure for the test",
@@ -1122,6 +1122,7 @@ def test_bgl9_approval_restart_checks_new_holds_even_for_a_named_approver(
     assert ProvisioningRequest.objects.filter(application=app).count() == 1
 
 
+@pytest.mark.usefixtures("runtime_agent")
 def test_bgl9_answer_limit_is_nonblocking_only_with_complete_routine_mail(
     pv, monkeypatch, settings
 ):

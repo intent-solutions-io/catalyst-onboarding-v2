@@ -1,12 +1,14 @@
 # CLAUDE.md
 
-Use the PRD (002 §7) for requirements, the blueprint (011 §4.6) for controlling decisions and 039 §9 for delegated actions. Engineering reports are repository-only under 009 §2.1. Publish the indexed AAR through its implementation PR, link register 090 and shared Beads, and report the path, PR, merge SHA and status in session. This rule covers engineering reports only.
+Use the PRD (002 §7) for requirements, the blueprint (011 §4.6) for controlling decisions and 039 §9 for delegated actions. Engineering reports are repository-only under 009 §2.1. Publish the indexed AAR through its implementation PR, link register 090 and shared Beads, and report the revision and gate status for the current stage under 009 §2.3. This rule covers engineering reports only.
 
 Entry point for Claude Code. Codex and other coding agents use `AGENTS.md`.
 
 Catalyst v2 is the Django-native Solution Catalyst onboarding platform. This repository is public.
 `AGENTS.md` and `CLAUDE.md` are separate entry points; keep their shared guidance aligned and use the
 canonical documents below for detailed requirements and decisions.
+
+Numbered remediations from A05 follow 009 §2.3. Publish the candidate AAR, PR URL, exact HEAD and verification results, then stop before merge. Keep the Bead open until independent pre-merge review and explicit owner authorization for that SHA, followed by guarded merge and verified main.
 
 ## Sequential development
 
