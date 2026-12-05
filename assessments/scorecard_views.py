@@ -38,6 +38,8 @@ FIELD_LABELS = {
     "runs_capped": "Historical capped runs",
     "runs_failed": "Failed, invalid or abandoned runs",
     "staff_reruns_ending_capped_or_failed": "Staff reruns ending capped or unsuccessful",
+    "accounted_requests_on_success": "Requests accounted on successful runs",
+    "successes_with_multiple_requests": "Successful runs accounting for multiple requests",
     "succeeded_runs": "Successful runs",
     "insufficient_evidence_ratings": "Insufficient-evidence ratings",
     "reason_code": "Reason code",
@@ -65,7 +67,10 @@ def report_rows(card):
                 "reason": row.get("reason", ""),
                 "records": [
                     [
-                        (FIELD_LABELS[field], str(count))
+                        (
+                            FIELD_LABELS[field],
+                            "Not measured" if count is None else str(count),
+                        )
                         for field, count in record.items()
                     ]
                     for record in records

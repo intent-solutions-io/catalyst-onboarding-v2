@@ -25,7 +25,7 @@ mean {{ waiting.mean_days }} days; longest {{ waiting.max_days }} days.
 It does not measure the wait of undecided cases.</p>{% else %}<p>No decided cases have a waiting-time measurement.
 This report does not measure the wait of undecided cases.</p>{% endif %}
 <p>{{ questions.applications_asked }} applications received clarification questions;
-mean {{ questions.mean_questions }} questions per application asked;
+{% if questions.applications_asked %}mean {{ questions.mean_questions }} questions per application asked;{% endif %}
 {{ questions.repeated_criterion }} application/criterion pairs were asked more than once.</p>
 <h2>Exceptions</h2>
 <p>{{ exceptions.assessment_items_open }} open assessment staff items;

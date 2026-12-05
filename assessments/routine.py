@@ -42,7 +42,7 @@ from correspondence.messages import verified_address
 from correspondence.models import ApprovedMessage, Question, StaffItem
 from correspondence.staff_items import open_item
 from workflow import ledger
-from workflow.keeper import LeaseKeeper
+from workflow.keeper import LeaseKeeper, attempt_bound
 from workflow.models import AutomationPause, PendingAction
 
 from .quotas import exceeds
@@ -260,7 +260,7 @@ class RoutineAdvance:
         application, run, pack, proposals, uses = work
         try:
             with LeaseKeeper(
-                claim
+                claim, max_seconds=attempt_bound(REQUESTS)
             ):  # oc4.9: a heartbeat, and a fence before each request and before each repair
                 draft = clarify.draft(
                     application, pack, uses["clarify"], proposals, uses["draft_use"]
@@ -328,7 +328,14 @@ class RoutineAdvance:
 
                 ledger.finish(claim, self, status=Status.DONE, write=plain)
                 return
-            self._hold(claim, application, run, reason, problems=problems)
+            self._hold(
+                claim,
+                application,
+                run,
+                reason,
+                problems=problems,
+                terminal=isinstance(exc, agent.ModelRefused),
+            )
             return
         usage = {
             "draft": [draft.requests, draft.input_tokens + draft.output_tokens],
@@ -583,17 +590,21 @@ class RoutineAdvance:
 
         return (Status.DONE, reason, write, None)
 
-    def _hold_early(self, claim, application, run, reason: str, problems=()):
+    def _hold_early(
+        self, claim, application, run, reason: str, problems=(), *, terminal=False
+    ):
         # 9kg.109: why the draft or the check was refused, as fixed reason codes (agent.InvalidOutput/BudgetStop).
         detail = {"problems": list(problems)} if problems else {}
-        if claim.final:
+        if terminal or claim.final:
             return (
                 Status.DONE,
                 reason,
                 lambda: (
                     event(
                         application,
-                        "routine_hold_exhausted",
+                        "routine_model_refused"
+                        if terminal
+                        else "routine_hold_exhausted",
                         {"run": str(run.public_id), "reason": reason, **detail},
                     ),
                     open_item(
@@ -620,7 +631,9 @@ class RoutineAdvance:
             timedelta(seconds=settings.CATALYST_ROUTINE_RETRY_AFTER_SECONDS),
         )
 
-    def _hold(self, claim, application, run, reason: str, problems=()) -> None:
+    def _hold(
+        self, claim, application, run, reason: str, problems=(), *, terminal=False
+    ) -> None:
         """A self-caused hold after the pre-call (the draft or the check failed): counted, then retried like a hold."""
 
         def write():
@@ -629,7 +642,7 @@ class RoutineAdvance:
             )
 
         status, error, early_write, due = self._hold_early(
-            claim, application, run, reason, problems
+            claim, application, run, reason, problems, terminal=terminal
         )
 
         def both():

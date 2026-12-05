@@ -61,15 +61,15 @@ def test_native_intake_to_delivered_mailbox(
     settings.CATALYST_AGREEMENT_READ_MIN_INTERVAL_SECONDS = 0
     company_templates(otp)
     activate(settings)
-    settings.CATALYST_ASSESSMENT_PROMPT_PACK = "assessment_v5"
-    settings.CATALYST_SELECTION_POLICY_PACKS = {"SP-PRACTICE-1": "assessment_v5"}
+    settings.CATALYST_ASSESSMENT_PROMPT_PACK = "assessment_v6"
+    settings.CATALYST_SELECTION_POLICY_PACKS = {"SP-PRACTICE-1": "assessment_v6"}
     settings.CATALYST_ASSESSMENT_LIVE_BASE_URL = "https://model.example.org/v1"
     settings.CATALYST_PROVIDER_ALLOWED_HOSTS = ["model.example.org"]
     settings.CATALYST_ASSESSMENT_API_KEY = "synthetic-never-sent"
     settings.CATALYST_MINIMAX_REQUESTS_PER_MINUTE = 10
     record_approval(otp.committed)
-    result, _, _ = reported()
-    text = result.criteria[0].citations[0].quote
+    result, _, source = reported()
+    text = source.items["C1"].text
     seen = scripted(monkeypatch, result.model_dump())
     monkeypatch.setattr(live, "build", lambda *args, **kwargs: agent.TEST_MODEL)
     monkeypatch.setattr(agent._models, "ALLOW_MODEL_REQUESTS", False)

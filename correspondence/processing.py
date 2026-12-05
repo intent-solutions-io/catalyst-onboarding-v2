@@ -1443,7 +1443,16 @@ def _apply_outcomes(
     event(
         application,
         "question_outcomes_confirmed",
-        {"message": str(message.public_id), "count": len(links), **(effects or {})},
+        {
+            "message": str(message.public_id),
+            "count": len(links),
+            "text_sha256": message.derived_text_sha256,
+            "outcomes": {
+                str(link.question.public_id): outcomes[link.question_id]
+                for link in links
+            },
+            **(effects or {}),
+        },
         actor_type=actor_type,
         actor_ref=actor,
     )

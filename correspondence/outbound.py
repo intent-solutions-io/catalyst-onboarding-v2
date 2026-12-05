@@ -619,7 +619,7 @@ class SendMessage:
                 # 039: an agent's message (slice G's address-change pair) is automated: a pause holds it
                 return Stop(Status.QUEUED, "automation_paused")
             from accounts.principals import delegated
-            from . import address_change
+            from . import address_change, knowledge
             from .models import AgentReply
 
             if message.kind == ApprovedMessage.Kind.AGENT_ANSWER and (
@@ -634,6 +634,12 @@ class SendMessage:
                 or not delegated("answer_from_knowledge_base")
             ):
                 return refuse("agent_correspondence_not_authorized")
+            if (
+                message.kind == ApprovedMessage.Kind.AGENT_ANSWER
+                and message.reproducible_inputs.get("grounding")
+                != knowledge.GROUNDING_VERSION
+            ):
+                return refuse("knowledge_answer_requires_review")
             if address_change.is_change_message(
                 message
             ) and not address_change.send_allowed(message, application):

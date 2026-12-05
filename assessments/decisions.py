@@ -250,18 +250,23 @@ def decision_state(application) -> dict:
     except packs.PackRefused:
         pack = None
     manifest = snapshot.manifest(application, pack) if pack is not None else None
-    current = snapshot.snapshot_sha256(manifest) if manifest is not None else ""
-    succeeded = (
-        (
-            AssessmentRun.objects.filter(
-                application=application, status="succeeded", snapshot_sha256=current
+    current, succeeded = "", None
+    if manifest is not None:
+        current = snapshot.snapshot_sha256(manifest)
+        historical = snapshot.historical_manifest(manifest)
+        candidates = application.assessment_runs.filter(status="succeeded")
+        succeeded = candidates.filter(snapshot_sha256=current).order_by("-id").first()
+        if succeeded is None:
+            historical_digest = snapshot.snapshot_sha256(historical)
+            succeeded = (
+                candidates.filter(snapshot_sha256=historical_digest)
+                .order_by("-id")
+                .first()
             )
-            .order_by("-id")
-            .first()
-        )
-        if current
-        else None
-    )
+            if succeeded is not None or (
+                run is not None and run.snapshot_sha256 == historical_digest
+            ):
+                manifest, current = historical, historical_digest
     from applications import geographic_review
 
     geography = geographic_review.evidence(application)

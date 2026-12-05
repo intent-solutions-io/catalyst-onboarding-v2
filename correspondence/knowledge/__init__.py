@@ -132,3 +132,57 @@ def select(questions) -> tuple[tuple, tuple]:
         for e in hits:
             chosen[e.id] = e
     return tuple(chosen[k] for k in sorted(chosen)), tuple(uncovered)
+
+
+# Only whole, reviewed questions. Entry topics are retrieval hints and do not authorize an exact answer.
+EXACT_QUESTIONS = {
+    "are there any fees to join the programme at all?": "cost-of-joining",
+    "is it free to apply?": "cost-of-joining",
+    "is it free to join?": "cost-of-joining",
+    "is there a membership fee?": "cost-of-joining",
+    "must i pay something when i apply to join the programme?": "cost-of-joining",
+    "what does it cost to join the programme?": "cost-of-joining",
+    "how do i register for the exam?": "exam-registration",
+    "where do i book the exam?": "exam-registration",
+    "what account do i use to register for the exam?": "company-mailbox",
+    "what are the onboarding steps?": "onboarding-steps",
+    "does joining guarantee me a job?": "what-joining-means",
+}
+GROUNDING_VERSION = "complete_entries_v1"
+
+
+def reviewed_entry(questions):
+    """A positive whole-question intent binding; retrieval keywords alone never authorize a reply."""
+    if len(questions) != 1:
+        return None
+    key = " ".join(questions[0].casefold().split())
+    entry = by_id(EXACT_QUESTIONS[key]) if key in EXACT_QUESTIONS else None
+    return entry if entry and entry.status == ESTABLISHED else None
+
+
+def covers_whole_message(body: str, questions) -> bool:
+    """One complete question with at most a salutation and closing. Other obligations stay open."""
+    if len(questions) != 1:
+        return False
+    question = questions[0]
+    if (
+        not question.endswith("?")
+        or question.count("?") != 1
+        or re.search(r"[.!;]\s", question)
+    ):
+        return False
+    before, match, after = body.strip().partition(question)
+    greeting = before.strip().casefold().rstrip(".,!")
+    closing = after.strip().casefold().rstrip(".!")
+    return (
+        bool(match)
+        and greeting in {"", "hi", "hello", "hello team", "hi team"}
+        and closing in {"", "thanks", "thank you"}
+    )
+
+
+def approved_text(cited):
+    """Send whole established entries with their qualifications. Never reconstruct facts from model prose."""
+    if not cited or any(e.status != ESTABLISHED or by_id(e.id) != e for e in cited):
+        return None
+    return "\n\n".join(e.answer for e in cited)

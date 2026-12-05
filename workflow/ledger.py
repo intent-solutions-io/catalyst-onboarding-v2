@@ -69,6 +69,10 @@ class LeaseLost(Exception):
     """The action is no longer running under this claim's lease token."""
 
 
+class SubjectPaused(Exception):
+    """A new external request was withheld after the subject was paused mid-attempt."""
+
+
 class LeftForRecovery(Exception):
     """Raised by a handler whose external effect may have happened but whose result could not be recorded.
     The action stays `running`; lease expiry hands it to the next claim (D-20 for redeliverable kinds)."""
@@ -280,6 +284,25 @@ def run_one(registry=None) -> bool:
         handler.run(claim)
     except OperationalError, InterfaceError:
         raise  # the database is unavailable: the loop reconnects, and lease expiry recovers the claim
+    except SubjectPaused:
+        # The interrupted attempt may already have consumed provider capacity. Preserve
+        # its number and reservations. The normal claim filter waits for authorized resume.
+        def interrupted():
+            handler.record(
+                claim, "action_paused_during_attempt", {"attempt": claim.attempt}
+            )
+            if claim.final:
+                PendingAction.objects.filter(pk=claim.id).update(
+                    max_attempts=F("max_attempts") + 1
+                )
+
+        finish(
+            claim,
+            handler,
+            status=Status.QUEUED,
+            error="automation_paused",
+            write=interrupted,
+        )
     except LeftForRecovery as exc:
         logger.warning(
             "action %s (%s) attempt %s: result not recorded (%s); left for lease recovery",

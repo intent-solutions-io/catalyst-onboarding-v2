@@ -1434,6 +1434,14 @@ def test_9kg99_a_reading_that_satisfies_every_question_is_applied_and_the_case_i
     second = AssessmentRun.objects.filter(application=app).order_by("id").last()
     assert (second.round, second.trigger) == (2, "answers_confirmed")
     assert second.snapshot["answers"][0]["outcome"] == "satisfied"
+    provenance = second.snapshot["answers"][0]["provenance"]
+    assert provenance["accepted_by"] == "reply_policy"
+    assert provenance["interpretation"] == str(done.public_id)
+    receipt = app.events.get(
+        pk=provenance["confirmation_event"], actor_type="applicant"
+    )
+    assert receipt.created_txid == confirmed.created_txid
+    assert "applicant confirmation: confirmed for this answer" in seen["prompts"][-1]
     assert seen["calls"] == 2  # the reading, then the reassessment
     # the reassessment recommends hold, so the routine policy leaves the decision to a person: nothing was admitted
     assert (

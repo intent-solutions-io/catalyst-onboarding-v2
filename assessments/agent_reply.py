@@ -10,10 +10,10 @@
    three passes; an `AgentReply` row is recorded before any call (it counts against the budget);
 2. the model passes, outside any transaction, under a `LeaseKeeper`, through `agent.run_checked`
    (`assessments.respond`): read the email (intent and the applicant's own questions); for a question or a request
-   for help, select the established knowledge entries deterministically (`correspondence.knowledge.select`); when every
-   question is covered, draft the answer from those entries and check it in a second pass;
+   for help, select the established knowledge entries deterministically (`correspondence.knowledge.select`); when the entire message is covered, use an exact established answer for a recognized standalone question, or
+   draft and check a reply containing only complete approved entries;
 3. the record transaction. At level 1 (shadow) the reading is recorded and nothing else happens. At level 2:
-   - a checked (`pass`) answer to fully covered questions is frozen as an `agent_answer` message (authority `agent`,
+   - an exact or checked answer to fully covered questions is frozen as an `agent_answer` message (authority `agent`,
      signed as Bob with the disclosure line, the cited entry ids and versions and the knowledge digest in its
      reproducible inputs) and queued on the normal sender, within the per-application daily cap; the reply's review
      item is resolved when the reply answers no question of ours (otherwise the interpretation path still owns it);
@@ -25,7 +25,7 @@
      decision required; the reply and its review item stay open for the person;
    - an answer, a correction or anything else is recorded; the existing paths handle it.
 
-Nothing the model wrote leaves without the check, the activation and the authority matrix. A failure of the model or
+Only complete established knowledge entries leave. A model-selected answer also requires the checking pass. A failure of the model or
 the budget leaves the reply with staff exactly as before, with the reason recorded.
 """
 
@@ -52,7 +52,13 @@ from correspondence.models import (
     StaffItem,
 )
 from correspondence.rendering import canonical_digest, first_name
-from correspondence.staff_items import event, hard_bounce_open, open_item, resolve_item
+from correspondence.staff_items import (
+    event,
+    hard_bounce_open,
+    identity_held,
+    open_item,
+    resolve_item,
+)
 from workflow import ledger
 from workflow.keeper import LeaseKeeper, attempt_bound
 from workflow.models import AutomationPause, PendingAction
@@ -149,8 +155,8 @@ ESCALATIONS = {
         "The answer to the questions the agent could not answer.",
     ),
     "operational_blocker": (
-        "The agent did not send its checked answer: it stated something no cited entry states (a number, a price, "
-        "a date or a commitment), or there was no verified address, a hard bounce, a pause or the daily cap.",
+        "The agent did not send an answer: its wording differed from the complete approved entries, "
+        "or a delivery, identity, pause or daily-limit safeguard intervened.",
         "Send the answer personally or clear the blocker.",
         "How the applicant gets their answer.",
     ),
@@ -227,9 +233,49 @@ def escalate(application, message, row, code: str, attempted: list) -> StaffItem
     return item
 
 
-def freeze_answer(application, message, body: str, cited) -> ApprovedMessage | None:
-    """The checked answer as one frozen message on the normal sender, or None when it may not be sent."""
+def freeze_answer(application, message, result):
+    """Authorize the exact facts, whole source, current case and recipient at the frozen-message boundary."""
     from correspondence.outbound import enqueue_send
+    from . import respond
+
+    reading = result["reading"].output
+    questions = reading.applicant_questions
+    attempted = ["read", "knowledge_selection"]
+    entry = knowledge.reviewed_entry(questions)
+    if entry is None or entry not in result["entries"]:
+        return None, "outside_authority", attempted
+    cited = [entry]
+    if result.get("exact"):
+        attempted.append("exact_approved_answer")
+        if message.derived_text.strip() != questions[0].strip():
+            return None, "outside_authority", attempted
+        body, method = entry.answer, "exact_question"
+    else:
+        draft, check = result["draft"], result["check"]
+        attempted.append("draft")
+        if draft is None or draft.output.unanswerable:
+            return None, "outside_authority", attempted
+        attempted.append("check")
+        if check is None or check.output.verdict != "pass":
+            return None, "outside_authority", attempted
+        if draft.output.cites != [entry.id]:
+            return None, "outside_authority", attempted
+        body, method = draft.output.body, "checked_entries"
+
+    if (
+        reading.intent not in ANSWER_INTENTS
+        or any(a.outcome != "not_addressed" for a in reading.answers)
+        or result["uncovered"]
+        or keyword_escalation(message.derived_text)
+        or not _whole_question(application, message, questions)
+    ):
+        return None, "outside_authority", attempted
+    if (
+        knowledge.approved_text(cited) != body
+        or respond.body_problems(body, cited)
+        or respond.grounding_problems(body, cited)
+    ):
+        return None, "operational_blocker", [*attempted, "grounding_screen"]
 
     recipient = verified_address(application)
     if (
@@ -237,16 +283,13 @@ def freeze_answer(application, message, body: str, cited) -> ApprovedMessage | N
         or activation() != 2
         or recipient is None
         or hard_bounce_open(application)
+        or identity_held(application)
         or application.stage in TERMINAL
-        or message.application_id != application.pk
-        or message.trust_decision != "trusted"
         or AutomationPause.objects.filter(
             subject_type="application", subject_id=application.public_ref
         ).exists()
     ):
-        return None
-    if not cited:
-        return None
+        return None, "operational_blocker", attempted
     text = compose(application, body)
     subject = with_reference(SUBJECT, application.reference)
     approved = ApprovedMessage.objects.create(
@@ -263,11 +306,20 @@ def freeze_answer(application, message, body: str, cited) -> ApprovedMessage | N
             "knowledge_digest": knowledge.digest(),
             "authority_version": authority.VERSION,
             "reply": str(message.public_id),
-            "check": "pass",
+            "check": "pass" if method == "checked_entries" else "exact_question",
+            "grounding": knowledge.GROUNDING_VERSION,
         },
     )
     enqueue_send(approved, 0)
-    return approved
+    return approved, "", attempted
+
+
+def _whole_question(application, message, questions):
+    return (
+        message.auto_markers.get("full_plain_reply") is True
+        and reply_review.reviewable(message, application)
+        and knowledge.covers_whole_message(message.derived_text, questions)
+    )
 
 
 class AgentReplyAction:
@@ -542,7 +594,23 @@ class AgentReplyAction:
         out["entries"], out["uncovered"] = entries, uncovered
         if uncovered or not entries or not permitted_call(2):
             return out
-        draft = respond.draft(questions, entries, names)
+        message = InboundMessage.objects.select_related("application").get(
+            public_id=request.message_id
+        )
+        if any(
+            a.outcome != "not_addressed" for a in reading.output.answers
+        ) or not _whole_question(message.application, message, questions):
+            out["uncovered"] = questions
+            return out
+        entry = knowledge.reviewed_entry(questions)
+        if entry is None or entry not in entries:
+            out["uncovered"] = questions
+            return out
+        if message.derived_text.strip() == questions[0].strip():
+            out["exact"] = True
+            return out
+        out["entries"] = (entry,)
+        draft = respond.draft(questions, (entry,), names)
         out["draft"] = draft
         if draft.output.unanswerable or not permitted_call(2):
             return out
@@ -620,67 +688,37 @@ class AgentReplyAction:
             code = "legal_interpretation"
         elif intent in ANSWER_INTENTS and reading.output.applicant_questions:
             attempted.append("knowledge_selection")
-            draft, check = result["draft"], result["check"]
+            limit = getattr(settings, "CATALYST_AGENT_REPLIES_PER_APPLICATION_DAILY", 0)
+            approved = None
             if result["uncovered"] or not result["entries"]:
                 code = "outside_authority"
-            elif draft is None or draft.output.unanswerable:
-                attempted.append("draft")
-                code = "outside_authority"
-            elif check is None or check.output.verdict != "pass":
-                attempted += ["draft", "check"]
-                code = "outside_authority"
-            else:
-                attempted += ["draft", "check"]
-                cited = [
-                    e for e in result["entries"] if e.id in set(draft.output.cites)
-                ]
-                from .respond import grounding_problems
-
-                ungrounded = grounding_problems(draft.output.body, cited)
-                limit = getattr(
-                    settings, "CATALYST_AGENT_REPLIES_PER_APPLICATION_DAILY", 0
-                )
-                if ungrounded:
-                    attempted.append("grounding_screen")
-                    approved = None
-                elif (
-                    AutomationPause.objects.filter(
-                        subject_type="application", subject_id=application.public_ref
-                    ).exists()
-                    or type(limit) is not int
-                ):
-                    approved = None
-                elif answered_today(application) >= limit:
+            elif type(limit) is not int or answered_today(application) >= limit:
+                code = "operational_blocker"
+                if type(limit) is int:
                     provenance["mail_hold_cause"] = "answer_daily_cap"
-                    approved = None
-                else:
-                    approved = freeze_answer(
-                        application, message, draft.output.body, cited
-                    )
-                if approved is None:
-                    code = "operational_blocker"
-                else:
-                    finish(
-                        AgentReply.Status.ANSWERED,
-                        entries=[e.ref for e in cited],
-                        approved_message=approved,
-                    )
-                    event(
-                        application,
-                        "agent_answer_queued",
-                        {
-                            "message": str(message.public_id),
-                            "reply": str(row.public_id),
-                            "send_ref": str(approved.send_ref),
-                            "knowledge": [e.ref for e in cited],
-                        },
-                        actor_type=ApplicationEvent.ActorType.AGENT,
-                        actor_ref=ACTOR,
-                    )
-                    if reply_review.needs_personal_review(application, message):
-                        return None  # the answer was sent; the separate eligibility question remains open
-                    self._settle_review(message, "answered_by_agent")
+            else:
+                approved, code, attempted = freeze_answer(application, message, result)
+            if approved is not None:
+                refs = approved.reproducible_inputs["knowledge"]
+                finish(
+                    AgentReply.Status.ANSWERED, entries=refs, approved_message=approved
+                )
+                event(
+                    application,
+                    "agent_answer_queued",
+                    {
+                        "message": str(message.public_id),
+                        "reply": str(row.public_id),
+                        "send_ref": str(approved.send_ref),
+                        "knowledge": refs,
+                    },
+                    actor_type=ApplicationEvent.ActorType.AGENT,
+                    actor_ref=ACTOR,
+                )
+                if reply_review.needs_personal_review(application, message):
                     return None
+                self._settle_review(message, "answered_by_agent")
+                return None
         if code:
             item = escalate(application, message, row, code, attempted)
             finish(AgentReply.Status.ESCALATED, code, staff_item_id=item.pk)

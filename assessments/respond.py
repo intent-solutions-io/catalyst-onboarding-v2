@@ -6,12 +6,12 @@ fence, the timeout and the repair limit exist once; test models only outside an 
   withdrawal, help, legal, other), up to five of the applicant's own questions as exact quotes, and per question we
   asked the same outcome and quotes interpret_v1 gives. Every quote must occur exactly once in the applicant's own
   text (the interpreter's rule), so a question can never be something the model invented.
-- `draft` (pack `answer_v1`, purpose `knowledge_answer_draft`): a plain-text answer that may cite only the entries
+- `draft` (pack `answer_v2`, purpose `knowledge_answer_draft`): a plain-text answer that may cite only the entries
   offered (`correspondence.knowledge.select` chose them deterministically). The deterministic check refuses a draft
   that cites anything else, cites nothing, carries a link no cited entry carries, a contact, markup or
   credential-like text.
 - `check` (pack `answercheck_v1`, purpose `knowledge_answer_check`): a second pass with no memory of the first says
-  `pass`, `revise` or `needs_human` with its issues. Only `pass` lets the answer be sent.
+  `pass`, `revise` or `needs_human` with its issues. A pass is required for modeled drafts. The freeze service separately requires whole approved entry text.
 
 What leaves Catalyst: the questions we asked and the applicant's visible text (as for interpretation), then the
 applicant's questions (scrubbed) and the approved entry texts, then the draft. Nothing else.
@@ -298,7 +298,9 @@ def draft(questions, entries, names: tuple):
     use = approval.Use(
         "knowledge_answer_draft", pack.name, pack.sha256, None, DRAFT_SCHEMA_VERSION
     )
-    fields = frozenset({"applicant_questions[].quote", "knowledge[].answer"})
+    fields = frozenset(
+        {"applicant_questions[].quote", "knowledge[].entry_id", "knowledge[].answer"}
+    )
     return agent.run_checked(
         pack.system, prompt, KnowledgeDraft, check, use, fields=fields
     )
@@ -328,7 +330,12 @@ def check(questions, entries, names: tuple, body: str):
         "knowledge_answer_check", pack.name, pack.sha256, None, CHECK_SCHEMA_VERSION
     )
     fields = frozenset(
-        {"applicant_questions[].quote", "knowledge[].answer", "draft.body"}
+        {
+            "applicant_questions[].quote",
+            "knowledge[].entry_id",
+            "knowledge[].answer",
+            "draft.body",
+        }
     )
     return agent.run_checked(
         pack.system, prompt, KnowledgeCheck, verify, use, fields=fields

@@ -117,12 +117,21 @@ def test_incomplete_activation_keeps_the_cohort_boundary(settings, change, value
 def reported():
     rubric = pack.load("assessment_v4")
     text = "I implemented the parser and want to practice testing streaming parsers."
+    # One applicant statement provides both the work example and the personal role.
+    # Select the distinct practice-goal clause from that same source for purpose fit.
+    supporting_quotes = {
+        "work_quality": "I implemented the parser",
+        "contribution": "I implemented the parser",
+        "purpose_fit": "want to practice testing streaming parsers",
+    }
     findings = [
         {
             "criterion_id": c["id"],
             "rating": "partly_supported",
             "summary": "A specific applicant statement.",
-            "citations": [{"evidence_alias": "C1", "quote": text}],
+            "citations": [
+                {"evidence_alias": "C1", "quote": supporting_quotes[c["id"]]}
+            ],
         }
         for c in rubric.criteria
     ]
