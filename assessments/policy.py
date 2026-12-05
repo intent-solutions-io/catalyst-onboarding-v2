@@ -25,13 +25,14 @@ of evidence, 019 section 5): no evidence means capability unknown, never a lack 
 """
 
 from dataclasses import dataclass
+from difflib import SequenceMatcher
+from itertools import combinations
+import re
 
 from .quotas import exceeds
-from .schema import AssessmentOutput, ProposedQuestion
+from .schema import AssessmentOutput, MIN_QUOTE_CHARS, ProposedQuestion
 
-VERSION = (
-    "2"  # approved self-report criteria; old rubrics retain their evidence requirement
-)
+VERSION = "3"  # community self-reports must distinguish the evidence for materially different criteria
 ADVANCE, ASK, HOLD, NEEDS_HUMAN = (
     "advance_to_nda",
     "ask_a_question",
@@ -138,6 +139,44 @@ def _at_least(rank: dict, value: str, threshold: str) -> bool:
     return rank[value] >= rank[threshold]
 
 
+def _distinct_passages(left: tuple, right: tuple) -> bool:
+    """Overlapping clips of one brief statement do not establish distinct support."""
+    match = SequenceMatcher(None, left, right, autojunk=False).find_longest_match()
+    if match.size == min(len(left), len(right)):
+        return (
+            False  # same quote or wholly contained, regardless of alias or punctuation
+        )
+    if match.size < 2:
+        return True
+    # Adjacent clipping can move both endpoints. Only group these clips when
+    # their shared contiguous wording dominates both and neither has a full
+    # citation's worth of separate material. An incidental shared phrase is fine.
+    common_chars = sum(map(len, left[match.a : match.a + match.size]))
+    longest = max(sum(map(len, left)), sum(map(len, right)))
+    return common_chars * 2 <= longest or longest - common_chars >= MIN_QUOTE_CHARS
+
+
+def _undifferentiated_statements(output, required_statements) -> bool:
+    if len(required_statements) < 2:
+        return False
+    # One source can support every criterion. One passage may also support work
+    # and contribution together. Look for differentiated support across findings.
+    groups = {
+        frozenset(
+            tuple(re.findall(r"[^\W_]+", citation.quote.casefold()))
+            for citation in finding.citations
+        )
+        for finding in output.criteria
+        if finding.criterion_id in required_statements
+    }
+    return not any(
+        _distinct_passages(left, right)
+        for first, second in combinations(groups, 2)
+        for left in first
+        for right in second
+    )
+
+
 def meets_advance(
     output: AssessmentOutput, facts: Facts, thresholds: Thresholds
 ) -> str:
@@ -168,6 +207,8 @@ def meets_advance(
             and not any(c.evidence_alias.startswith("E") for c in finding.citations)
         ):
             return "rating_rests_on_claims_only"
+    if _undifferentiated_statements(output, facts.required & facts.self_report):
+        return "undifferentiated_criterion_evidence"
     return ""
 
 

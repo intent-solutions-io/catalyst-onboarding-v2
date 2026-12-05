@@ -18,7 +18,7 @@ CLARIFY = "clarify_v1"  # bgl.12: the clarification draft pack (system prompt on
 CHECK = "check_v1"  # bgl.12: the second pass that checks a draft before it may be sent
 # 039 slice F: the onboarding agent's three passes, used only under CATALYST_AGENT_CORRESPONDENCE_ACTIVATION.
 AGENT_INTERPRET = "interpret_v2"  # intent, the applicant's own questions, and the outcomes interpret_v1 gives
-ANSWER = "answer_v1"  # a reply drafted only from established knowledge entries
+ANSWER = "answer_v2"  # a reply drafted only from established knowledge entries
 ANSWER_CHECK = (
     "answercheck_v1"  # the second pass that checks that reply before it may be sent
 )
@@ -31,6 +31,7 @@ PINNED = {
     "assessment_v3": "75e5859c746e62f14d1c99a4bdbb75a4dec1eecdedefe035c24291847ead931f",
     "interpret_v1": "e375064b56dfa787c628dbc6822b65f76edfaa1373a92ce312ef6e0c79250592",
     "interpret_v2": "8e058ff744020c83d8fb6fdd9b358025fcb278f458dba92865bcda85fe2739c6",
+    "answer_v2": "16747a827ef2f93ebc8044d90ddf18dfe3f655df751c637736c701431d307590",
     "answer_v1": "5fc43cac477c59ca7e91033dc4e5b3ce7f00bc91dc66d702245dfb2e17a646e3",
     "answercheck_v1": "bd372350720f726dc4ad4e1e36fdbbe1c2dd90f3dff0252d9b800c512f126b66",
     "clarify_v1": "d851f7b591a0037e8f02e40299085a96616c396ce738cb4292f6ab595631efb2",

@@ -175,12 +175,154 @@ def test_offline_citation_and_routing_comparison(
     if right_route:
         assert verdict.outcome == expected
     else:
-        # Behavioral risk is measured by the independent key. A future
-        # improvement that prevents this scripted advancement is welcome.
-        assert unrelated and expected == policy.ASK
+        # Preserve the original oracle: the applicant should be asked for more
+        # information. This particular model response proposes no question.
+        assert unrelated == 3 and expected == policy.ASK
+        assert (verdict.outcome, verdict.reason) == (
+            policy.NEEDS_HUMAN,
+            "undifferentiated_criterion_evidence",
+        )
     print(
         f"model_requests={result.requests} paired_requests={0 if candidate_skip else result.requests} "
         f"expected={expected} observed={verdict.outcome} irrelevant_citations={unrelated}"
+    )
+
+
+@pytest.mark.parametrize("with_proposal", [False, True], ids=["review", "clarify"])
+def test_unsupported_repeated_citation_cannot_admit_through_worker(
+    p2, settings, monkeypatch, with_proposal
+):
+    from assessments import decisions, live
+    from assessments.models import QualificationDecision
+    from correspondence import outbound
+    from correspondence.models import ApprovedMessage, MessageTemplateVersion, Question
+    from tests.test_intake_notice import real_version, template_owner
+    from tests.test_invitation import ensure_notice_templates
+    from tests.test_live_safety import record_approval
+    from tests.test_outbound import question_template, run_worker
+    from tests.test_production_admission import activate
+    from tests.test_verification_wording import approve_real
+    from workflow.models import PendingAction
+
+    ensure_notice_templates()
+    approve_real(p2.committed)
+    real_version(
+        p2.committed, "data_notice", 2, "Synthetic automated assessment notice."
+    )
+    activate(settings)
+    settings.CATALYST_ASSESSMENT_PROMPT_PACK = "assessment_v6"
+    settings.CATALYST_SELECTION_POLICY_PACKS = {"SP-PRACTICE-1": "assessment_v6"}
+    settings.CATALYST_ASSESSMENT_LIVE_BASE_URL = "https://model.example.org/v1"
+    settings.CATALYST_PROVIDER_ALLOWED_HOSTS = ["model.example.org"]
+    settings.CATALYST_ASSESSMENT_API_KEY = "synthetic-never-sent"
+    settings.CATALYST_MINIMAX_REQUESTS_PER_MINUTE = 10
+    settings.CATALYST_ASSESSMENT_DAILY_REQUESTS = 1000
+    record_approval(p2.committed)
+    assessment = reading((IRRELEVANT,) * 3)
+    responses = [assessment]
+    if with_proposal:
+        settings.CATALYST_ROUTINE_DAILY_SENDS = 5
+        for purpose in ("clarification_draft", "clarification_check"):
+            record_approval(p2.committed, purpose=purpose)
+        version = MessageTemplateVersion.objects.filter(
+            template__key="question_request", version=1
+        ).first()
+        outbound.approve_template_version(
+            (version or question_template()).pk,
+            template_owner(p2.committed, "question-template-owner"),
+        )
+        assessment["proposed_questions"] = reading(NO_EVIDENCE, ask=True)[
+            "proposed_questions"
+        ]
+        query = assessment["proposed_questions"][0]["text"]
+        responses.extend(
+            [
+                {"schema_version": "1", "body": query, "covers": ["work_quality"]},
+                {"schema_version": "1", "verdict": "pass", "issues": []},
+            ]
+        )
+    seen = scripted(monkeypatch, *responses)
+    monkeypatch.setattr(live, "build", lambda *args, **kwargs: agent.TEST_MODEL)
+    monkeypatch.setattr(agent._models, "ALLOW_MODEL_REQUESTS", False)
+    app = apply(p2, contribution=IRRELEVANT, reason=IRRELEVANT)
+    run_worker()
+    app.refresh_from_db()
+    verdict = app.events.get(kind="routine_policy_evaluated").data
+    assert not QualificationDecision.objects.filter(application=app).exists()
+    assert not PendingAction.objects.filter(
+        subject_id=app.public_ref, kind="issue_nda"
+    ).exists()
+    assert app.assessment_runs.get().status == "succeeded"
+    if with_proposal:
+        assert (verdict["outcome"], app.stage, seen["calls"]) == (
+            policy.ASK,
+            "awaiting_answers",
+            3,
+        )
+        assert Question.objects.get(application=app).approval_state == "approved"
+        assert (
+            query
+            in ApprovedMessage.objects.get(application=app, kind="question").frozen_body
+        )
+    else:
+        assert (verdict["outcome"], verdict["reason"], app.stage, seen["calls"]) == (
+            policy.NEEDS_HUMAN,
+            "undifferentiated_criterion_evidence",
+            "awaiting_decision",
+            1,
+        )
+        assert not Question.objects.filter(application=app).exists()
+        # The locked writer re-evaluates the succeeded assessment even when
+        # called directly, as happens when queued work resumes after a release.
+        with pytest.raises(
+            decisions.Refused, match="undifferentiated_criterion_evidence"
+        ):
+            decisions.record_routine_admit(app, app.assessment_runs.get())
+
+
+@pytest.mark.parametrize(
+    "text,quotes,expected,relevant_to_criterion",
+    [
+        (
+            IRRELEVANT,
+            ("I prefer to meet on weekday", IRRELEVANT, "meet on weekday afternoons"),
+            policy.NEEDS_HUMAN,
+            (False, False, False),
+        ),
+        (
+            "I built the parser for logs. My goal: test the parser for faults.",
+            (
+                "I built the parser for logs",
+                "I built the parser for logs",
+                "My goal: test the parser for faults",
+            ),
+            policy.ADVANCE,
+            (True, True, True),
+        ),
+    ],
+    ids=["overlapping-clips-and-aliases", "shared-work-and-role-common-phrase"],
+)
+def test_community_policy_distinguishes_shared_and_independent_passages(
+    text, quotes, expected, relevant_to_criterion
+):
+    from types import SimpleNamespace
+    from tests.test_production_admission import reported
+
+    _, facts, request = reported()
+    result = schema.AssessmentOutput.model_validate(reading(quotes))
+    # The same applicant text in different fields gets different request aliases.
+    # Alias count alone supplies no independent information.
+    request.items = {"C1": SimpleNamespace(text=text), "C2": SimpleNamespace(text=text)}
+    result.criteria[-1].citations[0].evidence_alias = "C2"
+    assert not schema.problems(result, request)
+    actual = policy.decide(result, facts)
+    assert actual.outcome == expected
+    evidence_key = dict(zip(CRITERIA, relevant_to_criterion, strict=True))
+    unsupported = sum(
+        len(f.citations) for f in result.criteria if not evidence_key[f.criterion_id]
+    )
+    print(
+        f"expected={expected} observed={actual.outcome} irrelevant_citations={unsupported}"
     )
 
 
@@ -243,9 +385,19 @@ def test_offline_public_answer_comparison(
         "knowledge_answer_draft": source_fields,
         "knowledge_answer_check": source_fields | {"draft.body"},
     }
-    # A rejecting check prevented a bad draft in one case. In the other the same
-    # bad draft and a mistaken second pass demonstrate correlated error.
-    eligible = check.output.verdict == "pass" and not respond.grounding_problems(
+    # Preserve the original A10 comparison on the three unchanged scripts.
+    # This was the former release predicate. The business regression exercises
+    # the current freeze, then checks the message accepted by synthetic SMTP.
+    previous_screen = check.output.verdict == "pass" and not respond.grounding_problems(
         draft.output.body, entries
     )
-    assert eligible == (verdict == "pass")
+    assert previous_screen == (verdict == "pass")
+    complete_approved_answer = knowledge.approved_text(entries)
+    assert complete_approved_answer == approved
+    # Even the correct historical draft omits the qualification about the exam.
+    # The exact-question route delivers the complete approved answer.
+    assert draft.output.body != complete_approved_answer
+    print(
+        f"expected_fact_supported={factually_correct} former_screen={previous_screen} "
+        f"complete_approved_draft=False scripted_pass_requests={scripted_model['calls']}"
+    )

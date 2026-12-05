@@ -465,7 +465,7 @@ def test_bgl12_the_policy_never_advances_on_claims_alone_and_thresholds_are_sett
     assert record["credential_support"] == {
         "capability": "partly_shown",
         "evidence_strength": "weak",
-        "note": "Routine policy v2: the assessment rated this partly_supported on 1 evidence citation(s).",
+        "note": "Routine policy v3: the assessment rated this partly_supported on 1 evidence citation(s).",
     }
     assert all(
         e["capability"] == "unknown"
@@ -497,7 +497,7 @@ def test_bgl12_below_the_activation_nothing_is_queued_and_shadow_records_without
         recorded["reason"],
         recorded["activation"],
         recorded["policy_version"],
-    ) == ("advance_to_nda", "routine_admit", 1, "2")
+    ) == ("advance_to_nda", "routine_admit", 1, "3")
     assert (
         app2.stage == "awaiting_decision"
         and not QualificationDecision.objects.filter(application=app2).exists()
@@ -523,7 +523,7 @@ def test_bgl12_a_routine_applicant_is_admitted_on_the_existing_path_without_a_pe
         "model_assisted",
         run.pk,
         "routine_advance",
-        "policy:routine_advance:v2",
+        "policy:routine_advance:v3",
     )
     assert (
         decision.decision_inputs["routine_policy"]["outcome"] == "advance_to_nda"
@@ -556,13 +556,13 @@ def test_bgl12_an_ask_drafts_checks_and_sends_only_on_a_pass(r, monkeypatch):
     message = ApprovedMessage.objects.get(kind="question")
     assert (
         message.authority == "system_policy"
-        and message.authorized_by == "policy:routine_advance:v2"
+        and message.authorized_by == "policy:routine_advance:v3"
     )
     assert DRAFT["body"] in message.frozen_body
     question = Question.objects.get(application=app)
     assert (question.approval_state, question.approved_by, question.origin) == (
         "approved",
-        "policy:routine_advance:v2",
+        "policy:routine_advance:v3",
         "model",
     )
     assert (

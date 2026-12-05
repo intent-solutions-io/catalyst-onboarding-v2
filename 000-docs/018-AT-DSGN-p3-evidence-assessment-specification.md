@@ -1316,3 +1316,5 @@ to the daily budget's default of 0.
 ## A10 assessment contract and release prerequisites
 
 [Report 100](000-aars/100-AA-AACR-remediation-a10-assessment-evidence-and-inference-efficiency.md) records manifest version 2, the per-answer request builder, the applicable pack and approval terms, legacy refusal and current review paths. Check the recorded candidate and release status before using this contract.
+
+A10.1 also binds routine community advancement to distinguishable criterion support and requires complete approved knowledge text for the reviewed question forms. Report 100 records the committing service behavior, the separate knowledge-draft approval prerequisite and the limits of synthetic evaluation.

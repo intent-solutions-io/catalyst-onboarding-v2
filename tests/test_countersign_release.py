@@ -1127,7 +1127,7 @@ def test_bgl9_answer_limit_is_nonblocking_only_with_complete_routine_mail(
     pv, monkeypatch, settings
 ):
     from provisioning import mail_holds
-    from tests.test_agent_correspondence import FEES, checked, drafted, reading, script
+    from tests.test_agent_correspondence import FEES, reading, script
     from correspondence.models import AgentReply
 
     app = complete(pv, monkeypatch)
@@ -1135,29 +1135,35 @@ def test_bgl9_answer_limit_is_nonblocking_only_with_complete_routine_mail(
     settings.CATALYST_ASSESSMENT_DAILY_REQUESTS = 1000
     settings.CATALYST_AGENT_CORRESPONDENCE_ACTIVATION = 2
     settings.CATALYST_AGENT_REPLIES_PER_APPLICATION_DAILY = 1
-    script(
-        monkeypatch, reading(), drafted(), checked(), reading(), drafted(), checked()
-    )
+    script(monkeypatch, reading())
+    routine = _pending_message(app, FEES)
+    run_worker()
+    assert AgentReply.objects.get(message=routine).status == "answered"
     raw_sha = hashlib.sha256(b"synthetic changed-subject original").hexdigest()
     first = _pending_message(app, FEES, unchanged=False, original_sha256=raw_sha)
     run_worker()
-    assert AgentReply.objects.get(message=first).status == "answered"
+    assert AgentReply.objects.get(message=first).code == "outside_authority"
     assert mail_holds.problem(app) == "staff_item_open"
     first.refresh_from_db()
     assert first.status == "awaiting_processing"
-    item = StaffItem.objects.get(
-        reason_code="reply_needs_review", dedupe_key=f"inbound:{first.public_id}"
-    )
-    mail_holds.clear(
-        app.public_ref,
-        first.public_id,
-        item.public_id,
-        first.derived_text_sha256,
-        "program_logistics",
-        pv.decider,
-        version="1.1",
-        source_hash=raw_sha,
-    )
+    from correspondence.reply_review import clearable_items
+
+    items = list(clearable_items(app, first))
+    assert {item.reason_code for item in items} == {
+        "reply_needs_review",
+        "agent_outside_authority",
+    }
+    for item in items:
+        mail_holds.clear(
+            app.public_ref,
+            first.public_id,
+            item.public_id,
+            first.derived_text_sha256,
+            "program_logistics",
+            pv.decider,
+            version="1.1",
+            source_hash=raw_sha,
+        )
     second = _pending_message(app, FEES)
     run_worker()
     reply = AgentReply.objects.get(message=second)

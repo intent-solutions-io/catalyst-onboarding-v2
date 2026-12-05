@@ -1195,6 +1195,29 @@ def test_t1x7_every_model_use_purpose_can_be_recorded(privileged_reset, settings
         assert row.purpose == purpose and row.terms_sha256 == approval.digest(row.terms)
 
 
+def test_checked_knowledge_draft_requires_approval_for_the_complete_entry_pack(
+    privileged_reset, settings, monkeypatch
+):
+    from assessments import pack
+
+    settings.CATALYST_ASSESSMENT_MODEL = LIVE
+    purpose = "knowledge_answer_draft"
+    check = approval.Use.current("knowledge_answer_check")
+    record_approval(privileged_reset, purpose=check.purpose)
+    check_row = approval.require(check)
+    with monkeypatch.context() as previous:
+        previous.setattr(pack, "ANSWER", "answer_v1")
+        record_approval(privileged_reset, purpose=purpose)
+        old = approval.require(approval.Use.current(purpose))
+    current = approval.Use.current(purpose)
+    assert current.pack == "answer_v2"
+    assert refused_with(current) == "model_use_approval_stale"
+    record_approval(privileged_reset, purpose=purpose)
+    renewed = approval.require(current)
+    assert old.pk != renewed.pk and old.terms_sha256 != renewed.terms_sha256
+    assert approval.require(approval.Use.current(check.purpose)).pk == check_row.pk
+
+
 def test_staff_pause_during_invalid_response_prevents_repair_and_preserves_attempt(
     a, monkeypatch, settings
 ):

@@ -68,8 +68,8 @@ def test_native_intake_to_delivered_mailbox(
     settings.CATALYST_ASSESSMENT_API_KEY = "synthetic-never-sent"
     settings.CATALYST_MINIMAX_REQUESTS_PER_MINUTE = 10
     record_approval(otp.committed)
-    result, _, _ = reported()
-    text = result.criteria[0].citations[0].quote
+    result, _, source = reported()
+    text = source.items["C1"].text
     seen = scripted(monkeypatch, result.model_dump())
     monkeypatch.setattr(live, "build", lambda *args, **kwargs: agent.TEST_MODEL)
     monkeypatch.setattr(agent._models, "ALLOW_MODEL_REQUESTS", False)
