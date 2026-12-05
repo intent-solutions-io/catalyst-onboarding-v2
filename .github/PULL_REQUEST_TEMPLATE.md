@@ -38,3 +38,5 @@ List Bead acceptance criteria with evidence for each and identify genuinely defe
 - [ ] Branch contains only this initiative
 
 For each material claim record its category and minimum evidence under [evidence requirements in document 009 §2.1](https://github.com/intent-solutions-io/catalyst-onboarding-v2/blob/main/000-docs/009-DR-STND-developer-workflow-and-quality-contract.md#21-evidence-for-material-claims). Record the exact head, acceptance authority and supporting private reference where authorized.
+
+For an engineering report, link the repository AAR, index, register 090 and shared Bead under 009 §2.1. Record consequential decision scope under §2.2.

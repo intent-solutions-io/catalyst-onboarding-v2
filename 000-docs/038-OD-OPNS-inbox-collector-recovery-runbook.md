@@ -1,5 +1,7 @@
 # Inbox collector recovery runbook
 
+This runbook describes collector recovery. Live operation requires the applicable release or incident authority under 009 §2.2 and 011 §4.6.
+
 | Field | Value |
 |---|---|
 | Document | 038-OD-OPNS-inbox-collector-recovery-runbook |

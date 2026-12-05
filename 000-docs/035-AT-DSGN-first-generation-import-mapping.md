@@ -1,5 +1,7 @@
 # First-generation import: mapping and run design
 
+For approval of the operating handover see 011 §4.6. Individual imports, provider operations, destructive actions and observed completion require separate evidence.
+
 | Field | Value |
 |---|---|
 | Document | 035-AT-DSGN-first-generation-import-mapping |

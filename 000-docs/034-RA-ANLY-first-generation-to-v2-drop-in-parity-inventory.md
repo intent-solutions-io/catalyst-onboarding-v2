@@ -1,5 +1,7 @@
 # First-generation to v2 drop-in parity inventory
 
+The inventory describes its pinned first-generation baseline. Use 011 §§4.3–4.6 for subsequent decisions and 002 §7 for current requirement evidence.
+
 | Field | Value |
 |---|---|
 | Document | 034-RA-ANLY-first-generation-to-v2-drop-in-parity-inventory |

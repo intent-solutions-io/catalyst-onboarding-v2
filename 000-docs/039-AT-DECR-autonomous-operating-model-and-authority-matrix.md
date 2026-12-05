@@ -5,7 +5,7 @@
 | Document | 039-AT-DECR-autonomous-operating-model-and-authority-matrix |
 | Date | 2026-12-02 |
 | Decided by | The owner, in the working session of 2026-12-02 |
-| Status | Decided. Slice A (this record, `config/authority.py`, `catalyst_agent_account`, the `agent` actor type) in development; each later slice goes live only when it ships with its tests. |
+| Status | Decided December 2. Section 5 records the slice design. Section 9 reconciles the merged code at PR #239, including independently gated services. Production activation requires separate evidence. |
 | Amends | P5-D-11 (automatic closure), P5-D-8 (withdrawal from email intent), the first-generation routine refusal (`record_routine_admit`), POL-05 in `011` section 5, D-10 (one recorded exception, section 7) |
 | Epic | Beads `t1x`, "Make Catalyst resolve routine onboarding work without the owner" |
 | Classification | Public repository: reason codes and counts only; no applicant data, hosts, paths or message content |
@@ -26,7 +26,7 @@ This record names the agent, fixes what it may do on its own, and states what st
 - **Identity.** A separate staff account, `catalyst-bob`: never a superuser, with an unusable password (nobody signs
   in as it), created and verified by `catalyst_agent_account` with an approval reference. Nothing the agent does is
   recorded as the owner.
-- **Records.** Every agent act on an application records actor type `agent` and actor reference
+- **Attribution contract (see §9 for implementation differences).** Every agent act on an application records actor type `agent` and actor reference
   `agent:bob:<policy>` (`config.authority.actor_ref`), with the matrix version. The pause-resume guard still counts
   only `staff` events, so the agent can never resume a paused case.
 - **Mail.** Mail the agent sends is signed as Bob and says that Bob is an automated agent and that anything it cannot
@@ -48,8 +48,8 @@ This record names the agent, fixes what it may do on its own, and states what st
 Tier 2 covers community participation and training access only. Employment, contractor selection, commercial
 partnership approval and similar consequential decisions are Tier 3.
 
-The executable form is `config/authority.py` (version 1). An action missing from its map is Tier 3. An action is
-permitted only when the slice that implements it is listed in `LIVE`.
+The executable form is `config/authority.py` (version 1). An action missing from its map is Tier 3. Its permission function
+requires a listed slice in `LIVE` and a tier below 3. Section 9 identifies which services consult that function.
 
 ## 4. Escalation
 
@@ -61,6 +61,8 @@ the specific decision required, under one reason code: `withdrawal`, `identity_c
 A problem is not escalated merely because the software lacks a workflow for it; that is a defect to fix.
 
 ## 5. Slices and what each unlocks
+
+This was the December 2 implementation plan. Section 9 controls current interpretation of slice availability.
 
 | Slice | Content | Unlocks (actions in `config/authority.py`) |
 |---|---|---|
@@ -87,15 +89,45 @@ A problem is not escalated merely because the software lacks a workflow for it; 
 ## 7. One-time exception to D-10 (2026-12-02)
 
 To clear the backlog the same day, a Claude Code operator session ran existing application services as the
-`catalyst-bob` account, under the owner's go (approval reference `owner-go-2026-12-02-authority`). Each act's note
-names the operator session and the approval reference. Those acts carry actor type `staff` with the agent account,
-because the `agent` actor type did not yet exist. Future agent acts run inside the worker.
+`catalyst-bob` account, under the owner's go (operator-generated reference `owner-go-2026-12-02-authority`; the restricted owner selection establishes permission). The historical account describes staff-attributed notes referencing the session. The one-session
+permission is verified. Complete attribution, receipts, duration and effects remain open under A06.
+Standing runtime permission applies only to the worker.
 
 ## 8. What does not change
 
 - Agreement wording, legal terms and their interpretation remain with the owner and counsel.
 - Declines remain human decisions.
-- Model-generated confidence alone never authorizes a consequential act; deterministic checks come first and the
-  model is used only for intent and materiality.
+- Model-generated confidence alone never authorizes a consequential act; deterministic checks come first for consequential effects.
+  Advisory assessment, clarification, intent, materiality and knowledge-answer drafting or checking use bounded model calls.
 - Automation pauses and daily caps bind the agent like every other automated path.
 - Protected characteristics, unrelated personal information and proxies for them are never used.
+
+## 9. Source and policy reconciliation
+
+At PR #239, matrix version 1 lists A, D, E, F, G, H and J in `LIVE`. The name describes inclusion
+in a source allowlist. Deployment, effective profile, provisioned permissions and completed operations
+require independent evidence. B and C have service implementations outside that allowlist. I is test
+coverage. The December 2 delegation in 011 §4.6 controls routine work. Its scope stops at community
+participation, the authorized operating profile and each service's prerequisites.
+
+| Slice and tier | Action names | Implementation, effective gates and limits |
+|---|---|---|
+| A · identity | No action entry | `config/authority.py`, `catalyst_agent_account`, `tests/test_authority.py`. Account setup requires separate authority. Unknown names resolve to Tier 3. The actor formatter alone cannot prove attribution at a service boundary. |
+| B · 0 | `reassess_on_new_marker_set` | Absent from LIVE. Evidence and marker logic in `assessments/runs.py` can re-enter assessment under its own rules (#223). No independent permission for discretionary repeated reassessment follows. |
+| C · 0 | `requeue_provider_failure`, `recover_failed_assessment` | Absent from LIVE. Bounded provider retry and timeout handling in `assessments/runs.py` run under service rules (#216, #225). A matrix change alone does not switch these services. |
+| D · 0 and 2 | `reprepare_legacy_review` (0), `routine_admit` (2) | `assessments/coordinator.py` returns `capability_not_deployed` for re-preparation. Imported continuation checks the routine-admit entry before invoking first-generation review. Native routine admission in `assessments/decisions.py` uses the versioned policy, snapshot, pause and cohort checks, with a system-policy actor. The routine-advance profile must permit acting. |
+| E · 1 | `resend_verification`, `close_verification_incomplete`, `close_inactive`, `send_withdrawal_confirmation` | `correspondence/lifecycle.py` checks the relevant permissions. Resend limits, quiet periods, closure conditions and withdrawal confirmation govern each operation. An emailed intent can initiate the link; the applicant confirms withdrawal. |
+| F · 1 and 2 | `acknowledge_correspondence`, `answer_from_knowledge_base`, `ask_follow_up_question` (1); `judge_answer_materiality`, `confirm_question_outcome` (2) | `assessments/agent_reply.py`, `correspondence/processing.py`, `config/guards.py`. Knowledge-base eligibility and partial-answer materiality have explicit permission checks. Other names describe grouped paths. Effective interpretation/correspondence levels, sender trust, data sufficiency, escalation and communication caps apply. |
+| G · 1 and 2 | `challenge_new_address` (1), `accept_confirmed_address_change` (2) | `correspondence/address_change.py` checks the challenge permission on initiation. Finalization checks the confirmation records without independently consulting the acceptance entry. Identity conflict remains reserved (#226, A05/A09). |
+| H · 0 and 1 | `reconcile_case`, `requeue_missing_assessment` (0), `resume_interrupted_workflow` (1) | `assessments/coordinator.py` classifies cases, checks the mapped capability, enforces budgets and records an agent event. A missing capability can still create a staff item. Scheduling, eligibility, daily attempts and effective profile each require evidence. Resumption never authorizes lifting a staff pause. |
+| I · fixtures | No action entry | `tests/test_agent_scenarios.py` covers synthetic operating cases (#232). No grant or activation follows. |
+| J · 1 and 0 | `proceed_without_claims` (1), `file_unmatched_mail` (0) | `assessments/collection.py`, `correspondence/inbound.py` and the coordinator consult these entries (#234). Absence of claims permits a request for evidence. Filing unmatched mail establishes neither identity nor resolution. |
+| Reserved · 3 | `decline_application`, `change_agreement_terms`, `interpret_agreement_terms`, `resolve_identity_conflict`, `act_on_fraud_or_security_concern`, `employment_or_contractor_selection`, `compensation_or_commercial_commitment`, `policy_exception`, `resolve_material_evidence_conflict` | All are refused by this map. Policy reserves each to an authorized human; this row establishes the map result only. Community admission grants no authority to engage a worker or bind the company. |
+
+Base routine and correspondence levels default to zero. Off, shadow and act have different effects;
+`config/guards.py` validates acting profiles. The coordinator writes an agent event; routine admission
+writes a versioned system-policy event. Preserve that difference when classifying unattended outcomes
+(092). General qualification uses a direct grant also present on the agent account. PR #237 explicitly
+excludes the agent from human mailbox-hold clearance. Clearance covers one case, message and hold;
+separate legal, security, identity, withdrawal, eligibility and pause conditions remain binding.
+A05 owns verification of enforcement at every committing boundary. No new permission is granted here.

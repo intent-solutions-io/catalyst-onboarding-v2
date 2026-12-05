@@ -1,5 +1,7 @@
 # Architecture: Catalyst v2 onboarding
 
+**Controlling architecture.** The ADRs below govern Django, PostgreSQL and one durable worker ledger. The dated authority crosswalk in 011 §4.6 identifies later operating decisions. PRD 002 §7 maps each requirement to code and a verification boundary.
+
 | Field | Value |
 |---|---|
 | Document | `003-AT-ARCH-architecture` (the only architecture description for this repository) |

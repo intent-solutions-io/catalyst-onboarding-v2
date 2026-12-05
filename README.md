@@ -1,5 +1,7 @@
 # catalyst-onboarding-v2
 
+For current requirements and evidence, start with [the PRD](000-docs/002-PP-PROD-product-requirements.md#7-traceability-matrix), [the dated decision register](000-docs/011-PP-PLAN-master-blueprint.md#46-controlling-decisions-and-historical-authority) and [the runtime authority crosswalk](000-docs/039-AT-DECR-autonomous-operating-model-and-authority-matrix.md#9-source-and-policy-reconciliation).
+
 <!-- intent-select-partner:start -->
 [![Intent Solutions: Claude Partner Network Select Services Partner](https://raw.githubusercontent.com/intent-solutions-io/.github/b82af5d3e7951d85e39ea9e65cc24ee8278722a7/assets/brand/claude-select-partner.svg)](https://intentsolutions.io/)
 

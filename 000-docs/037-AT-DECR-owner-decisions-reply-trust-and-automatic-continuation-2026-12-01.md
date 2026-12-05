@@ -1,5 +1,7 @@
 # Owner decisions: reply trust and automatic continuation (2026-12-01)
 
+December 4 reading: the original full-answer authorization below remains historical. The December 2 partial-answer delegation has its own scope and trust conditions in 011 §4.6 and 039 §9.
+
 | Field | Value |
 |---|---|
 | Document | 037-AT-DECR-owner-decisions-reply-trust-and-automatic-continuation-2026-12-01 |

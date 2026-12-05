@@ -522,7 +522,50 @@ it on the template screen (D-29). Approving the decline version clears the healt
 `decline_notice_unapproved`; `hold_notice_unapproved` is reported only while the hold switch is on. This record
 approves the wording; it does not perform the in-application approval, a deployment or a send.
 
+### 4.6 Controlling decisions and historical authority
+
+**Reading order (December 4, 2026).** PRD 002 §§4 and 7 owns business requirements and their
+implementation crosswalk. Document 003 owns architectural decisions. This register owns cross-domain
+scope and supersession. The recommendations in parity inventory 034 acquire authority only through a later decision. Domain decisions 037 and 039 apply within the scopes below.
+Document 035 covers migration operations; 038 covers collector recovery. Neither is permission to
+operate. Document 009 §§2.1–2.2 controls proof and future decision recording. Use 090 for acceptance.
+
+| Date and record | Attributable scope and disposition | Controlling interpretation |
+|---|---|---|
+| Oct 9 · first-generation decision 24 (originally 22 in v1 PR #124), D-01–11 and PR #7 | **Verified** owner mandate for a separate Django-native platform, PostgreSQL, one execution mechanism, bounded providers and staff interface. D-16 selected the PostgreSQL pending-action ledger on October 10. The first-generation Flask writer continued during replacement development. | An unmerged v1 Temporal design was suspended. Single-writer continuity survives migration. Architecture does not confer release or provider authority. |
+| Oct 9–11 · D-25/26, GATE-S1 | **Verified** bounded first-slice build and engineering continuation. **Recorded but independently unverified** for the specifically named GATE-S1 sign-off. | Preserve D-26's historical account. Implementation and later promotion are corroboration for engineering history only. |
+| Oct 12–18 · 016, 018/019, 021, 023; D-33, D-35/36, D-45, D-48 | **Verified** phase direction: P2 correspondence, P3 assessment and quality, P4 agreements, P5 provisioning. P4 gate evidence includes an owner-submitted handoff; it has narrower provenance than a separate gate vote. | Synthetic phase checks and gate releases do not activate applicant mail, real signing or mailbox effects. Selection policy keeps advice bounded. |
+| Oct 22–29 · D-50–53, 030/031/033 | **Verified** synthetic staging sign-off and owner instruction to proceed with the bounded first wave despite unresolved counsel questions. Council records represent provisional recommendations where so marked. | Launch risk was accepted within that wave. Counsel approval of terms, a settled retention policy and standing erasure authority are **missing** from that instruction. |
+| Oct 31–Nov 2 · D-54 and §4.4 | **Recorded but independently unverified** at the individual decision level in this review. D-54 records nine parity choices, including routine advancement, countersign, release, welcome and agreements-mailbox reply takeover. November profile uses a work example, personal contribution and technical practice goal. | Effective activation needs its own receipt. Supersedes earlier blanket manual gates only for the approved cohort, templates and profile. A degree, certification or employment relationship is not an admission prerequisite. |
+| Nov 3 · production handover | **Verified** owner direction to stop the first-generation service and operate v2 subject to the candidate-flow condition, after discussion of retained data and the handover plan. Restricted index 093 locates the proposal and response together. | Authority to change the operating writer is distinguishable from proof of cutover execution, final host state, source deletion or every exception during migration. |
+| Nov 7 · D-55 | **Recorded but independently unverified** for the specific wording decision in this review. The dated record specifies decline-notice wording and a hold note. | The authority to send approved wording does not authorize Bob to decline an applicant. |
+| Dec 1–2 · 037, PR #214 | **Verified** bounded trust change for a matching sender and a reply threaded to mail sent to the verified address when provider evidence is absent. The original automatic-continuation decision covered a fully answered set. | An explicit authentication failure or conflicting identity remains protective. A correlation alone cannot establish identity. Activation and accepted risk beyond this profile need evidence (A09). |
+| Dec 2 · 039, PRs #221–235 | **Verified** delegated routine community coordination, bounded interpretation, partial answers, verification, recovery and escalation. Later direction allowed contextual interpretation. | Supersedes the full-set-only processing limit within trusted correspondence. Partial materiality assessment does not confer blanket identity assurance or a blanket release of incomplete answers. Nonscoped implementation details are engineering discretion only while safeguards hold. |
+| Dec 2 · D-10 exception, 039 §7, restricted 081 | **Verified** single operator-session permission for bounded backlog work using existing services. | D-10 remains controlling outside that exception. The account label, notes and permission do not identify every actor or effect. A06 retains that investigation. |
+| Dec 2 · specific erasure request, PR #233 | **Verified** case-specific instruction. **Missing** independent standing approval for permanent matching-message deletion across cases or shared records. | A provider capability or completed merge cannot supply the missing policy. Hold-sensitive, historical and third-party material needs separate authority and verification (A11). |
+| Dec 4 · PR #237, Bead t1x.14 | **Verified** owner instruction for case- and message-specific mailbox-hold clearance by the existing qualification decision-maker. | Preserve actor, time, case, message, justification and all independent holds. Bob has no override. New correspondence requires a new evaluation. |
+| Dec 4 · PRs #238–240, Beads fex, s76, bdr | **Verified** A01 engineering acceptance, then A02 acceptance and A03 documentation/guarded-merge authority. The latest owner instruction makes engineering reports repository-only under 009 §2.1. | Historic evidence and production limitations remain open. No deployment, activation, destructive effects or later remediation was authorized by A03. |
+
+**Evidence limits.** A dated entry can verify one permission and leave another missing. For the historical
+review, 042/084 used fifteen top-level project Claude sessions with October and December entries. A03
+also searched retained Codex records and compared owner turns to their immediate proposal, Git history,
+release records and the crosswalk in 077. The November finding extends the original search. A PR,
+deployment receipt, agent-authored identifier or uploaded plan alone does not independently verify intent.
+Where an older design conflicts with a later attributable directive, apply the narrower dated amendment.
+Reserve **contradictory** for incompatible evidence on the same scope and date; record both sides.
+An enforcement mismatch is an implementation finding, not evidence of owner approval or misconduct.
+
+**Decisions still requiring judgment.** Existing scopes continue while these questions remain open.
+
+| Decision and dependency | Evidence, current behavior and impact | Options, recommendation and interim boundary |
+|---|---|---|
+| What standing scope, if any, permits irreversible mailbox erasure (A11)? | PR #233 implements a permanent operation. The verified request concerned one case. Shared correspondence, legal holds and security evidence can have other owners or obligations. | Retain case-specific authorization or adopt a counsel-reviewed standing rule with explicit exclusions and receipt requirements. Recommend case-specific handling pending review. Do not treat an address match as standing authority. No production change is made by this record. |
+| Which retention schedule and holds may be applied routinely (A11)? | D-52/53 permitted a bounded launch with open legal questions. Scheduled eligibility and external-provider completion are distinct. Unresolved policy affects both premature loss and indefinite retention. | Owner with counsel may adopt, amend or decline the provisional schedule. Recommend a signed scope covering custody, holds, external handoffs and restoration. Pending that, keep any destructive exception bounded to its actual approval. |
+| May lower-assurance correspondence authorize a new consequential identity or eligibility action beyond 037/039 (A09/A05)? | Partial-answer processing was delegated; changing the effective identity assurance or removing an independent hold changes accepted risk. | Keep the current scoped decisions, or separately authorize a defined expansion with evidence and exclusions. Recommend retaining the existing scope; escalate genuine conflicts to a person. Engineering can reconcile attribution and tests without a new policy vote. |
+
 ## 5. Who may authorize what
+
+The table records the original phase restrictions. Apply the dated amendments in §4.6 before using a row. POL-05 now permits bounded routine community admission; D-54 qualifies POL-08 and POL-11, and D-10 retains its single historical exception.
 
 | Action | Authority | Status |
 |---|---|---|
@@ -539,6 +582,8 @@ approves the wording; it does not perform the in-application approval, a deploym
 | Coding agents and hooks | no authority over the live workflow | OWNER-DECIDED (D-10) |
 
 ## 6. Open policy register
+
+Read the first-slice handling as historical. Sections 4.3–4.6 control subsequent approved scope, including staged reply trust, ordinary community admission, agreement release and remaining legal decisions.
 
 Nothing here is invented. Each entry states the question, who decides, and the earliest milestone it
 actually blocks. Where the first slice needs a working value, it uses a labelled PROPOSED default
