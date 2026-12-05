@@ -12,6 +12,7 @@ from django.conf import settings
 from django.db.models.functions import Now
 
 from applications.models import Application, Stage
+from correspondence.staff_items import identity_held
 from correspondence.messages import verified_address
 from correspondence.staff_items import event, hard_bounce_open, open_item
 from workflow.models import AutomationPause, PendingAction
@@ -68,7 +69,8 @@ def paused(application) -> bool:
 
 # These holds have an independent resolution path. Retrying the same ledger action
 # avoids making a second staff item which could itself prevent recovery.
-MAIL_WAITS = frozenset({"staff_item_open", "withdrawal_pending"})
+STAFF_ITEM_OPEN = "staff_item_open"
+MAIL_WAITS = frozenset({STAFF_ITEM_OPEN, "withdrawal_pending"})
 
 
 def automatically_released(application, request):
@@ -97,6 +99,8 @@ def database_problem(
         return "paused"
     if request is not None and request.stop_requested_at is not None:
         return "stop_requested"
+    if identity_held(application):
+        return STAFF_ITEM_OPEN
     if verified_address(application) is None:
         return "contact_not_verified"
     if hard_bounce_open(application):

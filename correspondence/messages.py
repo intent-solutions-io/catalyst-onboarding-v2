@@ -125,13 +125,18 @@ def only_duplicate_key(exc: IntegrityError) -> None:
         raise exc
 
 
+def secret_bearing(message):
+    from .proofs import request_for
+
+    return bool(request_for(message)) or (
+        message.template_version is not None and message.template_version.secret_bearing
+    )
+
+
 def enqueue_file_copy(message, attempt_id: int) -> None:
     from .models import OutboundMessage
 
-    secret = (
-        message.template_version is not None and message.template_version.secret_bearing
-    )
-    if not settings.CATALYST_MAIL_SENT_FOLDER or secret:
+    if not settings.CATALYST_MAIL_SENT_FOLDER or secret_bearing(message):
         return  # no copy of a secret-bearing message is ever filed (016 A4)
     OutboundMessage.objects.filter(pk=attempt_id).update(filed_copy_state="pending")
     try:

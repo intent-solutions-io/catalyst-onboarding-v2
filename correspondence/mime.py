@@ -212,15 +212,24 @@ def derive(
         (_MSGID.findall(str(message.get("Message-ID", ""))) or [""])[0]
     )
     derived.in_reply_to = [
-        clean(v) for v in _MSGID.findall(str(message.get("In-Reply-To", "")))
+        clean(v)
+        for v in _MSGID.findall(
+            " ".join(str(v) for v in message.get_all("In-Reply-To", []))
+        )
     ]
     derived.references = [
-        clean(v) for v in _MSGID.findall(str(message.get("References", "")))
+        clean(v)
+        for v in _MSGID.findall(
+            " ".join(str(v) for v in message.get_all("References", []))
+        )
     ]
     derived.from_addresses = [
         clean(addr)
         for _, addr in getaddresses([str(v) for v in message.get_all("From", [])])
     ]
+    senders = message.get_all("From", [])
+    if len(senders) != 1 or getattr(senders[0], "defects", ()):
+        derived.from_addresses = []
     derived.date_header = redact_short(str(message.get("Date", "")))[:200]
     subjects = message.get_all("Subject", [])
     subject = clean(str(subjects[0])) if subjects else ""
@@ -252,7 +261,7 @@ def derive(
     derived.filed_copy = clean(str(message.get(FILED_COPY_HEADER, "")))[:200]
     derived.authentication_results = [
         clean(str(v)) for v in message.get_all("Authentication-Results", [])
-    ][:50]
+    ][:51]
     if headers_only:
         derived.omitted_parts.append({"part": "body", "reason": "oversize"})
         return derived

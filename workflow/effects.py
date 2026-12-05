@@ -73,6 +73,13 @@ CLOSE_LINKS = "config.post_restore:close_outstanding_links"
 REVIEW = "config.post_restore:review"
 
 REGISTRY = {
+    "correspondence.address_change:complete_if_ready": {
+        "journal": Site(
+            JOURNALED_BEFORE,
+            "A durable opaque recipient-change intent blocks stale restores.",
+            ("recipient_change",),
+        ),
+    },
     # Staff accounts (accounts.journal_hooks): a deactivation or a group removal is prepared before its commit.
     "accounts.journal_hooks:_remember_active": {
         "journal": Site(

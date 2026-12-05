@@ -664,6 +664,12 @@ class SendMessage:
                         "reply_pending",
                         settings.CATALYST_REMINDER_STALE_RETRY_SECONDS,
                     )
+            if address_change.identity_held(application):
+                return Stop(
+                    Status.QUEUED,
+                    "identity_held",
+                    settings.CATALYST_HARD_BOUNCE_RECHECK_SECONDS,
+                )
             if verified_address(application) != message.recipient:
                 from .address_change import (
                     challenge_allows,
@@ -689,6 +695,15 @@ class SendMessage:
                 )  # bgl.11: multipart when the approved version has an HTML part
             except TemplateRefused as exc:
                 return refuse(str(exc))
+            from . import proofs
+
+            if (
+                address_change.is_change_message(message)
+                or message.authorized_by == "policy:reply_confirmation"
+            ):
+                body = proofs.wire_body(message, body)
+                if body is None:
+                    return refuse("mail_proof_not_current")
             try:
                 payload = build_email(
                     message, subject, body, thread_headers(message), html=page
@@ -713,7 +728,7 @@ class SendMessage:
                 status=Attempt.SENDING,
                 approved_message=message,
                 attempt_series=series,
-                rendered_sha256=digest,
+                rendered_sha256=canonical_digest(subject, body),
             )
             question, n = "", 0
             if message.kind == ApprovedMessage.Kind.REMINDER and questions:
@@ -1026,6 +1041,15 @@ def evidence_source():
     return import_string(path)() if path else None
 
 
+def evidence_digests(message, attempts):
+    from .proofs import request_for
+
+    digests = set(attempts.values_list("rendered_sha256", flat=True)) - {""}
+    if not request_for(message):
+        digests.add(message.content_sha256)
+    return digests
+
+
 def admissible(record: Evidence, message: ApprovedMessage, digests: set) -> bool:
     return (
         record.origin == "provider"
@@ -1170,10 +1194,7 @@ class ReconcileSend:
                 write=no_unknown_attempt,
             )
             return
-        digests = {
-            message.content_sha256,
-            *unknown.values_list("rendered_sha256", flat=True),
-        } - {""}
+        digests = evidence_digests(message, unknown)
         source = evidence_source()
         unreadable = ""
         try:

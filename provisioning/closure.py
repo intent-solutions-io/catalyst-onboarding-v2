@@ -35,6 +35,7 @@ from applications.models import TERMINAL_STAGES, Application, ApplicationEvent, 
 from applications.stages import transition
 from config.mail import from_header, reply_to
 from correspondence import scheduling
+from correspondence.staff_items import identity_held
 from correspondence.messages import verified_address
 from workflow import journal, ledger
 from workflow.models import PendingAction
@@ -773,6 +774,18 @@ class SendWithdrawalLink(_Action):
             from accounts.principals import delegated
             from correspondence import lifecycle
 
+            if identity_held(row.application):
+                ledger.finish(
+                    claim,
+                    self,
+                    status=Status.QUEUED,
+                    error="identity_held",
+                    refund_attempt=True,
+                    due_in=timedelta(
+                        seconds=settings.CATALYST_HARD_BOUNCE_RECHECK_SECONDS
+                    ),
+                )
+                return
             if row.requested_by == lifecycle.ACTOR:
                 if lifecycle.paused(row.application):
                     ledger.finish(

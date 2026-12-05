@@ -10,7 +10,7 @@
   today's behaviour (the message is unmatched, for staff).
 - C2: `From` must hold exactly one mailbox equal to the verified address (case-folded ASCII or IDNA form);
   any address that Unicode normalization would change counts as a mismatch, so a look-alike never matches.
-- C3: only the topmost `Authentication-Results` header whose authserv-id equals the configured trusted id is
+- C3: each `Authentication-Results` header whose authserv-id equals the configured trusted id is
   read, and only its `dmarc=` result; Catalyst never computes alignment. The trust table decides the effect.
   Under `CATALYST_REPLY_TRUST = "sender_and_thread"` (the default; owner decision 2026-12-01, 037, the first
   generation's rule) a person's reply that answers a Message-ID we know, from the verified address, is trusted when
@@ -116,7 +116,7 @@ def foreign_match(derived) -> tuple[int | None, bool]:
     found = resolver.application_for_message_ids(ids) if ids else None
     if found is not None:
         return found, True
-    if not derived.is_bounce and derived.subject:
+    if not derived.is_bounce and derived.subject and derived.subject_complete:
         return resolver.application_for_subject(derived.subject), False
     return None, False
 
@@ -125,11 +125,33 @@ def foreign_application_id(derived) -> int | None:
     return foreign_match(derived)[0]
 
 
+def stored_thread_matches(message, application):
+    """Re-resolve the retained identifiers before a historical message may leave its hold."""
+    from .models import ApprovedMessage
+
+    if len(message.in_reply_to) >= 4000 or len(message.references) >= 8000:
+        return False  # the retained fields may be incomplete
+    ids = set(message.in_reply_to.split()) | set(message.references.split())
+    refs = {ref for mid in ids if (ref := send_ref_of(mid)) is not None}
+    if message.approved_message_id and message.approved_message.send_ref not in refs:
+        return False
+    cases = set(
+        ApprovedMessage.objects.filter(send_ref__in=refs).values_list(
+            "application_id", flat=True
+        )
+    )
+    resolver = foreign_resolver()
+    foreign = [mid for mid in ids if send_ref_of(mid) is None]
+    if foreign and resolver:
+        cases.update(resolver.applications_for_message_ids(foreign))
+    return cases == {application.pk}
+
+
 def _ascii_form(address: str) -> str | None:
     if unicodedata.normalize("NFKC", address) != address:
         return None
     local, sep, domain = address.rpartition("@")
-    if not sep or not local:
+    if not sep or not local or not domain:
         return None
     try:
         domain = domain.encode("idna").decode("ascii")
@@ -158,12 +180,15 @@ def _resinfo(value: str) -> list[str]:
 
 
 def auth_evidence(results: list) -> str:
-    """The DMARC result of the topmost header from the trusted authserv-id: one resinfo entry that starts with
+    """The DMARC result reported by matching authserv-id headers, checked for disagreement. One entry starts with
     `dmarc=`. Several or conflicting DMARC entries count as `conflict` (unverified). `untrusted` when only
     other ids reported; `missing` when nothing did."""
     trusted_id = settings.CATALYST_MAIL_TRUSTED_AUTHSERV_ID.strip().lower()
+    if len(results) > 50:
+        return "conflict"
     if not results:
         return "missing"
+    reported = []
     for value in results:
         parts = _resinfo(value)
         head = parts[0].split() if parts else []
@@ -175,10 +200,14 @@ def auth_evidence(results: list) -> str:
             for m in (re.match(r"(?i)dmarc\s*=\s*([a-z]+)\b", p) for p in parts[1:])
             if m
         }
-        if not found:
-            return "none"
-        return found.pop() if len(found) == 1 else "conflict"
-    return "untrusted"
+        reported.append(
+            found.pop() if len(found) == 1 else ("conflict" if found else "none")
+        )
+    if not reported:
+        return "untrusted"
+    if reported[0] == "fail":
+        return "fail"
+    return reported[0] if len(set(reported)) == 1 else "conflict"
 
 
 def reply_trust_rule() -> str:
@@ -195,7 +224,11 @@ def trust_decision(evidence: str, sender_ok: bool, threaded: bool = False) -> st
     if evidence == "fail":
         return AUTH_FAILED
     if evidence == "pass":
+        return TRUSTED if threaded else UNVERIFIED
+    if (
+        threaded
+        and evidence in ("missing", "none", "temperror", "permerror", "untrusted")
+        and reply_trust_rule() == SENDER_AND_THREAD
+    ):
         return TRUSTED
-    if threaded and evidence != "conflict" and reply_trust_rule() == SENDER_AND_THREAD:
-        return TRUSTED  # missing, none, temperror, permerror, untrusted, or anything unrecognized
     return UNVERIFIED

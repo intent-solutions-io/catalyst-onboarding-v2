@@ -210,3 +210,29 @@ def test_9kg106_the_rollup_refiles_existing_unmatched_items(mailbox, monkeypatch
         ).count()
         == 1
     )
+
+    # Acknowledgment identifies exactly the examined message. Later arrivals and escalations remain visible.
+    from correspondence.processing import digest_messages, review_digest
+    from correspondence.common import Refused
+    from correspondence.processing import resolve_exception
+
+    item = StaffItem.objects.get(reason_code="unmatched_mail_digest", status="open")
+    with pytest.raises(Refused):
+        resolve_exception(item.pk, "acknowledge", mailbox.operator)
+    pending = digest_messages().get()
+    current = review_digest(item, [pending.public_id], "needs_review", mailbox.operator)
+    assert not digest_messages().exists() and current.status == "open"
+    assert StaffItem.objects.filter(
+        reason_code="unmatched_review",
+        dedupe_key=f"inbound:{pending.public_id}",
+        status="open",
+    ).exists()
+    mailbox.imap.deliver(_stranger(message, 10))
+    collect()
+    assert digest_messages().count() == 1
+    review_digest(
+        current, [digest_messages().get().public_id], "examined", mailbox.operator
+    )
+    assert StaffItem.objects.filter(
+        reason_code="unmatched_review", status="open"
+    ).exists()

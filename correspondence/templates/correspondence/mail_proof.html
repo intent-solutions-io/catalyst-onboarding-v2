@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Confirm your onboarding request</title>
+<main>{% if confirmed %}<h1>Confirmation recorded</h1>
+{% elif renewed %}<h1>A fresh confirmation was requested</h1><p>Check the verified mailbox for your request.</p>
+{% elif renew %}<h1>Your confirmation expired</h1><form method="post">{% csrf_token %}<button name="renew" value="yes">Request a fresh confirmation</button></form>
+{% elif purpose %}<h1>Confirm your onboarding request</h1>
+{% if purpose == "answers" %}<p>Confirm that you supplied these answers and authorize their use for this request.</p><ul>{% for question in questions %}<li>{{ question }}</li>{% endfor %}</ul><blockquote>{{ answer|linebreaksbr }}</blockquote>
+{% else %}<p>Confirm that you control this mailbox and want to use {{ destination }} for this request. Both mailboxes must confirm.</p>{% endif %}
+<form method="post">{% csrf_token %}<button>Confirm this request</button></form>
+{% else %}<h1>This confirmation is unavailable</h1><p>Reply to the onboarding team if you need help.</p>{% endif %}</main></html>

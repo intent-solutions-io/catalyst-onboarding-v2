@@ -661,6 +661,21 @@ def record_routine_admit(application, run) -> QualificationDecision:
     state = decision_state(application)
     if state["pack"] is None or state["manifest"] is None:
         raise Refused("no_snapshot")
+    from correspondence.proofs import confirms_manifest_answer
+
+    answers = state["manifest"].get("answers", ())
+    if (
+        answers
+        and not application.assessment_runs.filter(
+            trigger="answers_confirmed", snapshot_sha256=run.snapshot_sha256
+        ).exists()
+    ):
+        raise Refused("answer_evidence_not_bound_to_reassessment")
+    for answer in answers:
+        if not confirms_manifest_answer(
+            application, answer, state["manifest"]["version"]
+        ):
+            raise Refused("historical_answer_requires_qualification_review")
     if state["manifest"].get("first_generation"):
         # 039 slice D: a reviewed imported case with no first-generation agreement, mailbox or release record is
         # admitted on the same path as a native case; anything provider-side stays with a person.

@@ -1,29 +1,4 @@
-"""039 slice G (t1x.8): an applicant moves their case to a new email address, confirmed from both sides.
-
-A reply from an address other than the verified one is held as `sender_mismatch` (016 C3). With slice G live, Bob
-(`agent:bob:address_change`) also starts a confirmation, but only for a reply threaded to one of our own Message-IDs,
-with no provider failure, from a conservative ASCII address, at a stage before agreements:
-
-1. a message to the **verified** address (`verified_request`) asking the applicant to confirm that the other address
-   is theirs, by replying to that message;
-2. a message to the **new** address (`new_address_challenge`) asking for a reply to that message.
-
-Each Message-ID reaches only one mailbox, so each side confirms only by a reply **threaded to the message sent to that
-side**, with no provider `fail` or `conflict`. An attacker who controls the new address receives only the challenge's
-Message-ID: a reply forged as the verified address and threaded to the challenge is not a confirmation, nor is any
-other "yes" from the verified address. The verified side must also use confirming words without denying or negated
-ones ("can't confirm" is not a confirmation).
-
-When both sides have confirmed, `verified_address` returns the stored `new_address`, every reply held from that
-address (the original and the confirmation reply itself) goes through the collector's own step to normal
-processing, and the `sender_mismatch` items are resolved. A denial, contradictory words, no confirmation within
-`CATALYST_ADDRESS_CHANGE_DAYS`, or a mismatch at a stage from agreements on ends in a Tier 3 `identity_conflict` item
-with the facts and a recommendation; a person decides. One signal is never enough.
-
-Bounds: one pending change per application, at most `MAX_CHANGES`, none while closed, with an open hard bounce, or
-before contact is verified. Bob's two messages are held by an automation pause like other automated mail. Idempotent
-per held message.
-"""
+"""Bounded, two-mailbox changes to an applicant contact address. See document 099."""
 
 import re
 from datetime import timedelta
@@ -46,7 +21,14 @@ from .models import (
     StaffItem,
     StaffMessageDraft,
 )
-from .staff_items import event, hard_bounce_open, open_item, resolve_item
+from .staff_items import (
+    IDENTITY_HOLDS,
+    identity_held,
+    event,
+    hard_bounce_open,
+    open_item,
+    resolve_item,
+)
 
 ACTOR = authority.actor_ref("address_change")
 CONFLICT_ITEM = "identity_conflict"
@@ -128,6 +110,15 @@ def is_change_message(message) -> bool:
     )
 
 
+def late_stage(application):
+    if application.stage == "lapsed":
+        lapse = (
+            application.events.filter(kind="application_lapsed").order_by("-id").first()
+        )
+        return not lapse or lapse.data.get("from") != "awaiting_answers"
+    return application.stage in LATE_STAGES
+
+
 def send_allowed(message, application):
     from django.db.models import Q
     from .messages import verified_address
@@ -135,7 +126,8 @@ def send_allowed(message, application):
     return (
         principals.delegated("challenge_new_address")
         and not identity_held(application)
-        and application.stage not in (*LATE_STAGES, *TERMINAL_STAGES)
+        and not late_stage(application)
+        and application.stage not in TERMINAL_STAGES
         and AddressChange.objects.filter(
             application=application,
             state=AddressChange.State.PENDING,
@@ -156,7 +148,7 @@ def challenge_allows(message) -> bool:
     ).exists()
 
 
-def _freeze(application, recipient, subject, body):
+def _freeze(application, recipient, subject, body, *, actor=ACTOR):
     from .outbound import enqueue_send
     from .rendering import canonical_digest
 
@@ -165,7 +157,7 @@ def _freeze(application, recipient, subject, body):
     digest = canonical_digest(subject, body)
     draft = StaffMessageDraft.objects.create(
         application=application,
-        author=ACTOR,
+        author=actor,
         subject=subject,
         body=body,
         recipient=recipient,
@@ -178,7 +170,7 @@ def _freeze(application, recipient, subject, body):
         frozen_subject=subject,
         frozen_body=body,
         content_sha256=digest,
-        authorized_by=ACTOR,
+        authorized_by=actor,
         authority=ApprovedMessage.Authority.SYSTEM_POLICY,
         staff_draft=draft,
     )
@@ -206,21 +198,6 @@ def _escalate_late(message, application) -> None:
         actor_type=ApplicationEvent.ActorType.AGENT,
         actor_ref=ACTOR,
     )
-
-
-IDENTITY_HOLDS = (
-    "identity_conflict",
-    "agent_identity_conflict",
-    "agent_fraud_or_security",
-)
-
-
-def identity_held(application):
-    return StaffItem.objects.filter(
-        application=application,
-        status=StaffItem.Status.OPEN,
-        reason_code__in=IDENTITY_HOLDS,
-    ).exists()
 
 
 @transaction.atomic
@@ -251,7 +228,7 @@ def start(message, application):
         return None
     if application.stage in TERMINAL_STAGES or hard_bounce_open(application):
         return None
-    if application.stage in LATE_STAGES:
+    if late_stage(application):
         _escalate_late(message, application)
         return None
     new_address = safe_address(message.from_address)
@@ -261,6 +238,15 @@ def start(message, application):
         or verified is None
         or association.from_matches([new_address], verified)
     ):
+        return None
+    from applications.identity import current_address_cases
+
+    if current_address_cases(new_address).exclude(pk=application.pk).exists():
+        open_item(
+            CONFLICT_ITEM,
+            f"address_mismatch:{message.public_id}",
+            application=application,
+        )
         return None
     changes = AddressChange.objects.filter(application=application)
     if (
@@ -272,23 +258,23 @@ def start(message, application):
         (application.display_name or "").split()[0] if application.display_name else ""
     )
     greeting = f"Hello {name}," if name else "Hello,"
+    from . import proofs
+
     asked = _freeze(
         application,
         verified,
         "Please confirm another email address",
-        f"{greeting}\n\nI'm Bob, Intent Solutions' onboarding agent. We received a message about your request from "
-        f"another address: {new_address}\n\nTo keep your request secure we only act on messages from the address you "
-        "applied with. If that other address is yours and you would like us to use it, please reply to this email "
-        "and say so. If it is not yours, please reply and tell us; we will not use it."
+        f"{greeting}\n\nPlease review the request to move your onboarding correspondence to {new_address}. "
+        "Confirm only if you requested this change. Reply if you did not request it.\n\n"
+        + proofs.PLACEHOLDER
         + SIGNATURE,
     )
     challenge = _freeze(
         application,
         new_address,
         "Please confirm this email address",
-        f"{greeting}\n\nI'm Bob, Intent Solutions' onboarding agent. We received a message about your request from "
-        "this address. To confirm that this address is yours, please reply to this email. We have also asked you to "
-        "confirm from the address you applied with; we use this one only when both replies arrive."
+        "Hello,\n\nPlease confirm control of this mailbox for your onboarding request. Both addresses must confirm.\n\n"
+        + proofs.PLACEHOLDER
         + SIGNATURE,
     )
     change = AddressChange.objects.create(
@@ -299,12 +285,16 @@ def start(message, application):
         new_address=new_address,
         expires_at=timezone.now() + timedelta(days=days()),
     )
+    proofs.register(application, asked, "old_address", change.public_id)
+    proofs.register(application, challenge, "new_address", change.public_id)
     event(
         application,
         "address_change_started",
         {
             "change": str(change.public_id),
             "message": str(message.public_id),
+            "version": proofs.current_evidence(application)["version"],
+            "text_sha256": message.derived_text_sha256,
             "authority_version": authority.VERSION,
         },
         actor_type=ApplicationEvent.ActorType.AGENT,
@@ -314,11 +304,7 @@ def start(message, application):
 
 
 def observe(message, application) -> bool:
-    """Inside the collector's transaction with the application locked, for a person's reply associated with it.
-    Records a confirmation or a denial for the pending change, each only from a reply threaded to the message sent to
-    that side. Returns True when the reply was the new address's confirmation: the caller files it as
-    `address_change_reply` without a review item and then calls `complete_if_ready`; it is released to normal
-    processing when the change completes."""
+    """Record negative responses and retain other replies to the proposed address challenge for review."""
     from .processing import strip_quotes
 
     change = (
@@ -345,11 +331,6 @@ def observe(message, application) -> bool:
             conflict(change, "contradictory_reply", message)
         elif verdict == "deny":
             conflict(change, "denied_by_verified_address", message)
-        elif verdict == "confirm" and change.verified_confirmed_at is None:
-            AddressChange.objects.filter(pk=change.pk).update(
-                verified_confirmed_at=Now()
-            )
-            complete_if_ready(application)
         return False
     if (
         message.trust_decision == association.SENDER_MISMATCH
@@ -358,8 +339,6 @@ def observe(message, application) -> bool:
             [message.from_address] if message.from_address else [], change.new_address
         )
     ):
-        if change.new_confirmed_at is None:
-            AddressChange.objects.filter(pk=change.pk).update(new_confirmed_at=Now())
         return True
     return False
 
@@ -372,14 +351,20 @@ def complete_if_ready(application) -> None:
     application = Application.objects.select_for_update().get(pk=application.pk)
     from workflow.models import AutomationPause
 
+    from config.backup import RESTORE_HOLD
+
     if (
         AutomationPause.objects.filter(
+            subject_type=RESTORE_HOLD[0], subject_id=RESTORE_HOLD[1]
+        ).exists()
+        or AutomationPause.objects.filter(
             subject_type="application", subject_id=application.public_ref
         ).exists()
         or not principals.delegated("accept_confirmed_address_change")
         or identity_held(application)
         or hard_bounce_open(application)
-        or application.stage in (*TERMINAL_STAGES, *LATE_STAGES)
+        or application.stage in TERMINAL_STAGES
+        or late_stage(application)
     ):
         return
     change = (
@@ -394,21 +379,42 @@ def complete_if_ready(application) -> None:
         or not (change.verified_confirmed_at and change.new_confirmed_at)
     ):
         return
+    from applications.identity import current_address_cases, lock_recipient
+
+    lock_recipient(change.new_address)
+    if current_address_cases(change.new_address).exclude(pk=application.pk).exists():
+        conflict(change, "address_in_use")
+        return
+    from . import proofs
+    from workflow import journal
+
+    for purpose, message in (
+        ("old_address", change.verified_request),
+        ("new_address", change.new_address_challenge),
+    ):
+        if not application.events.filter(
+            kind=proofs.ACCEPT,
+            actor_type="applicant",
+            data__subject=str(change.public_id),
+            data__purpose=purpose,
+            data__send=str(message.send_ref),
+        ).exists():
+            return
+    if (
+        journal.configured()
+        and journal.append(
+            "recipient_change",
+            f"case:{application.public_ref}",
+            {"change": str(change.public_id)},
+        )
+        is None
+    ):
+        raise journal.JournalError("recipient_intent_not_durable")
     AddressChange.objects.filter(
         pk=change.pk, state=AddressChange.State.PENDING
     ).update(state=AddressChange.State.CONFIRMED, resolved_at=Now())
-    held = [
-        m
-        for m in InboundMessage.objects.filter(
-            application=application,
-            status=InboundMessage.Status.EXCEPTION,
-            exception_reason__in=("sender_mismatch", CONFIRMATION_REPLY),
-        ).order_by("pk")
-        if association.from_matches(
-            [m.from_address] if m.from_address else [], change.new_address
-        )
-    ]
-    released = [str(m.public_id) for m in held if _release(m, application, change)]
+    held = change.held_message
+    released = [str(held.public_id)] if _release(held, application, change) else []
     event(
         application,
         "address_change_confirmed",
@@ -424,8 +430,27 @@ def complete_if_ready(application) -> None:
 
 def _release(message, application, change) -> bool:
     """A reply held only because its sender was not yet the verified address goes through the collector's own step."""
+    from . import proofs
+
+    if (
+        not message.approved_message_id
+        or not association.stored_thread_matches(message, application)
+        or not application.events.filter(
+            kind="address_change_started",
+            data__change=str(change.public_id),
+            data__message=str(message.public_id),
+            data__version=proofs.current_evidence(application)["version"],
+            data__text_sha256=message.derived_text_sha256,
+        ).exists()
+    ):
+        return False
     if (
         message.application_id != application.pk
+        or message.pk != change.held_message_id
+        or message.status != InboundMessage.Status.EXCEPTION
+        or message.exception_reason != "sender_mismatch"
+        or not association.from_matches([message.from_address], change.new_address)
+        or message.identity_state != "established"
         or message.classification != "human"
         or message.approved_message_id is None
         or message.approved_message.application_id != application.pk
@@ -501,7 +526,7 @@ def conflict(change, reason: str, message=None) -> None:
             "reply": str(message.public_id) if message is not None else "",
             "verified_side_confirmed": change.verified_confirmed_at is not None,
             "new_side_confirmed": change.new_confirmed_at is not None,
-            "attempted": "asked the verified address to confirm; asked the new address for a threaded reply",
+            "attempted": "asked the verified address to confirm; requested independent confirmation from the proposed address",
             "recommendation": "keep the verified address; contact the applicant there before trusting another",
             "decision_needed": "whether the other address belongs to the applicant",
             "authority_version": authority.VERSION,
