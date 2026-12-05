@@ -188,12 +188,30 @@ def item_detail(request, public_id):
         and item.approved_message_id
         and can(request.user, "decide_uncertain_send")
     )
+    digest = None
+    if (
+        item.reason_code == "unmatched_mail_digest"
+        and is_open
+        and can(request.user, "resolve_exception")
+    ):
+        pending = processing.digest_messages()
+        digest = {
+            "count": pending.count(),
+            "messages": list(pending[:25]),
+            "exceptional": StaffItem.objects.filter(
+                reason_code__in=["unmatched_review", "ambiguous_thread"], status="open"
+            ).count(),
+            "associated": StaffItem.objects.filter(
+                reason_code="unmatched_known_applicant", status="open"
+            ).count(),
+        }
     sent = item.approved_message
     return render(
         request,
         "correspondence/staff/item.html",
         {
             "item": item,
+            "digest": digest,
             "message": message,
             "cursor": cursor,
             "decide": decide,
@@ -514,6 +532,18 @@ def template_detail(request, pk):
 def resolve(request, public_id):
     item = get_object_or_404(StaffItem, public_id=public_id)
     target, here = None, reverse("correspondence_staff:item", args=[public_id])
+    if item.reason_code == "unmatched_mail_digest" and request.POST.get("message"):
+        try:
+            current = processing.review_digest(
+                item,
+                [parse_uuid(value) for value in request.POST.getlist("message")],
+                request.POST.get("code"),
+                request.user,
+            )
+        except Refused as exc:
+            messages.error(request, str(exc))
+            return redirect(here)
+        return redirect("correspondence_staff:item", current.public_id)
     if request.POST.get("code") == "associate" and request.POST.get("target"):
         ref = parse_uuid(request.POST["target"])
         application = (

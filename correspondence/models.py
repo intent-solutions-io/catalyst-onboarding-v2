@@ -913,9 +913,8 @@ class ReplyInterpretation(models.Model):
 
 class AddressChange(models.Model):
     """039 slice G (t1x.8): a reply from an address other than the verified one starts a two-sided confirmation.
-    Bob asks the verified address to confirm and sends the new address a message whose Message-ID only that mailbox
-    receives. The case trusts the new address only when both confirm, each by a reply threaded to the message sent to
-    that side. `new_address` is the conservative ASCII form of the held reply's sender, checked before the change
+    Both destinations receive separate action-bound confirmations. The associated applicant events bind the proof
+    to the request and side. `new_address` is the conservative ASCII form of the held sender, checked before the change
     starts; it is personal data (mail derivatives) and is tombstoned on erasure."""
 
     class State(models.TextChoices):

@@ -89,6 +89,19 @@ PROTECTIVE_REASONS = frozenset(
 )
 
 
+IDENTITY_HOLDS = (
+    "identity_conflict",
+    "agent_identity_conflict",
+    "agent_fraud_or_security",
+)
+
+
+def identity_held(application):
+    return StaffItem.objects.filter(
+        application=application, status="open", reason_code__in=IDENTITY_HOLDS
+    ).exists()
+
+
 def hard_bounce_open(application) -> bool:
     """9kg.3: an unresolved hard bounce blocks every send to the applicant (P2 mail, staff messages, resends and
     Documenso distribution) until a decision-maker resolves it."""

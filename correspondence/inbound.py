@@ -171,22 +171,11 @@ UNMATCHED_DIGEST = ("unmatched_mail_digest", "unmatched:digest")
 
 def known_applicant(message):
     """9kg.106: the one open application whose address is this message's sender, or None (no match, or several)."""
-    from applications.identity import email_key
-    from applications.models import OPEN_STAGES
+    from applications.identity import current_address_cases
 
-    sender = (
-        InboundMessage.objects.filter(pk=message.pk)
-        .values_list("from_normalized", flat=True)
-        .first()
-        or ""
-    )
-    try:
-        key = email_key(sender) if sender else ""
-    except ValueError:
+    if not association.from_matches([message.from_address], message.from_address):
         return None
-    if not key:
-        return None
-    found = list(Application.objects.filter(email_key=key, stage__in=OPEN_STAGES)[:2])
+    found = list(current_address_cases(message.from_address)[:2])
     return found[0] if len(found) == 1 else None
 
 
@@ -239,6 +228,14 @@ def _associate(message: InboundMessage, derived) -> None:
         )
     )
     InboundMessage.objects.filter(pk=message.pk).update(classification=classification)
+    resolver = association.foreign_resolver()
+    foreign_ids = association.foreign_message_ids(derived)
+    cases = {m.application_id for m in found.values()}
+    if foreign_ids and resolver:
+        cases.update(resolver.applications_for_message_ids(foreign_ids))
+    if len(cases) > 1:
+        _exception(message, "ambiguous_thread")
+        return
     if approved is None:
         # bgl.6: a reply to a first-generation thread (an imported case) associates through the optional resolver; it
         # links no v2 question and is otherwise processed like any reply to that application, trust rules unchanged.
@@ -309,9 +306,8 @@ def _associate(message: InboundMessage, derived) -> None:
     from . import address_change  # 039 slice G
 
     if address_change.observe(message, application):
-        # the new address's threaded confirmation: held without a review item until the change completes, then
-        # released to normal processing with the original reply (its content is never swallowed)
-        _exception(message, address_change.CONFIRMATION_REPLY, application, item=False)
+        # Additional content remains independently reviewable. A reply cannot consume a challenge.
+        _exception(message, address_change.CONFIRMATION_REPLY, application)
         address_change.complete_if_ready(application)
         return
     if decision != association.TRUSTED:
@@ -446,6 +442,7 @@ def _store(cursor, derived, size, internal_date, digest):
     return InboundMessage.objects.create(
         mailbox_ref=cursor.mailbox_ref,
         message_id_header=derived.message_id[:998],
+        auth_evidence=association.auth_evidence(derived.authentication_results)[:24],
         in_reply_to=" ".join(derived.in_reply_to)[:4000],
         references=" ".join(derived.references)[:8000],
         from_address=(
@@ -970,10 +967,9 @@ class FileCopy:
                 claim, self, status=Status.FAILED, error="approved_message_not_found"
             )
             return
-        if (
-            message.template_version is not None
-            and message.template_version.secret_bearing
-        ):
+        from .messages import secret_bearing
+
+        if secret_bearing(message):
             ledger.finish(
                 claim, self, status=Status.CANCELLED, error="secret_bearing_never_filed"
             )

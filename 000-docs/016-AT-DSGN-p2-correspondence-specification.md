@@ -1,5 +1,9 @@
 # P2 Correspondence Specification (handoff 2A)
 
+The A09 owner directive governs consequential use of mail and two-destination changes. See the
+[action and evidence matrix in report 099](000-aars/099-AA-AACR-remediation-a09-mail-trust-and-recovery.md).
+Deployment and effective production policy are recorded separately.
+
 | Field | Value |
 |---|---|
 | Document | `016-AT-DSGN-p2-correspondence-specification` |

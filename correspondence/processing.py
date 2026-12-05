@@ -91,6 +91,18 @@ RESOLUTIONS = {
     "agreement_declined": {"agreement_decided": "decide_uncertain_send"},
     "agreement_expired": {"agreement_decided": "decide_uncertain_send"},
     "agreement_cancelled_at_provider": {"agreement_decided": "decide_uncertain_send"},
+    "ambiguous_thread": {
+        "dismiss": "resolve_identity_exception",
+        "mark_spoof": "resolve_identity_exception",
+    },
+    "address_change_reply": {
+        "dismiss": "resolve_identity_exception",
+        "associate": "resolve_identity_exception",
+    },
+    "unmatched_review": {
+        "dismiss": "resolve_exception",
+        "associate": "resolve_identity_exception",
+    },
     "unmatched": {
         "dismiss": "resolve_exception",
         "associate": "resolve_identity_exception",
@@ -106,9 +118,8 @@ RESOLUTIONS = {
         "mark_spoof": "resolve_identity_exception",
     },
     "reply_auth_failed": {
-        "associate": "resolve_identity_exception",
-        "mark_spoof": "resolve_identity_exception",
         "dismiss": "resolve_identity_exception",
+        "mark_spoof": "resolve_identity_exception",
     },
     "sender_mismatch": {
         "mark_spoof": "resolve_identity_exception",
@@ -162,8 +173,6 @@ ACKNOWLEDGE_ONLY = {
     # P3 3B.1: acknowledged after staff act (a new submission with claims, or a re-fetch on /staff/p3/)
     "claims_missing",
     "adoption_changed",
-    # 9kg.106: one rolling item counting unmatched mail from unknown senders; acknowledged after review
-    "unmatched_mail_digest",
     "evidence_collection_failed",
     # P3 3B.2: acknowledged by staff; also resolved by the system when a later run succeeds or staff rerun
     "assessment_failed",
@@ -1126,6 +1135,18 @@ class InterpretMessage:
         if not reason and {p.question_id for p in proposals} != set(by_ref):
             reason = "questions_changed"  # unreachable under the locks (the record re-checked the pending set)
         if not reason:
+            from . import proofs
+
+            if not application.events.filter(
+                kind=proofs.ACCEPT,
+                actor_type="applicant",
+                data__subject=str(interpretation.public_id),
+                data__binding=proofs.reading_context(
+                    ReplyInterpretation.objects.get(pk=interpretation.pk)
+                ),
+            ).exists():
+                proofs.request_reading(application, interpretation)
+                return
             try:
                 with transaction.atomic():  # a failure leaves nothing half applied
                     partial = any(p.outcome == "partial" for p in proposals)
@@ -1339,6 +1360,35 @@ def _apply_outcomes(
     question's id to its outcome. The reply is decided, each link is applied under `actor`, the review item is
     resolved with `resolution_code`, and the round is handed to `answers_settled`. A `Refused` changes nothing the
     caller's transaction (or savepoint) keeps."""
+    proof_binding = {}
+    if actor_type in (
+        ApplicationEvent.ActorType.SYSTEM,
+        ApplicationEvent.ActorType.AGENT,
+    ):
+        from . import proofs
+
+        reading = ReplyInterpretation.objects.filter(
+            application=application,
+            message=message,
+            public_id=(effects or {}).get("interpretation"),
+            status="completed",
+        ).first()
+        expected = {
+            str(link.question.public_id): outcomes.get(link.question_id)
+            for link in links
+        }
+        if (
+            reading is None
+            or not application.events.filter(
+                kind=proofs.ACCEPT,
+                actor_type="applicant",
+                data__subject=str(reading.public_id),
+                data__binding=proofs.reading_context(reading),
+                data__outcomes=expected,
+            ).exists()
+        ):
+            raise Refused("applicant_confirmation_required")
+        proof_binding = {"binding": proofs.reading_context(reading)}
     if actor_type == ApplicationEvent.ActorType.AGENT and (
         actor != MATERIALITY_ACTOR
         or not materiality_by_agent()
@@ -1367,7 +1417,12 @@ def _apply_outcomes(
         journal.record(
             "reply_link_outcome",
             f"reply_link:{link.question.public_id}:{message.public_id}",
-            {"state": "applied", "outcome": OUTCOMES[outcomes[link.question_id]]},
+            {
+                "state": "applied",
+                "outcome": OUTCOMES[outcomes[link.question_id]],
+                "authority": actor_type,
+                **proof_binding,
+            },
         )
     _cancel_interpretation(message, cancel_reason)
     for item in _review_items(message):
@@ -1433,6 +1488,55 @@ def close_reply_without_outcome(
             )
     message.refresh_from_db()
     return message
+
+
+def digest_messages():
+    return InboundMessage.objects.filter(
+        application__isnull=True, status=Inbound.EXCEPTION, exception_reason="unmatched"
+    ).order_by("received_at", "pk")
+
+
+@transaction.atomic
+def review_digest(item, public_ids, disposition, user):
+    """Account for just the message examined. The rolling digest remains available for later arrivals."""
+    from .inbound import UNMATCHED_DIGEST
+
+    require(user, "resolve_exception")
+    if disposition not in ("examined", "needs_review"):
+        raise Refused("invalid_digest_disposition")
+    digest = (
+        StaffItem.objects.select_for_update()
+        .filter(
+            pk=item.pk,
+            reason_code=UNMATCHED_DIGEST[0],
+            dedupe_key=UNMATCHED_DIGEST[1],
+            status="open",
+        )
+        .first()
+    )
+    if not digest or not 1 <= len(public_ids) <= 25 or None in public_ids:
+        raise Refused("unexamined_message_required")
+    rows = list(digest_messages().select_for_update().filter(public_id__in=public_ids))
+    if len(rows) != len(set(public_ids)):
+        raise Refused("unexamined_message_required")
+    selected = InboundMessage.objects.filter(pk__in=[row.pk for row in rows])
+    if disposition == "needs_review":
+        for row in rows:
+            open_item("unmatched_review", f"inbound:{row.public_id}")
+        selected.update(exception_reason="unmatched_review")
+    else:
+        selected.update(
+            status=Inbound.PROCESSED,
+            processed_at=Now(),
+            exception_reason="unmatched_examined",
+        )
+    resolve_item(
+        digest,
+        code=disposition,
+        actor_ref=actor_ref(user),
+        effects={"messages": [str(row.public_id) for row in rows]},
+    )
+    return open_item(*UNMATCHED_DIGEST)
 
 
 def resolve_exception(
@@ -1524,6 +1628,8 @@ def _associate_by_staff(message, item, target_application_id, actor) -> dict:
         raise Refused("nothing_to_associate")
     if message.status != Inbound.EXCEPTION:
         raise Refused("only_an_exception_message_is_associated")
+    if message.auth_evidence in ("fail", "conflict"):
+        raise Refused("independent_identity_evidence_required")
     if message.classification != "human":
         raise Refused(
             "only_a_persons_message_is_associated"
@@ -1636,12 +1742,16 @@ def retrust_held_reply(message_pk: int, *, apply: bool, approval_ref: str = "") 
             return "not_a_persons_reply"
         if application.stage in TERMINAL_STAGES:
             return "application_closed"
-        if message.approved_message_id is not None:
-            if message.approved_message.application_id != application.pk:
-                return "message_belongs_to_another_application"
-            threaded = True  # it answered one of our own Message-IDs
-        else:
-            threaded = _answers_a_first_generation_thread(message, application)
+        from .staff_items import identity_held
+
+        if (
+            identity_held(application)
+            or AutomationPause.objects.filter(
+                subject_type="application", subject_id=application.public_ref
+            ).exists()
+        ):
+            return "case_held"
+        threaded = association.stored_thread_matches(message, application)
         # The sender is judged against the address verified now, not the flag stored at collection: an address
         # changed since then never inherits the old match. The stored flag must agree too.
         sender_ok = message.from_matches_verified_address and association.from_matches(
@@ -1693,20 +1803,3 @@ def retrust_held_reply(message_pk: int, *, apply: bool, approval_ref: str = "") 
             application, association.RETRUSTED_EVENT, effects, actor_ref=RETRUST_ACTOR
         )
     return "released"
-
-
-def _answers_a_first_generation_thread(message, application) -> bool:
-    """Whether a stored reply that matched none of our own Message-IDs answers an imported first-generation one for
-    this application: the resolver is asked again with the stored In-Reply-To and References. A reply associated only
-    by its subject reference is not a thread (the subject is not stored, and would not count if it were)."""
-    resolver = association.foreign_resolver()
-    if resolver is None:
-        return False
-    ids = []
-    for message_id in [
-        *message.in_reply_to.split(),
-        *reversed(message.references.split()),
-    ]:
-        if association.send_ref_of(message_id) is None and message_id not in ids:
-            ids.append(message_id)
-    return bool(ids) and resolver.application_for_message_ids(ids) == application.pk

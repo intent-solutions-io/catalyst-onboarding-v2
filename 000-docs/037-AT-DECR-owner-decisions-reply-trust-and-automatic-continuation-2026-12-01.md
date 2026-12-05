@@ -1,5 +1,9 @@
 # Owner decisions: reply trust and automatic continuation (2026-12-01)
 
+The A09 owner directive governs consequential use of mail and two-destination changes. See the
+[action and evidence matrix in report 099](000-aars/099-AA-AACR-remediation-a09-mail-trust-and-recovery.md).
+Deployment and effective production policy are recorded separately.
+
 December 4 reading: the original full-answer authorization below remains historical. The December 2 partial-answer delegation has its own scope and trust conditions in 011 §4.6 and 039 §9.
 
 | Field | Value |

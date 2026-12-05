@@ -24,6 +24,7 @@ from tests.test_legacy_review import app as legacy_app
 from tests.test_legacy_review import legacy  # noqa: F401  (fixture)
 from tests.test_outbound import FORM, VALID, p2, run_worker, staff, verified_application  # noqa: F401
 from tests.test_reminders import mailbox, parity, ready, remind  # noqa: F401
+from tests.test_signing_reminder import collection_complete
 from tests.test_signing_reminder import a, c, d, ev, g, s, tls  # noqa: F401
 from workflow.models import PendingAction
 
@@ -120,6 +121,7 @@ def test_t1x6_an_unverified_case_closes_as_verification_incomplete_never_decline
     age_challenges(p2, app, 3)
     assert lifecycle.close_unverified() == 0  # inside the quiet period
     age_challenges(p2, app, 8)
+    collection_complete()
     assert lifecycle.close_unverified() == 1
     app.refresh_from_db()
     assert app.stage == "closed"
@@ -163,6 +165,7 @@ def test_t1x6_resends_left_or_a_pause_keep_an_unverified_case_open(p2, settings)
         "Hold this case for review",
     )
     settings.CATALYST_VERIFICATION_RESEND_LIMIT = 0
+    collection_complete()
     assert lifecycle.close_unverified() == 1  # only `left`; the paused one stays
     settings.CATALYST_VERIFICATION_RESEND_LIMIT = 1
     other = submit("other@example.test")
@@ -184,6 +187,7 @@ def test_unverified_closure_batch_skips_unavailable_cases(p2, settings):
         staff(p2, "closure-operator", "Correspondence operator"),
         "Awaiting review",
     )
+    collection_complete()
     assert lifecycle.close_unverified(limit=1) == 1
     held.refresh_from_db()
     eligible.refresh_from_db()
@@ -236,6 +240,19 @@ def test_t1x6_a_lapsed_case_quiet_past_the_second_period_closes_as_inactive(
     assert lifecycle.close_inactive() == 0
     processing.resolve_exception(
         dispute.pk, "dismiss", parity.decider, "Separate sender reviewed"
+    )
+    # Disposing of this message leaves a separate pending challenge. Expiry and its own review are required.
+    from correspondence import address_change
+
+    assert lifecycle.close_inactive() == 0
+    monkeypatch.setattr(
+        address_change, "timezone", SimpleNamespace(now=lambda: observed)
+    )
+    assert address_change.expire_due() == 1
+    assert lifecycle.close_inactive() == 0
+    remaining = app.staff_items.get(reason_code="identity_conflict", status="open")
+    processing.resolve_exception(
+        remaining.pk, "acknowledge", parity.decider, "Separate challenge resolved"
     )
     assert lifecycle.close_inactive() == 1
     app.refresh_from_db()

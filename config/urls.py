@@ -5,13 +5,19 @@ from django.contrib import admin
 from django.urls import include, path
 
 from agreements.views import signing_return
+from correspondence.proofs import confirm as confirm_mail_action
 from config import health
 from config.staff_admin import configure_site
 
 configure_site()
 
 urlpatterns = [
-    path("healthz", health.healthz, name="healthz"),  # 6B.3: through the proxy's local socket only (HostGuard)
+    path(
+        "confirm/action-<str:token>/", confirm_mail_action, name="confirm_mail_action"
+    ),
+    path(
+        "healthz", health.healthz, name="healthz"
+    ),  # 6B.3: through the proxy's local socket only (HostGuard)
     path("readyz", health.readyz, name="readyz"),
     path("staff/p2/", include("correspondence.staff_urls")),
     path("staff/p3/", include("assessments.staff_urls")),
@@ -19,9 +25,15 @@ urlpatterns = [
     path("staff/p5/", include("provisioning.staff_urls")),
     path("staff/legacy/", include("firstgen.staff_urls")),
     path("staff/", admin.site.urls),
-    path("setup/", include("provisioning.urls")),  # applications.links.SETUP_PATH (P5 5B.2)
-    path("withdraw/", include("provisioning.withdraw_urls")),  # applications.links.WITHDRAW_PATH (P5 5B.3)
-    path("signing/return/", signing_return, name="signing_return"),  # agreements.provider.RETURN_PATH (bgl.8, 034 row 29)
+    path(
+        "setup/", include("provisioning.urls")
+    ),  # applications.links.SETUP_PATH (P5 5B.2)
+    path(
+        "withdraw/", include("provisioning.withdraw_urls")
+    ),  # applications.links.WITHDRAW_PATH (P5 5B.3)
+    path(
+        "signing/return/", signing_return, name="signing_return"
+    ),  # agreements.provider.RETURN_PATH (bgl.8, 034 row 29)
     # The first generation's exact path, which its envelopes in flight redirect to: a route, not an APPEND_SLASH hop.
     path("signing/return", signing_return, name="signing_return_exact"),
     path("", include("applications.urls")),
@@ -31,5 +43,6 @@ urlpatterns = [
 if settings.CATALYST_ENV in ("test", "development"):
     from agreements.views import documenso_webhook
 
-    urlpatterns.insert(0, path("hooks/documenso/", documenso_webhook, name="documenso_webhook"))
-
+    urlpatterns.insert(
+        0, path("hooks/documenso/", documenso_webhook, name="documenso_webhook")
+    )

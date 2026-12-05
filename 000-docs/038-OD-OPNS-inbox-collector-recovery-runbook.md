@@ -1,5 +1,9 @@
 # Inbox collector recovery runbook
 
+The A09 owner directive governs consequential use of mail and two-destination changes. See the
+[action and evidence matrix in report 099](000-aars/099-AA-AACR-remediation-a09-mail-trust-and-recovery.md).
+Deployment and effective production policy are recorded separately.
+
 This runbook describes collector recovery. Live operation requires the applicable release or incident authority under 009 §2.2 and 011 §4.6.
 
 | Field | Value |

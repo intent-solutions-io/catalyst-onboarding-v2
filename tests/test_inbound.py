@@ -604,6 +604,7 @@ def test_9kg98_the_reply_trust_rule_is_one_of_two_known_values_and_an_unknown_on
         association.trust_decision("missing", False, threaded=True) == "sender_mismatch"
     )
     assert association.trust_decision("fail", True, threaded=True) == "auth_failed"
+    assert association.trust_decision("unknown", True, threaded=True) == "unverified"
 
 
 def test_p2_18_unmatched_mail_and_a_reply_to_a_closed_application_go_to_staff(mailbox):
@@ -1132,6 +1133,31 @@ def test_c1_in_reply_to_wins_over_older_references(mailbox):
     q2.refresh_from_db()
     assert InboundMessage.objects.get().approved_message_id == m2.pk
     assert (q1.status, q2.status) == ("open", "reply_pending")
+
+
+def test_cross_case_thread_and_ambiguous_sender_leave_questions_open(mailbox):
+    from tests.test_outbound import verified_application
+
+    first, original = sent_question(mailbox)
+    mailbox.app = verified_application("second@example.test")
+    second, other = sent_question(mailbox)
+    mailbox.imap.deliver(
+        reply(original, headers=[f"References: {outbound.message_id(other.send_ref)}"])
+    )
+    mailbox.imap.deliver(
+        reply(original, sender="ada@example.test, second@example.test")
+    )
+    collect()
+    mixed, ambiguous = InboundMessage.objects.order_by("pk")
+    assert mixed.application_id is None and mixed.exception_reason == "ambiguous_thread"
+    assert (
+        ambiguous.application_id == first.application_id
+        and ambiguous.trust_decision == "sender_mismatch"
+    )
+    assert not QuestionReplyLink.objects.exists()
+    first.refresh_from_db()
+    second.refresh_from_db()
+    assert (first.status, second.status) == ("open", "open")
 
 
 def test_b4_a_database_failure_aborts_the_pass_and_is_never_demoted(

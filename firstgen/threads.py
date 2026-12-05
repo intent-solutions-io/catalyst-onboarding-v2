@@ -16,19 +16,30 @@ from .models import ImportedCase, ImportedRecord
 REFERENCE = re.compile(r"\[(CAT-[A-Z0-9]{4}-[A-Z0-9]{4})\]")
 
 
-def application_for_message_ids(message_ids) -> int | None:
+def applications_for_message_ids(message_ids) -> set:
     """The application id one of these Message-IDs belongs to, or None when none matches or they point at more than
     one application (ambiguous, as the first generation treated it)."""
     ids = [m.strip() for m in message_ids if m and m.strip()]
     if not ids:
-        return None
-    found = set(ImportedRecord.objects.filter(v1_table="outbound_message", message_id__in=ids,
-                                              application__isnull=False).values_list("application_id", flat=True))
+        return set()
+    return set(
+        ImportedRecord.objects.filter(
+            v1_table="outbound_message", message_id__in=ids, application__isnull=False
+        ).values_list("application_id", flat=True)
+    )
+
+
+def application_for_message_ids(message_ids):
+    found = applications_for_message_ids(message_ids)
     return found.pop() if len(found) == 1 else None
 
 
 def application_for_subject(subject: str) -> int | None:
     """The application whose first-generation reference the subject quotes, or None (none, or several)."""
     refs = set(REFERENCE.findall(subject or ""))
-    found = set(ImportedCase.objects.filter(reference__in=refs).values_list("application_id", flat=True))
+    found = set(
+        ImportedCase.objects.filter(reference__in=refs).values_list(
+            "application_id", flat=True
+        )
+    )
     return found.pop() if len(found) == 1 else None
