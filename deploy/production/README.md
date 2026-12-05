@@ -260,3 +260,12 @@ This is local rehearsal evidence. No notification is delivered, no production ti
 installed, and no off-host recovery is demonstrated. Those checks remain open in
 `catalyst-v2-9kg.28` and `catalyst-v2-9kg.78.4`; production restore and deploy drills also
 remain unfinished. A passing local drill must not close these live acceptance gates.
+
+### Recipient verification during restore review
+
+Before lifting the existing restore hold, reconcile contact-address changes made after
+the backup with the accepted confirmations and the effective recipient selected for
+outward actions. Where those confirmations cannot be recovered, keep the hold and
+obtain fresh identity evidence through the authorized procedure. Record the affected
+scope and resolution in restricted restoration evidence. The risk and follow-up owners
+are documented in [remediation 097](../../000-docs/000-aars/097-AA-AACR-remediation-a07-workflow-architecture-and-recovery.md).

@@ -665,3 +665,35 @@ def test_a05_coordinator_continuation_is_lease_bound_and_records_runtime_actor(
     assert (event.actor_type, event.actor_ref) == ("agent", "agent:bob:coordinator")
     with pytest.raises(Refused, match="coordinator_claim_required"):
         review.continue_from_coordinator(application.pk, claim)
+
+
+@pytest.mark.parametrize("legacy", ["unverified"], indirect=True)
+def test_restore_invalidates_imported_challenge_and_preserves_its_recovery_owner(
+    legacy,
+):
+    from config import post_restore
+    from django.db import transaction
+    from applications.services import reissue_challenge
+    from applications.models import ContactChallenge
+    from correspondence.models import StaffItem
+
+    application = app("CAT-NI00-0004")
+    assert application.contact_verified_at is None and application.stage != "submitted"
+    with transaction.atomic():
+        reissue_challenge(application)
+    before = PendingAction.objects.count()
+    for _ in range(2):
+        with transaction.atomic():
+            post_restore.close_outstanding_links({}, signed_only=True)
+    assert not ContactChallenge.objects.filter(
+        application=application, superseded_at__isnull=True, used_at__isnull=True
+    ).exists()
+    assert (
+        StaffItem.objects.filter(
+            application=application,
+            reason_code=post_restore.ITEM_CONFIRMATION,
+            status="open",
+        ).count()
+        == 1
+    )
+    assert PendingAction.objects.count() == before

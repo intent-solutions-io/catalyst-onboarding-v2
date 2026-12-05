@@ -159,7 +159,7 @@ def close_outstanding_links(
     After a restore (review below) every kind is closed. After a leaked link-signing key (`catalyst_close_links`, 027)
     `signed_only` closes the confirmation links alone: they are the only links signed with that key. Password and
     withdrawal links are random tokens stored as hashes, which a key leak does not touch (6B.10a review)."""
-    from applications.models import ContactChallenge
+    from applications.models import OPEN_STAGES, ContactChallenge
     from correspondence.staff_items import open_item
     from provisioning import core, credentials
     from provisioning.models import CredentialSetup, WithdrawalConfirmation
@@ -168,14 +168,22 @@ def close_outstanding_links(
         used_at__isnull=True, superseded_at__isnull=True
     ).select_related("application")
     # A staff item only for an applicant genuinely left waiting: a live link, an unconfirmed contact, still at the
-    # first stage. Expired links and settled applications need nothing (PR #68 re-check).
+    # native intake or an open imported case awaiting verification. Settled cases need no new item.
     stranded = {
         c.application
         for c in challenges.filter(
             expires_at__gt=Now(),
             application__contact_verified_at__isnull=True,
-            application__stage="submitted",
-        ).exclude(erased("application__"))
+        )
+        .filter(
+            Q(application__stage="submitted")
+            | Q(
+                application__first_generation__isnull=False,
+                application__stage__in=OPEN_STAGES,
+            )
+        )
+        .exclude(application__stage="active")
+        .exclude(erased("application__"))
     }
     report["confirmation_links_closed"] = challenges.update(superseded_at=Now())
     for application in stranded:

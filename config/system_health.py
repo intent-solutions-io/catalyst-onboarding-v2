@@ -592,17 +592,24 @@ def _stage_wait(stage: str):
     )
 
 
-def awaiting_signature(application) -> bool:
-    """039 slice H: whether a current, issued agreement of this application awaits a signature (the same rule as the
-    `issued_agreements` wait). Kept here so the assessments app never names the signing app (test_p3_50)."""
+def signature_waits(application):
+    """Owners of outstanding steps on issued agreements. Completion observation still needs confirmation."""
     from agreements.models import AgreementInstance
 
-    return AgreementInstance.objects.filter(
-        application=application,
-        replaced_at__isnull=True,
-        issue_status="issued",
-        signing_status__in=AWAITING_SIGNATURE,
-    ).exists()
+    states = set(
+        AgreementInstance.objects.filter(
+            application=application,
+            replaced_at__isnull=True,
+            issue_status="issued",
+            signing_status__in=AWAITING_SIGNATURE,
+        ).values_list("signing_status", flat=True)
+    )
+    if "signing_complete_observed" in states:
+        yield "awaiting_provider_confirmation"
+    if "partially_signed" in states:
+        yield "awaiting_remaining_signature"
+    if "not_started" in states:
+        yield "waiting_on_signature"
 
 
 def _waits() -> dict:

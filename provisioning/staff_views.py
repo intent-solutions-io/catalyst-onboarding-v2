@@ -31,36 +31,91 @@ from correspondence.models import StaffItem
 from workflow.models import AutomationPause, PendingAction
 
 from . import closure, core, credentials, services
-from .models import AccessRevocation, AddressReservation, ProvisioningRequest, WithdrawalConfirmation
+from .models import (
+    AccessRevocation,
+    AddressReservation,
+    ProvisioningRequest,
+    WithdrawalConfirmation,
+)
 
 logger = logging.getLogger(__name__)
-SCREEN = ("view_provisioningrequest", "approve_provisioning", "operate_provisioning", "close_application")
-OUTCOMES = {"closed": "Close the application (a decision; final)",
-            "withdrawn": "Withdraw it on the applicant's request (final)"}
-LABELS = {
-    "awaiting_approval": "awaiting the approver", "approved": "approved, not yet created",
-    "create_pending": "being created", "create_uncertain": "creation outcome unknown",
-    "found_by_evidence": "found after an unknown create: staff must confirm", "created": "created, being verified",
-    "verify_uncertain": "verification not yet conclusive", "verified": "verified",
-    "setup_pending": "verified; waiting for the applicant's password", "setup_complete": "password set; activating",
-    "active": "active", "conflict": "conflict: someone else's mailbox or not provably ours",
-    "failed_needs_staff": "needs staff", "superseded": "superseded", "stopping": "stop requested; settling",
-    "stopped": "stopped", "recovered_after_stop": "a mailbox appeared after the stop",
-    "invitation_pending": "invitation queued", "invitation_sending": "invitation being sent",
-    "invited": "invitation sent", "invitation_uncertain": "invitation outcome unknown", "presented": "link opened",
-    "set_pending": "password being set", "completed": "password set", "set_uncertain": "password outcome unknown",
-    "expired": "expired", "cancelled": "cancelled", "requested": "requested", "pending": "pending: staff action",
-    "applied_unverified": "applied (cannot be read back)", "not_applicable": "not applicable",
-    "unsupported": "no documented mechanism: owner decision", "exception": "accepted exception",
+SCREEN = (
+    "view_provisioningrequest",
+    "approve_provisioning",
+    "operate_provisioning",
+    "close_application",
+)
+OUTCOMES = {
+    "closed": "Close the application (a decision; final)",
+    "withdrawn": "Withdraw it on the applicant's request (final)",
 }
-PHASES = (("Approval", ("awaiting_approval",)),
-          ("Creation", ("approved", "create_pending", "create_uncertain", "found_by_evidence", "conflict")),
-          ("Verification", ("created", "verify_uncertain")),
-          ("Credential setup", ("verified", "setup_pending")),
-          ("Activation", ("setup_complete", "active")),
-          ("Needs staff", ("failed_needs_staff",)))
-OPERATE_ACTIONS = ("record_checklist", "attest", "reissue", "retry_activation", "supersede", "release_address")
-RELEASABLE = ("superseded", "conflict", "stopped", "recovered_after_stop", "failed_needs_staff")  # release_address
+LABELS = {
+    "awaiting_approval": "awaiting the approver",
+    "approved": "approved, not yet created",
+    "create_pending": "being created",
+    "create_uncertain": "creation outcome unknown",
+    "found_by_evidence": "found after an unknown create: staff must confirm",
+    "created": "created, being verified",
+    "verify_uncertain": "verification not yet conclusive",
+    "verified": "verified",
+    "setup_pending": "verified; waiting for the applicant's password",
+    "setup_complete": "password set; activating",
+    "active": "active",
+    "conflict": "conflict: someone else's mailbox or not provably ours",
+    "failed_needs_staff": "needs staff",
+    "superseded": "superseded",
+    "stopping": "stop requested; settling",
+    "stopped": "stopped",
+    "recovered_after_stop": "a mailbox appeared after the stop",
+    "invitation_pending": "invitation queued",
+    "invitation_sending": "invitation being sent",
+    "invited": "invitation sent",
+    "invitation_uncertain": "invitation outcome unknown",
+    "presented": "link opened",
+    "set_pending": "password being set",
+    "completed": "password set",
+    "set_uncertain": "password outcome unknown",
+    "expired": "expired",
+    "cancelled": "cancelled",
+    "requested": "requested",
+    "pending": "pending: staff action",
+    "applied_unverified": "applied (cannot be read back)",
+    "not_applicable": "not applicable",
+    "unsupported": "no documented mechanism: owner decision",
+    "exception": "accepted exception",
+}
+PHASES = (
+    ("Approval", ("awaiting_approval",)),
+    (
+        "Creation",
+        (
+            "approved",
+            "create_pending",
+            "create_uncertain",
+            "found_by_evidence",
+            "conflict",
+        ),
+    ),
+    ("Verification", ("created", "verify_uncertain")),
+    ("Credential setup", ("verified", "setup_pending")),
+    ("Activation", ("setup_complete", "active")),
+    ("Needs staff", ("failed_needs_staff",)),
+)
+OPERATE_ACTIONS = (
+    "record_checklist",
+    "attest",
+    "reissue",
+    "retry_activation",
+    "supersede",
+    "release_address",
+)
+RELEASABLE = (
+    "superseded",
+    "conflict",
+    "stopped",
+    "recovered_after_stop",
+    "failed_needs_staff",
+)  # release_address
 CLOSED_REQUEST = ("active", "superseded", "stopped", "recovered_after_stop")
 IN_FLIGHT = ("create_pending", "create_uncertain", "stopping")
 # Plain words for each provisioning item, so a blocker reads as one (the code stays visible for staff searches).
@@ -91,9 +146,14 @@ def screen(view):
     @wraps(view)
     def wrapper(request, *args, **kwargs):
         if not admitted(request.user):
-            logger.warning("provisioning staff screen refused: user=%s path=%s", request.user.pk, request.path)
+            logger.warning(
+                "provisioning staff screen refused: user=%s path=%s",
+                request.user.pk,
+                request.path,
+            )
             raise PermissionDenied
         return view(request, *args, **kwargs)
+
     return wrapper
 
 
@@ -107,38 +167,79 @@ def _phase(status: str) -> str:
 def _next_action(application, requests, items) -> tuple[str, str]:  # noqa: C901 (one table per status)
     """(what happens next, who owns it), in plain words."""
     if application.stage in ("withdrawn", "closed"):
-        open_rev = AccessRevocation.objects.filter(request__application=application).exclude(state__in=closure.FINAL)
+        open_rev = AccessRevocation.objects.filter(
+            request__application=application
+        ).exclude(state__in=closure.FINAL)
         if open_rev.exists():
-            return "Finish removing access (see Revocation below)", "staff, then the owner for exceptions"
-        held = any(r.status in RELEASABLE and r.reservation.released_at is None for r in requests)
+            return (
+                "Finish removing access (see Revocation below)",
+                "staff, then the owner for exceptions",
+            )
+        held = any(
+            r.status in RELEASABLE and r.reservation.released_at is None
+            for r in requests
+        )
         if items or held:
             return "Settle the open items or release the held address", "staff"
         return "Closed; nothing more happens", "nobody"
-    if AutomationPause.objects.filter(subject_type="application", subject_id=application.public_ref).exists():
+    if AutomationPause.objects.filter(
+        subject_type="application", subject_id=application.public_ref
+    ).exists():
         return "Automation is paused; provisioning waits", "staff"
-    live = next((r for r in requests if r.status not in ("superseded", "stopped", "conflict")), None)
+    live = next(
+        (r for r in requests if r.status not in ("superseded", "stopped", "conflict")),
+        None,
+    )
     # An item that only restates the request's own next step (the checklist) does not hide that step.
-    if any(i.reason_code != core.ITEM_CHECKLIST for i in items) or (items and live is None):
+    if any(i.reason_code != core.ITEM_CHECKLIST for i in items) or (
+        items and live is None
+    ):
         return "Resolve the open provisioning items below", "staff"
     if live is None:
-        if PendingAction.objects.filter(kind=core.HANDOFF, subject_id=application.public_ref, status="held").exists():
+        from config.onboarding_outcomes import automatic_mailbox_handoff_pending
+
+        if automatic_mailbox_handoff_pending(application):
+            return "The queued automatic release checks mailbox prerequisites", "system"
+        if PendingAction.objects.filter(
+            kind=core.HANDOFF, subject_id=application.public_ref, status="held"
+        ).exists():
             return "Release provisioning (owner command activate_provisioning)", "owner"
         return "Nothing to provision yet", "the agreements stage"
     return {
-        "awaiting_approval": ("Approve the exact address, limits and method", "approver"),
-        "approved": (("Create it in the panel and record it", "operator") if live.method == "checklist"
-                     else ("The system creates the mailbox", "system")),
+        "awaiting_approval": (
+            "Approve the exact address, limits and method",
+            "approver",
+        ),
+        "approved": (
+            ("Create it in the panel and record it", "operator")
+            if live.method == "checklist"
+            else ("The system creates the mailbox", "system")
+        ),
         "create_pending": ("The system creates the mailbox", "system"),
-        "create_uncertain": ("The system reconciles an unknown create by reading", "system"),
+        "create_uncertain": (
+            "The system reconciles an unknown create by reading",
+            "system",
+        ),
         "found_by_evidence": ("Confirm whether the found mailbox is ours", "operator"),
-        "created": (("A different operator attests the panel listing", "operator") if live.method == "checklist"
-                    else ("The system verifies the mailbox", "system")),
+        "created": (
+            ("A different operator attests the panel listing", "operator")
+            if live.method == "checklist"
+            else ("The system verifies the mailbox", "system")
+        ),
         "verify_uncertain": ("The system re-checks the mailbox", "system"),
-        "verified": (("Set up the credential by the separate checklist contingency (P5-D-6)", "operator")
-                     if live.method == "checklist" else ("Send a password link (the contact could not be used)",
-                                                         "operator")),
+        "verified": (
+            (
+                "Set up the credential by the separate checklist contingency (P5-D-6)",
+                "operator",
+            )
+            if live.method == "checklist"
+            else ("Send a password link (the contact could not be used)", "operator")
+        ),
         "failed_needs_staff": ("Supersede the request or fix the cause", "operator"),
-        "setup_pending": ("Waiting for the applicant to set their password", "applicant"),
+        "setup_pending": (
+            "Waiting for the applicant to set their password",
+            "applicant",
+        ),
         "setup_complete": ("The system activates the applicant", "system"),
         "active": ("Active; nothing more", "nobody"),
     }.get(live.status, ("Staff review", "staff"))
@@ -146,10 +247,19 @@ def _next_action(application, requests, items) -> tuple[str, str]:  # noqa: C901
 
 def _decidable(r, open_codes: set[str]) -> bool:
     """The same condition `services.confirm_found_mailbox` accepts."""
-    if r.status == "found_by_evidence" or open_codes & {core.ITEM_LATE_MAILBOX, core.ITEM_CONFIRM_FOUND}:
+    if r.status == "found_by_evidence" or open_codes & {
+        core.ITEM_LATE_MAILBOX,
+        core.ITEM_CONFIRM_FOUND,
+    }:
         return True
-    return r.stop_requested_at is not None and r.attempts.filter(
-        step="create", outcome="conflict", code__in=("present_but_not_provably_ours", "conflict_after_ours")).exists()
+    return (
+        r.stop_requested_at is not None
+        and r.attempts.filter(
+            step="create",
+            outcome="conflict",
+            code__in=("present_but_not_provably_ours", "conflict_after_ours"),
+        ).exists()
+    )
 
 
 def _offered(r, open_codes: set[str], closed: bool) -> set[str]:
@@ -177,47 +287,106 @@ def _offered(r, open_codes: set[str], closed: bool) -> set[str]:
 
 
 def _context(request, application, *, error="", form=None):
-    requests = list(ProvisioningRequest.objects.filter(application=application).select_related("reservation")
-                    .order_by("-id"))
+    requests = list(
+        ProvisioningRequest.objects.filter(application=application)
+        .select_related("reservation")
+        .order_by("-id")
+    )
     closed = application.stage in ("withdrawn", "closed")
-    open_items = list(StaffItem.objects.filter(application=application, status="open",
-                                               reason_code__startswith="provisioning_").order_by("opened_at", "id"))
+    open_items = list(
+        StaffItem.objects.filter(
+            application=application,
+            status="open",
+            reason_code__startswith="provisioning_",
+        ).order_by("opened_at", "id")
+    )
     rows = []
     for r in requests:
         mine = [i for i in open_items if i.dedupe_key == f"provisioning:{r.public_id}"]
-        attempts, evidence = list(r.attempts.order_by("id")), list(r.evidence.order_by("id"))
+        attempts, evidence = (
+            list(r.attempts.order_by("id")),
+            list(r.evidence.order_by("id")),
+        )
         offered = _offered(r, {i.reason_code for i in mine}, closed)
         live = r.status not in CLOSED_REQUEST and not closed
-        rows.append({
-            "request": r, "phase": _phase(r.status), "status": LABELS.get(r.status, r.status), "offered": offered,
-            "operate": bool(offered - {"confirm_found"}),
-            "blocker": core.database_problem(application, r) if live else "",
-            "items": [{"item": i, "text": ITEM_TEXT.get(i.reason_code, "")} for i in mine],
-            "creation": [a for a in attempts if a.step == "create"],
-            "creation_evidence": [e for e in evidence if e.kind in ("checklist_created", "staff_confirmed")],
-            "verification": [a for a in attempts if a.step == "read"],
-            "verification_evidence": [e for e in evidence if e.kind in ("adapter_read", "checklist_attested")],
-            "verified": r.status in ("verified", "setup_pending", "setup_complete", "active"),
-            "setups": [{"setup": s, "state": LABELS.get(s.state, s.state)} for s in r.setups.order_by("series")],
-            "revocations": [{"row": v, "state": LABELS.get(v.state, v.state),
-                             "exceptionable": v.kind in closure.EXCEPTIONABLE and v.state in ("unsupported", "pending")}
-                            for v in r.revocations.order_by("id")],
-            "complete": closure.revocation_complete(r) if r.revocations.exists() else None,
-            # 9kg.41 (029 section 5.2): activation waiting on its own retry (the signing provider could not be read)
-            # is shown with its reason and age, so staff do not read a stalled case as the system still working
-            "activation_wait": PendingAction.objects.filter(
-                kind=credentials.ACTIVATE, input_ref=str(r.public_id), status=PendingAction.Status.QUEUED,
-            ).exclude(last_error="").order_by("-id").first() if r.status == "setup_complete" else None,
-        })
-    items = [{"item": i, "text": ITEM_TEXT.get(i.reason_code, "")} for i in open_items
-             if not any(i.dedupe_key == f"provisioning:{r.public_id}" for r in requests)]
+        rows.append(
+            {
+                "request": r,
+                "phase": _phase(r.status),
+                "status": LABELS.get(r.status, r.status),
+                "offered": offered,
+                "operate": bool(offered - {"confirm_found"}),
+                "blocker": core.database_problem(application, r) if live else "",
+                "items": [
+                    {"item": i, "text": ITEM_TEXT.get(i.reason_code, "")} for i in mine
+                ],
+                "creation": [a for a in attempts if a.step == "create"],
+                "creation_evidence": [
+                    e
+                    for e in evidence
+                    if e.kind in ("checklist_created", "staff_confirmed")
+                ],
+                "verification": [a for a in attempts if a.step == "read"],
+                "verification_evidence": [
+                    e
+                    for e in evidence
+                    if e.kind in ("adapter_read", "checklist_attested")
+                ],
+                "verified": r.status
+                in ("verified", "setup_pending", "setup_complete", "active"),
+                "setups": [
+                    {"setup": s, "state": LABELS.get(s.state, s.state)}
+                    for s in r.setups.order_by("series")
+                ],
+                "revocations": [
+                    {
+                        "row": v,
+                        "state": LABELS.get(v.state, v.state),
+                        "exceptionable": v.kind in closure.EXCEPTIONABLE
+                        and v.state in ("unsupported", "pending"),
+                    }
+                    for v in r.revocations.order_by("id")
+                ],
+                "complete": closure.revocation_complete(r)
+                if r.revocations.exists()
+                else None,
+                # 9kg.41 (029 section 5.2): activation waiting on its own retry (the signing provider could not be read)
+                # is shown with its reason and age, so staff do not read a stalled case as the system still working
+                "activation_wait": PendingAction.objects.filter(
+                    kind=credentials.ACTIVATE,
+                    input_ref=str(r.public_id),
+                    status=PendingAction.Status.QUEUED,
+                )
+                .exclude(last_error="")
+                .order_by("-id")
+                .first()
+                if r.status == "setup_complete"
+                else None,
+            }
+        )
+    items = [
+        {"item": i, "text": ITEM_TEXT.get(i.reason_code, "")}
+        for i in open_items
+        if not any(i.dedupe_key == f"provisioning:{r.public_id}" for r in requests)
+    ]
     next_action, owner = _next_action(application, requests, open_items)
     user = request.user
     return {
-        "application": application, "rows": rows, "items": items, "next_action": next_action, "owner": owner,
-        "reservations": AddressReservation.objects.filter(application=application).order_by("-id"),
-        "withdrawals": WithdrawalConfirmation.objects.filter(application=application).order_by("-id"),
-        "outcomes": OUTCOMES, "error": error, "form": form or {}, "operate_actions": OPERATE_ACTIONS,
+        "application": application,
+        "rows": rows,
+        "items": items,
+        "next_action": next_action,
+        "owner": owner,
+        "reservations": AddressReservation.objects.filter(
+            application=application
+        ).order_by("-id"),
+        "withdrawals": WithdrawalConfirmation.objects.filter(
+            application=application
+        ).order_by("-id"),
+        "outcomes": OUTCOMES,
+        "error": error,
+        "form": form or {},
+        "operate_actions": OPERATE_ACTIONS,
         "may": {p: services.can(user, p) for p in SCREEN},
         "closed": closed,
     }
@@ -227,7 +396,9 @@ def _context(request, application, *, error="", form=None):
 @screen
 def provisioning(request, public_ref):
     application = get_object_or_404(Application, public_ref=public_ref)
-    return render(request, "provisioning/staff/provisioning.html", _context(request, application))
+    return render(
+        request, "provisioning/staff/provisioning.html", _context(request, application)
+    )
 
 
 class _Invalid(Exception):
@@ -237,7 +408,7 @@ class _Invalid(Exception):
 def _scoped(model, ref, **scope):
     try:
         return model.objects.get(public_id=ref, **scope)
-    except (model.DoesNotExist, ValueError, ValidationError):
+    except model.DoesNotExist, ValueError, ValidationError:
         raise _Invalid from None
 
 
@@ -250,26 +421,45 @@ def _revocation(application, ref):
 
 
 ACTIONS = {
-    "approve": lambda r, a, p: services.approve(_request(a, p["request"]).pk, r.user, p.get("digest", "")),
-    "reserve_exception": lambda r, a, p: services.reserve_exception(a.pk, p.get("local_part", ""), r.user,
-                                                                    p.get("note", "")),
-    "record_checklist": lambda r, a, p: services.record_checklist_creation(_request(a, p["request"]).pk, r.user,
-                                                                           p.get("note", "")),
-    "attest": lambda r, a, p: services.attest_checklist_verification(_request(a, p["request"]).pk, r.user,
-                                                                     p.get("note", "")),
-    "confirm_found": lambda r, a, p: services.confirm_found_mailbox(_request(a, p["request"]).pk, r.user,
-                                                                    p.get("decision", ""), p.get("note", "")),
-    "supersede": lambda r, a, p: services.supersede(_request(a, p["request"]).pk, r.user, p.get("note", "")),
-    "release_address": lambda r, a, p: services.release_address(_request(a, p["request"]).pk, r.user, p.get("note", "")),
-    "reissue": lambda r, a, p: credentials.reissue(_request(a, p["request"]).pk, r.user, p.get("note", "")),
-    "retry_activation": lambda r, a, p: credentials.retry_activation(_request(a, p["request"]).pk, r.user,
-                                                                     p.get("note", "")),
-    "recheck_revocation": lambda r, a, p: closure.recheck_revocation(_request(a, p["request"]).pk, r.user,
-                                                                     p.get("note", "")),
-    "accept_exception": lambda r, a, p: closure.accept_revocation_exception(_revocation(a, p["revocation"]).pk, r.user,
-                                                                            p.get("note", "")),
-    "withdrawal_link": lambda r, a, p: closure.request_withdrawal_link(a.pk, r.user, p.get("note", "")),
-    "close": lambda r, a, p: closure.close_application(a.pk, r.user, p.get("outcome", ""), p.get("note", "")),
+    "approve": lambda r, a, p: services.approve(
+        _request(a, p["request"]).pk, r.user, p.get("digest", "")
+    ),
+    "reserve_exception": lambda r, a, p: services.reserve_exception(
+        a.pk, p.get("local_part", ""), r.user, p.get("note", "")
+    ),
+    "record_checklist": lambda r, a, p: services.record_checklist_creation(
+        _request(a, p["request"]).pk, r.user, p.get("note", "")
+    ),
+    "attest": lambda r, a, p: services.attest_checklist_verification(
+        _request(a, p["request"]).pk, r.user, p.get("note", "")
+    ),
+    "confirm_found": lambda r, a, p: services.confirm_found_mailbox(
+        _request(a, p["request"]).pk, r.user, p.get("decision", ""), p.get("note", "")
+    ),
+    "supersede": lambda r, a, p: services.supersede(
+        _request(a, p["request"]).pk, r.user, p.get("note", "")
+    ),
+    "release_address": lambda r, a, p: services.release_address(
+        _request(a, p["request"]).pk, r.user, p.get("note", "")
+    ),
+    "reissue": lambda r, a, p: credentials.reissue(
+        _request(a, p["request"]).pk, r.user, p.get("note", "")
+    ),
+    "retry_activation": lambda r, a, p: credentials.retry_activation(
+        _request(a, p["request"]).pk, r.user, p.get("note", "")
+    ),
+    "recheck_revocation": lambda r, a, p: closure.recheck_revocation(
+        _request(a, p["request"]).pk, r.user, p.get("note", "")
+    ),
+    "accept_exception": lambda r, a, p: closure.accept_revocation_exception(
+        _revocation(a, p["revocation"]).pk, r.user, p.get("note", "")
+    ),
+    "withdrawal_link": lambda r, a, p: closure.request_withdrawal_link(
+        a.pk, r.user, p.get("note", "")
+    ),
+    "close": lambda r, a, p: closure.close_application(
+        a.pk, r.user, p.get("outcome", ""), p.get("note", "")
+    ),
 }
 
 
@@ -283,12 +473,28 @@ def act(request, public_ref):
     try:
         ACTIONS[action](request, application, request.POST)
     except (services.Refused, PermissionDenied, _Invalid, KeyError) as exc:
-        code = str(exc) if isinstance(exc, services.Refused) else "not_permitted" if isinstance(
-            exc, PermissionDenied) else "invalid_request"
+        code = (
+            str(exc)
+            if isinstance(exc, services.Refused)
+            else "not_permitted"
+            if isinstance(exc, PermissionDenied)
+            else "invalid_request"
+        )
         # Every refusal is logged with who, what and where; never a typed value.
-        logger.warning("provisioning staff action refused: user=%s action=%s application=%s code=%s",
-                       request.user.pk, action, application.public_ref, code)
-        context = _context(request, application, error=f"{action}: refused ({code})", form=request.POST)
-        return render(request, "provisioning/staff/provisioning.html", context, status=409)
+        logger.warning(
+            "provisioning staff action refused: user=%s action=%s application=%s code=%s",
+            request.user.pk,
+            action,
+            application.public_ref,
+            code,
+        )
+        context = _context(
+            request, application, error=f"{action}: refused ({code})", form=request.POST
+        )
+        return render(
+            request, "provisioning/staff/provisioning.html", context, status=409
+        )
     messages.success(request, f"{action}: done")
-    return redirect(reverse("provisioning_staff:provisioning", args=[application.public_ref]))
+    return redirect(
+        reverse("provisioning_staff:provisioning", args=[application.public_ref])
+    )

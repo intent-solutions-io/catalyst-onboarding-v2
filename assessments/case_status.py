@@ -81,16 +81,20 @@ def timeline(application) -> list:
 def summary(application) -> dict:
     from correspondence.models import StaffItem
 
-    from .coordinator import classify
+    from config.onboarding_outcomes import case_explanation, with_origin
 
-    verdict = classify(application)
+    conditions = case_explanation(application)
     return {
         "reference": application.reference,
         "stage": application.stage,
         "applied": _iso(application.created_at),
         "contact_verified": _iso(application.contact_verified_at),
-        "classification": verdict.code,
-        "state": verdict.kind,
+        "origin": with_origin(Application.objects.filter(pk=application.pk))
+        .values_list("onboarding_origin", flat=True)
+        .get(),
+        "classification": conditions[0]["code"],
+        "state": conditions[0]["kind"],
+        "obligations": conditions,
         "open_staff_items": sorted(
             StaffItem.objects.filter(
                 application=application, status=StaffItem.Status.OPEN

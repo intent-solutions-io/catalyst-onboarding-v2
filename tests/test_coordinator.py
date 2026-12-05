@@ -428,3 +428,89 @@ def test_two_workers_share_one_remaining_coordination_slot(case, settings):
         ).count()
         == 1
     )
+
+
+def test_case_explanation_keeps_simultaneous_holds_work_and_internal_followup(case):
+    env, app = case
+    set_stage(env, app, "assessing")
+    open_item("identity_conflict", "contested", application=app)
+    open_item("filed_copy_failed", "filing", application=app)
+    PendingAction.objects.create(
+        kind="send_receipt",
+        subject_type="application",
+        subject_id=app.public_ref,
+        idempotency_key="concurrent-receipt",
+    )
+    before = (app.events.count(), PendingAction.objects.count())
+    summary = case_status.summary(app)
+    assert summary["classification"] == "identity_conflict"
+    facts = {x["code"]: x for x in summary["obligations"]}
+    assert facts["work_queued"]["reasons"] == ["send_receipt"]
+    assert facts["internal_followup"]["scope"] == "internal_only"
+    assert facts["assessment_missing"]["owner"] == "System"
+    out = StringIO()
+    call_command("catalyst_case_status", app.reference, stdout=out)
+    assert "send_receipt" in out.getvalue() and "filed_copy_failed" in out.getvalue()
+    assert before == (app.events.count(), PendingAction.objects.count())
+
+
+def test_concurrent_reconciliation_queues_only_one_case_and_one_sweep(case):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from django.db import connections
+
+    _, app = case
+    start = Barrier(2)
+
+    def submit():
+        try:
+            start.wait(timeout=10)
+            return coordinator.queue(app), coordinator.schedule_sweep()
+        finally:
+            connections.close_all()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(lambda _: submit(), range(2)))
+    assert (
+        sum(first for first, _ in results) == sum(second for _, second in results) == 1
+    )
+    assert (
+        PendingAction.objects.filter(
+            kind=coordinator.KIND, subject_id=app.public_ref, status="queued"
+        ).count()
+        == 1
+    )
+    assert (
+        PendingAction.objects.filter(kind=coordinator.SWEEP, status="queued").count()
+        == 1
+    )
+
+
+def test_same_reason_keeps_human_and_technical_ownership(case):
+    _, app = case
+    open_item(
+        "agent_outside_authority", f"coordinator:{app.public_ref}", application=app
+    )
+    open_item("agent_outside_authority", "inbound:synthetic", application=app)
+    conditions = case_status.summary(app)["obligations"]
+    assert conditions[0]["kind"] == coordinator.TIER3
+    assert any(row["kind"] == coordinator.TECHNICAL for row in conditions)
+
+
+def test_unusable_challenge_send_is_owned_by_recovery(case):
+    from applications import staff
+    from applications.services import reissue_challenge
+
+    env, app = case
+    env.committed.connect("owner", autocommit=True).execute(
+        "UPDATE applications_application SET contact_verified_at = NULL WHERE id = %s",
+        [app.pk],
+    )
+    set_stage(env, app, "submitted")
+    with transaction.atomic():
+        reissue_challenge(app)
+    send = staff.verification_send(staff.active_challenge(app))
+    PendingAction.objects.filter(pk=send.pk).update(status="failed")
+    outcomes = case_status.summary(app)["obligations"]
+    assert outcomes[0]["code"] == "verification_send_needs_recovery"
+    assert "waiting_on_applicant_verification" not in {row["code"] for row in outcomes}

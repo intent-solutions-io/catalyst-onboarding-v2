@@ -1163,9 +1163,13 @@ def test_bgl9_answer_limit_is_nonblocking_only_with_complete_routine_mail(
     reply = AgentReply.objects.get(message=second)
     assert reply.provenance["mail_hold_cause"] == "answer_daily_cap"
     assert StaffItem.objects.get(pk=reply.staff_item_id).status == "open"
+    from assessments.case_status import summary
+
     assert mail_holds.problem(app) == ""
+    assert summary(app)["obligations"][-1]["code"] == "mail_hold_clear"
     open_item("agent_operational_blocker", "unknown", application=app)
     assert mail_holds.problem(app) == "staff_item_open"
+    assert summary(app)["obligations"][-1]["code"] == "staff_item_open"
 
 
 def test_bgl9_checklist_recovery_can_handle_only_its_own_item(

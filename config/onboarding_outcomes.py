@@ -6,7 +6,7 @@ from statistics import median
 from uuid import UUID
 
 from django.db import connection, transaction
-from django.db.models import Exists, F, OuterRef, Q
+from django.db.models import Case, Exists, F, OuterRef, Q, Value, When
 
 from agreements.completion import prerequisites
 from agreements.models import AgreementInstance, AgreementType
@@ -16,8 +16,198 @@ from assessments.models import QualificationDecision
 from correspondence.models import OutboundMessage, StaffItemResolution
 from firstgen.models import ImportedCase
 from provisioning.credentials import ITEM_ACTIVATION, ITEM_SETUP
-from provisioning.core import automatically_released
+from provisioning.core import HANDOFF, automatically_released
 from provisioning.models import CommunityAccess, ProvisioningRequest
+
+
+def with_origin(queryset):
+    events = ApplicationEvent.objects.filter(application_id=OuterRef("pk"))
+    return queryset.annotate(
+        onboarding_origin=Case(
+            When(
+                Exists(events.filter(kind="adopted_existing_member")),
+                then=Value("adopted"),
+            ),
+            When(
+                Exists(ImportedCase.objects.filter(application_id=OuterRef("pk"))),
+                then=Value("imported"),
+            ),
+            When(
+                Exists(
+                    events.filter(kind="submission_received", actor_type="applicant")
+                ),
+                then=Value("native"),
+            ),
+            default=Value("unknown"),
+        )
+    )
+
+
+def automatic_mailbox_handoff_pending(application):
+    """An outstanding automatic release is already responsible for checking the held handoff."""
+    from provisioning.auto_release import AUTO_RELEASE
+    from workflow.models import PendingAction
+
+    return PendingAction.objects.filter(
+        subject_type="application",
+        subject_id=application.public_ref,
+        kind=AUTO_RELEASE,
+        status__in=("queued", "running"),
+    ).exists()
+
+
+def case_explanation(application):
+    """Read-only staff projection. Its conditions do not authorize a workflow handler."""
+    from provisioning import mail_holds
+
+    labels = {
+        "processing_error": (
+            "Technical recovery",
+            "A processing exception requires investigation",
+        ),
+        "ledger_uncertain": (
+            "Technical recovery",
+            "An action has an uncertain result; check the domain receipt before retry",
+        ),
+        "ledger_failed": (
+            "Technical recovery",
+            "A failed action is recorded; check for subsequent recovery",
+        ),
+        "done": ("System", "The recorded application stage is complete"),
+        "paused": ("Staff", "Automation is paused until authorized staff resume it"),
+        "assessment_missing": (
+            "System",
+            "The expected assessment is missing; the coordinator checks recovery",
+        ),
+        "assessment_action_missing": (
+            "Technical recovery",
+            "An in-flight assessment has no matching live worker action",
+        ),
+        "held_for_activation": ("Blocked", "A recorded action is held for activation"),
+        "on_hold": (
+            "Staff",
+            "On hold: review the existing decision on the decision screen",
+        ),
+        coordinator.HUMAN_DECISION: (
+            "Staff",
+            "Awaiting the qualification decision on the decision screen",
+        ),
+        "waiting_on_applicant_verification": (
+            "Applicant",
+            "Waiting for contact verification",
+        ),
+        "verification_expired": (
+            "Applicant",
+            "The verification link expired; request a new link or check resend recovery",
+        ),
+        "verification_send_needs_recovery": (
+            "Technical recovery",
+            "Verification has no successful or live delivery action",
+        ),
+        "withdrawal_confirmation_sent": (
+            "Applicant",
+            "A withdrawal confirmation awaits the applicant",
+        ),
+        "withdrawal_confirmation_pending": (
+            "System",
+            "Withdrawal confirmation delivery is pending",
+        ),
+        "withdrawal_confirmation_uncertain": (
+            "Technical recovery",
+            "Withdrawal confirmation delivery is uncertain",
+        ),
+        "withdrawal_confirmation_expired": (
+            "Staff",
+            "The withdrawal confirmation expired; check the recorded request",
+        ),
+        "waiting_on_applicant": ("Applicant", "An approved question remains open"),
+        "lapsed_waiting_on_applicant": (
+            "Applicant",
+            "A reply or signature can reopen this lapsed case",
+        ),
+        "waiting_on_signature": (
+            "Applicant",
+            "Waiting for signature on an issued agreement",
+        ),
+        "awaiting_remaining_signature": (
+            "Signing participants",
+            "The agreement has a partial signature",
+        ),
+        "awaiting_provider_confirmation": (
+            "Provider",
+            "Signing was observed; independent confirmation or custody remains",
+        ),
+        "reply_awaiting_review": (
+            "Reply processing",
+            "A received reply awaits interpretation or authorized review",
+        ),
+        "collector_down": (
+            "Technical recovery",
+            "Inbound mail collection requires recovery",
+        ),
+        "internal_followup": (
+            "Technical recovery",
+            "An internal follow-up remains open",
+        ),
+    }
+    parties = {
+        coordinator.NEXT: "System",
+        coordinator.QUEUED: "System",
+        coordinator.STAFF: "Staff",
+        coordinator.TIER3: "Authorized human",
+        coordinator.TECHNICAL: "Technical recovery",
+        coordinator.NONE: "Technical recovery",
+        coordinator.WAITING: "Waiting",
+    }
+    result = []
+    for v in coordinator.explain(application):
+        owner, text = labels.get(
+            v.code,
+            (parties.get(v.kind, "Technical recovery"), v.code.replace("_", " ")),
+        )
+        facts = v.detail.get("kinds", v.detail.get("items", []))
+        if (
+            v.code == "held_for_activation"
+            and facts == [HANDOFF]
+            and automatic_mailbox_handoff_pending(application)
+        ):
+            owner, text = (
+                "System",
+                "The held handoff awaits its queued automatic release check",
+            )
+        result.append(
+            {
+                "code": v.code,
+                "kind": v.kind,
+                "owner": owner,
+                "text": text,
+                "scope": (
+                    "internal_only"
+                    if v.code == "internal_followup"
+                    else "attempt_history"
+                    if v.code in ("ledger_failed", "ledger_uncertain")
+                    else "case"
+                ),
+                "reasons": facts,
+            }
+        )
+    if application.stage in (Stage.AGREEMENTS_COMPLETE, Stage.PROVISIONING):
+        # The authoritative message-specific rule includes fresh unprocessed mail and scoped clearances.
+        # This read explains only the mail prerequisite. The committing service rechecks every prerequisite.
+        reason = mail_holds.problem(application)
+        result.append(
+            {
+                "code": reason or "mail_hold_clear",
+                "kind": "mailbox_prerequisite",
+                "owner": "Staff" if reason else "System",
+                "scope": "mailbox_release",
+                "text": "Correspondence holds mailbox release"
+                if reason
+                else "Correspondence permits mailbox release",
+                "reasons": [reason] if reason else [],
+            }
+        )
+    return result
 
 
 class InvalidWindow(ValueError):
@@ -247,22 +437,9 @@ def report(start, end):
             cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             cursor.execute("SELECT transaction_timestamp()")
             observed = cursor.fetchone()[0]
-        scoped_events = ApplicationEvent.objects.filter(application_id=OuterRef("pk"))
-        cohort = (
+        cohort = with_origin(
             Application.objects.filter(created_at__gte=lower, created_at__lt=upper)
-            .annotate(
-                adopted=Exists(scoped_events.filter(kind="adopted_existing_member")),
-                imported=Exists(
-                    ImportedCase.objects.filter(application_id=OuterRef("pk"))
-                ),
-                native_intake=Exists(
-                    scoped_events.filter(
-                        kind="submission_received", actor_type="applicant"
-                    )
-                ),
-            )
-            .only("id", "stage", "created_at", "public_ref", "contact_verified_at")
-        )
+        ).only("id", "stage", "created_at", "public_ref", "contact_verified_at")
         if cohort.count() > 500:
             raise InvalidWindow("More than 500 cases; select a shorter intake window")
         required = set(
@@ -271,12 +448,7 @@ def report(start, end):
         down = coordinator.collector_down()
         for application in cohort.iterator():
             events = application.events
-            if application.adopted:
-                origin = "adopted"
-            elif application.imported:
-                origin = "imported"
-            else:
-                origin = "native" if application.native_intake else "unknown"
+            origin = application.onboarding_origin
             origins[origin] += 1
             counts["current_verified_community_access"] += int(
                 _community_verified(application)
@@ -294,6 +466,11 @@ def report(start, end):
                         "imported_review_or_decision",
                         "provider_outage",
                         "collector_down",
+                        "reply_awaiting_review",
+                        "assessment_action_missing",
+                        "verification_expired",
+                        "awaiting_provider_confirmation",
+                        "awaiting_remaining_signature",
                         "waiting_on_applicant_verification",
                         "waiting_on_applicant",
                         "lapsed_waiting_on_applicant",

@@ -1523,3 +1523,57 @@ def test_9kg109_a_repair_that_never_reached_the_checks_does_not_carry_the_first_
     assert run.status == "invalid_output" and seen["calls"] == 2
     # the last answer is what ended the run: not "quote_not_found_verbatim", which was the first answer's
     assert run.validation_codes == ["rejected_before_checks", "answer:text"]
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_coordinator_reconciles_only_its_own_restored_assessment_job(
+    a, monkeypatch, settings
+):
+    from assessments import coordinator
+    from correspondence.staff_items import open_item
+    from tests.test_coordinator import run_coordinator
+
+    settings.CATALYST_ASSESSMENT_MODEL = "none"
+    app = collect(a, work_url_1=url(a, "/w"))
+    run_worker()
+    ticket = coordinator.escalate(
+        app,
+        coordinator.Verdict("assessment_missing", coordinator.NEXT),
+        tried=[],
+        recommendation="Check the missing job",
+    )
+    other = open_item(
+        "agent_operational_blocker", "unrelated-provider", application=app
+    )
+    settings.CATALYST_ASSESSMENT_MODEL = "test"
+    scripted(monkeypatch, valid())
+    call_command(
+        "activate_assessment",
+        activation_version=1,
+        approval_ref="synthetic recovery",
+        stdout=StringIO(),
+    )
+    run = AssessmentRun.objects.get(application=app, status=AssessmentRun.Status.QUEUED)
+    job = PendingAction.objects.get(kind="run_assessment", input_ref=str(run.public_id))
+    # Isolate historical contradictory evidence without dispatching a second call.
+    with transaction.atomic():
+        PendingAction.objects.filter(pk=job.pk).update(status="failed")
+        assert coordinator._recovered_assessment(app) is None
+        assert "assessment_action_missing" in {
+            condition.code for condition in coordinator.explain(app)
+        }
+        transaction.set_rollback(True)
+    with transaction.atomic():
+        run_coordinator(app)
+        run_coordinator(app)
+    ticket.refresh_from_db()
+    other.refresh_from_db()
+    assert ticket.status == "resolved" and other.status == "open"
+    assert (
+        app.events.filter(
+            kind="staff_item_resolved",
+            actor_ref=coordinator.ACTOR,
+            data__resolution="assessment_action_restored",
+        ).count()
+        == 1
+    )
