@@ -357,3 +357,37 @@ def test_a05_frozen_challenge_is_not_sent_after_grant_revocation(
         approved_message__in=(change.verified_request, change.new_address_challenge)
     ).exists()
     assert not mailbox.app.events.filter(kind="address_change_confirmed").exists()
+
+
+def test_a05_held_fully_confirmed_case_does_not_consume_recovery_batch(
+    mailbox, runtime_agent, settings
+):
+    from tests.test_outbound import verified_application
+
+    settings.CATALYST_AGENT_DISABLED_ACTIONS = ("accept_confirmed_address_change",)
+    cases = []
+    for n in range(2):
+        if n:
+            mailbox.app = verified_application("second@example.test")
+        _, original = sent_question(mailbox)
+        new = f"changed{n}@example.test"
+        mailbox.imap.deliver(
+            reply(original, sender=new, body="Please use my other address.")
+        )
+        collect()
+        change = AddressChange.objects.get(application=mailbox.app)
+        answer(mailbox, change.new_address_challenge, new, "Confirmed.")
+        answer(
+            mailbox,
+            change.verified_request,
+            original.recipient,
+            "Yes, both addresses are mine.",
+        )
+        cases.append((mailbox.app, change))
+    operator = staff(mailbox, "batch-operator", DECISION_MAKER)
+    staff_actions.pause(cases[0][0].pk, operator, "Hold the older paired proof")
+    settings.CATALYST_AGENT_DISABLED_ACTIONS = ()
+    address_change.expire_due(limit=1)
+    for _, change in cases:
+        change.refresh_from_db()
+    assert [change.state for _, change in cases] == ["pending", "confirmed"]

@@ -160,6 +160,8 @@ def _freeze(application, recipient, subject, body):
     from .outbound import enqueue_send
     from .rendering import canonical_digest
 
+    # EmailMessage.set_content terminates its plain-text part. Freeze those same bytes for evidence matching.
+    body = body.rstrip("\n") + "\n"
     digest = canonical_digest(subject, body)
     draft = StaffMessageDraft.objects.create(
         application=application,
@@ -206,15 +208,18 @@ def _escalate_late(message, application) -> None:
     )
 
 
+IDENTITY_HOLDS = (
+    "identity_conflict",
+    "agent_identity_conflict",
+    "agent_fraud_or_security",
+)
+
+
 def identity_held(application):
     return StaffItem.objects.filter(
         application=application,
         status=StaffItem.Status.OPEN,
-        reason_code__in=(
-            "identity_conflict",
-            "agent_identity_conflict",
-            "agent_fraud_or_security",
-        ),
+        reason_code__in=IDENTITY_HOLDS,
     ).exists()
 
 
@@ -513,6 +518,25 @@ def expire_due(limit: int = 100) -> int:
         expires_at__gt=Now(),
         new_confirmed_at__isnull=False,
         verified_confirmed_at__isnull=False,
+    )
+    from workflow.models import AutomationPause
+
+    # Filter known holds before spending the bounded batch; the final service rechecks under lock.
+    ready = (
+        ready.exclude(application__stage__in=(*TERMINAL_STAGES, *LATE_STAGES))
+        .exclude(
+            application__public_ref__in=AutomationPause.objects.filter(
+                subject_type="application"
+            ).values("subject_id")
+        )
+        .exclude(
+            application_id__in=StaffItem.objects.filter(
+                status=StaffItem.Status.OPEN,
+                reason_code__in=(*IDENTITY_HOLDS, "hard_bounce"),
+            )
+            .exclude(application_id=None)
+            .values("application_id")
+        )
     )
     if principals.delegated("accept_confirmed_address_change"):
         for change in ready.select_related("application").order_by("expires_at", "pk")[

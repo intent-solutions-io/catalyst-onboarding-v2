@@ -198,7 +198,7 @@ def answered_today(application) -> int:
 def compose(application, body: str) -> str:
     return (
         f"Hello {first_name(application.display_name)},\n\n{body.strip()}\n\n"
-        f"{SIGNATURE}\n\n{DISCLOSURE}"
+        f"{SIGNATURE}\n\n{DISCLOSURE}\n"
     )
 
 

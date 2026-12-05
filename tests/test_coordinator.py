@@ -398,3 +398,33 @@ def test_t1x9_an_unverified_case_with_a_live_link_waits_on_the_applicant_in_any_
     # An open staff item is never hidden behind the applicant wait (PR #230 review).
     open_item("processing_error", "coordinator-probe-wait", application=app)
     assert coordinator.classify(app).kind == coordinator.STAFF
+
+
+def test_two_workers_share_one_remaining_coordination_slot(case, settings):
+    import threading
+    from workflow import ledger
+
+    env, first = case
+    second = quiet(verified_application("second-coordination@example.test"))
+    settings.CATALYST_COORDINATOR_DAILY_CAP = 1
+    handler = coordinator.CoordinateCase()
+    for application in (first, second):
+        coordinator.queue(application)
+    claims = [ledger.claim_next({coordinator.KIND: handler}) for _ in range(2)]
+    barrier = threading.Barrier(2)
+
+    def run(claim):
+        barrier.wait(10)
+        handler.run(claim)
+
+    threads = [env.committed.thread(run, claim) for claim in claims]
+    for thread in threads:
+        thread.join(30)
+        assert not thread.is_alive()
+    assert ApplicationEvent.objects.filter(kind=coordinator.EVENT).count() == 1
+    assert (
+        PendingAction.objects.filter(
+            kind=coordinator.KIND, status="done", last_error="daily_cap_reached"
+        ).count()
+        == 1
+    )

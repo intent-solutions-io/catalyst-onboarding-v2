@@ -33,8 +33,8 @@ service. Human decisions require an active eligible staff account and the releva
 qualification and scoped mailbox clearance require the direct qualification grant and configured
 authority. Bob's non-login account carries its historical roles, but those roles route through
 `accounts/principals.py` for delegated acts. The worker is an executor. Its lease fences one
-action and subject. The deterministic system policy supplies its own versioned actor. Owner commands
-use separate owner credentials. The unmatched-mail maintenance command records its command origin.
+action and subject. The deterministic system policy supplies its own versioned actor. Commands writing owner-protected grant tables require owner database access. Other maintenance
+commands identify the mechanism and any supplied approval reference. The unmatched-mail maintenance command records its command origin.
 
 The additive accounts migration stores the designation and matches the old reserved non-login
 identity with its historical owner-grant evidence. Unmatched legacy identities need owner-side
@@ -46,7 +46,7 @@ external-effect reconciliation. No standing operator exception follows from this
 ## Action-to-enforcement map
 
 Controlling decisions are 011 §4.6 and 039 §§3–5 for routine community operations, 037 for fully
-satisfied replies, the approved routine policy in 034, and 023 §17 for the human mailbox clearance.
+satisfied replies, the subsequent routine policy decisions in 011 §§4.3–4.6, and 023 §17 for the human mailbox clearance.
 093 separates directly verified delegation from historical details whose authority remains unverified.
 Every delegated row below requires the source ceiling, absence from
 `CATALYST_AGENT_DISABLED_ACTIONS`, and the active designated non-login principal with its current
@@ -98,7 +98,7 @@ A worker checks its pending action, lease and subject. The coordinator serialize
 and event transaction across cases. Retries and a newly started worker re-read effective grants.
 The mail sender inspects outstanding exchanges by message and attempt series before authorizing
 a new exchange. Reconciliation examines evidence of an earlier dispatch. It cannot recall a message
-or guarantee that a provider stopped an already-dispatched request. Independent grant changes and
+or guarantee that a provider stopped an already-dispatched request. A synthetic uncertain send also exposed a mismatch between frozen agent mail and the MIME text part's final newline. New agent answers and address challenges freeze that terminator before hashing. Existing digests and receipts retain their original values; an unmatchable old exchange remains uncertain. Independent grant changes and
 network exchanges cannot share one atomic transaction. A check observes committed state as of its
 authorization boundary. Credential-bearing mail, agreements and mailbox release keep their own
 established contract and idempotency machinery.

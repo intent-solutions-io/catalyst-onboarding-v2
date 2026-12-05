@@ -454,3 +454,66 @@ def test_a05_withdrawal_link_rechecks_delegation_after_queueing(
     assert row.state == "pending"
     assert PendingAction.objects.get(input_ref=str(row.public_id)).status == "cancelled"
     assert not application.events.filter(kind="application_closed").exists()
+
+
+def test_a05_staff_reissue_supersedes_queued_agent_challenge_without_false_blocker(
+    p2, runtime_agent, settings
+):
+    from correspondence.models import StaffItem
+    from correspondence.roles import DECISION_MAKER
+
+    settings.CATALYST_VERIFICATION_RESEND_LIMIT = 3
+    application = submit()
+    run_worker()
+    expire(p2, challenges(application)[-1])
+    assert lifecycle.try_resend(application) == 1
+    old = challenges(application)[-1]
+    user = staff(p2, "synthetic-operator", DECISION_MAKER)
+    staff_actions.resend_verification(
+        application.pk, user, "Synthetic replacement link"
+    )
+    current = challenges(application)[-1]
+    settings.CATALYST_AGENT_DISABLED_ACTIONS = ("resend_verification",)
+    run_worker()
+    assert PendingAction.objects.get(input_ref=str(current.public_id)).status == "done"
+    assert (
+        PendingAction.objects.get(input_ref=str(old.public_id)).last_error
+        == "challenge superseded"
+    )
+    assert not StaffItem.objects.filter(
+        application=application, reason_code="agent_operational_blocker", status="open"
+    ).exists()
+
+
+def test_repeat_intake_delivery_settles_only_the_superseded_resend_blocker(
+    p2, runtime_agent, settings
+):
+    from correspondence.models import StaffItem
+    from correspondence.staff_items import open_item
+
+    application = submit()
+    run_worker()
+    expire(p2, challenges(application)[-1])
+    assert lifecycle.try_resend(application) == 1
+    challenge = challenges(application)[-1]
+    settings.CATALYST_AGENT_DISABLED_ACTIONS = ("resend_verification",)
+    run_worker()
+    old = StaffItem.objects.get(
+        application=application,
+        dedupe_key=f"verification:{challenge.public_id}",
+        status="open",
+    )
+    unrelated = open_item(
+        "agent_operational_blocker", "unrelated-condition", application=application
+    )
+    assert submit().pk == application.pk
+    run_worker()
+    old.refresh_from_db()
+    unrelated.refresh_from_db()
+    assert old.status == "resolved" and unrelated.status == "open"
+    assert (
+        PendingAction.objects.get(
+            input_ref=str(challenges(application)[-1].public_id)
+        ).status
+        == "done"
+    )
