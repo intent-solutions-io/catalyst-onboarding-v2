@@ -925,3 +925,14 @@ def privileged_reset(django_db_setup, django_db_blocker):
     with django_db_blocker.unblock():
         yield committed
         committed.reset()
+
+
+@pytest.fixture
+def runtime_agent(privileged_reset):
+    """Owner-provisioned synthetic principal for tests exercising decision 039."""
+    from django.contrib.auth import get_user_model
+    from config import authority
+    from tests.support import bootstrap_runtime_agent
+
+    bootstrap_runtime_agent("--approval-ref", "synthetic A05")
+    return get_user_model().objects.get(username=authority.AGENT_USERNAME)

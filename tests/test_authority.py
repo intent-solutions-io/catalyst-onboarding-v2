@@ -9,18 +9,13 @@
 - an application event may carry the `agent` actor type, and the pause-resume guard still counts only staff.
 """
 
-import os
-import sys
-
 import pytest
-from django.conf import settings
+from tests.support import bootstrap_runtime_agent as agent_command
 from django.contrib.auth import get_user_model
-from django.db import connection
 
 from accounts.models import StaffRoleGrant
 from applications.models import ApplicationEvent
 from config import authority
-from tests import support
 from tests.test_outbound import p2, staff, verified_application  # noqa: F401  (fixtures and helpers)
 
 
@@ -53,18 +48,6 @@ def test_039_every_agent_act_records_the_agent_actor_reference():
     for bad in ("", "a:b", "has space", "drop;table"):
         with pytest.raises(ValueError):
             authority.actor_ref(bad)
-
-
-def agent_command(*args, expect=0):
-    result = support.run(
-        [sys.executable, "manage.py", "catalyst_agent_account", *args],
-        CATALYST_DB_NAME=connection.settings_dict["NAME"],
-        CATALYST_DB_USER=settings.CATALYST_DB_ROLES["owner"],
-        CATALYST_DB_PASSWORD=os.environ["CATALYST_DB_OWNER_PASSWORD"],
-        CATALYST_QUALIFICATION_AUTHORITY="explicit_permission",
-    )
-    assert result.returncode == expect, (result.stdout, result.stderr)
-    return result.stdout + result.stderr
 
 
 def test_039_the_agent_account_is_created_once_with_exactly_its_roles(p2):
@@ -114,3 +97,104 @@ def test_039_an_event_may_carry_the_agent_actor_type(p2):
         data={},
     )
     assert ApplicationEvent.objects.get(pk=event.pk).actor_type == "agent"
+
+
+def test_reserved_decisions_refuse_runtime_and_ungranted_staff(
+    p2, runtime_agent, settings
+):
+    from django.core.exceptions import PermissionDenied
+    from assessments import decisions
+    from correspondence import staff_actions
+    from provisioning import mail_holds
+    from workflow.models import AutomationPause
+
+    settings.CATALYST_QUALIFICATION_AUTHORITY = "explicit_permission"
+    application = verified_application()
+    pause = AutomationPause.objects.create(
+        subject_type="application",
+        subject_id=application.public_ref,
+        reason="Synthetic staff pause",
+        actor_ref="user:1",
+    )
+    for user in (runtime_agent, staff(p2, "ungranted")):
+        with pytest.raises(PermissionDenied):
+            decisions.record_decision(
+                application.pk,
+                user,
+                outcome="decline",
+                reason_code="human_review",
+                expected_digest="",
+                rationale={},
+            )
+        with pytest.raises(PermissionDenied):
+            staff_actions.resume(application.pk, user, "Synthetic resume")
+        with pytest.raises(PermissionDenied):
+            mail_holds.clear(
+                application.public_ref,
+                None,
+                None,
+                "",
+                "Synthetic review",
+                user,
+                version=1,
+                source_hash="",
+            )
+    assert AutomationPause.objects.filter(pk=pause.pk).exists()
+    assert not application.qualification_decisions.exists()
+    from accounts.staff_access import StaffAccess
+    from types import SimpleNamespace
+
+    assert (
+        StaffAccess.refusal(SimpleNamespace(user=runtime_agent, session={}))
+        == "runtime_account"
+    )
+
+
+def test_delegation_requires_current_database_grant_and_agent_designation(
+    p2, runtime_agent, settings
+):
+    from django.db import DatabaseError, transaction
+    from accounts.principals import delegated
+
+    settings.CATALYST_QUALIFICATION_AUTHORITY = None
+    assert not delegated("routine_admit")
+    settings.CATALYST_QUALIFICATION_AUTHORITY = "explicit_permission"
+    assert delegated("routine_admit")
+    owner = p2.committed.connect("owner", autocommit=True)
+    owner.execute(
+        "DELETE FROM accounts_user_user_permissions WHERE user_id=%s",
+        [runtime_agent.pk],
+    )
+    assert not delegated("routine_admit")
+    assert delegated("challenge_new_address")
+    assert not delegated("unknown_future_action")
+    with pytest.raises(DatabaseError), transaction.atomic():
+        get_user_model().objects.filter(pk=runtime_agent.pk).update(
+            is_runtime_agent=False
+        )
+
+
+def test_legacy_principal_migration_requires_bootstrap_evidence(p2):
+    from django.apps import apps
+    from django.db import connection
+    from importlib import import_module
+
+    existing = staff(p2, authority.AGENT_USERNAME)
+    migration = import_module("accounts.migrations.0008_runtime_principal")
+    # An unrelated reserved-name account must never reach the owner-only write.
+    migration.identify_preexisting_agent(apps, connection.schema_editor())
+    existing.refresh_from_db()
+    assert not existing.is_runtime_agent and existing.reserved_for_runtime
+    assert "undesignated" in agent_command(
+        "--approval-ref", "synthetic reconciliation", expect=1
+    )
+
+
+def test_worker_claim_required_before_coordinator_writes(p2, runtime_agent):
+    from assessments import coordinator
+    from workflow import ledger
+
+    application = verified_application()
+    with pytest.raises(ledger.LeaseLost):
+        coordinator.coordinate(application)
+    assert not application.events.filter(kind=coordinator.EVENT).exists()

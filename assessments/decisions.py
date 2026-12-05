@@ -55,7 +55,6 @@ import re
 
 from django.conf import settings
 from django.core.exceptions import PermissionDenied
-from django.contrib.auth.backends import ModelBackend
 from django.db import IntegrityError, transaction
 from django.db.models.functions import Now
 
@@ -118,27 +117,17 @@ def clean_note(text: str) -> str:
 
 
 def can_decide(user) -> bool:
-    """POL-05 recorded, and a staff human holding the permission **directly**: a group grant never counts, so the
-    authority cannot spread by adding the permission to a group (3B.4 reviews)."""
-    if (
-        settings.CATALYST_QUALIFICATION_AUTHORITY is None
-        or user is None
-        or not user.is_authenticated
-    ):
-        return False
-    if not user.is_active or user.is_superuser or not user.is_staff:
-        return False
+    from accounts.principals import human_permission
+
     return (
-        "assessments.record_qualification_decision"
-        in ModelBackend().get_user_permissions(user)
+        settings.CATALYST_QUALIFICATION_AUTHORITY == "explicit_permission"
+        and human_permission(
+            user, "assessments.record_qualification_decision", direct=True
+        )
     )
 
 
-def can_clear_mailbox_hold(user):
-    """The owner's message-specific decision uses the existing direct human grant (023 §17)."""
-    from config.authority import AGENT_USERNAME
-
-    return can_decide(user) and user.get_username() != AGENT_USERNAME
+can_clear_mailbox_hold = can_decide
 
 
 def policy_ref(pack) -> str:
@@ -416,6 +405,8 @@ def record_decision(
         application = Application.objects.select_for_update(of=("self",)).get(
             pk=application_id
         )
+        if not can_decide(user):
+            raise PermissionDenied("record_qualification_decision")
         state = decision_state(application)
         if state["pack"] is None or state["manifest"] is None:
             raise Refused("no_snapshot")
@@ -654,16 +645,19 @@ def _follow_on(
 ROUTINE_REASON = "routine_advance"  # the reason code of every automatic admit; the actor names the policy version
 
 
-def record_routine_admit(
-    application, run, *, rationale: dict, verdict: dict, actor: str
-) -> QualificationDecision:
+@transaction.atomic
+def record_routine_admit(application, run) -> QualificationDecision:
     """bgl.12 (034 rows 15 and 18): the routine-advance policy's admit, on the existing admit path and with the same
     record, inside the caller's transaction with the application locked. The decision stands on the valid succeeded run
     for the current snapshot (basis `model_assisted`), carries the policy's per-criterion rationale (validated like a
     human's) and its verdict in `decision_inputs`, and uses the same guarded `issue_nda` handoff. Everything the human path
     refuses is refused here too (a stale run, pending evidence, an open identity item, an open question, a pause, the
     cohort boundary), and the authority setting is not consulted: this is not a person deciding, and the policy runs
-    only under its own activation. Never a decline, never a hold."""
+    only under its own activation. Imports also require the delegated grant. Never a decline, never a hold."""
+    from accounts.principals import delegated
+    from . import policy, routine
+
+    application = Application.objects.select_for_update().get(pk=application.pk)
     state = decision_state(application)
     if state["pack"] is None or state["manifest"] is None:
         raise Refused("no_snapshot")
@@ -710,7 +704,17 @@ def record_routine_admit(
         raise Refused(
             "cohort_boundary"
         )  # 033 Q6: nothing automatic in the internal cohort
-    checked = _rationale(state["pack"], rationale)
+    if routine.activation() != 2:
+        raise Refused("routine_advance_not_acting")
+    if state["manifest"].get("first_generation") and not delegated("routine_admit"):
+        raise Refused("imported_admission_not_authorized")
+    run = state["run"]
+    output, decision_policy = routine.evaluate(application, run, state["pack"])
+    if decision_policy.outcome != policy.ADVANCE:
+        raise Refused(decision_policy.reason)
+    checked = _rationale(state["pack"], policy.rationale(output))
+    verdict = decision_policy.record()
+    actor = routine.ACTOR
     inputs = {
         "policy": state["policy_ref"],
         "pack": state["pack"].name,

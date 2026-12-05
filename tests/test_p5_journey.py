@@ -305,6 +305,7 @@ def test_p5_04_a_bounced_welcome_opens_a_staff_item(inbox, monkeypatch):
     )  # a bounce changes the record, not the membership
 
 
+@pytest.mark.usefixtures("runtime_agent")
 def test_p5_21_an_emailed_withdraw_creates_a_review_item_and_one_confirmation_link_never_a_closure(
     inbox, monkeypatch
 ):

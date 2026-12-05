@@ -692,7 +692,7 @@ def _on_hold(app, monkeypatch):
 def _closed(app, monkeypatch):
     with transaction.atomic():
         locked = Application.objects.select_for_update(of=("self",)).get(pk=app.pk)
-        closure.close_locked(
+        closure._commit_closure(
             locked,
             "closed",
             "Synthetic closure for the test",

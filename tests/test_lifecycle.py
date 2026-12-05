@@ -57,6 +57,7 @@ def age_challenges(env, app, days):
     )
 
 
+@pytest.mark.usefixtures("runtime_agent")
 def test_t1x6_an_expired_link_is_resent_by_the_agent_up_to_the_limit_then_opens_the_item(
     p2, settings
 ):
@@ -82,6 +83,7 @@ def test_t1x6_an_expired_link_is_resent_by_the_agent_up_to_the_limit_then_opens_
         )
 
 
+@pytest.mark.usefixtures("runtime_agent")
 def test_t1x6_a_pause_or_slice_e_not_live_keeps_the_staff_item(p2, monkeypatch):
     paused, gated = submit("paused@example.test"), submit("gated@example.test")
     run_worker()
@@ -105,6 +107,7 @@ def test_t1x6_a_pause_or_slice_e_not_live_keeps_the_staff_item(p2, monkeypatch):
     )
 
 
+@pytest.mark.usefixtures("runtime_agent")
 def test_t1x6_an_unverified_case_closes_as_verification_incomplete_never_declined_and_may_reapply(
     p2, settings
 ):
@@ -145,6 +148,7 @@ def test_t1x6_an_unverified_case_closes_as_verification_incomplete_never_decline
     assert Application.objects.filter(email_key="quiet@example.test").count() == 2
 
 
+@pytest.mark.usefixtures("runtime_agent")
 def test_t1x6_resends_left_or_a_pause_keep_an_unverified_case_open(p2, settings):
     settings.CATALYST_VERIFICATION_RESEND_LIMIT = 1
     left, held = submit("left@example.test"), submit("held@example.test")
@@ -166,6 +170,7 @@ def test_t1x6_resends_left_or_a_pause_keep_an_unverified_case_open(p2, settings)
     assert Application.objects.get(pk=held.pk).stage == "submitted"
 
 
+@pytest.mark.usefixtures("runtime_agent")
 def test_t1x6_a_lapsed_case_quiet_past_the_second_period_closes_as_inactive(
     p2, settings
 ):
@@ -240,6 +245,7 @@ def trusted_reply(app, text):
     )
 
 
+@pytest.mark.usefixtures("runtime_agent")
 def test_t1x6_a_trusted_withdrawal_reply_queues_one_confirmation_link_and_closes_nothing(
     p2,
 ):
@@ -278,6 +284,7 @@ def test_t1x6_a_trusted_withdrawal_reply_queues_one_confirmation_link_and_closes
 
 
 @pytest.mark.parametrize("legacy", ["unverified"], indirect=True)
+@pytest.mark.usefixtures("runtime_agent")
 def test_t1x6_an_imported_case_in_agreements_with_expired_links_is_never_resent_or_closed(
     legacy, settings
 ):
@@ -327,6 +334,7 @@ def test_t1x6_an_imported_case_in_agreements_with_expired_links_is_never_resent_
     assert Application.objects.get(pk=native.pk).stage == "submitted"
 
 
+@pytest.mark.usefixtures("runtime_agent")
 def test_t1x6_a_hard_bounce_keeps_an_unverified_case_open(p2, settings):
     from correspondence.staff_items import open_item
 
@@ -341,6 +349,7 @@ def test_t1x6_a_hard_bounce_keeps_an_unverified_case_open(p2, settings):
     assert Application.objects.get(pk=app.pk).stage == "submitted"
 
 
+@pytest.mark.usefixtures("runtime_agent")
 def test_t1x6_a_native_case_past_intake_or_with_a_pending_reply_is_not_closed(
     p2, settings
 ):
@@ -366,6 +375,7 @@ def test_t1x6_a_native_case_past_intake_or_with_a_pending_reply_is_not_closed(
     assert Application.objects.get(pk=waiting.pk).stage == "lapsed"
 
 
+@pytest.mark.usefixtures("runtime_agent")
 def test_t1x6_a_case_lapsed_from_agreements_with_an_agreement_instance_is_left_to_a_person(
     p2, settings
 ):
@@ -408,3 +418,39 @@ def test_t1x6_a_case_lapsed_from_agreements_with_an_agreement_instance_is_left_t
     age_events(p2, app, LAPSED_EVENT, 31)
     assert lifecycle.close_inactive() == 0
     assert Application.objects.get(pk=app.pk).stage == "lapsed"
+
+
+def test_a05_revocation_after_resend_queueing_prevents_delivery(
+    p2, runtime_agent, settings
+):
+    application = submit()
+    run_worker()
+    assert lifecycle.try_resend(application) is None
+    expire(p2, challenges(application)[-1])
+    assert lifecycle.try_resend(application) == 1
+    issued = resent_events(application).get()
+    settings.CATALYST_AGENT_DISABLED_ACTIONS = ("resend_verification",)
+    run_worker()
+    run_worker()
+    queued = PendingAction.objects.get(
+        kind="send_verification", input_ref=issued.data["challenge"]
+    )
+    assert queued.status == "cancelled"
+    assert "delegation" in queued.last_error
+    from assessments import coordinator
+
+    assert coordinator.classify(application).kind == coordinator.TECHNICAL
+
+
+def test_a05_withdrawal_link_rechecks_delegation_after_queueing(
+    p2, runtime_agent, settings
+):
+    application = verified_application()
+    message = trusted_reply(application, "I would like to withdraw my application.")
+    assert lifecycle.act_on_withdrawal_intent(application, message)
+    settings.CATALYST_AGENT_DISABLED_ACTIONS = ("send_withdrawal_confirmation",)
+    run_worker()
+    row = WithdrawalConfirmation.objects.get(application=application)
+    assert row.state == "pending"
+    assert PendingAction.objects.get(input_ref=str(row.public_id)).status == "cancelled"
+    assert not application.events.filter(kind="application_closed").exists()

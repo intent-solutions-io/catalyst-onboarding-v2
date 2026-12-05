@@ -194,6 +194,14 @@ def facts(application, run, pack) -> policy.Facts:
     )
 
 
+def evaluate(application, run, pack):
+    output = AssessmentOutput.model_validate(run.output)
+    verdict = policy.decide(
+        output, facts(application, run, pack), policy.Thresholds.from_settings(settings)
+    )
+    return output, verdict
+
+
 class RoutineAdvance:
     kind = KIND
     automated = True
@@ -431,12 +439,7 @@ class RoutineAdvance:
         if state["run"] is None or state["run"].pk != run.pk or state["pack"] is None:
             return (Status.DONE, "superseded", None, None), None
         pack = state["pack"]
-        output = AssessmentOutput.model_validate(run.output)
-        verdict = policy.decide(
-            output,
-            facts(application, run, pack),
-            policy.Thresholds.from_settings(settings),
-        )
+        _, verdict = evaluate(application, run, pack)
         level = activation()
         event(
             application,
@@ -454,13 +457,7 @@ class RoutineAdvance:
                 with (
                     transaction.atomic()
                 ):  # a refusal inside leaves no decision row behind
-                    decision = decisions.record_routine_admit(
-                        application,
-                        run,
-                        rationale=policy.rationale(output),
-                        verdict=verdict.record(),
-                        actor=ACTOR,
-                    )
+                    decision = decisions.record_routine_admit(application, run)
             except Refused as exc:
                 reason = str(exc)
                 return (

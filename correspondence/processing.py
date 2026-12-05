@@ -1165,11 +1165,13 @@ class InterpretMessage:
 
 def materiality_by_agent() -> bool:
     """039 slice F: the agent may apply a partial answer (its activation at level 2 and the authority matrix)."""
-    from config import authority
+    from accounts import principals
 
-    return int(
-        getattr(settings, "CATALYST_AGENT_CORRESPONDENCE_ACTIVATION", 0) or 0
-    ) >= 2 and authority.permitted("judge_answer_materiality")
+    return (
+        int(getattr(settings, "CATALYST_AGENT_CORRESPONDENCE_ACTIVATION", 0) or 0) >= 2
+        and principals.delegated("judge_answer_materiality")
+        and principals.delegated("confirm_question_outcome")
+    )
 
 
 def reply_policy_refusal(application, message, proposals, flags, questions=()) -> str:
@@ -1304,6 +1306,7 @@ def confirm_question_outcome(
             != expected_digest
         ):
             raise Refused("reply_text_changed_since_shown")
+        require(user, "confirm_question_outcome")
         _apply_outcomes(
             application,
             message,
@@ -1336,6 +1339,13 @@ def _apply_outcomes(
     question's id to its outcome. The reply is decided, each link is applied under `actor`, the review item is
     resolved with `resolution_code`, and the round is handed to `answers_settled`. A `Refused` changes nothing the
     caller's transaction (or savepoint) keeps."""
+    if actor_type == ApplicationEvent.ActorType.AGENT and (
+        actor != MATERIALITY_ACTOR
+        or not materiality_by_agent()
+        or message.application_id != application.pk
+        or not interpretable(message)
+    ):
+        raise Refused("materiality_not_authorized")
     if not InboundMessage.objects.filter(
         pk=message.pk, status=Inbound.AWAITING_PROCESSING
     ).update(status=Inbound.PROCESSED, processed_at=Now()):

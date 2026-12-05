@@ -11,6 +11,7 @@ Synthetic only: the scripted IMAP and SMTP servers of tests/test_inbound.py, `ex
 - an automation pause holds Bob's two messages.
 """
 
+import pytest
 from datetime import timedelta
 
 from django.utils import timezone
@@ -62,6 +63,7 @@ def answer(env, approved, sender, body):
     collect()
 
 
+@pytest.mark.usefixtures("runtime_agent")
 def test_t1x8_both_confirmations_move_the_case_and_release_the_held_reply(mailbox):
     _, held, change = held_change(mailbox)
     asked, challenge = change.verified_request, change.new_address_challenge
@@ -109,6 +111,7 @@ def test_t1x8_both_confirmations_move_the_case_and_release_the_held_reply(mailbo
     ).exists()
 
 
+@pytest.mark.usefixtures("runtime_agent")
 def test_t1x8_a_forged_sender_that_never_received_the_message_is_never_trusted(mailbox):
     original, _, change = held_change(mailbox)
     answer(mailbox, change.verified_request, "ada@example.test", "Yes, that's mine.")
@@ -120,6 +123,7 @@ def test_t1x8_a_forged_sender_that_never_received_the_message_is_never_trusted(m
     assert verified_address(mailbox.app) == "ada@example.test"
 
 
+@pytest.mark.usefixtures("runtime_agent")
 def test_t1x8_a_forged_verified_yes_threaded_to_the_challenge_is_not_a_confirmation(
     mailbox,
 ):
@@ -138,6 +142,7 @@ def test_t1x8_a_forged_verified_yes_threaded_to_the_challenge_is_not_a_confirmat
     assert verified_address(mailbox.app) == "ada@example.test"
 
 
+@pytest.mark.usefixtures("runtime_agent")
 def test_t1x8_an_unrelated_yes_from_the_verified_address_is_not_a_confirmation(mailbox):
     original, _, change = held_change(mailbox)
     answer(mailbox, original, "ada@example.test", "Yes, I have a GitHub account.")
@@ -145,6 +150,7 @@ def test_t1x8_an_unrelated_yes_from_the_verified_address_is_not_a_confirmation(m
     assert change.verified_confirmed_at is None and change.state == "pending"
 
 
+@pytest.mark.usefixtures("runtime_agent")
 def test_t1x8_a_negated_confirmation_confirms_nothing_and_is_not_a_conflict(mailbox):
     _, _, change = held_change(mailbox)
     answer(
@@ -157,6 +163,7 @@ def test_t1x8_a_negated_confirmation_confirms_nothing_and_is_not_a_conflict(mail
     assert change.state == "pending" and change.verified_confirmed_at is None
 
 
+@pytest.mark.usefixtures("runtime_agent")
 def test_t1x8_a_denial_from_the_verified_address_is_a_tier_3_conflict(mailbox):
     _, _, change = held_change(mailbox)
     answer(
@@ -177,6 +184,7 @@ def test_t1x8_a_denial_from_the_verified_address_is_a_tier_3_conflict(mailbox):
     assert verified_address(mailbox.app) == "ada@example.test"
 
 
+@pytest.mark.usefixtures("runtime_agent")
 def test_t1x8_contradictory_words_are_a_conflict(mailbox):
     _, _, change = held_change(mailbox)
     answer(
@@ -189,6 +197,7 @@ def test_t1x8_contradictory_words_are_a_conflict(mailbox):
     assert (change.state, change.conflict_reason) == ("conflict", "contradictory_reply")
 
 
+@pytest.mark.usefixtures("runtime_agent")
 def test_t1x8_no_confirmation_in_time_is_a_conflict(mailbox):
     _, _, change = held_change(mailbox)
     # the deadline is fixed at creation (the app role cannot move it); the owner moves it for this synthetic case
@@ -210,6 +219,7 @@ def test_t1x8_no_confirmation_in_time_is_a_conflict(mailbox):
     assert address_change.expire_due() == 0
 
 
+@pytest.mark.usefixtures("runtime_agent")
 def test_t1x8_one_change_per_held_reply_and_one_pending_per_application(mailbox):
     original, held, change = held_change(mailbox)
     assert address_change.start(held, mailbox.app).pk == change.pk
@@ -221,6 +231,7 @@ def test_t1x8_one_change_per_held_reply_and_one_pending_per_application(mailbox)
     assert AddressChange.objects.get().pk == change.pk
 
 
+@pytest.mark.usefixtures("runtime_agent")
 def test_t1x8_an_unthreaded_subject_only_reply_never_starts_a_change(mailbox):
     sent_question(mailbox)
     subject = f"Re: your request [{mailbox.app.reference}]"
@@ -237,6 +248,7 @@ def test_t1x8_an_unthreaded_subject_only_reply_never_starts_a_change(mailbox):
     assert not AddressChange.objects.exists()
 
 
+@pytest.mark.usefixtures("runtime_agent")
 def test_t1x8_a_pause_holds_bobs_messages(mailbox):
     _, original = sent_question(mailbox)
     decider = staff(mailbox, "pause-decider", DECISION_MAKER)
@@ -259,6 +271,7 @@ def test_t1x8_a_pause_holds_bobs_messages(mailbox):
     assert change.verified_request.disposition == "active"
 
 
+@pytest.mark.usefixtures("runtime_agent")
 def test_t1x8_a_late_stage_mismatch_escalates_instead_of_starting(mailbox, monkeypatch):
     monkeypatch.setattr(
         authority, "LIVE", frozenset({"A"})
@@ -266,7 +279,10 @@ def test_t1x8_a_late_stage_mismatch_escalates_instead_of_starting(mailbox, monke
     _, held = hold(mailbox)
     monkeypatch.setattr(authority, "LIVE", frozenset({"A", "G"}))
     application = mailbox.app
-    application.stage = "agreements"  # in memory only: the stage the check reads
+    mailbox.committed.connect("owner", autocommit=True).execute(
+        "UPDATE applications_application SET stage = 'agreements' WHERE id = %s",
+        [application.pk],
+    )  # the final service re-reads the authoritative stage under its lock
     assert address_change.start(held, application) is None
     assert not AddressChange.objects.exists()
     item = StaffItem.objects.get(reason_code="identity_conflict")
@@ -286,3 +302,58 @@ def test_t1x8_only_a_conservative_ascii_address_is_accepted():
         "x@" + "y" * 260 + ".test",
     ):
         assert address_change.safe_address(bad) is None
+
+
+@pytest.mark.parametrize("hold", ["delegation", "pause", "identity"])
+def test_a05_finalization_rechecks_current_case_and_delegation(
+    mailbox, runtime_agent, settings, hold
+):
+    _, held, change = held_change(mailbox)
+    answer(mailbox, change.new_address_challenge, NEW, "Confirmed.")
+    if hold == "delegation":
+        settings.CATALYST_AGENT_DISABLED_ACTIONS = ("accept_confirmed_address_change",)
+    elif hold == "pause":
+        operator = staff(mailbox, "case-operator", DECISION_MAKER)
+        staff_actions.pause(mailbox.app.pk, operator, "Synthetic case hold")
+    else:
+        from correspondence.staff_items import open_item
+
+        open_item("identity_conflict", "synthetic-review", application=mailbox.app)
+    answer(
+        mailbox,
+        change.verified_request,
+        "ada@example.test",
+        "Yes, both addresses are mine.",
+    )
+    address_change.complete_if_ready(mailbox.app)
+    change.refresh_from_db()
+    held.refresh_from_db()
+    assert change.state == AddressChange.State.PENDING
+    assert verified_address(mailbox.app) == "ada@example.test"
+    assert held.exception_reason == "sender_mismatch"
+    assert not mailbox.app.events.filter(kind="address_change_confirmed").exists()
+    if hold == "pause":
+        staff_actions.resume(mailbox.app.pk, operator, "Synthetic review complete")
+        address_change.expire_due()
+        assert verified_address(mailbox.app) == NEW
+
+
+def test_a05_frozen_challenge_is_not_sent_after_grant_revocation(
+    mailbox, runtime_agent, settings
+):
+    _, original = sent_question(mailbox)
+    operator = staff(mailbox, "release-operator", DECISION_MAKER)
+    staff_actions.pause(mailbox.app.pk, operator, "Hold queued delivery")
+    mailbox.imap.deliver(
+        reply(original, sender=NEW, body="My answer, from my other address.")
+    )
+    collect()
+    change = AddressChange.objects.get(application=mailbox.app)
+    settings.CATALYST_AGENT_DISABLED_ACTIONS = ("challenge_new_address",)
+    staff_actions.resume(mailbox.app.pk, operator, "Synthetic resume after revocation")
+    run_worker()
+    run_worker()
+    assert not OutboundMessage.objects.filter(
+        approved_message__in=(change.verified_request, change.new_address_challenge)
+    ).exists()
+    assert not mailbox.app.events.filter(kind="address_change_confirmed").exists()

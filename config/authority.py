@@ -1,8 +1,8 @@
 """The autonomous operating model's authority matrix (decision record 039).
 
 Bob (account `catalyst-bob`) is the onboarding agent: a runtime policy inside the worker, never a coding agent
-operating the live workflow (D-10). Every autonomous path asks this module whether an action is inside the agent's
-authority before it acts, and records the matrix version with the act.
+operating the live workflow (D-10). This module defines the source ceiling. Service boundaries use accounts.principals.delegated,
+activation settings and locked case evidence to decide whether the runtime account may act.
 
 The tiers (039 section 3):
 
@@ -103,7 +103,7 @@ def tier(action: str) -> Tier:
 
 
 def permitted(action: str) -> bool:
-    """Whether the agent may take this action now: below Tier 3 and its implementing slice is live."""
+    """Source-level capability only. Effective delegation and case eligibility are separate checks."""
     entry = ACTIONS.get(action)
     if entry is None:
         return False

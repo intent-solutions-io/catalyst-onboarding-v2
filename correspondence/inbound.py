@@ -195,9 +195,9 @@ def _file_unmatched(message) -> None:
     that case for review (one item there). From anyone else it is held as `unmatched` without an item of its own and
     counted on one rolling digest item, so mail from unknown senders never opens items one by one. Before slice J is
     live, every unmatched message keeps its own item as before."""
-    from config import authority
+    from accounts import principals
 
-    if not authority.permitted("file_unmatched_mail"):
+    if not principals.delegated("file_unmatched_mail"):
         _exception(message, "unmatched")
         return
     application = known_applicant(message)
@@ -308,9 +308,7 @@ def _associate(message: InboundMessage, derived) -> None:
     )
     from . import address_change  # 039 slice G
 
-    if address_change.observe(
-        message, application, trusted=decision == association.TRUSTED
-    ):
+    if address_change.observe(message, application):
         # the new address's threaded confirmation: held without a review item until the change completes, then
         # released to normal processing with the original reply (its content is never swallowed)
         _exception(message, address_change.CONFIRMATION_REPLY, application, item=False)

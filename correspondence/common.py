@@ -8,8 +8,13 @@ from django.core.exceptions import PermissionDenied
 
 
 # Staff-item reasons a decision-maker decides about a send (016 A6, F; decide_uncertain_send).
-DECIDABLE = ("send_outcome_unknown", "retries_exhausted", "smtp_transport_blocked", "send_rejected_permanent",
-             "send_refused")
+DECIDABLE = (
+    "send_outcome_unknown",
+    "retries_exhausted",
+    "smtp_transport_blocked",
+    "send_rejected_permanent",
+    "send_refused",
+)
 
 
 class Refused(Exception):
@@ -21,9 +26,9 @@ def actor_ref(user) -> str:
 
 
 def can(user, permission: str) -> bool:
-    """The one permission rule, used by services (enforcement) and staff screens (what to show)."""
-    return (user is not None and user.is_authenticated and user.is_active and not user.is_superuser
-            and user.has_perm(f"correspondence.{permission}"))
+    from accounts.principals import human_permission
+
+    return human_permission(user, f"correspondence.{permission}")
 
 
 def require(user, permission: str) -> None:

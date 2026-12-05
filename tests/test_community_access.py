@@ -571,7 +571,7 @@ def test_erasure_waits_for_managed_removal_and_residual_review(
     app, reviewer = environment
     with transaction.atomic():
         locked = Application.objects.select_for_update().get(pk=app.pk)
-        closure.close_locked(
+        closure._commit_closure(
             locked, "closed", "synthetic verified closure", "user:17", "staff"
         )
     work()

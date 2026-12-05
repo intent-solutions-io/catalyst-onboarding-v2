@@ -40,6 +40,7 @@ from django.db.models.functions import Now, TruncDate
 
 from applications.models import Application, ApplicationEvent
 from applications.reference import with_reference
+from accounts import principals
 from config import authority
 from correspondence import knowledge, reply_review
 from correspondence.messages import verified_address
@@ -161,7 +162,7 @@ def activation() -> int:
 
 
 def enabled() -> bool:
-    return activation() >= 1 and authority.permitted("answer_from_knowledge_base")
+    return activation() >= 1 and principals.delegated("answer_from_knowledge_base")
 
 
 def enqueue(application, message) -> PendingAction | None:
@@ -231,7 +232,20 @@ def freeze_answer(application, message, body: str, cited) -> ApprovedMessage | N
     from correspondence.outbound import enqueue_send
 
     recipient = verified_address(application)
-    if recipient is None or hard_bounce_open(application):
+    if (
+        not enabled()
+        or activation() != 2
+        or recipient is None
+        or hard_bounce_open(application)
+        or application.stage in TERMINAL
+        or message.application_id != application.pk
+        or message.trust_decision != "trusted"
+        or AutomationPause.objects.filter(
+            subject_type="application", subject_id=application.public_ref
+        ).exists()
+    ):
+        return None
+    if not cited:
         return None
     text = compose(application, body)
     subject = with_reference(SUBJECT, application.reference)
@@ -316,7 +330,7 @@ class AgentReplyAction:
         row, request, names = prepared
         try:
             with LeaseKeeper(claim):
-                result = self.passes(request, names)
+                result = self.passes(request, names, row.application_id)
         except ledger.LeaseLost:
             return
         except (
@@ -474,10 +488,34 @@ class AgentReplyAction:
         )
         return None, (row, request, snapshot._names(application))
 
-    def passes(self, request, names) -> dict:
+    def passes(self, request, names, application_id) -> dict:
         """The model passes; outside any transaction. Returns what the record step needs."""
         from . import interpret, respond
 
+        def permitted_call(minimum_level):
+            return (
+                activation() >= minimum_level
+                and enabled()
+                and InboundMessage.objects.filter(
+                    public_id=request.message_id,
+                    application_id=application_id,
+                    derived_text_sha256=request.text_sha256,
+                    classification="human",
+                    trust_decision="trusted",
+                )
+                .exclude(application__stage__in=TERMINAL)
+                .exclude(
+                    application__public_ref__in=AutomationPause.objects.filter(
+                        subject_type="application"
+                    ).values("subject_id")
+                )
+                .exists()
+            )
+
+        if not permitted_call(1):
+            from . import agent
+
+            raise agent.ModelUnavailable("agent_authority_unavailable")
         reading = respond.read(request, names)
         out = {
             "reading": reading,
@@ -502,11 +540,11 @@ class AgentReplyAction:
             )
         entries, uncovered = knowledge.select(questions)
         out["entries"], out["uncovered"] = entries, uncovered
-        if uncovered or not entries:
+        if uncovered or not entries or not permitted_call(2):
             return out
         draft = respond.draft(questions, entries, names)
         out["draft"] = draft
-        if draft.output.unanswerable:
+        if draft.output.unanswerable or not permitted_call(2):
             return out
         cited = [e for e in entries if e.id in set(draft.output.cites)]
         out["check"] = respond.check(questions, cited, names, draft.output.body)
@@ -542,6 +580,18 @@ class AgentReplyAction:
                 **fields,
             )
 
+        if (
+            not enabled()
+            or AutomationPause.objects.filter(
+                subject_type="application", subject_id=application.public_ref
+            ).exists()
+        ):
+            return finish(AgentReply.Status.UNAVAILABLE, "agent_authority_unavailable")
+        if (
+            message.trust_decision != "trusted"
+            or message.application_id != application.pk
+        ):
+            return finish(AgentReply.Status.UNAVAILABLE, "message_not_trusted")
         if message.derived_text_sha256 != request.text_sha256:
             return finish(AgentReply.Status.UNAVAILABLE, "text_changed")
         if application.stage in TERMINAL:
@@ -617,7 +667,7 @@ class AgentReplyAction:
                     )
                     event(
                         application,
-                        "agent_answer_sent",
+                        "agent_answer_queued",
                         {
                             "message": str(message.public_id),
                             "reply": str(row.public_id),

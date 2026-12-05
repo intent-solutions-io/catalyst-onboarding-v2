@@ -326,6 +326,27 @@ class SendVerification:
                 subject_type="application", subject_id=application.public_ref
             ).exists():
                 return Stop(Status.QUEUED, "automation paused")
+            from accounts.principals import delegated
+            from .staff_actions import VERIFICATION_RESENT
+
+            resends = application.events.filter(kind=VERIFICATION_RESENT)
+            agent_resend = resends.filter(
+                actor_type=ApplicationEvent.ActorType.AGENT,
+                data__challenge=str(challenge.public_id),
+            ).exists()
+            if (
+                not agent_resend
+                and resends.filter(actor_type=ApplicationEvent.ActorType.AGENT)
+                .exclude(data__has_key="challenge")
+                .exists()
+            ):
+                # Old resends did not bind their challenge. A new staff-issued receipt disambiguates its own link.
+                agent_resend = not resends.filter(
+                    data__challenge=str(challenge.public_id),
+                    actor_type=ApplicationEvent.ActorType.STAFF,
+                ).exists()
+            if agent_resend and not delegated("resend_verification"):
+                return skip("verification resend delegation unavailable")
             if challenge.used_at is not None:
                 return skip("challenge already used")
             if challenge.superseded_at is not None:
@@ -378,14 +399,27 @@ class SendVerification:
             if decision.status == Status.FAILED
             else "verification_send_skipped"
         )
+
+        def record_stop():
+            self.record(
+                claim, event, {"attempt": claim.attempt, "reason": decision.reason}
+            )
+            if decision.reason == "verification resend delegation unavailable":
+                from .staff_items import open_item
+
+                open_item(
+                    "agent_operational_blocker",
+                    f"verification:{claim.input_ref}",
+                    application=Application.objects.get(public_ref=claim.subject_id),
+                    pending_action_id=claim.id,
+                )
+
         if ledger.finish(
             claim,
             self,
             status=decision.status,
             error=decision.reason,
-            write=lambda: self.record(
-                claim, event, {"attempt": claim.attempt, "reason": decision.reason}
-            ),
+            write=record_stop,
         ):
             if decision.status == Status.FAILED:
                 logger.warning(

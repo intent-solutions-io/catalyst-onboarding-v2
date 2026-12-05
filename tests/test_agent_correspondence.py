@@ -74,7 +74,7 @@ def checked(verdict="pass", issues=()):
 
 
 @pytest.fixture
-def b(c, monkeypatch, settings):
+def b(runtime_agent, c, monkeypatch, settings):
     """An assessed, verified applicant; the agent active at level 2 with the test model."""
     app, _ = assessed_with(c, monkeypatch, valid())
     settings.CATALYST_ASSESSMENT_MODEL = "test"
@@ -237,7 +237,7 @@ def test_t1x7_a_covered_question_gets_a_checked_answer_signed_as_bob(b, monkeypa
     )
     message.refresh_from_db()
     assert message.status == "processed"
-    done = b.app.events.get(kind="agent_answer_sent")
+    done = b.app.events.get(kind="agent_answer_queued")
     assert (done.actor_type, done.actor_ref) == ("agent", agent_reply.ACTOR)
 
 
@@ -354,6 +354,7 @@ def test_t1x7_the_daily_cap_hands_a_further_answer_to_a_person(
 # --- materiality of a partial answer ----------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("runtime_agent")
 def test_t1x7_under_the_agent_a_partial_answer_is_applied_and_the_reassessment_judges_it(
     c, monkeypatch, settings
 ):
@@ -409,6 +410,7 @@ def test_t1x7_without_the_agent_or_with_no_answer_the_reply_stays_with_staff(
 # --- configuration ----------------------------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("runtime_agent")
 def test_t1x7_the_activation_is_fixed_in_code_bounded_and_gated_by_the_authority_matrix(
     settings, monkeypatch
 ):
@@ -673,3 +675,29 @@ def test_t1x7_n3_a_question_that_also_touches_an_unapproved_topic_is_not_answere
     run_worker()
     assert seen["calls"] == 1
     handed_off(b.app, message, "outside_authority")
+
+
+def test_grant_revoked_after_smtp_dispatch_still_allows_evidence_reconciliation(
+    b, settings, monkeypatch
+):
+    from correspondence import outbound
+    from tests.smtp_server import ScriptedSMTP
+    from tests.test_outbound import attempts, no_blind_retry
+
+    script(monkeypatch, reading(), drafted(), checked())
+    no_blind_retry(monkeypatch)
+    b.use(ScriptedSMTP({"end": "silent"}))
+    settings.CATALYST_SEND_EVIDENCE_SOURCE = "tests.smtp_server.ServerEvidence"
+    original = outbound.ReconcileSend.run
+
+    def reconcile_after_revocation(handler, claim):
+        settings.CATALYST_AGENT_DISABLED_ACTIONS = ("answer_from_knowledge_base",)
+        return original(handler, claim)
+
+    monkeypatch.setattr(outbound.ReconcileSend, "run", reconcile_after_revocation)
+    email(b.app, FEES)
+    run_worker()
+    approved = ApprovedMessage.objects.get(kind=ApprovedMessage.Kind.AGENT_ANSWER)
+    assert approved.disposition == "accepted_by_evidence"
+    assert attempts(approved) == [(1, 0, "unknown")]
+    assert len(b.server.messages) == 1

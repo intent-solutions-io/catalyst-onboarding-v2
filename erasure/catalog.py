@@ -108,7 +108,7 @@ TABLES = {
     "accounts_user": Table(
         staff="username first_name last_name email last_login date_joined",
         secret="password",
-        other="id is_superuser is_staff is_active",
+        other="id is_superuser is_staff is_active is_runtime_agent",
     ),
     "accounts_user_groups": Table(other="id user_id group_id"),
     "accounts_user_user_permissions": Table(other="id user_id permission_id"),

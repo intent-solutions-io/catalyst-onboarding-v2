@@ -7,6 +7,21 @@ from django.db.models.functions import Now
 class User(AbstractUser):
     """Staff account (ADR-18, D-19). Applicants are dossier records, never users."""
 
+    is_runtime_agent = models.BooleanField(default=False, db_default=False)
+
+    @property
+    def reserved_for_runtime(self):
+        from config.authority import AGENT_USERNAME
+
+        return self.is_runtime_agent or self.username == AGENT_USERNAME
+
+    def has_perm(self, perm, obj=None):
+        # Staff/admin endpoints use Django permission checks. Runtime services read
+        # the delegated grant from the database instead of impersonating staff.
+        if self.reserved_for_runtime:
+            return False
+        return super().has_perm(perm, obj)
+
 
 class StaffRoleGrant(models.Model):
     """One grant or revocation of a staff role by the owner-run `grant_staff_role` command (9kg.30; accounts.roles).
@@ -33,9 +48,17 @@ class StaffRoleGrant(models.Model):
 
     class Meta:
         constraints = [
-            models.CheckConstraint(condition=Q(action__in=["grant", "revoke"]), name="staff_role_grant_action_valid"),
-            models.CheckConstraint(condition=Q(kind__in=["group", "permission"]), name="staff_role_grant_kind_valid"),
-            models.CheckConstraint(condition=~Q(approval_ref=""), name="staff_role_grant_has_approval"),
+            models.CheckConstraint(
+                condition=Q(action__in=["grant", "revoke"]),
+                name="staff_role_grant_action_valid",
+            ),
+            models.CheckConstraint(
+                condition=Q(kind__in=["group", "permission"]),
+                name="staff_role_grant_kind_valid",
+            ),
+            models.CheckConstraint(
+                condition=~Q(approval_ref=""), name="staff_role_grant_has_approval"
+            ),
         ]
 
 

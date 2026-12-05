@@ -73,9 +73,33 @@ def _hash(token: str) -> str:
 # --- the stage move -----------------------------------------------------------------------------------------------
 
 
-def close_locked(
-    application, outcome: str, reason: str, actor_ref: str, actor_type
-) -> None:
+@transaction.atomic
+def close_administratively(application_id, reason):
+    from accounts.principals import delegated
+    from correspondence import lifecycle
+
+    application = Application.objects.select_for_update().get(pk=application_id)
+    if reason == lifecycle.VERIFICATION_INCOMPLETE:
+        eligible = delegated(
+            "close_verification_incomplete"
+        ) and lifecycle.can_close_unverified(application)
+    elif reason == lifecycle.INACTIVE:
+        eligible = (
+            delegated("close_inactive")
+            and not lifecycle.paused(application)
+            and lifecycle.inactive_due().filter(pk=application.pk).exists()
+        )
+    else:
+        eligible = False
+    if not eligible:
+        raise services.Refused("administrative_closure_not_authorized")
+    _commit_closure(
+        application, "closed", reason, lifecycle.ACTOR, ApplicationEvent.ActorType.AGENT
+    )
+
+
+def _commit_closure(application, outcome, reason, actor_ref, actor_type):
+    """Persist the result of the staff, applicant, delegated or journal-replay decision under the case lock."""
     from agreements import services as agreement_services
 
     if outcome not in OUTCOMES:
@@ -210,7 +234,8 @@ def close_application(application_id: int, user, outcome: str, reason: str) -> N
         application = Application.objects.select_for_update(of=("self",)).get(
             pk=application_id
         )
-        close_locked(
+        services.require(user, "close_application")
+        _commit_closure(
             application,
             outcome,
             note,
@@ -640,17 +665,13 @@ def request_withdrawal_link(
         )
         if application.stage in TERMINAL_STAGES:
             raise services.Refused("already_closed")
-        return withdrawal_link_locked(
+        return _queue_withdrawal_link(
             application, services.actor(user), note, ApplicationEvent.ActorType.STAFF
         )
 
 
-def withdrawal_link_locked(
-    application, actor_ref: str, note: str, actor_type, data: dict | None = None
-) -> WithdrawalConfirmation:
-    """Inside the caller's transaction with the application locked and open: supersede any link in flight and queue
-    one new one-time link to the verified address. Shared by staff (`request_withdrawal_link`) and the agent acting on
-    a withdrawal intent in a trusted reply (039 slice E, correspondence.lifecycle)."""
+def _queue_withdrawal_link(application, actor_ref, note, actor_type, data=None):
+    """Persist one confirmation after the staff or trusted withdrawal-intent service authorized it."""
     recipient = verified_address(application)
     if not recipient:
         raise services.Refused("contact_not_verified")
@@ -731,6 +752,49 @@ class SendWithdrawalLink(_Action):
             ):
                 ledger.finish(claim, self, status=Status.DONE, error="nothing_to_send")
                 return
+            if (
+                claim.subject_type != "application"
+                or row.application.public_ref != claim.subject_id
+            ):
+                ledger.finish(
+                    claim,
+                    self,
+                    status=Status.FAILED,
+                    error="withdrawal_subject_changed",
+                )
+                return
+            from accounts.principals import delegated
+            from correspondence import lifecycle
+
+            if row.requested_by == lifecycle.ACTOR:
+                if lifecycle.paused(row.application):
+                    ledger.finish(
+                        claim,
+                        self,
+                        status=Status.QUEUED,
+                        error="automation_paused",
+                        refund_attempt=True,
+                        due_in=timedelta(
+                            seconds=settings.CATALYST_WORKER_RETRY_SECONDS
+                        ),
+                    )
+                    return
+                if not delegated("send_withdrawal_confirmation"):
+                    from correspondence.staff_items import open_item
+
+                    ledger.finish(
+                        claim,
+                        self,
+                        status=Status.CANCELLED,
+                        error="withdrawal_delegation_unavailable",
+                        write=lambda: open_item(
+                            ITEM_WITHDRAWAL,
+                            f"withdrawal:{row.public_id}",
+                            application=row.application,
+                            pending_action_id=claim.id,
+                        ),
+                    )
+                    return
             WithdrawalConfirmation.objects.filter(pk=row.pk).update(
                 state="uncertain", updated_at=Now()
             )
@@ -839,7 +903,7 @@ def confirm_withdrawal(token: str) -> bool:
             state="used", updated_at=Now()
         )
         try:
-            close_locked(
+            _commit_closure(
                 application,
                 "withdrawn",
                 f"applicant confirmed through link {row.public_id}",

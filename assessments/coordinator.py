@@ -23,11 +23,12 @@ from dataclasses import asdict, dataclass, field
 from datetime import timedelta
 
 from django.conf import settings
-from django.contrib.auth import get_user_model
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
+from django.db.models import Q
 from django.db.models.functions import Now, TruncDate
 
 from applications.models import TERMINAL_STAGES, Application, ApplicationEvent, Stage
+from accounts import principals
 from config import authority
 from correspondence.models import MailboxCursor, Question, StaffItem
 from correspondence.staff_items import blocking_items, open_item
@@ -47,6 +48,7 @@ DONE_STAGES = (*TERMINAL_STAGES, Stage.ACTIVE)
 TIER3_PREFIX = "agent_"
 HUMAN_DECISION = "awaiting_qualification_decision"
 CHECK_FAILED = "check_failed"
+TECHNICAL = "technical_recovery"
 # Verdict kinds: the first five mean the case has an owner; "none" means it has none.
 NEXT, QUEUED, WAITING, STAFF, TIER3, NONE = (
     "next_action",
@@ -107,9 +109,20 @@ def classify(
     ).exists():
         return Verdict("paused", WAITING)
     items = list(_open_items(application).values_list("reason_code", flat=True))
-    tier3 = sorted(c for c in items if c.startswith(TIER3_PREFIX))
+    delegations = _open_items(application).filter(reason_code__startswith=TIER3_PREFIX)
+    tier3 = sorted(
+        delegations.exclude(technical_items()).values_list("reason_code", flat=True)
+    )
     if tier3:
         return Verdict(tier3[0], TIER3, detail={"items": tier3})
+    protected = sorted(
+        set(items).intersection({"identity_conflict", "sanctions_concern"})
+    )
+    if protected:
+        return Verdict(protected[0], STAFF, detail={"items": protected})
+    technical = delegations.filter(technical_items()).order_by("reason_code").first()
+    if technical:
+        return Verdict(technical.reason_code, TECHNICAL)
     pending = sorted(set(_pending(application).values_list("kind", flat=True)))
     if pending:
         return Verdict("work_queued", QUEUED, detail={"kinds": pending})
@@ -213,10 +226,6 @@ def _legacy_stale(application) -> str:
 # --- actions ----------------------------------------------------------------------------------------------------------
 
 
-def agent_user():
-    return get_user_model().objects.filter(username=authority.AGENT_USERNAME).first()
-
-
 def _requeue_assessment(application) -> str:
     from .runs import enqueue_assessment
 
@@ -253,35 +262,23 @@ def _proceed_without_claims(application) -> str:
     return "queued"
 
 
-def _sibling(module, function):
-    def call(application) -> str:
-        try:
-            target = getattr(importlib.import_module(module), function)
-        except ImportError, AttributeError:
-            return "capability_not_deployed"
-        user = agent_user()
-        if user is None:
-            return "agent_account_missing"
-        try:
-            target(
-                application.pk,
-                user,
-                note="Agent coordinator: imported case continues on the normal path.",
-            )
-        except Exception as exc:  # a refusal names its reason; nothing is changed by a refused service call
-            return str(exc)[:64] or type(exc).__name__
-        return "queued"
+def _continue_imported(application, claim=None):
+    from firstgen import review
 
-    return call
+    if claim is None:
+        return "coordinator_claim_required"
+    try:
+        review.continue_from_coordinator(application.pk, claim)
+    except review.Refused as exc:
+        return str(exc)
+    return "queued"
 
 
 # action -> callable(application) -> outcome code. Each action's authority comes from config.authority.
 CAPABILITIES = {
     "requeue_missing_assessment": _requeue_assessment,
     "proceed_without_claims": _proceed_without_claims,  # 9kg.105
-    "continue_imported_assessment": _sibling(
-        "firstgen.review", "continue_assessment"
-    ),  # slice D (#222)
+    "continue_imported_assessment": _continue_imported,  # slice D (#222)
     "reprepare_legacy_review": lambda application: (
         "capability_not_deployed"
     ),  # needs a reviewed note (slice D)
@@ -339,9 +336,15 @@ def attempted_today(application, verdict) -> bool:
     )
 
 
+def technical_items():
+    return Q(reason_code="agent_operational_blocker") | Q(
+        reason_code="agent_outside_authority", dedupe_key__startswith="coordinator:"
+    )
+
+
 def escalate(application, verdict, *, tried: list, recommendation: str):
     """One Tier 3 item per case and code, with the facts a person needs to decide."""
-    code = "outside_authority" if verdict.kind == NONE else "operational_blocker"
+    code = "operational_blocker"
     reason = f"{TIER3_PREFIX}{code}"
     existing = StaffItem.objects.filter(
         application=application, reason_code=reason, status=StaffItem.Status.OPEN
@@ -367,31 +370,47 @@ def escalate(application, verdict, *, tried: list, recommendation: str):
             "policy": f"039 matrix v{authority.VERSION}",
             "attempts": tried,
             "recommendation": recommendation,
-            "decision_required": "Choose the next step for this case; no authorised automatic action applies.",
+            "decision_required": "Technical recovery is required. Review the recorded condition and queued work.",
         },
     )
     return item
 
 
-def coordinate(application) -> Verdict:
+@transaction.atomic
+def coordinate(application, *, claim=None) -> Verdict:
     """Inside the caller's transaction with the application locked."""
+    application = Application.objects.select_for_update().get(pk=application.pk)
+    ledger.fence_subject(
+        claim, kind=KIND, subject_type="application", subject_id=application.public_ref
+    )
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT pg_advisory_xact_lock(hashtext('catalyst.coordinator.daily'))"
+        )
+    if coordinated_today() >= settings.CATALYST_COORDINATOR_DAILY_CAP:
+        return Verdict("daily_cap_reached", TECHNICAL)
     verdict = classify(application)
+    if not principals.delegated("reconcile_case"):
+        return Verdict("reconcile_case_unavailable", TECHNICAL)
     if verdict.kind == WAITING and verdict.code == "paused":
         return verdict
     if verdict.kind == NEXT:
         permission = AUTHORITY_FOR.get(verdict.action, verdict.action)
-        if not authority.permitted(permission):
+        if not principals.delegated(permission):
             record(application, verdict, action=verdict.action, outcome="not_permitted")
             escalate(
                 application,
                 verdict,
                 tried=[{"action": verdict.action, "outcome": "not_permitted"}],
-                recommendation=f"Take the step '{verdict.action}' by hand, or ship the slice that authorises it.",
+                recommendation=f"Verify the configured grant and implementation for '{verdict.action}'.",
             )
-            return verdict
+            return classify(application)
         if attempted_today(application, verdict):
             return verdict  # nothing changed since today's attempt: no new event, no second try
-        outcome = CAPABILITIES[verdict.action](application)
+        if verdict.action == "continue_imported_assessment":
+            outcome = _continue_imported(application, claim)
+        else:
+            outcome = CAPABILITIES[verdict.action](application)
         application.refresh_from_db()
         after = classify(application)
         record(
@@ -413,7 +432,7 @@ def coordinate(application) -> Verdict:
                     {"action": verdict.action, "outcome": outcome, "refusal": outcome}
                 ],
                 recommendation=f"The step '{verdict.action}' was refused ({outcome}); correct that condition "
-                "or decide the case by hand.",
+                "and verify recovery.",
             )
             application.refresh_from_db()
             return classify(application)
@@ -424,7 +443,7 @@ def coordinate(application) -> Verdict:
             application,
             verdict,
             tried=[],
-            recommendation=f"Decide the next step for a case in {application.stage} with nothing pending.",
+            recommendation=f"Investigate missing workflow ownership in {application.stage} with nothing pending.",
         )
     return verdict
 
@@ -473,17 +492,17 @@ class CoordinateCase:
         pass
 
     def run(self, claim) -> None:
-        if coordinated_today() >= settings.CATALYST_COORDINATOR_DAILY_CAP:
-            ledger.finish(claim, self, status=Status.DONE, error="daily_cap_reached")
-            return
-
-        def write():
+        with transaction.atomic():
             application = Application.objects.select_for_update().get(
                 public_ref=claim.subject_id
             )
-            coordinate(application)
-
-        ledger.finish(claim, self, status=Status.DONE, write=write)
+            verdict = coordinate(application, claim=claim)
+            ledger.finish(
+                claim,
+                self,
+                status=Status.DONE,
+                error=verdict.code if verdict.kind == TECHNICAL else "",
+            )
 
 
 # --- the sweep ----------------------------------------------------------------------------------------------------------
@@ -504,8 +523,15 @@ def reconcile(*, dry_run: bool) -> list:
                 transaction.atomic()
             ):  # a savepoint: one bad case never aborts the sweep
                 verdict = classify(application, mail_down=mail_down)
-                if not dry_run and verdict.kind in (NEXT, NONE):
-                    queued = queue(application)
+                if verdict.kind in (NEXT, NONE):
+                    if not principals.delegated("reconcile_case"):
+                        verdict = Verdict(
+                            "reconcile_case_unavailable",
+                            TECHNICAL,
+                            detail={"classification": verdict.code},
+                        )
+                    elif not dry_run:
+                        queued = queue(application)
         except Exception as exc:  # recorded per case and the sweep continues
             logger.error(
                 "reconcile: case %s failed: %s",
@@ -655,6 +681,7 @@ def digest() -> str:
         StaffItem.objects.filter(
             status=StaffItem.Status.OPEN, reason_code__startswith=TIER3_PREFIX
         )
+        .exclude(technical_items())
         .select_related("application")
         .order_by("opened_at")
     )
@@ -669,6 +696,9 @@ def digest() -> str:
     failed = [r["reference"] for r in rows if r["kind"] == CHECK_FAILED]
     if failed:
         lines.append("Check failed (defect): " + ", ".join(failed))
+    technical = [r["reference"] for r in rows if r["kind"] == TECHNICAL]
+    if technical:
+        lines.append("Technical recovery: " + ", ".join(technical))
     decisions = [r["reference"] for r in rows if r["code"] == HUMAN_DECISION]
     lines.append(f"Awaiting your qualification decision: {len(decisions)}")
     if decisions:

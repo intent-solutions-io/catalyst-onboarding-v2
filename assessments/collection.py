@@ -230,9 +230,9 @@ class _ApplicationAction:
 
 
 def _proceed_without_claims() -> bool:
-    from config import authority
+    from accounts import principals
 
-    return authority.permitted("proceed_without_claims")
+    return principals.delegated("proceed_without_claims")
 
 
 class StartEvidenceCollection(_ApplicationAction):

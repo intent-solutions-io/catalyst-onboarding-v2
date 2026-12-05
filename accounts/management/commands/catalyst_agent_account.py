@@ -49,6 +49,8 @@ def held_roles(user) -> set:
 
 def drift(user) -> list[str]:
     found = []
+    if not user.is_runtime_agent:
+        found.append("missing runtime principal designation")
     if user.is_superuser:
         found.append("superuser")
     if not (user.is_staff and user.is_active):
@@ -96,6 +98,7 @@ class Command(BaseCommand):
                 user = User(
                     username=AGENT_USERNAME,
                     is_staff=True,
+                    is_runtime_agent=True,
                     is_superuser=False,
                     is_active=True,
                 )
@@ -103,6 +106,10 @@ class Command(BaseCommand):
                 user.first_name, user.last_name = FIRST_NAME, LAST_NAME
                 user.save()
                 self.stdout.write(f"created {AGENT_USERNAME!r}")
+            elif not user.is_runtime_agent:
+                raise CommandError(
+                    "reserved username belongs to an undesignated account; owner review required"
+                )
             elif user.is_superuser:
                 raise CommandError(
                     "the agent account is a superuser; the owner corrects it through manage.py first"

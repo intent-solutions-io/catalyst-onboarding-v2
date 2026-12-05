@@ -112,6 +112,7 @@ APPROVED_MIGRATIONS = {
     ("workflow", "0005_pause_resume_guard"),  # 9kg.6: the pause-row guard
     # 9kg.30: the append-only staff role grant record and the P4 and P5 role groups (accounts.roles)
     ("accounts", "0007_staff_role_grants"),
+    ("accounts", "0008_runtime_principal"),
     ("agreements", "0009_staff_groups"),
     ("provisioning", "0007_staff_groups"),
     (

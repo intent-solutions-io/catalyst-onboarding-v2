@@ -1,6 +1,6 @@
 """Re-file the open `unmatched` staff items by the 9kg.106 rule (dry run unless --apply).
 
-Each open `unmatched` item is resolved by the agent (`agent:bob:mail_triage`, actor type `agent`):
+The operator command applies the existing filing rule and identifies itself on each resolution:
 
 - the message's sender is the address of exactly one open application: the message is attached to that case
   (`unmatched_known_applicant`, one item there for review) and the old item is resolved `attached_to_applicant`;
@@ -14,12 +14,12 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
 from applications.models import ApplicationEvent
-from config import authority
+from accounts import principals
 from correspondence.inbound import UNMATCHED_DIGEST, known_applicant
 from correspondence.models import InboundMessage, StaffItem
 from correspondence.staff_items import open_item, resolve_item
 
-ACTOR = authority.actor_ref("mail_triage")
+ACTOR = "operator_command:correspondence_unmatched_rollup"
 
 
 class Command(BaseCommand):
@@ -29,7 +29,7 @@ class Command(BaseCommand):
         parser.add_argument("--apply", action="store_true")
 
     def handle(self, apply=False, **options):
-        if not authority.permitted("file_unmatched_mail"):
+        if apply and not principals.delegated("file_unmatched_mail"):
             raise CommandError("file_unmatched_mail is not live (config.authority)")
         counts = {
             "attached_to_applicant": 0,
@@ -62,6 +62,11 @@ class Command(BaseCommand):
             if not apply:
                 continue
             with transaction.atomic():
+                item = StaffItem.objects.select_for_update().get(pk=item.pk)
+                if item.status != StaffItem.Status.OPEN:
+                    continue
+                if not principals.delegated("file_unmatched_mail"):
+                    raise CommandError("file_unmatched_mail delegation revoked")
                 if application is not None:
                     InboundMessage.objects.filter(pk=message.pk).update(
                         application_id=application.pk,
@@ -79,6 +84,6 @@ class Command(BaseCommand):
                     code=code,
                     actor_ref=ACTOR,
                     note="9kg.106: unmatched mail filed by rule.",
-                    actor_type=ApplicationEvent.ActorType.AGENT,
+                    actor_type=ApplicationEvent.ActorType.SYSTEM,
                 )
         self.stdout.write(f"{'applied' if apply else 'dry run'}: {counts}")

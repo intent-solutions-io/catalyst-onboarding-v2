@@ -37,8 +37,18 @@ def quiet(application):
     return application
 
 
+def run_coordinator(application):
+    from workflow import ledger
+
+    coordinator.queue(application)
+    handler = coordinator.CoordinateCase()
+    claim = ledger.claim_next({coordinator.KIND: handler})
+    if claim:
+        handler.run(claim)
+
+
 @pytest.fixture
-def case(p2):
+def case(runtime_agent, p2):
     application = quiet(verified_application())
     return p2, application
 
@@ -113,10 +123,10 @@ def test_t1x9_the_coordinator_escalates_an_unowned_case_once_as_the_agent(case):
         == 1
     )
     with transaction.atomic():
-        coordinator.coordinate(app)
-        coordinator.coordinate(app)
+        run_coordinator(app)
+        run_coordinator(app)
     items = StaffItem.objects.filter(
-        application=app, reason_code="agent_outside_authority", status="open"
+        application=app, reason_code="agent_operational_blocker", status="open"
     )
     assert items.count() == 1
     event = ApplicationEvent.objects.filter(
@@ -134,7 +144,9 @@ def test_t1x9_the_coordinator_escalates_an_unowned_case_once_as_the_agent(case):
         "recommendation",
         "decision_required",
     } <= set(facts)
-    assert coordinator.classify(app).kind == coordinator.TIER3  # owned now
+    assert (
+        coordinator.classify(app).kind == coordinator.TECHNICAL
+    )  # owned by technical recovery
 
 
 def test_t1x9_a_pause_stops_the_coordinator(case):
@@ -143,7 +155,7 @@ def test_t1x9_a_pause_stops_the_coordinator(case):
         subject_type="application", subject_id=app.public_ref, reason="t", actor_ref="t"
     )
     with transaction.atomic():
-        coordinator.coordinate(app)
+        run_coordinator(app)
     assert not ApplicationEvent.objects.filter(
         application=app, kind=coordinator.EVENT
     ).exists()
@@ -155,9 +167,9 @@ def test_t1x9_a_pause_stops_the_coordinator(case):
 def test_t1x9_an_unpermitted_next_action_is_escalated_not_taken(case, monkeypatch):
     env, app = case
     set_stage(env, app, "assessing")
-    monkeypatch.setattr(authority, "LIVE", frozenset({"A"}))
+    monkeypatch.setattr(authority, "permitted", lambda name: name == "reconcile_case")
     with transaction.atomic():
-        coordinator.coordinate(app)
+        run_coordinator(app)
     event = ApplicationEvent.objects.get(application=app, kind=coordinator.EVENT)
     assert event.data["outcome"] == "not_permitted"
     assert StaffItem.objects.filter(
@@ -263,7 +275,7 @@ def test_t1x9_a_persistently_refused_action_escalates_once_and_stops_requeuing(
         lambda application: "snapshot_already_assessed",
     )
     with transaction.atomic():
-        coordinator.coordinate(app)
+        run_coordinator(app)
     assert (
         StaffItem.objects.filter(
             application=app, reason_code="agent_operational_blocker", status="open"
@@ -274,11 +286,11 @@ def test_t1x9_a_persistently_refused_action_escalates_once_and_stops_requeuing(
         application=app, kind="needs_staff_attention", actor_type="agent"
     ).data
     assert facts["facts"]["refusal"] == "snapshot_already_assessed"
-    assert coordinator.classify(app).kind == coordinator.TIER3
+    assert coordinator.classify(app).kind == coordinator.TECHNICAL
     rows = coordinator.reconcile(dry_run=False)
     assert not [r for r in rows if r["reference"] == app.reference and r["queued"]]
     with transaction.atomic():
-        coordinator.coordinate(app)
+        run_coordinator(app)
     assert (
         ApplicationEvent.objects.filter(application=app, kind=coordinator.EVENT).count()
         == 1
@@ -301,8 +313,8 @@ def test_t1x9_one_attempt_per_verdict_per_day(case, monkeypatch):
         lambda application: calls.append(1) or "queued",
     )
     with transaction.atomic():
-        coordinator.coordinate(app)
-        coordinator.coordinate(
+        run_coordinator(app)
+        run_coordinator(
             app
         )  # the case still reads as assessment_missing: not tried twice today
     assert len(calls) == 1

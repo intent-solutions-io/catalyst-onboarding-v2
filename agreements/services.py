@@ -92,14 +92,9 @@ def _earlier_types_passed(application, agreement_type) -> None:
 
 
 def can(user, permission: str) -> bool:
-    return (
-        user is not None
-        and user.is_authenticated
-        and user.is_active
-        and user.is_staff
-        and not user.is_superuser
-        and user.has_perm(f"agreements.{permission}")
-    )
+    from accounts.principals import human_permission
+
+    return human_permission(user, f"agreements.{permission}")
 
 
 def require(user, permission: str) -> None:
