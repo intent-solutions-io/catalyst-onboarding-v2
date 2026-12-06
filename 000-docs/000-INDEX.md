@@ -88,7 +88,8 @@ Every document in this directory is **preliminary and subject to review** until 
 | [112-AA-AACR-remediation-a19-remediation-roadmap.md](000-aars/112-AA-AACR-remediation-a19-remediation-roadmap.md) | Sequenced remediation roadmap | Integrated, see register 090 |
 | [113-AA-AACR-remediation-a20-owner-briefing-scorecard.md](000-aars/113-AA-AACR-remediation-a20-owner-briefing-scorecard.md) | Owner briefing and scorecard | Integrated, see register 090 |
 | [114-AA-AACR-remediation-a21-independent-audit-handoff.md](000-aars/114-AA-AACR-remediation-a21-independent-audit-handoff.md) | Independent audit handoff and publication | Integrated, see register 090 |
-| [115-AA-AACR-remediation-g01-durable-instruction-hierarchy.md](000-aars/115-AA-AACR-remediation-g01-durable-instruction-hierarchy.md) | Durable instruction hierarchy | Candidate, see register 090 |
+| [115-AA-AACR-remediation-g01-durable-instruction-hierarchy.md](000-aars/115-AA-AACR-remediation-g01-durable-instruction-hierarchy.md) | Durable instruction hierarchy | Integrated, see register 090 |
+| [116-AA-AACR-remediation-g02-sequential-development-lifecycle.md](000-aars/116-AA-AACR-remediation-g02-sequential-development-lifecycle.md) | Sequential development lifecycle | Candidate, see register 090 |
 
 Allocate the next global number after the highest filed or reserved document. Check the final numbered row above and the reservations in [register 090](090-RA-REFF-remediation-register.md) before assigning it. Numbers 040–086 belong to the historical audit, including restricted originals.
 

@@ -166,15 +166,11 @@ Technical implementation, independent QA, owner authorization and acceptance ret
 
 ### 2.3 Numbered remediation pre-merge acceptance
 
-For A05 and every subsequent numbered initiative, implementation permission ends at a reviewed,
-tested, published candidate. Commit the indexed AAR on the single feature branch and open its PR.
-Record independent engineering dispositions, passing required hosted checks, the candidate AAR URL,
-PR URL and exact HEAD in the current session and shared Bead. Keep the PR open and the Bead incomplete.
-Independent ChatGPT review and an explicit owner merge instruction naming that revision are required.
-Substantive changes require renewed review. When authorized, verify unchanged HEAD and valid checks,
-use the merge guard, verify main, record its SHA, reconcile register 090 and the Bead, then clean the
-integrated branch/worktree. Only then start the next explicitly authorized initiative. This supersedes
-earlier standing numbered-remediation merge instructions.
+For A05 and subsequent numbered initiatives, implementation permission ends at a reviewed, tested, published candidate. Commit the indexed AAR on the single feature branch and open its PR. Record independent engineering dispositions, required hosted checks, candidate AAR URL, PR URL and exact HEAD in the session and shared Bead. The ordinary rule requires independent ChatGPT review and explicit owner merge authorization naming the reviewed revision. Keep the PR open and the Bead incomplete while that authority is outstanding.
+
+A later attributable owner directive can explicitly delegate guarded integration of named intermediate initiatives for a bounded period. Record the directive reference, named sequence, designated acceptance authority, start and expiry, mandatory reviews, permitted effects and stopping point. Before exercising it, bind the independent approvals to the actual head, tree and base, verify applicable checks and disposition of blocking findings, then verify that the directive still covers this initiative at the time of merge. Stop at an excluded or final unmerged candidate, an expired grant, a material input change or an unmet condition. Obtain renewed approval for a changed candidate. An earlier window, a green suite or a Bead description cannot carry merge authority forward.
+
+Use the existing merge guard and verify the fetched main commit, its parent and the integrated tree against the reviewed inputs. Record immediate receipts in the PR and shared Bead. A candidate cannot contain its eventual merge SHA. When register 090 is reconciled in the next authorized initiative, identify the pending row and its exact receipt at handoff. Check the fetched remote merge and shared Bead before interpreting a lagging register row. Use the next governed register change without a direct-main write or a publication solely to repeat the receipt. Follow the [sequential lifecycle](#from-selection-through-integration) before beginning the next implementation. These rules preserve the separate authority required for deployment, activation and external effects.
 
 ### 2.4 Exceptional production operators
 
@@ -821,11 +817,8 @@ may have unpushed changes that a remote preflight cannot see.
 3. Implement only the authorized outcome. Complete tests and documentation. Record actual commands and results.
 4. Make atomic Conventional Commits and use the project PR template to provide a complete engineering handoff.
 5. Obtain independent review, resolve blocking findings, verify required CI and record required owner approval.
-6. Merge through the approved process, verify the resulting main revision and record the merge and acceptance
-   evidence in Beads. Close associated work only when its acceptance criteria are satisfied.
-7. Clean up merged branches and worktrees under the applicable deletion authority, preserve unique work,
-   resynchronize main and then select the next initiative. If production verification is an acceptance criterion,
-   retain the initiative until evidence is recorded.
+6. Use the [exact-revision acceptance and merge procedure](#23-numbered-remediation-pre-merge-acceptance). After verifying the resulting main, record the acceptance and merge evidence, record the authorized Bead disposition, and synchronize the shared tracker. Close a completed initiative only when its criteria are met. Where the owner accepts an engineering milestone and explicitly carries operations on the same open Bead, record the remaining work, its owner and its limits. An unmet engineering acceptance criterion still blocks the handoff.
+7. Retire the integrated branch and its worktree under the applicable deletion authority, preserve unique work and resynchronize main. Before taking the next slot, verify the predecessor’s shared acceptance and closure or authorized carry-forward, branch and worktree disposition, current main and absence of a competing implementation PR. Record the actual sequence and any discrepancy. If production verification is an acceptance criterion, retain the initiative until that evidence is recorded.
 
 Parallel feature branches, stacked or concurrent implementation PRs, hidden worktrees, unrelated changes,
 competing agent implementations, premature Bead closure, and direct-main or review/CI bypass are prohibited.

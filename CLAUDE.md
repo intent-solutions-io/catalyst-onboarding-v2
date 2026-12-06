@@ -10,7 +10,7 @@ canonical documents below for detailed requirements and decisions.
 
 Apply document 009 §§2.4 and 5.7 for exceptional operators, risk-based local checks, evidence reuse and the engineering efficiency section required in every AAR. Record the verification rationale in Beads.
 
-Numbered remediations from A05 follow 009 §2.3. Publish the candidate AAR, PR URL, exact HEAD and verification results, then stop before merge. Keep the Bead open until independent pre-merge review and explicit owner authorization for that SHA, followed by guarded merge and verified main.
+Numbered remediations from A05 stop at the published candidate by default. Follow [009 §2.3](000-docs/009-DR-STND-developer-workflow-and-quality-contract.md#23-numbered-remediation-pre-merge-acceptance) for exact-revision independent review and explicit owner authorization for that SHA, or for a later owner directive that specifically delegates a bounded intermediate merge. Keep the Bead open through guarded integration and verified main.
 
 ## Sequential development
 
