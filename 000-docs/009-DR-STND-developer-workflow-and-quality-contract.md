@@ -1,13 +1,13 @@
 # Developer Workflow and Quality Contract
 
-**Version:** 0.3.0 (preliminary, subject to owner review; owner decisions of 2026-10-09 recorded in section 9)
+**Original version:** 0.3.0 (October 2026 draft, with owner decisions recorded in section 9)
 **Date:** 2026-10-09
-**Status:** **proposed.** Nothing here is approved until the owner says so in a merged pull request.
+**Adoption status:** The October proposal and its timing targets remain historical. Apply each dated owner decision and accepted amendment within its recorded scope. See [Finding the governing source](#11-finding-the-governing-source).
 **Companion documents:** `010-DR-REFF-hook-and-memory-responsibility-register.md` (what runs, where,
 and what it costs), `003-AT-ARCH-architecture.md` section "Learn and Django routing" (route ownership),
 `007-DR-STND-agent-operating-charter.md` (rules for the specialist subagents).
 
-> **Status: PRELIMINARY, subject to review.** Documentation maintenance only. This document changes
+> **Original October preparation note.** Documentation maintenance only. This document changes
 > no hook, setting, workflow, service or route in this repository. Two machine-local changes outside
 > the repository were made on the owner's in-chat instruction before this task's full instruction
 > arrived (P1 and P3, section 7); every other configuration change it names is a proposal.
@@ -21,7 +21,7 @@ reproducible check evidence. None of them stores another's truth, and none rerun
 
 | System | Its one job | Where | It is not |
 |---|---|---|---|
-| Approved PRD, architecture, ADRs, success contract | versioned project intent and acceptance requirements with review status and stable identifiers | `000-docs/` (none approved yet; `001`-`006` are seeded templates) | a scratchpad; an unapproved draft is not a requirement |
+| Approved PRD, architecture, ADRs, success contract | versioned project intent and acceptance requirements with review status and stable identifiers | `000-docs/` with each document’s dated adoption and subsequent decisions | a scratchpad; an unapproved draft is not a requirement |
 | `CLAUDE.md` | Claude Code's entry point: essential boundaries, canonical commands, links | repository root | a specification or a copy of managed guidance |
 | `AGENTS.md` | the same entry point for other coding agents (Codex and similar) | repository root | something Claude Code reads here: with a `CLAUDE.md` present, Claude Code reads `CLAUDE.md` only (memory doc, "When Claude Code reads AGENTS.md") |
 | `.claude/rules/` | scoped topic rules, if and when a topic needs one | not used yet | an access-control sandbox (rules are guidance) or a second copy of `CLAUDE.md` |
@@ -42,6 +42,12 @@ change the auto memory setting or publish its contents.
 not block anything (memory doc, "CLAUDE.md vs auto memory"). Tool allowlists, permission settings,
 deterministic hooks, CI and the merge guard enforce. A rule that must hold is placed in an
 enforcing layer, not only written down.
+
+### 1.1 Finding the governing source
+
+Start with the current owner directive for the authorized initiative and actions. For business requirements use [PRD 002 §7](002-PP-PROD-product-requirements.md#7-traceability-matrix). For approvals, supersession and reserved decisions use [blueprint 011 §4.6](011-PP-PLAN-master-blueprint.md#46-controlling-decisions-and-historical-authority). For runtime delegation use [039 §9](039-AT-DECR-autonomous-operating-model-and-authority-matrix.md#9-source-and-policy-reconciliation) together with the applicable decision and service prerequisites.
+
+Use [the working agreement](#2-working-agreement) for engineering procedure and [Beads discipline](#3-beads-discipline) for the active task and its receipts. [Register 010](010-DR-REFF-hook-and-memory-responsibility-register.md) identifies the responsibilities of hooks and memory. Installed skills and generated Beads profiles supply workflow defaults within the active authority. A permission for engineering publication grants only that scoped action. Production effects, restricted evidence access and changes to business policy require their own authority.
 
 ## 2. Working agreement
 
@@ -186,8 +192,7 @@ End the exception as soon as its work completes, the time limit is reached or th
   evidence. Runtime verification that has not happened stays open.
 - Use the installed CLI only. Never hand-edit `.beads/issues.jsonl`; the shared Dolt ref is authoritative. Publish a passive export only when it belongs to the authorized change set and has passed disclosure review. Managed `CLAUDE.md`/`AGENTS.md` blocks change only through `bd setup` (supports `--check`,
   `--print`, `--remove`).
-- Recovery after a session or compaction: `bd prime` (already run by a session-start hook), then
-  `bd ready` or `bd list --status in_progress`.
+- In a fresh session, use `bd prime` when context is missing. Check `bd where` and `bd dolt remote list` to identify the selected workspace and intended shared remote. Read the active Bead with `bd show <id>` in the synchronized project store. A local database can show the same ID and status with older instructions. If records differ, preserve unique local work and reconcile against the shared record before acting. Keep primary restricted evidence in its approved custody.
 - Cross-machine history: `bd dolt push` when the task authorizes a push.
 - **Public Beads (owner decision, 2026-10-09):** bead history in this repository is public and is
   permitted only for sanitized engineering work. No applicant information, private Intent OS
