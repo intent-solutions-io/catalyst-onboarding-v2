@@ -76,9 +76,10 @@ Every document in this directory is **preliminary and subject to review** until 
 | [100-AA-AACR-remediation-a10-assessment-evidence-and-inference-efficiency.md](000-aars/100-AA-AACR-remediation-a10-assessment-evidence-and-inference-efficiency.md) | Catalyst Remediation A10 -- Assessment Evidence, Model Engineering, AI Evaluation and Inference Efficiency | Candidate, see register 090 and PR checks |
 | [101-AA-AACR-remediation-a11-agreement-custody-and-subject-bound-erasure.md](000-aars/101-AA-AACR-remediation-a11-agreement-custody-and-subject-bound-erasure.md) | Catalyst Remediation A11 -- Agreement Custody, Privacy, Retention and Subject-Bound Erasure | See register 090 and the implementation PR |
 | [102-AA-AACR-remediation-a12-release-readiness-and-corporate-retention.md](000-aars/102-AA-AACR-remediation-a12-release-readiness-and-corporate-retention.md) | Production release, health, corporate retention reconciliation and proposed website amendments | Engineering accepted |
-| [103-AA-AACR-a12-1-operational-recovery.md](000-aars/103-AA-AACR-a12-1-operational-recovery.md) | Independent recovery, operational assurance and production release decision | Candidate, see register 090 |
+| [103-AA-AACR-a12-1-operational-recovery.md](000-aars/103-AA-AACR-a12-1-operational-recovery.md) | Independent recovery, operational assurance and production release decision | Engineering accepted, see register 090 |
+| [104-AA-AACR-a12-2-production-release-readiness.md](000-aars/104-AA-AACR-a12-2-production-release-readiness.md) | Independent journal, custody recovery, monitoring and production release readiness | Candidate, see register 090 |
 
-Next free number: `104`. Numbers 040–086 are assigned to the historical audit, including the restricted originals in [register 090](090-RA-REFF-remediation-register.md).
+Next free number: `105`. Numbers 040–086 are assigned to the historical audit, including the restricted originals in [register 090](090-RA-REFF-remediation-register.md).
 
 **After-action reports** go in `000-aars/` inside this directory (filing standard v4.5 §3.1.3): global
 `NNN`, `NNN-AA-AACR-<slug>.md`, from the template above. The phase milestones were filed as 014, 017, 020, 022, 025 and 028. The table above and register 090 list subsequent filings. Cadence: `009` section 10.
