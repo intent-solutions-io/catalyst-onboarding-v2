@@ -290,5 +290,119 @@ class ImplementationBranchChecks(unittest.TestCase):
         self.assert_refused()
 
 
+class CommitEvidenceChecks(unittest.TestCase):
+    bead = "catalyst-v2-abc.12"
+    message = """fix(mail): preserve pending receipt
+
+Why: Resolve the pending receipt.
+What: Retain the existing reservation after interruption.
+Architecture: The worker keeps the original ledger action.
+Verification: Targeted interruption test passed. Live delivery remains unknown.
+Risk and rollback: Revert the code after reconciliation. An SMTP acceptance persists.
+Refs: catalyst-v2-abc.12.
+Prepared-by: Synthetic engineering preparer
+Directed-by: Synthetic decision A
+"""
+
+    def setUp(self):
+        fixture = tempfile.TemporaryDirectory()
+        self.addCleanup(fixture.cleanup)
+        self.root = Path(fixture.name)
+        self.git("init", "-q")
+        self.git("config", "core.hooksPath", str(self.root / "empty-hooks"))
+        self.git("config", "user.name", "Commit fixture")
+        self.git("config", "user.email", "commit@example.test")
+        self.base = self.commit("Synthetic historical baseline")
+
+    def git(self, *args, message=None):
+        return subprocess.run(
+            ["git", *args],
+            cwd=self.root,
+            text=True,
+            input=message,
+            capture_output=True,
+            check=True,
+        ).stdout.strip()
+
+    def commit(self, message):
+        self.git("commit", "--allow-empty", "-q", "-F", "-", message=message)
+        return self.git("rev-parse", "HEAD")
+
+    def check(self, base, head):
+        return subprocess.run(
+            [
+                sys.executable,
+                str(CHECKER.with_name("check_commit_evidence.py")),
+                "--base",
+                base,
+                "--head",
+                head,
+                "--bead",
+                self.bead,
+            ],
+            cwd=self.root,
+            text=True,
+            capture_output=True,
+        )
+
+    def test_checks_source_range_before_squash_and_keeps_authorship_intact(self):
+        self.commit(self.message)
+        head = self.commit("""docs(guide): correct spelling
+
+Why: Typo.
+What: Correct one misspelling.
+Architecture: Unchanged.
+Verification: Proofread the changed sentence.
+Risk and rollback: Editorial only. Restore the previous spelling.
+Refs: catalyst-v2-abc.12
+Prepared-by: Git author (human).
+Directed-by: Author under the existing editorial remit.
+""")
+        original = self.git("cat-file", "commit", head)
+        result = self.check(self.base, head)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("2 source commit(s)", result.stdout)
+        self.assertEqual(self.git("cat-file", "commit", head), original)
+
+    def test_an_earlier_incomplete_commit_cannot_hide_behind_a_valid_final_commit(self):
+        bad = self.commit(
+            self.message.replace(
+                "Risk and rollback: Revert the code after reconciliation. An SMTP acceptance persists.",
+                "Risk and rollback:",
+            )
+        )
+        head = self.commit(self.message)
+        result = self.check(self.base, head)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(bad, result.stderr)
+        self.assertIn("missing content in Risk and rollback", result.stderr)
+        self.assertNotIn("SMTP", result.stderr)
+        for base, tip in [(head, head), (head, self.base), ("HEAD~2", head)]:
+            with self.subTest(base=base, tip=tip):
+                self.assertEqual(self.check(base, tip).returncode, 1)
+
+    def test_placeholders_wrong_child_and_attribution_claims_are_distinct(self):
+        from scripts.check_commit_evidence import check_message
+
+        for old, new in [
+            ("fix(mail): preserve pending receipt", "preserve pending receipt"),
+            ("Resolve the pending receipt.", "<problem or approved requirement>"),
+            ("Refs: catalyst-v2-abc.12.", "Refs: catalyst-v2-abc.123"),
+            (
+                "Prepared-by: Synthetic engineering preparer",
+                "Co-authored-by: Synthetic author",
+            ),
+            ("Directed-by: Synthetic decision A", "Reviewed-by: Synthetic engineer"),
+            ("Why: Resolve the pending receipt.", "Why: A\nWhy: B"),
+            (
+                "Directed-by: Synthetic decision A",
+                "Directed-by: Synthetic decision A\nBead: catalyst-v2-wrong",
+            ),
+        ]:
+            with self.subTest(old=old):
+                with self.assertRaises(ValueError):
+                    check_message(self.message.replace(old, new), self.bead)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -910,6 +910,34 @@ or irreversible effect implications and the associated Bead, decision and PR. Pr
 Keep personal data, private operational details, credentials and unverified approval claims out of history.
 Reconcile temporary checkpoints into meaningful work without rewriting shared history.
 
+Before publishing a governed candidate, check every proposed source commit against the exact
+verified base and candidate head in a checkout with complete ancestry:
+
+```bash
+python3 scripts/check_commit_evidence.py --base "$base_sha" --head "$candidate_sha" --bead "$active_bead"
+```
+
+Supply full commit IDs. Each commit needs an imperative Conventional Commit subject, its six
+populated evidence fields and the exact active Bead in Refs. Use concise entries for a purely
+editorial correction, such as "Unchanged" for Architecture and a record of the actual proofreading.
+For a consequential change, explain the affected invariants, evidence, effects, failure and rollback
+limits. Assess the substance of the change, including policy documents, templates, hooks and CI.
+A filename or `docs` subject cannot determine its impact.
+
+Record `Prepared-by` for the actual human or agent that prepared the change and `Directed-by`
+for the directing decision or authorized remit. A human acting under an established remit can say
+so. Identify missing direction explicitly and resolve any required authority before acting. Preserve
+Git's original author and committer. Co-authorship, human direction, independent review and explicit
+authorization have different evidence. Link independent reviewers' decisions and authorizations to
+the actual revision in the PR and shared Bead. Never fabricate an approval to populate a field.
+
+The checker enforces the subject form, field presence and Bead link across the entire source range.
+The reviewer checks the imperative wording, factual evidence, actual attribution, adverse effects
+and adequacy of the commit record against the diff. If a squash alters the public message, retain
+the reviewed source range, integrated commit and tree comparison in the PR and shared Bead. A
+message discrepancy calls for an attributable correction or linked explanation. Preserve published
+history. This procedure does not install a hook or change Git configuration.
+
 The PR must explain business justification and scope, trace requirements and permissions, discuss actual
 implementation and architectural impact, alternatives, commands, review findings, limitations, security,
 privacy, deployment/activation, irreversible effects, rollback, acceptance and remaining work. Check merge
