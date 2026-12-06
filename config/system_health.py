@@ -38,6 +38,7 @@ def queue_health() -> dict:
     A due action of an automated kind whose subject carries a staff pause is the pause's intent, not a backlog: the
     claim deliberately skips it (ledger rule 1) until staff resume. Such rows are counted as `paused_due` and left
     out of the age, so the backlog signal fires only for work the worker could take and has not."""
+    from config.backup import RESTORE_HOLD
     from workflow import ledger
 
     now = timezone.now()
@@ -61,7 +62,12 @@ def queue_health() -> dict:
         - timedelta(seconds=settings.CATALYST_WORKER_LEASE_SECONDS),
     ).count()
     anomalies = []
-    if age > settings.CATALYST_HEALTH_PENDING_AGE_SECONDS:
+    restore_held = AutomationPause.objects.filter(
+        subject_type=RESTORE_HOLD[0], subject_id=RESTORE_HOLD[1]
+    ).exists()
+    if restore_held:
+        anomalies.append("restore_hold")
+    elif age > settings.CATALYST_HEALTH_PENDING_AGE_SECONDS:
         anomalies.append("backlog")
     if expired:
         anomalies.append("expired_leases")

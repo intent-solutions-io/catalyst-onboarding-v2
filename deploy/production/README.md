@@ -261,6 +261,43 @@ installed, and no off-host recovery is demonstrated. Those checks remain open in
 `catalyst-v2-9kg.28` and `catalyst-v2-9kg.78.4`; production restore and deploy drills also
 remain unfinished. A passing local drill must not close these live acceptance gates.
 
+### Application monitoring on the serving host
+
+The host infrastructure timer checks container health, the public HTTP response and
+disk space. The separate estate application-health timer runs the management health
+report every 15 minutes. Its installer requires the dedicated application-health
+receiver and the existing management wrapper. Installation, receiver provisioning
+and notification routing require host authority. Preserve the infrastructure timer
+and existing backup delivery. Verify that the application reporter sees the worker
+heartbeat and collector watermark, and that the receiver observes the first two
+scheduled reports. The documented grace period for the independent missing-check
+alert is 45 minutes. Approve the exact set of standing findings before suppressing
+any alerts.
+
+The application timer reads the Django report. The host receipt checks additionally
+require the reviewed `health.sh` and its sibling `health_receipts.py` on the host,
+Python 3.11 or later, a recording-capable notification route and narrowly scoped
+read access. Configure `CATALYST_BACKUP_RECEIPTS` for a trusted producer's receipt
+directory, native backup sets, or the encrypted staging outbox. A detached native
+receipt establishes a reported completion time. A native set also requires its
+bound manifest. An outbox entry requires the ciphertext of the recorded size and
+its matching checksum sidecar. These inexpensive observations use the 26-hour
+window. The full byte verification and independent recovery exercise remain
+separate. Configure `CATALYST_DRILL_RECEIPTS` for the producer's drill receipts.
+Only a top-level pass with a full revision and UTC completion in the last 35 days
+satisfies that check. Both directory settings are optional in the adapter. Verify
+their presence before accepting host coverage.
+
+Route failed backup and staging service runs at the producer, so a failure is visible
+while an earlier good set remains fresh. Route a failed deploy operation from the
+deploy wrapper after its smoke or receipt gate refuses. Verify each route using a
+synthetic event and a test receiver. The application report exposes one
+`queue.restore_hold` finding for a held restored database. An isolated target whose
+processes remain stopped also requires a read-only hold check in the recovery
+procedure. Keep hold handling and release authority in that procedure. Provider
+signals describe local failures, unsettled effects and stale work. Provider
+availability and external delivery require separate evidence.
+
 ### Recipient verification during restore review
 
 Before lifting the existing restore hold, reconcile contact-address changes made after
