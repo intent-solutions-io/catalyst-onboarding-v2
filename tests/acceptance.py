@@ -2456,6 +2456,8 @@ P6_SUPPORTING = {
         "test_legacy_signing_cadence::test_timer_handover_rechecks_history_after_provider_read",
     ],
     "bgl.23 existing legacy envelopes are adopted without duplicate creation and verified by native reads": [
+        "test_member_adopt::test_fresh_adoption_requires_independent_history_and_respects_restore_hold",
+        "test_first_generation_import::test_restored_database_refuses_import_before_opening_the_legacy_source",
         "test_member_adopt::test_member_adoption_refuses_current_and_superseded_confirmed_addresses",
         "test_member_adopt::test_concurrent_adoptions_with_distinct_user_agreements_claim_one_unrecorded_nda",
         "test_member_adopt::test_dy7_5_erasing_an_adopted_member_clears_everything_the_adoption_wrote",

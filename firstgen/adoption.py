@@ -53,7 +53,7 @@ from applications.models import Application, ApplicationEvent, Stage
 from provisioning.models import AddressReservation, ProvisioningRequest
 from workflow.models import AutomationPause
 
-from .importer import LOCAL_PART
+from .importer import LOCAL_PART, restore_hold_active
 from .models import ImportedRecord
 
 ACTOR = "system:adopt:existing-member"  # a system pause: resuming it needs the decision-maker review and a reason
@@ -234,15 +234,19 @@ def _mailbox_digests(ua_record):
     }
 
 
-def _check_missing_claims(entry, input_digest, ua):
-    """A tombstoned event no longer proves which historical envelopes were already used."""
+def _check_independent_history(entry, input_digest, ua):
+    """Local history can be tombstoned or restored from before a previous adoption."""
+    from workflow import onboarding_guard
+
     missing = ApplicationEvent.objects.filter(kind=EVENT).exclude(
         data__has_keys=["ua_record", "ua_envelope_id", "nda_envelope_id"]
     )
     coverage = missing.aggregate(
         missing_claims=Count("pk"), last_missing_claim=Max("pk")
     )
-    if not coverage["missing_claims"]:
+    if not coverage["missing_claims"] and onboarding_guard._isolated_recipient(
+        [entry.key]
+    ):
         return
 
     # An adoption with a mailbox also bound its UA proving row in immutable
@@ -262,9 +266,7 @@ def _check_missing_claims(entry, input_digest, ua):
 
     # Even a recently imported capture could have been an earlier unrecorded NDA.
     # Only independent, subject- and envelope-specific disjointness can clear this gap.
-    from workflow.onboarding_guard import independent_disposition
-
-    problem = independent_disposition(
+    problem = onboarding_guard.independent_disposition(
         {
             "version": 1,
             "effect": "historical_member_adoption",
@@ -314,11 +316,13 @@ def adopt(
         if event.data.get("input_sha256") != digest:
             raise Refused("adopted_with_different_input")
         return "unchanged", event.application
+    if restore_hold_active():
+        raise Refused("restore_hold")
     if entry.local_part and not domain:
         raise Refused("mailbox_domain_not_configured")
     ua = proof(entry.ua_envelope)
     nda = nda_record(entry.nda_envelope)
-    _check_missing_claims(entry, digest, ua)
+    _check_independent_history(entry, digest, ua)
     if (
         entry.local_part
         and AddressReservation.objects.filter(

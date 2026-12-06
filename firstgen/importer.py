@@ -24,6 +24,7 @@ from collections import Counter, defaultdict
 from datetime import timedelta
 
 from django.conf import settings
+from django.core.management.base import CommandError
 from django.db import connection, transaction
 from django.utils import timezone
 
@@ -147,6 +148,23 @@ OCCURRED = {
 }
 
 
+def restore_hold_active():
+    from config.backup import RESTORE_HOLD
+
+    return AutomationPause.objects.filter(
+        subject_type=RESTORE_HOLD[0], subject_id=RESTORE_HOLD[1]
+    ).exists()
+
+
+class RestoreHeld(CommandError):
+    """A protected recovery target cannot import applicant records."""
+
+
+def require_clear_restore():
+    if restore_hold_active():
+        raise RestoreHeld("refused (restore_hold_active)")
+
+
 class PersonFailed(Exception):
     """One person's cases are refused; the message is a code (never a value)."""
 
@@ -242,6 +260,24 @@ class Importer:
             saved = self._save()
             try:
                 with transaction.atomic():
+                    require_clear_restore()
+                    # Erasure preserves the source-case mapping. Lock its dossier before
+                    # considering late imports or any other case grouped under this identity.
+                    imported = [
+                        self.imported_cases[c["id"]]
+                        for c, _ in cases
+                        if c["id"] in self.imported_cases
+                    ]
+                    keys = (
+                        Application.objects.select_for_update()
+                        .filter(pk__in=imported)
+                        .order_by("pk")
+                        .values_list("email_key", flat=True)
+                    )
+                    if any(value.startswith("erased:") for value in keys):
+                        for case, _ in cases:
+                            self.fail_case(case, "historical_erasure_requires_review")
+                        continue
                     with connection.cursor() as cursor:
                         cursor.execute("SET CONSTRAINTS ALL DEFERRED")
                     done = [
@@ -258,6 +294,8 @@ class Importer:
                         cursor.execute(
                             "SET CONSTRAINTS ALL IMMEDIATE"
                         )  # the decision backstop, before the commit
+            except RestoreHeld:
+                raise
             except Exception as exc:  # any failure of one person is reported with a code; the others go on
                 self._restore(
                     saved
@@ -267,6 +305,7 @@ class Importer:
                     if case["id"] not in self.imported_cases:
                         self.fail_case(case, code)
         with transaction.atomic():
+            require_clear_restore()
             self.import_unattached()
 
     def _save(self):
@@ -831,6 +870,7 @@ class Importer:
         }
 
     def save_run(self, report):
+        require_clear_restore()
         ImportRun.objects.create(
             public_id=self.run_ref,
             actor_ref=self.actor_ref,

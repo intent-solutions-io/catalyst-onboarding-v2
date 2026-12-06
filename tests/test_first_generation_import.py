@@ -853,7 +853,7 @@ def test_bgl16_the_command_runs_only_as_the_owner_and_never_schedules_followups(
 def test_bgl16_erasing_an_imported_person_clears_everything_the_import_wrote(
     v1, privileged_reset, decided
 ):  # noqa: F811
-    populate(v1)
+    ids = populate(v1)
     import_v1(v1)
     app = Application.objects.get(first_generation__reference="CAT-WD00-0015")
     owner = privileged_reset.connect("owner", autocommit=True)
@@ -872,3 +872,34 @@ def test_bgl16_erasing_an_imported_person_clears_everything_the_import_wrote(
     assert (
         ImportedCase.objects.get(application=app).reference == "CAT-WD00-0015"
     )  # provenance stays, nothing personal
+
+    # A later source row for the already-erased dossier must stay outside v2.
+    v1.event(ids["CAT-WD00-0015"], "withdrawn", "withdrawn", "late_history", 500)
+    before = ImportedRecord.objects.filter(application=app).count()
+    result, report = import_v1(v1, check=False)
+    assert result.returncode == 1
+    assert any(
+        f["error"] == "historical_erasure_requires_review" for f in report["failures"]
+    )
+    assert ImportedRecord.objects.filter(application=app).count() == before
+    assert owner_scan(owner, *markers) == {}
+
+
+def test_restored_database_refuses_import_before_opening_the_legacy_source(v1):
+    from tests.support import place_restore_hold
+
+    place_restore_hold()
+    before = (
+        Application.objects.count(),
+        ImportedRecord.objects.count(),
+        ImportRun.objects.count(),
+    )
+    for args in [(), ("--dry-run",)]:
+        result, report = import_v1(v1, *args, check=False)
+        assert result.returncode == 1 and "restore_hold_active" in result.stderr
+        assert report is None
+    assert (
+        Application.objects.count(),
+        ImportedRecord.objects.count(),
+        ImportRun.objects.count(),
+    ) == before

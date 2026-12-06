@@ -134,6 +134,43 @@ def write(tmp_path, entries, name="members.json"):
     return str(path)
 
 
+def publish_synthetic_receipt(
+    protected, candidate, *, missing_claims=0, last_missing_claim=None
+):
+    import time
+    from workflow import onboarding_receipts
+
+    now = int(time.time())
+    parsed = adoption.parse(candidate)
+    capture = ImportedRecord.objects.get(
+        v1_table="ua_details_capture", data__envelope_id=parsed.ua_envelope
+    )
+    effect = "historical_member_adoption"
+    scope = onboarding_receipts.digest(
+        {
+            "version": 1,
+            "effect": effect,
+            "input": parsed.digest(DOMAIN),
+            "ua_record": capture.pk,
+            "missing_claims": missing_claims,
+            "last_missing_claim": last_missing_claim,
+        }
+    )
+    observations = {
+        source: {
+            "scope": scope,
+            "finding": finding,
+            "receipt_sha256": onboarding_receipts.digest([source, scope]),
+            "observed_at": now,
+            "expires_at": now + 600,
+        }
+        for source, finding in onboarding_receipts.required_findings(effect).items()
+    }
+    path = protected / (scope + ".json")
+    path.write_text(json.dumps(observations))
+    path.chmod(0o600)
+
+
 def adopt(path, *extra, recorder=RECORDER, domain=DOMAIN, receipt_directory=None):
     """The command as the owner, whatever its exit status. Returns (process, report or None)."""
     from django.conf import settings
@@ -143,7 +180,8 @@ def adopt(path, *extra, recorder=RECORDER, domain=DOMAIN, receipt_directory=None
     if domain is not None:
         args += ["--mailbox-domain", domain]
     if receipt_directory is not None:
-        # Only this isolated owner process sees the synthetic custodian's directory.
+        # Exercise the real receipt requirement with only synthetic addresses,
+        # isolated PostgreSQL and a temporary custodian. No service configuration changes.
         args = [
             "shell",
             "--verbosity",
@@ -151,10 +189,10 @@ def adopt(path, *extra, recorder=RECORDER, domain=DOMAIN, receipt_directory=None
             "-c",
             (
                 "from pathlib import Path; import os; from workflow import onboarding_guard; "
-                "from django.core.management import call_command; "
+                "from django.core.management import call_command; from django.test import override_settings; "
                 f"onboarding_guard.DIRECTORY = Path({str(receipt_directory)!r}); "
                 "onboarding_guard.TRUSTED_UID = os.getuid(); "
-                f"call_command(*{args!r})"
+                f"override_settings(CATALYST_ENV='development')(call_command)(*{args!r})"
             ),
         ]
     result = run(
@@ -869,6 +907,64 @@ def test_dy7_5_the_proving_record_is_locked_before_the_adoption_check():
 # --- erasure ------------------------------------------------------------------------------------------------------
 
 
+def test_fresh_adoption_requires_independent_history_and_respects_restore_hold(
+    snapshot, tmp_path, privileged_reset
+):
+    from tests.support import place_restore_hold
+
+    protected = tmp_path / "isolated-owner-receipts"
+    protected.mkdir(mode=0o700)
+    first, second = zeph(), entry(*QUILL, envelope=OUTSIDE[1])
+    assert not ApplicationEvent.objects.filter(kind=adoption.EVENT).exists()
+    before = Application.objects.count()
+    result, report = adopt(write(tmp_path, [first]), receipt_directory=protected)
+    assert result.returncode == 1 and report["refusals"] == {
+        "onboarding_history_unverified": 1
+    }
+    assert Application.objects.count() == before
+
+    # Existing matching contractual evidence on file remains valid for a
+    # separately verified, paused historical attachment. It cannot clear it alone.
+    with privileged_reset.connect("owner", autocommit=True) as owner:
+        owner.execute(
+            "INSERT INTO applications_invitation (public_id, email_key, issued_by, note, issued_at, expires_at)"
+            " VALUES (gen_random_uuid(), %s, 'test owner', '', now(), now() + interval '1 day')",
+            [ZEPH[1]],
+        )
+    manage_as_owner(
+        "catalyst_member_on_file",
+        ZEPH[1],
+        "--nda",
+        "nda-v1.1",
+        "--user-agreement",
+        "ua-v2.4",
+        "--completion-verified",
+        "--recorded-by",
+        RECORDER,
+    )
+    existing = MemberAgreementOnFile.objects.get(email_key=ZEPH[1])
+    for candidate in [first, second]:
+        publish_synthetic_receipt(protected, candidate)
+    result, report = adopt(write(tmp_path, [first]), receipt_directory=protected)
+    assert result.returncode == 0 and report["counts"]["adopted"] == 1
+    assert MemberAgreementOnFile.objects.get(email_key=ZEPH[1]).pk == existing.pk
+
+    hold = place_restore_hold()
+    result, report = adopt(
+        write(tmp_path, [first, second]), receipt_directory=protected
+    )
+    assert result.returncode == 1 and report["counts"] == {
+        "adopted": 0,
+        "unchanged": 1,
+        "refused": 1,
+    }
+    assert report["refusals"] == {"restore_hold": 1} and report["created"] == {}
+    assert AutomationPause.objects.filter(pk=hold).exists()
+    assert not Application.objects.filter(email_key=QUILL[1]).exists()
+    assert Application.objects.count() == before + 1
+    assert not PendingAction.objects.exists() and not OutboundMessage.objects.exists()
+
+
 def test_dy7_5_erasing_an_adopted_member_clears_everything_the_adoption_wrote(
     snapshot, v1, tmp_path, privileged_reset, decided
 ):  # noqa: F811
@@ -958,41 +1054,12 @@ def test_dy7_5_erasing_an_adopted_member_clears_everything_the_adoption_wrote(
         OutboundMessage.objects.count(),
     ) == before
 
-    import time
-    from workflow import onboarding_receipts
-
     protected = tmp_path / "isolated-owner-receipts"
     protected.mkdir(mode=0o700)
-    now = int(time.time())
     for candidate in known_replays + [unrelated]:
-        parsed = adoption.parse(candidate)
-        capture = ImportedRecord.objects.get(
-            v1_table="ua_details_capture", data__envelope_id=parsed.ua_envelope
+        publish_synthetic_receipt(
+            protected, candidate, missing_claims=1, last_missing_claim=tombstone.pk
         )
-        effect = "historical_member_adoption"
-        scope = onboarding_receipts.digest(
-            {
-                "version": 1,
-                "effect": effect,
-                "input": parsed.digest(DOMAIN),
-                "ua_record": capture.pk,
-                "missing_claims": 1,
-                "last_missing_claim": tombstone.pk,
-            }
-        )
-        observations = {
-            source: {
-                "scope": scope,
-                "finding": finding,
-                "receipt_sha256": onboarding_receipts.digest([source, scope]),
-                "observed_at": now,
-                "expires_at": now + 600,
-            }
-            for source, finding in onboarding_receipts.required_findings(effect).items()
-        }
-        path = protected / (scope + ".json")
-        path.write_text(json.dumps(observations))
-        path.chmod(0o600)
 
     # Independent assertions cannot override the retained local UA claim in
     # either role. Only an affirmative receipt for the unrelated input clears it.

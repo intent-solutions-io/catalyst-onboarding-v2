@@ -35,27 +35,51 @@ class Command(BaseCommand):
     help = "Import the first-generation database (read-only source) into this database; --dry-run rolls back."
 
     def add_arguments(self, parser):
-        parser.add_argument("--source-dsn", required=True, help="libpq connection string of the first-generation database")
-        parser.add_argument("--run-by", required=True, help="who runs the import (recorded, never a secret)")
-        parser.add_argument("--dry-run", action="store_true", help="do everything in one transaction, then roll back")
-        parser.add_argument("--schedule-followups", action="store_true",
-                            help="refused: no v2 action continues a first-generation case without a staff decision")
+        parser.add_argument(
+            "--source-dsn",
+            required=True,
+            help="libpq connection string of the first-generation database",
+        )
+        parser.add_argument(
+            "--run-by",
+            required=True,
+            help="who runs the import (recorded, never a secret)",
+        )
+        parser.add_argument(
+            "--dry-run",
+            action="store_true",
+            help="do everything in one transaction, then roll back",
+        )
+        parser.add_argument(
+            "--schedule-followups",
+            action="store_true",
+            help="refused: no v2 action continues a first-generation case without a staff decision",
+        )
 
     def handle(self, *args, source_dsn, run_by, dry_run, schedule_followups, **options):
         if schedule_followups:
-            raise CommandError("refused (followups_need_staff): the report lists what each case needs; nothing is queued")
+            raise CommandError(
+                "refused (followups_need_staff): the report lists what each case needs; nothing is queued"
+            )
         run_by = " ".join(run_by.split())
         if not run_by or len(run_by) > 200:
-            raise CommandError("--run-by must name who runs the import (at most 200 characters)")
+            raise CommandError(
+                "--run-by must name who runs the import (at most 200 characters)"
+            )
         with connection.cursor() as cursor:
             cursor.execute("SELECT current_user")
             login = cursor.fetchone()[0]
         if login != settings.CATALYST_DB_ROLES["owner"]:
-            raise CommandError("refused (not_the_owner): run the import as the migration owner")
+            raise CommandError(
+                "refused (not_the_owner): run the import as the migration owner"
+            )
+        importer.require_clear_restore()
         try:
             snap = source.read(source_dsn)
         except Exception as exc:  # the DSN may be in the message: report the class only
-            raise CommandError(f"refused (source_unreadable): {type(exc).__name__}") from None
+            raise CommandError(
+                f"refused (source_unreadable): {type(exc).__name__}"
+            ) from None
         work = importer.Importer(snap, f"owner:{run_by}")
         if dry_run:  # one transaction around everything, rolled back; each person is a savepoint inside it
             try:
@@ -71,12 +95,23 @@ class Command(BaseCommand):
             with transaction.atomic():
                 work.save_run(report)
         self.stdout.write(json.dumps(report, indent=1, sort_keys=True, default=str))
-        logger.info("first-generation import %s by %s: %s cases failed", "dry run" if dry_run else "run", run_by,
-                    len(report["failures"]))
+        logger.info(
+            "first-generation import %s by %s: %s cases failed",
+            "dry run" if dry_run else "run",
+            run_by,
+            len(report["failures"]),
+        )
         if report["personal_rows_dropped_without_reason"]:
-            raise CommandError("personal-data rows unaccounted for: see the report", returncode=2)
-        problems = [f"{len(report['failures'])} case(s) failed"] if report["failures"] else []
-        problems += [f"dormant table {t} holds {n} row(s)" for t, n in report["dormant_rows"].items()]
+            raise CommandError(
+                "personal-data rows unaccounted for: see the report", returncode=2
+            )
+        problems = (
+            [f"{len(report['failures'])} case(s) failed"] if report["failures"] else []
+        )
+        problems += [
+            f"dormant table {t} holds {n} row(s)"
+            for t, n in report["dormant_rows"].items()
+        ]
         problems += [f"source lacks table {t}" for t in report["missing_tables"]]
         if problems:
             raise CommandError("; ".join(problems), returncode=1)
