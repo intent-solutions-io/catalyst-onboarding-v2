@@ -44,17 +44,33 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-TARGETS = {"staging": ROOT / "deploy" / "staging" / "compose.yaml",
-           "production": ROOT / "deploy" / "production" / "compose.yaml"}
+TARGETS = {
+    "staging": ROOT / "deploy" / "staging" / "compose.yaml",
+    "production": ROOT / "deploy" / "production" / "compose.yaml",
+}
 TARGET = TARGETS["staging"]
-SENT_FOLDER_SOURCE = "correspondence.sent_reader.SentFolderSource"  # config.guards.SENT_FOLDER_SOURCE
+SENT_FOLDER_SOURCE = (
+    "correspondence.sent_reader.SentFolderSource"  # config.guards.SENT_FOLDER_SOURCE
+)
 
 POSTGRES = "postgres:16.15@sha256:ca0bd484cb98bf4b24eb1010e73fb3fcbd6714d240fbc1a10eea5b7dbecb641d"
 CADDY = "caddy:2.10.2-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d"
 IMAGE = "${CATALYST_IMAGE:?the attested image digest}"
-SECRET_FILES = ("secret_key", "verification_key", "verification_fallback_keys", "admin_password", "owner_password", "app_password",
-                "retention_password", "backup_password", "fetcher_password")
-PRODUCTION_SECRET_FILES = (*SECRET_FILES, "mail_password")  # 9kg.79: the v2 mailbox, for the worker and post-restore
+SECRET_FILES = (
+    "secret_key",
+    "verification_key",
+    "verification_fallback_keys",
+    "admin_password",
+    "owner_password",
+    "app_password",
+    "retention_password",
+    "backup_password",
+    "fetcher_password",
+)
+PRODUCTION_SECRET_FILES = (
+    *SECRET_FILES,
+    "mail_password",
+)  # 9kg.79: the v2 mailbox, for the worker and post-restore
 # 9kg.79: the mail host settings, given only to the processes on the `mail` network.
 MAIL_ENV = {
     "CATALYST_MAIL_HOST": "${CATALYST_MAIL_HOST:?the production mail host}",
@@ -128,9 +144,22 @@ PRODUCTION_ENV = {
 }
 
 
-def catalyst(command: list, role: str, secrets: list, *, process_role: str = "", volumes=(), networks=("backend",),
-             depends=None, env: str = "staging") -> dict:
-    environment = {**COMMON_ENV, **(PRODUCTION_ENV if env == "production" else {}), "CATALYST_DB_USER": role}
+def catalyst(
+    command: list,
+    role: str,
+    secrets: list,
+    *,
+    process_role: str = "",
+    volumes=(),
+    networks=("backend",),
+    depends=None,
+    env: str = "staging",
+) -> dict:
+    environment = {
+        **COMMON_ENV,
+        **(PRODUCTION_ENV if env == "production" else {}),
+        "CATALYST_DB_USER": role,
+    }
     if process_role:
         environment["CATALYST_PROCESS_ROLE"] = process_role
     service = {
@@ -156,71 +185,165 @@ def catalyst(command: list, role: str, secrets: list, *, process_role: str = "",
 def definition(env: str = "staging") -> dict:
     if env not in TARGETS:
         raise ValueError(f"no compose definition for {env!r}")
-    make = functools.partial(catalyst, env=env)  # every Catalyst service of this definition runs in `env`
+    make = functools.partial(
+        catalyst, env=env
+    )  # every Catalyst service of this definition runs in `env`
     # The fallback file is empty except during a routine link-key rotation (027): it holds the previous key.
-    keys = [mount("secret_key"), mount("verification_key"), mount("verification_fallback_keys")]
+    keys = [
+        mount("secret_key"),
+        mount("verification_key"),
+        mount("verification_fallback_keys"),
+    ]
     migrated = {"migrate": {"condition": "service_completed_successfully"}}
-    web = make([], "catalyst_app", [*keys, mount("app_password", "db_password")], process_role="web",
-                   volumes=["catalyst-run:/run/catalyst", EFFECTS], depends=migrated)
-    del web["command"]  # the image's fixed gunicorn command (no access log, 0660 socket)
-    worker = make(["python", "manage.py", "run_worker", "--exclude", "fetch_evidence"], "catalyst_app",
-                      [*keys, mount("app_password", "db_password")], process_role="worker",
-                      volumes=["catalyst-mail:/var/lib/catalyst/mail", EFFECTS], depends=migrated)
-    fetcher = make(["python", "manage.py", "run_worker", "--only", "fetch_evidence"], "catalyst_fetcher",
-                       [mount("secret_key"), mount("fetcher_password", "db_password")], process_role="fetcher",
-                       networks=("backend", "fetch"), depends=migrated)
-    fetcher["environment"]["CATALYST_WORKER_HEARTBEAT_FILE"] = "/tmp/catalyst-fetcher.beat"
-    fetcher["environment"]["CATALYST_EVIDENCE_PROXY"] = "egress:3128"  # its only way out (6B.11)
+    web = make(
+        [],
+        "catalyst_app",
+        [*keys, mount("app_password", "db_password")],
+        process_role="web",
+        volumes=["catalyst-run:/run/catalyst", EFFECTS],
+        depends=migrated,
+    )
+    del web[
+        "command"
+    ]  # the image's fixed gunicorn command (no access log, 0660 socket)
+    # A12: permanent mailbox erasure requires separate operational activation.
+    excluded = (
+        "fetch_evidence,erase_mail_copies" if env == "production" else "fetch_evidence"
+    )
+    worker = make(
+        ["python", "manage.py", "run_worker", "--exclude", excluded],
+        "catalyst_app",
+        [*keys, mount("app_password", "db_password")],
+        process_role="worker",
+        volumes=["catalyst-mail:/var/lib/catalyst/mail", EFFECTS],
+        depends=migrated,
+    )
+    fetcher = make(
+        ["python", "manage.py", "run_worker", "--only", "fetch_evidence"],
+        "catalyst_fetcher",
+        [mount("secret_key"), mount("fetcher_password", "db_password")],
+        process_role="fetcher",
+        networks=("backend", "fetch"),
+        depends=migrated,
+    )
+    fetcher["environment"]["CATALYST_WORKER_HEARTBEAT_FILE"] = (
+        "/tmp/catalyst-fetcher.beat"
+    )
+    fetcher["environment"]["CATALYST_EVIDENCE_PROXY"] = (
+        "egress:3128"  # its only way out (6B.11)
+    )
     # The fetcher makes no effect and holds no journal: the setting names a directory it never mounts, so a write
     # there fails loudly rather than landing in the read-only image.
-    fetcher["environment"]["CATALYST_EFFECT_JOURNAL_DIR"] = "/var/lib/catalyst/effects-none"
+    fetcher["environment"]["CATALYST_EFFECT_JOURNAL_DIR"] = (
+        "/var/lib/catalyst/effects-none"
+    )
     # The egress proxy (assessments.egress): no secret, no database login. It alone joins the outbound network; it
     # resolves names and refuses every address outside global unicast, as the fetcher's own classify does.
     # On the `fetch` network with the fetcher alone, never on `backend`: no other process can reach it (PR #76 review).
-    egress = make(["python", "-m", "assessments.egress"], "", [], networks=("fetch", "egress"))
+    egress = make(
+        ["python", "-m", "assessments.egress"], "", [], networks=("fetch", "egress")
+    )
     # 9kg.39: its deny list of production hosts, a secret-free file mounted read-only into this service alone. Staging
     # carries synthetic names and a public stand-in; production mounts the operator-supplied list at the same path.
-    egress["environment"] = {"CATALYST_ENV": env, "CATALYST_EGRESS_LISTEN": "0.0.0.0:3128",
-                             "CATALYST_EGRESS_DENY_FILE": "/etc/catalyst/egress-deny"}
-    deny = "${CATALYST_EGRESS_DENY_FILE:?the operator-supplied deny list}" if env == "production" else "./egress-deny"
+    egress["environment"] = {
+        "CATALYST_ENV": env,
+        "CATALYST_EGRESS_LISTEN": "0.0.0.0:3128",
+        "CATALYST_EGRESS_DENY_FILE": "/etc/catalyst/egress-deny",
+    }
+    deny = (
+        "${CATALYST_EGRESS_DENY_FILE:?the operator-supplied deny list}"
+        if env == "production"
+        else "./egress-deny"
+    )
     egress["volumes"] = [f"{deny}:/etc/catalyst/egress-deny:ro"]
     # Healthy only while the mounted list loads (PR #101 review): a broken list is visible, not just refused per request.
-    egress["healthcheck"] = {"test": ["CMD", "python", "-m", "assessments.egress", "--check"],
-                             "interval": "10s", "timeout": "5s", "retries": 3}
+    egress["healthcheck"] = {
+        "test": ["CMD", "python", "-m", "assessments.egress", "--check"],
+        "interval": "10s",
+        "timeout": "5s",
+        "retries": 3,
+    }
     del egress["secrets"]
-    migrate = make(["sh", "-c", "python manage.py migrate --noinput && python manage.py schedule_session_cleanup"
-                       " && python manage.py schedule_verification_sweep"],
-                       "catalyst_owner", [*keys, mount("owner_password", "db_password")], volumes=[EFFECTS],
-                       depends={"db": {"condition": "service_healthy"}})
+    migrate = make(
+        [
+            "sh",
+            "-c",
+            "python manage.py migrate --noinput && python manage.py schedule_session_cleanup"
+            " && python manage.py schedule_verification_sweep",
+        ],
+        "catalyst_owner",
+        [*keys, mount("owner_password", "db_password")],
+        volumes=[EFFECTS],
+        depends={"db": {"condition": "service_healthy"}},
+    )
     migrate["restart"] = "no"
-    provision = make(["python", "scripts/provision_db_roles.py"], "catalyst_admin",
-                         [mount(name) for name in ("admin_password", "owner_password", "app_password",
-                                                   "retention_password", "backup_password", "fetcher_password")],
-                         depends={"db": {"condition": "service_healthy"}})
-    provision["environment"] = {"CATALYST_ENV": env, "CATALYST_SECRETS_DIR": "/run/secrets", "CATALYST_DB_HOST": "db",
-                                "CATALYST_DB_PORT": "5432", "CATALYST_DB_NAME": "catalyst",
-                                "CATALYST_DB_ADMIN_USER": "catalyst_admin"}
+    provision = make(
+        ["python", "scripts/provision_db_roles.py"],
+        "catalyst_admin",
+        [
+            mount(name)
+            for name in (
+                "admin_password",
+                "owner_password",
+                "app_password",
+                "retention_password",
+                "backup_password",
+                "fetcher_password",
+            )
+        ],
+        depends={"db": {"condition": "service_healthy"}},
+    )
+    provision["environment"] = {
+        "CATALYST_ENV": env,
+        "CATALYST_SECRETS_DIR": "/run/secrets",
+        "CATALYST_DB_HOST": "db",
+        "CATALYST_DB_PORT": "5432",
+        "CATALYST_DB_NAME": "catalyst",
+        "CATALYST_DB_ADMIN_USER": "catalyst_admin",
+    }
     provision["restart"] = "no"
-    provision["profiles"] = ["provision"]  # operator-run, once per database (026 section 4)
+    provision["profiles"] = [
+        "provision"
+    ]  # operator-run, once per database (026 section 4)
     # Operator-run (profile `ops`, 6B.13): the backup as the backup role, the restore as the owner with the bootstrap
     # administrator's credential, which the restore alone uses. Sets are 0700 in their own volume.
     # The restore stages custody files beside its target directory, so its target lives inside the custody volume
     # (--storage-dir /var/lib/catalyst/custody/<name>): the image root is read-only. Staging holds no custody files
     # until the pilot connects Documenso.
-    backup = make(["python", "manage.py", "catalyst_backup", "--out", "/var/lib/catalyst/backups",
-                       "--storage-dir", "/var/lib/catalyst/custody"], "catalyst_backup",
-                      [*keys, mount("backup_password", "db_password")],
-                      volumes=["catalyst-backups:/var/lib/catalyst/backups", "catalyst-custody:/var/lib/catalyst/custody:ro",
-                               EFFECTS + ":ro"],  # the backup only reads the journal's head into its receipt
-                      depends={"db": {"condition": "service_healthy"}})
+    backup = make(
+        [
+            "python",
+            "manage.py",
+            "catalyst_backup",
+            "--out",
+            "/var/lib/catalyst/backups",
+            "--storage-dir",
+            "/var/lib/catalyst/custody",
+        ],
+        "catalyst_backup",
+        [*keys, mount("backup_password", "db_password")],
+        volumes=[
+            "catalyst-backups:/var/lib/catalyst/backups",
+            "catalyst-custody:/var/lib/catalyst/custody:ro",
+            EFFECTS + ":ro",
+        ],  # the backup only reads the journal's head into its receipt
+        depends={"db": {"condition": "service_healthy"}},
+    )
     # In staging the restore service also runs the post-restore step: the `reconcile` role (9kg.49, RD-1) may read the
     # Sent folder and never send; it never runs as web or worker. In production the review runs in `post-restore`
     # (the mail route), and the lift runs here with the erasure key added for that run only, never beside the mail
     # password (9kg.79).
-    restore = make(["python", "manage.py", "catalyst_restore", "--help"], "catalyst_owner",
-                       [*keys, mount("owner_password", "db_password"), mount("admin_password")], process_role="reconcile",
-                       volumes=["catalyst-custody:/var/lib/catalyst/custody", EFFECTS],  # it writes the restore marker
-                       depends={"db": {"condition": "service_healthy"}})
+    restore = make(
+        ["python", "manage.py", "catalyst_restore", "--help"],
+        "catalyst_owner",
+        [*keys, mount("owner_password", "db_password"), mount("admin_password")],
+        process_role="reconcile",
+        volumes=[
+            "catalyst-custody:/var/lib/catalyst/custody",
+            EFFECTS,
+        ],  # it writes the restore marker
+        depends={"db": {"condition": "service_healthy"}},
+    )
     restore["environment"]["CATALYST_DB_ADMIN_USER"] = "catalyst_admin"
     for service in (backup, restore):
         service["restart"] = "no"
@@ -233,10 +356,15 @@ def definition(env: str = "staging") -> dict:
         worker["secrets"] = [*worker["secrets"], mount("mail_password")]
         # The post-restore step (owner-run, the reconcile kind): the Sent-folder read only, never SMTP (RD-1), with the
         # owner's login and no administrator password; `restore` keeps the administrator password and no route out.
-        post = make(["python", "manage.py", "catalyst_post_restore", "--help"], "catalyst_owner",
-                    [*keys, mount("owner_password", "db_password"), mount("mail_password")], process_role="reconcile",
-                    volumes=["catalyst-custody:/var/lib/catalyst/custody", EFFECTS], networks=("backend", "mail"),
-                    depends={"db": {"condition": "service_healthy"}})
+        post = make(
+            ["python", "manage.py", "catalyst_post_restore", "--help"],
+            "catalyst_owner",
+            [*keys, mount("owner_password", "db_password"), mount("mail_password")],
+            process_role="reconcile",
+            volumes=["catalyst-custody:/var/lib/catalyst/custody", EFFECTS],
+            networks=("backend", "mail"),
+            depends={"db": {"condition": "service_healthy"}},
+        )
         post["environment"].update(MAIL_ENV)
         post["restart"], post["profiles"] = "no", ["ops"]
         extra["post-restore"] = post
@@ -244,10 +372,22 @@ def definition(env: str = "staging") -> dict:
         # (`docker compose --profile ops run --rm journal-ship`). It reads the journal and records the shipped head
         # beside it, so the journal is mounted read-write; the destination is the host's off-host mount. It never
         # connects to the database: no network at all, and the least-privileged login only because settings need one.
-        ship = make(["python", "manage.py", "catalyst_journal_ship", "--to", "/var/lib/catalyst/ship"], "catalyst_fetcher",
-                    [*keys, mount("fetcher_password", "db_password")],
-                    volumes=[EFFECTS, "${CATALYST_JOURNAL_SHIP_DIR:?the off-host journal destination}:/var/lib/catalyst/ship"],
-                    networks=())
+        ship = make(
+            [
+                "python",
+                "manage.py",
+                "catalyst_journal_ship",
+                "--to",
+                "/var/lib/catalyst/ship",
+            ],
+            "catalyst_fetcher",
+            [*keys, mount("fetcher_password", "db_password")],
+            volumes=[
+                EFFECTS,
+                "${CATALYST_JOURNAL_SHIP_DIR:?the off-host journal destination}:/var/lib/catalyst/ship",
+            ],
+            networks=(),
+        )
         del ship["networks"]
         ship["network_mode"] = "none"
         ship["restart"], ship["profiles"] = "no", ["ops"]
@@ -255,8 +395,13 @@ def definition(env: str = "staging") -> dict:
         # 9kg.78.2: fetching is disabled in production, so an empty deny list is the intended state; the health check
         # passes on it there and still fails on a broken one (assessments.egress.check).
         egress["environment"]["CATALYST_EGRESS_FETCHING"] = "disabled"
-    static = make(["sh", "-c", "cp -a /app/static/. /srv/static/"], "catalyst_app", [],
-                      volumes=["catalyst-static:/srv/static"], networks=())
+    static = make(
+        ["sh", "-c", "cp -a /app/static/. /srv/static/"],
+        "catalyst_app",
+        [],
+        volumes=["catalyst-static:/srv/static"],
+        networks=(),
+    )
     static["restart"] = "no"
     del static["networks"], static["secrets"]
     static["environment"] = {"CATALYST_ENV": env}
@@ -266,17 +411,42 @@ def definition(env: str = "staging") -> dict:
         "services": {
             "db": {
                 "image": POSTGRES,
-                "environment": {"POSTGRES_DB": "catalyst", "POSTGRES_USER": "catalyst_admin",
-                                "POSTGRES_PASSWORD_FILE": "/run/secrets/admin_password"},
+                "environment": {
+                    "POSTGRES_DB": "catalyst",
+                    "POSTGRES_USER": "catalyst_admin",
+                    "POSTGRES_PASSWORD_FILE": "/run/secrets/admin_password",
+                },
                 "secrets": [mount("admin_password")],
-                "command": ["postgres", "-c", "log_statement=none", "-c", "log_parameter_max_length=0",
-                            "-c", "log_parameter_max_length_on_error=0", "-c", "log_min_error_statement=panic"],
+                "command": [
+                    "postgres",
+                    "-c",
+                    "log_statement=none",
+                    "-c",
+                    "log_parameter_max_length=0",
+                    "-c",
+                    "log_parameter_max_length_on_error=0",
+                    "-c",
+                    "log_min_error_statement=panic",
+                ],
                 "security_opt": ["no-new-privileges:true"],
                 "volumes": ["catalyst-db:/var/lib/postgresql/data"],
                 "networks": ["backend"],
                 # -h: over TCP, so the image's temporary init-time server (socket only) never looks ready.
-                "healthcheck": {"test": ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "catalyst_admin", "-d", "catalyst"],
-                                "interval": "2s", "timeout": "5s", "retries": 30},
+                "healthcheck": {
+                    "test": [
+                        "CMD",
+                        "pg_isready",
+                        "-h",
+                        "127.0.0.1",
+                        "-U",
+                        "catalyst_admin",
+                        "-d",
+                        "catalyst",
+                    ],
+                    "interval": "2s",
+                    "timeout": "5s",
+                    "retries": 30,
+                },
                 "restart": "unless-stopped",
             },
             "provision-roles": provision,
@@ -299,48 +469,92 @@ def definition(env: str = "staging") -> dict:
                 "read_only": True,
                 "cap_drop": ["ALL"],
                 "cap_add": ["NET_BIND_SERVICE"],
-                "environment": {"CATALYST_HTTPS_PORT": str(PUBLIC_PORT),
-                                "CATALYST_TRUSTED_PROXIES": "${CATALYST_TRUSTED_PROXIES:-127.0.0.1/32 ::1/128}",
-                                "CATALYST_PUBLIC_HOST": "${CATALYST_PUBLIC_HOST:?}",
-                                # bgl.2: the alias site needs an address; a placeholder name when none is set.
-                                "CATALYST_PUBLIC_HOST_ALIASES": "${CATALYST_PUBLIC_HOST_ALIASES:-alias.staging.test}",
-                                "CATALYST_STAFF_HOST": "${CATALYST_STAFF_HOST:?}",
-                                "CATALYST_STAFF_PORT": str(STAFF_PORT),
-                                # Inside the container every interface is the container's own: the host publish
-                                # address below is what keeps the staff site private.
-                                "CATALYST_STAFF_BIND": "0.0.0.0"},
+                "environment": {
+                    "CATALYST_HTTPS_PORT": str(PUBLIC_PORT),
+                    "CATALYST_TRUSTED_PROXIES": "${CATALYST_TRUSTED_PROXIES:-127.0.0.1/32 ::1/128}",
+                    "CATALYST_PUBLIC_HOST": "${CATALYST_PUBLIC_HOST:?}",
+                    # bgl.2: the alias site needs an address; a placeholder name when none is set.
+                    "CATALYST_PUBLIC_HOST_ALIASES": "${CATALYST_PUBLIC_HOST_ALIASES:-alias.staging.test}",
+                    "CATALYST_STAFF_HOST": "${CATALYST_STAFF_HOST:?}",
+                    "CATALYST_STAFF_PORT": str(STAFF_PORT),
+                    # Inside the container every interface is the container's own: the host publish
+                    # address below is what keeps the staff site private.
+                    "CATALYST_STAFF_BIND": "0.0.0.0",
+                },
                 # The host port defaults to 443; a host whose own proxy holds 443 (the dev box) publishes elsewhere.
-                "ports": [f"${{CATALYST_PUBLIC_PUBLISH:?}}:${{CATALYST_PUBLIC_PORT:-443}}:{PUBLIC_PORT}",
-                          f"${{CATALYST_STAFF_PUBLISH:?a private address, never all interfaces}}:${{CATALYST_STAFF_PORT:-443}}:{STAFF_PORT}"],
-                "volumes": ["./Caddyfile:/etc/caddy/Caddyfile:ro", "catalyst-run:/run/catalyst:ro",
-                            "catalyst-static:/srv/catalyst/static:ro"],
+                "ports": [
+                    f"${{CATALYST_PUBLIC_PUBLISH:?}}:${{CATALYST_PUBLIC_PORT:-443}}:{PUBLIC_PORT}",
+                    f"${{CATALYST_STAFF_PUBLISH:?a private address, never all interfaces}}:${{CATALYST_STAFF_PORT:-443}}:{STAFF_PORT}",
+                ],
+                "volumes": [
+                    "./Caddyfile:/etc/caddy/Caddyfile:ro",
+                    "catalyst-run:/run/catalyst:ro",
+                    "catalyst-static:/srv/catalyst/static:ro",
+                ],
                 # Caddy's state in tmpfs it owns: the internal CA is re-created at each start (dev-box staging uses
                 # curl -k; a persistent, host-owned directory is a 6B.11 deploy-unit item).
-                "tmpfs": ["/tmp:mode=1777,size=16m", "/data:uid=10001,gid=10001,mode=0700,size=16m",
-                          "/config:uid=10001,gid=10001,mode=0700,size=4m"],
-                "depends_on": {"web": {"condition": "service_started"},
-                               "collect-static": {"condition": "service_completed_successfully"}},
+                "tmpfs": [
+                    "/tmp:mode=1777,size=16m",
+                    "/data:uid=10001,gid=10001,mode=0700,size=16m",
+                    "/config:uid=10001,gid=10001,mode=0700,size=4m",
+                ],
+                "depends_on": {
+                    "web": {"condition": "service_started"},
+                    "collect-static": {"condition": "service_completed_successfully"},
+                },
                 "networks": ["edge"],
                 "restart": "unless-stopped",
             },
         },
-        "networks": {"backend": {"internal": True}, "fetch": {"internal": True}, "edge": {}, "egress": {},
-                     **({"mail": {}} if env == "production" else {})},
-        "volumes": {**{name: {} for name in ("catalyst-db", "catalyst-run", "catalyst-static", "catalyst-mail",
-                                             "catalyst-backups", "catalyst-custody", "catalyst-effects")},
-                    # Production's journal is the restore's evidence: an external volume the operator creates, which
-                    # `docker compose down -v` cannot remove (032 section 3.3; review of PR #118).
-                    **({"catalyst-effects": {"external": True, "name": "catalyst-production-effects"}}
-                       if env == "production" else {})},
-        "secrets": {name: {"file": f"${{CATALYST_{env.upper()}_SECRETS:?}}/{name}"}
-                    for name in (PRODUCTION_SECRET_FILES if env == "production" else SECRET_FILES)},
+        "networks": {
+            "backend": {"internal": True},
+            "fetch": {"internal": True},
+            "edge": {},
+            "egress": {},
+            **({"mail": {}} if env == "production" else {}),
+        },
+        "volumes": {
+            **{
+                name: {}
+                for name in (
+                    "catalyst-db",
+                    "catalyst-run",
+                    "catalyst-static",
+                    "catalyst-mail",
+                    "catalyst-backups",
+                    "catalyst-custody",
+                    "catalyst-effects",
+                )
+            },
+            # Production's journal is the restore's evidence: an external volume the operator creates, which
+            # `docker compose down -v` cannot remove (032 section 3.3; review of PR #118).
+            **(
+                {
+                    "catalyst-effects": {
+                        "external": True,
+                        "name": "catalyst-production-effects",
+                    }
+                }
+                if env == "production"
+                else {}
+            ),
+        },
+        "secrets": {
+            name: {"file": f"${{CATALYST_{env.upper()}_SECRETS:?}}/{name}"}
+            for name in (
+                PRODUCTION_SECRET_FILES if env == "production" else SECRET_FILES
+            )
+        },
     }
 
 
 def render(env: str = "staging") -> str:
-    return ("# Generated by scripts/render_staging_compose.py (026 sections 4, 5 and 18; 6B.5b, 9kg.31.11). Do not edit by"
-            " hand.\n# JSON is YAML: docker compose reads this file as it is.\n"
-            + json.dumps(definition(env), indent=2) + "\n")
+    return (
+        "# Generated by scripts/render_staging_compose.py (026 sections 4, 5 and 18; 6B.5b, 9kg.31.11). Do not edit by"
+        " hand.\n# JSON is YAML: docker compose reads this file as it is.\n"
+        + json.dumps(definition(env), indent=2)
+        + "\n"
+    )
 
 
 if __name__ == "__main__":
@@ -351,4 +565,6 @@ if __name__ == "__main__":
     elif sys.argv[1:] in ([], ["staging"], ["production"]):
         sys.stdout.write(render(*sys.argv[1:]))
     else:
-        raise SystemExit("usage: render_staging_compose.py [--write | staging | production]")
+        raise SystemExit(
+            "usage: render_staging_compose.py [--write | staging | production]"
+        )

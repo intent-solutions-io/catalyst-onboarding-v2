@@ -873,3 +873,7 @@ recognize retired approvals in legacy handover. `config.release.FORWARD_ONLY` th
 guard refuses an image that does not know it while the migration is applied. Recovery requires a compatible
 forward repair or the controlled restore procedure; the tested migration reverse is not permission to bypass
 that guard or discard later data. No provider template is approved or retired in production by this change.
+
+## Subsequent contractual retention decision
+
+Apply the [December 5 owner-adopted POL-10 decision](011-PP-PLAN-master-blueprint.md#corporate-retention-and-privacy-decision-december-5-2026) to signed instruments, signature evidence and provider copies. A stage change alone supplies no termination date. Retain an unsigned, partly signed or executed instrument under its applicable classification. Automatic custody-key destruction remains disabled. A specific document requires separate authorization, clearance of obligations and holds, and evidence for every usable key and plaintext copy.

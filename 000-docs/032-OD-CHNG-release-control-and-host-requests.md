@@ -618,3 +618,7 @@ created on the host so the live canary's subjects could be erased (`9kg.87`, the
 ## Exceptional operator evidence
 
 Apply document 009 §§2.4 and 5.7 to exceptional live work and release verification. The preflight must identify the actual execution mechanism, the bounded primary authorization and where to retrieve subsequent ledger and provider evidence. Preserve distinct release, activation and operator approvals.
+
+## A12 release and restore prerequisites
+
+Verify the deployed and proposed revisions, migration plan, effective worker exclusion of permanent mail erasure, template permissions, advisory reply processing, model-use terms and operational cadence. A refresh of a historical rendered stack may restore older settings. Compare the effective configuration before refreshing or recreating services. Require paired database, custody, independent journal and key recovery evidence, reconcile prior suppressions and holds, and verify independent recovery before backup disposal. The maximum ninety-day operational target is internal. [A12 release disposition](000-aars/102-AA-AACR-remediation-a12-release-readiness-and-corporate-retention.md)

@@ -75,6 +75,7 @@ Every document in this directory is **preliminary and subject to review** until 
 | [099-AA-AACR-remediation-a09-mail-trust-and-recovery.md](000-aars/099-AA-AACR-remediation-a09-mail-trust-and-recovery.md) | Catalyst Remediation A09 -- Mail Trust, Identity Assurance, Correspondence Integrity and Unattended Recovery | Accepted within engineering scope, see register 090 |
 | [100-AA-AACR-remediation-a10-assessment-evidence-and-inference-efficiency.md](000-aars/100-AA-AACR-remediation-a10-assessment-evidence-and-inference-efficiency.md) | Catalyst Remediation A10 -- Assessment Evidence, Model Engineering, AI Evaluation and Inference Efficiency | Candidate, see register 090 and PR checks |
 | [101-AA-AACR-remediation-a11-agreement-custody-and-subject-bound-erasure.md](000-aars/101-AA-AACR-remediation-a11-agreement-custody-and-subject-bound-erasure.md) | Catalyst Remediation A11 -- Agreement Custody, Privacy, Retention and Subject-Bound Erasure | See register 090 and the implementation PR |
+| [102-AA-AACR-remediation-a12-release-readiness-and-corporate-retention.md](000-aars/102-AA-AACR-remediation-a12-release-readiness-and-corporate-retention.md) | Production release, health, corporate retention reconciliation and proposed website amendments | Candidate, see register 090 |
 
 Next free number: `100`. Numbers 040–086 are assigned to the historical audit, including the restricted originals in [register 090](090-RA-REFF-remediation-register.md).
 

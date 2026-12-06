@@ -508,3 +508,7 @@ The items below are as found while drafting; the list above records what was don
 9. **`9kg.59` cites the wrong section.** The pause-guard limit is in `016` section 10.15, not 10.13.
 10. **`9kg.31.10` names its deferred blockers in notes only.** `030` section 10 directed that it list `f1u.5`, `f1u.2`,
     `f1u.6`, `f1u.7`, `f1u.8` and `oc4.7` as blockers; it has no such dependency edges.
+
+## Subsequent owner decision on POL-10
+
+The December 5 owner directives resolve the historical R1–R4 business questions. Apply the [controlling policy hierarchy, schedule and protections](011-PP-PLAN-master-blueprint.md#corporate-retention-and-privacy-decision-december-5-2026). Independent legal review remains pending.

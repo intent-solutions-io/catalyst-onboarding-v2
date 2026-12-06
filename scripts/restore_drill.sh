@@ -343,14 +343,16 @@ check "9kg.25 positive control: the applicant nobody erased is still there" test
 again="$(as_retention e -- catalyst_erasure_drill replay --expect-head "$erasure_head" 2>/dev/null | tail -1)"
 check "9kg.25 a second replay is harmless (nothing left to change)" \
   test "$(field "$again" erased):$(field "$again" already)" = 0:1
-as_owner e python manage.py catalyst_post_restore --confirm-database catalyst >"$work/post-custody.out" 2>&1
+as_owner e python manage.py catalyst_post_restore --confirm-database catalyst >"$work/post-custody.out" 2>"$work/post-custody.err"
 check "9kg.25 the post-restore review runs once the erasures are replayed" test $? = 0
 [ "$fail" = 0 ] || sed 's/^/  custody review said: /' "$work/post-custody.out" | tail -3
-# Staging has no Documenso, and this stack holds the seeded applicants' agreement records: the envelope read cannot
-# complete, so the review stays at "reviewed" and the lift refuses for that evidence (fail closed), never for the
-# erasure. The lift after a replay is shown on the main leg; the marker's re-read at the lift is in pytest.
-check "9kg.25 ... and the only evidence it still misses is the envelope read (no Documenso in staging)" \
-  test "$(python3 -c 'import json,sys;r=json.loads(open(sys.argv[1]).read().strip().splitlines()[-1]);print(",".join(r["effects"]["blocked"]))' "$work/post-custody.out" 2>/dev/null)" = envelopes
+# This custody-only stack never started a worker before backup, so it has no recipient journal anchor.
+# Both the missing envelope provider and the unanchored recipient history must prevent a lift.
+anchor_seq="$(as_root "$CATALYST_IMAGE" python -c 'import json,sys; print(json.load(open(sys.argv[1]))["effect_journal_seq"])' "/archive/custody-$custody_set/receipt.json")"
+check "the custody backup predates journal initialization" test "$anchor_seq" = 0
+blocked="$(python3 -c 'import json,sys;print(",".join(json.load(sys.stdin)["effects"]["blocked"]))' <"$work/post-custody.out")"
+echo "OBSERVED custody review blockers: $blocked"
+check "9kg.25 the review keeps both missing envelope and recipient evidence visible" test "$blocked" = envelopes,recipient_identity
 as_owner_with_key e python manage.py catalyst_post_restore --confirm-database catalyst --lift --outward-checked \
   --no-closures-after-backup >"$work/lift-custody.out" 2>&1
 check "9kg.25 the lift keeps the hold for the missing envelope evidence, not for the erasure" \

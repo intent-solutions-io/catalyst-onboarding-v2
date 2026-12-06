@@ -1,40 +1,9 @@
-"""The erasure and retention decision registry (council record 030 Q3, D-51; POL-10, decision 211.7.1).
+"""Class treatments for bounded erasure and the owner-adopted corporate retention policy.
 
-Each row contains a data-class treatment and its retention basis. An undecided row blocks a new
-erasure and a real backup. The existing clocks are owner-recorded interim operating values
-(031/033), pending counsel review. A nonblank row allows the engineering checks to proceed.
-It does not establish legal approval.
-
-Treatments a subject class may take:
-
-- `anonymize`: the database function tombstones the selected personal columns and keeps audit
-  references. The record that remains is pseudonymous. Counsel must decide the treatment of
-  backups, provider copies and any additional material in a particular case.
-- `retain`: the class is kept as it is (a legal hold or a retention obligation); the erasure function leaves it.
-
-Rows that are not database classes:
-
-- `signed_documents`: v2's custody copy of the signed PDFs. `retain` keeps them; `destroy_key` (9kg.34) destroys
-  each of the subject's per-document keys (agreements.keystore), in the key directory and its mirror, so the sealed
-  files in custody and in every backup, old or new, cannot be opened without a surviving copy of the wrapped key and the wrapping key. The rows and sealed files stay; nothing
-  in the database changes. The provider's copy is not reached (`provider_copies`, P4-D-15 until POL-10).
-- `provider_copies`: the Documenso copy, the mail host's Sent and inbox folders, a provisioned mailbox and, since bgl.14,
-  the Twenty person and applicant file note the projection wrote. Deleting
-  them is a manual handoff owned by the owner (211.7.1, QA finding 12); the only supported treatment is
-  `manual_handoff`, recorded as an erasure-record entry with its completion date (`catalyst_erase --handoff`).
-- `erasure_record` and `effect_journal`: how long the durable record is kept. The floor is fixed by design (at least
-  as long as the oldest restorable backup, since a restore of an older set must still find every later erasure);
-  the value above the floor is counsel's.
-
-Each row's `retention` is the period after which the class is deleted or anonymized without a request (POL-10).
-Nothing applies a retention period yet; the values are recorded here so that the same decision fills them.
-
-The values are provisional (9kg.84; council record 033 Q1 and Q2(a), D-52): 031 section 2 as amended by 033 Q1, filled
-before counsel answers so that the dark deploy can be backed up, restored and erased. Filling them removes the
-registry's own refusal of a live backup, so `PROVISIONAL` replaces it at the door: while it is set, a live environment
-refuses to issue an invitation (`catalyst_invite`) and withholds the request form, and health reports
-`intake.registry_provisional`. D-53 cleared the intake lock for the authorized launch while counsel questions remained open.
-The due report labels the retention basis separately.
+Published policy v1.0.1 controls review clocks. Its adoption is distinct from independent
+counsel review and deployment. The registry authorizes no scheduled disposal. A11's
+subject, hold, custody and provider-evidence protections still apply to individual requests.
+D-53 separately controls the provisional intake switch.
 """
 
 UNDECIDED = "undecided"
@@ -78,43 +47,103 @@ ALLOWED = {
     "effect_journal": (RETAIN,),
 }
 
-# 9kg.84: the provisional POL-10 values. One clock per person, chosen by how the case ended (031 section 2.2 as amended
-# by 033 Q1); every anonymized class shares it because one erasure applies them all.
+POLICY = {
+    "source": "https://intentsolutions.io/data-retention/",
+    "version": "1.0.1",
+    "effective": "2026-11-02",
+    "updated": "2026-11-07",
+    "authority": "owner_adopted",
+    "independent_counsel_review": "pending",
+}
+CLOCKS = {
+    "R1": {"closed_selection_months": 12, "open_inactivity_review_days": 90},
+    "R2": {"unused_or_incomplete_days": 90},
+    "R3": {
+        "relationship_end_months": 12,
+        "executed_instrument_end_years": 7,
+        "necessity_review_months": 12,
+        "ordinary_assessment_review_months": 12,
+        "unsigned_draft_end_days": 90,
+    },
+    "R4": {
+        "internal_acknowledgment_business_days": 3,
+        "public_acknowledgment_business_days": 5,
+        "substantive_response_calendar_days": 28,
+        "shorter_applicable_deadline_controls": True,
+    },
+    "preservation": {"hold_review_days": 90, "incident_resolution_months": 24},
+    "historical_lookup": {
+        "retire_after_purpose_satisfied_days": 30,
+        "check_holds_provider_work_and_backup_coverage": True,
+    },
+    "correspondence": {
+        "routine_closure_or_support_resolution_months": 12,
+        "abandoned_unsent_draft_days": 30,
+    },
+    "accountability": {
+        "request_final_disposition_months": 24,
+        "suppression_through_affected_recoverable_copies_and_outstanding_provider_work": True,
+    },
+    "recovery": {
+        "routine_backup_target_days": 90,
+        "actual_coverage_requires_verification": True,
+    },
+}
 PERSON_CLOCK = (
-    "per person by outcome: R1 P12M from the terminal event (declined or withdrawn, no agreement issued);"
-    " R2 P3M from the invitation's expiry (never applied); R3 from an owner-recorded engagement end, period"
-    " COUNSEL (agreements issued or on file); R4 P30D from receipt of an erasure request"
+    "R1: 12 calendar months after the later of disposition and substantive selection activity without "
+    "an executed relationship. R2: 90 days after the final unused invitation or incomplete challenge "
+    "ends without a substantive application. R3: ordinary relationship records through relationship "
+    "end plus 12 calendar months; executed instruments have separate scope. R4: response to requests "
+    "within the corporate acknowledgment and response deadlines; neither receipt nor due date authorizes disposal."
 )
-# The durable record outlives every erasure it records (the floor is fixed by design); the keyed hash's lifetime is
-# counsel's (033 Q1).
-RECORD_LIFE = "the deployment's life, never below the oldest restorable backup; the keyed hash's lifetime COUNSEL"
-# 9kg.75: the same clocks in days, for `catalyst_retention_due`. None: not computable by the service (R3's period is
-# counsel's and the engagement end is not yet recorded; R4 runs from a request the service does not receive).
-CLOCK_DAYS = {"R1": 365, "R2": 90, "R3": None, "R4": 30}
+RECORD_LIFE = (
+    "Request evidence normally 24 calendar months following closure. Keep minimal suppression evidence "
+    "while any affected recoverable copy exists. Actual backup coverage, linkage, holds and lawful "
+    "obligations govern release; no automatic purge."
+)
 # D-53 (2026-10-29): the owner launches wave 1 before counsel answers, accepting the risk; the lock is cleared with the
 # release that adds the real wording. Intake stays withheld until the owner approves that wording (applications.notices).
 PROVISIONAL = False
 
+CATEGORY_RETENTION = {
+    "mail_derivatives": "Routine correspondence: 12 calendar months from case or relationship closure or "
+    "support resolution. Unsent superseded drafts: 30 days after abandonment. Preserve shared records "
+    "for review; decision, contractual and incident material follows its own category.",
+    "agreement_records": "Unsigned drafts: 90 days after effective cancellation, expiry or supersession. "
+    "Review partial signatures. Executed instruments follow their own seven-year rule.",
+    "evidence": "Evidence relied on follows its decision. Superseded raw captures: within 90 days of "
+    "ceasing to be needed. Onboarding collection supplies no training or public reuse permission.",
+}
 REGISTRY = {
     **{
-        name: {"treatment": ANONYMIZE, "retention": PERSON_CLOCK}
+        name: {
+            "treatment": ANONYMIZE,
+            "retention": CATEGORY_RETENTION.get(name, PERSON_CLOCK),
+        }
         for name in SUBJECT_CLASSES
     },
     "throttle_keys": {
         "treatment": ANONYMIZE,
         "retention": "one throttle window, swept hourly; or with the person's clock",
     },
-    # A11: no settled R3 expiry or independently recorded release of custody obligations.
+    # An instrument-specific end and any surviving obligations require separate evidence.
     "signed_documents": {
         "treatment": RETAIN,
-        "retention": "R3 unresolved; retain pending owner and counsel disposition",
+        "retention": "Executed instrument: term plus seven calendar years from documented final end or expiry; "
+        "annual review of any scoped extension. Partly signed: review obligations.",
     },
     "provider_copies": {
         "treatment": MANUAL_HANDOFF,
-        "retention": "P30D from receipt of the request; includes the owner's own mailbox copies",
+        "retention": "Follow the underlying category and request-response deadlines. Record and reconcile "
+        "remaining provider copies separately; a response deadline does not prove deletion.",
     },
     "erasure_record": {"treatment": RETAIN, "retention": RECORD_LIFE},
-    "effect_journal": {"treatment": RETAIN, "retention": RECORD_LIFE},
+    "effect_journal": {
+        "treatment": RETAIN,
+        "retention": "Maintain recovery and replay coverage throughout "
+        "the affected backup horizon. Keep only necessary suppression information and resolve "
+        "outstanding effects before any separately authorized disposition.",
+    },
 }
 
 # The classes whose rows are found only through the subject's real email key. Once `application_identity` replaces the
