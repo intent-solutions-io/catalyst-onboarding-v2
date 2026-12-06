@@ -84,7 +84,8 @@ Every document in this directory is **preliminary and subject to review** until 
 | [108-AA-AACR-remediation-a15-first-generation-continuity.md](000-aars/108-AA-AACR-remediation-a15-first-generation-continuity.md) | First-generation continuity and historical evidence | Integrated, see register 090 |
 | [109-AA-AACR-remediation-a16-beads-and-project-records.md](000-aars/109-AA-AACR-remediation-a16-beads-and-project-records.md) | Beads and project records | Integrated, see register 090 |
 | [110-AA-AACR-remediation-a17-engineering-standards.md](000-aars/110-AA-AACR-remediation-a17-engineering-standards.md) | Engineering standards comparison and overnight handoff | Integrated, see register 090 |
-| [111-AA-AACR-remediation-a18-owner-audit-evidence.md](000-aars/111-AA-AACR-remediation-a18-owner-audit-evidence.md) | Owner audit package and claim-level evidence | Candidate, see register 090 |
+| [111-AA-AACR-remediation-a18-owner-audit-evidence.md](000-aars/111-AA-AACR-remediation-a18-owner-audit-evidence.md) | Owner audit package and claim-level evidence | Integrated, see register 090 |
+| [112-AA-AACR-remediation-a19-remediation-roadmap.md](000-aars/112-AA-AACR-remediation-a19-remediation-roadmap.md) | Sequenced remediation roadmap | Candidate, see register 090 |
 
 Allocate the next global number after the highest filed or reserved document. Check the final numbered row above and the reservations in [register 090](090-RA-REFF-remediation-register.md) before assigning it. Numbers 040–086 belong to the historical audit, including restricted originals.
 
