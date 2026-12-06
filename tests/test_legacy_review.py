@@ -8,7 +8,7 @@ from django.test import Client
 from django.urls import reverse
 
 from applications.models import ApplicationEvent
-from assessments import decisions, pack, snapshot
+from assessments import coordinator, decisions, pack, snapshot
 from correspondence import staff_actions
 from correspondence.common import Refused
 from correspondence.models import ApprovedMessage, OutboundMessage, Question, StaffItem
@@ -106,6 +106,20 @@ def verify_imported_contact(env, application, settings, monkeypatch):
     assert link in message.body
     version = application.versions.get(version_number=1)
     before = application.stage
+    actions = PendingAction.objects.filter(subject_id=application.public_ref)
+    original_actions = list(actions.order_by("pk").values_list("pk", "status"))
+    for dry_run in (True, False):
+        row = next(
+            row
+            for row in coordinator.reconcile(dry_run=dry_run)
+            if row["reference"] == application.reference
+        )
+        assert row["code"] == "waiting_on_applicant_verification"
+        assert not row["queued"]
+        assert (
+            list(actions.order_by("pk").values_list("pk", "status")) == original_actions
+        )
+    assert len(mail.outbox) == 1
     response = post_confirm(Client(), link, version.public_id)
     assert (
         response.status_code == 200

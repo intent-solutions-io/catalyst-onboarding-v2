@@ -1197,11 +1197,32 @@ def test_oc4_9_only_the_agent_module_builds_a_pydantic_ai_agent():
 def test_t1x7_every_model_use_purpose_can_be_recorded(privileged_reset, settings):
     """Exercise the migrated purpose/length constraints and the same digest readback used before each live call."""
     settings.CATALYST_ASSESSMENT_MODEL = LIVE
+    command_purposes = {
+        "agent_interpretation",
+        "knowledge_answer_draft",
+        "knowledge_answer_check",
+    }
+    assert command_purposes <= set(approval.PURPOSES)
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT current_user")
+        assert cursor.fetchone()[0] == settings.CATALYST_DB_ROLES["app"]
     for purpose in approval.PURPOSES:
-        record_approval(privileged_reset, purpose=purpose)
+        if purpose in command_purposes:
+            approve(purpose)
+        else:
+            record_approval(privileged_reset, purpose=purpose)
         use = approval.Use.current(purpose)
         row = approval.require(use)
         assert row.purpose == purpose and row.terms_sha256 == approval.digest(row.terms)
+        if purpose in command_purposes:
+            approve(purpose, "--revoke", ref="synthetic:a14:revoke")
+            assert list(
+                ModelUseApproval.objects.filter(purpose=purpose)
+                .order_by("pk")
+                .values_list("action", flat=True)
+            ) == ["approve", "revoke"]
+            with pytest.raises(approval.NotApproved, match="model_use_not_approved"):
+                approval.require(use)
 
 
 def test_checked_knowledge_draft_requires_approval_for_the_complete_entry_pack(
