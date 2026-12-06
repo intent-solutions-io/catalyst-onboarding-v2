@@ -691,6 +691,25 @@ the intended work, stop that operation and follow [conflict reconciliation](#res
 A new slot requires the [verified predecessor handoff](#from-selection-through-integration) and
 current scope. Record absent PRs, reviews or checks as absent at the observation time.
 
+After the authorized new branch is created, run this check from that checkout before editing and
+again before publishing the candidate:
+
+```bash
+python3 scripts/check_implementation_branch.py "$active_bead" --tracker-workspace "$tracker_workspace"
+```
+
+Set `active_bead` to the exact ID selected under the current directive, including any child suffix
+such as `.12`. Set `tracker_workspace` to the established synchronized workspace containing its
+own `.beads` directory. The checker reads the actual Git branch, checks both repository origins
+and looks up that exact in-progress issue with read-only Beads commands. Use
+`<type>/<bead-id>-<descriptive-scope>`, with `feat`, `fix`, `refactor`, `docs`, `test` or
+`security` as the type. Choose a concise scope that describes the authorized change.
+If the command returns nonzero, reconcile the branch or tracker selection before proceeding.
+Establish tracker freshness through the existing synchronization procedure. Two local copies can
+have the same origin and different contents. A matching branch and active issue establish linkage
+only. Scope, actual diff, one-slot eligibility and merge authority require their own evidence.
+Preserve existing historical branches under §8.3.
+
 ### 8.3 Retiring a branch or worktree after its PR merged
 
 Retire only when **every** check passes; any failure means keep it and ask the owner.
