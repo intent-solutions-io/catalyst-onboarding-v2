@@ -1568,7 +1568,7 @@ P6_CASES = {
         "test_release::test_6b10_the_image_workflow_attests_only_main_and_pushes_nowhere",
     ],
     "TEST-P6-38": [
-        "test_health_changes::test_confirmed_changes_retry_in_sequence_and_skip_unchanged_samples",
+        "test_system_health::test_confirmed_changes_retry_in_sequence_and_skip_unchanged_samples",
         "test_staging_alerts::test_6b12_an_alert_carries_signal_codes_and_nothing_else",
         "test_system_health::test_6b4_the_report_never_carries_applicant_data",
     ],
