@@ -14,6 +14,7 @@ Each test pins a correction or a decision so that reverting it fails:
 """
 
 import json
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 import pytest
@@ -47,6 +48,7 @@ from tests.test_agreement_completion import (  # noqa: F401  (fixture chain and 
     signing_gate,
     tls,
 )
+from tests.test_erasure import decided  # noqa: F401 (fixture for the isolated historical tombstone)
 from tests.test_outbound import staff
 from workflow import ledger
 from workflow.models import PendingAction
@@ -99,6 +101,351 @@ def test_hdg6_cancel_uncertain_is_remedied_by_a_new_reconciled_cancel(r, monkeyp
         instance.attempts.filter(step="cancel").values_list("outcome", flat=True)
     ) == {"decided_not_sent", "succeeded"}
     assert not [m for m in r.fake.emails if m["kind"] == "cancellation"]  # D-41
+
+
+def queued_orphan_cancel(r, monkeypatch):
+    app = admitted(r, monkeypatch)
+    approve(r)
+    activate()
+    r.fake.fault("POST /envelope/use", ("drop_before",))
+    run_worker()
+    instance = nda(app)
+    key = instance.external_key
+    services.decide_uncertain_create(instance.pk, r.agreement_decider, "not_sent")
+    envelope = r.fake.add_envelope(
+        template_ref=r.template.provider_template_ref,
+        external_id=key,
+        status="PENDING",
+        recipients=[{"id": 7001, "email": "ada@example.test"}],
+    )
+    # Run the real orphan watch but retain the independently queued cancel for the test.
+    while ledger.run_one({handlers.RECONCILE: handlers.ReconcileAgreement()}):
+        pass
+    envelope_id = envelope["id"]
+    assert instance.attempts.filter(
+        outcome="orphan_found", envelope_id=envelope_id
+    ).exists()
+    return app, instance, envelope_id
+
+
+@pytest.mark.parametrize("target", ["instance", "orphan"])
+@pytest.mark.parametrize("observation", ["wrong_id", "unknown_state"])
+def test_cancellation_requires_matching_provider_identity_and_pending_status(
+    r, monkeypatch, target, observation
+):
+    if target == "instance":
+        app = issued(r, monkeypatch)
+        instance = nda(app)
+        services.cancel_agreement(instance.pk, r.agreement_decider)
+        envelope_id = instance.envelope_id
+        handler = completion.CancelAgreement()
+    else:
+        app, instance, envelope_id = queued_orphan_cancel(r, monkeypatch)
+        handler = handlers.CancelEnvelope()
+
+    if observation == "wrong_id":
+        # Two envelopes can genuinely have the same external key. Return the sibling on GET.
+        sibling = r.fake.add_envelope(
+            template_ref=r.template.provider_template_ref,
+            external_id=r.fake.envelopes[envelope_id]["externalId"],
+            status="PENDING",
+            recipients=[{"id": 7001, "email": "ada@example.test"}],
+        )
+        read = provider.read
+        monkeypatch.setattr(provider, "read", lambda requested: read(sibling["id"]))
+        reason = "mismatch"
+    else:
+        r.fake.envelopes[envelope_id]["status"] = "NEW_PROVIDER_STATE"
+        reason = "status_unknown"
+    assert ledger.run_one({handler.kind: handler})
+    attempt = instance.attempts.get(step="cancel")
+    assert (attempt.outcome, attempt.outcome_code) == ("not_sent", reason)
+    assert PendingAction.objects.get(pk=attempt.pending_action_id).status == "failed"
+    assert not r.fake.calls("POST", "/envelope/cancel")
+    assert items(
+        app,
+        handlers.CANCEL_UNKNOWN
+        if target == "orphan" or observation == "unknown_state"
+        else handlers.ENVELOPE_MISMATCH,
+    ).exists()
+
+
+@pytest.mark.parametrize("changed", ["lease", "obligation", "restore_hold"])
+def test_cancellation_rechecks_ownership_after_provider_read(r, monkeypatch, changed):
+    from tests.support import place_restore_hold
+    from tests.test_agreements import expire_lease
+
+    app = issued(r, monkeypatch)
+    instance = nda(app)
+    if changed == "obligation":
+        r.fake.reject(instance.envelope_id)
+        reads_now()  # the provider decline allows an authorized reissue
+        assert (
+            AgreementInstance.objects.get(pk=instance.pk).signing_status == "declined"
+        )
+    services.cancel_agreement(instance.pk, r.agreement_decider)
+    handler = completion.CancelAgreement()
+    registry = {handler.kind: handler}
+    original = provider.read
+
+    def change_after_read(envelope_id):
+        observed = original(envelope_id)
+        if changed == "lease":
+            expire_lease(r, handler.kind)
+            assert ledger.claim_next(registry)
+        elif changed == "obligation":
+            services.reissue_agreement(instance.pk, r.agreement_decider)
+        else:
+            place_restore_hold(reason="synthetic restore")
+        return replace(observed, status="PENDING")
+
+    monkeypatch.setattr(provider, "read", change_after_read)
+    assert ledger.run_one(registry)
+    attempt = instance.attempts.get(step="cancel")
+    action = PendingAction.objects.get(pk=attempt.pending_action_id)
+    assert not r.fake.calls("POST", "/envelope/cancel")
+    if changed == "lease":
+        assert (action.status, attempt.outcome, action.attempts) == (
+            "running",
+            "sending",
+            2,
+        )
+    elif changed == "obligation":
+        assert (action.status, action.last_error, attempt.outcome) == (
+            "held",
+            "cancellation_obligation_changed",
+            "not_sent",
+        )
+        assert (
+            AgreementInstance.objects.get(pk=instance.pk).issue_status == "superseded"
+        )
+    else:
+        assert (action.status, action.last_error, attempt.outcome) == (
+            "queued",
+            "restore_hold",
+            "not_sent",
+        )
+
+
+@pytest.mark.parametrize("target", ["reconcile", "superseded", "orphan"])
+def test_cancel_acceptance_needs_matched_terminal_readback(r, monkeypatch, target):
+    if target == "orphan":
+        app, instance, envelope_id = queued_orphan_cancel(r, monkeypatch)
+        handler = handlers.CancelEnvelope()
+    else:
+        app = issued(r, monkeypatch)
+        instance = nda(app)
+        envelope_id = instance.envelope_id
+        handler = completion.CancelAgreement()
+    if target == "superseded":
+        r.fake.reject(instance.envelope_id)
+        reads_now()
+        assert (
+            AgreementInstance.objects.get(pk=instance.pk).signing_status == "declined"
+        )
+        # Model a provider-side correction after the locally recorded decline.
+        r.fake.envelopes[instance.envelope_id]["status"] = "PENDING"
+    if target != "orphan":
+        services.cancel_agreement(instance.pk, r.agreement_decider)
+    original = provider.read
+    observed_ids = []
+
+    def lagging_read(envelope_id):
+        observed = original(envelope_id)
+        observed_ids.append(observed.id)
+        if len(observed_ids) == 1:
+            return observed
+        if target == "superseded":
+            services.reissue_agreement(instance.pk, r.agreement_decider)
+        return replace(observed, status="CANCELLED", id="different_envelope")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(provider, "read", lagging_read)
+        assert ledger.run_one({handler.kind: handler})
+    assert observed_ids == [envelope_id, envelope_id]
+    assert len(r.fake.calls("POST", "/envelope/cancel")) == 1
+    attempt = instance.attempts.get(step="cancel")
+    assert (attempt.outcome, attempt.outcome_code) == (
+        "unknown",
+        "cancel_observation_unconfirmed",
+    )
+    origin = PendingAction.objects.get(pk=attempt.pending_action_id)
+    assert origin.status == "uncertain"
+    # Historical work with the same input must not inherit this particular attempt's proof.
+    other = PendingAction.objects.create(
+        kind=origin.kind,
+        subject_type=origin.subject_type,
+        subject_id=origin.subject_id,
+        input_ref=origin.input_ref,
+        status="uncertain",
+        idempotency_key=f"prior:{origin.idempotency_key}",
+    )
+    before = {
+        "reconcile": "cancel_uncertain",
+        "superseded": "superseded",
+        "orphan": "create_pending",
+    }
+    assert AgreementInstance.objects.get(pk=instance.pk).issue_status == before[target]
+    assert ledger.run_one({handlers.RECONCILE: handlers.ReconcileAgreement()})
+    attempt.refresh_from_db()
+    origin.refresh_from_db()
+    other.refresh_from_db()
+    assert (attempt.outcome, origin.status, origin.last_error) == (
+        "found_by_evidence",
+        "done",
+        "found_by_evidence",
+    )
+    assert other.status == "uncertain"
+    assert len(r.fake.calls("POST", "/envelope/cancel")) == 1
+    assert AgreementInstance.objects.get(pk=instance.pk).issue_status == (
+        "cancelled" if target == "reconcile" else before[target]
+    )
+
+
+@pytest.mark.parametrize("timing", ["before_read", "during_read", "legacy_account"])
+def test_orphan_cancel_preserves_historical_instrument_ownership(
+    r, monkeypatch, settings, timing
+):
+    from tests.firstgen_v1 import V1
+    from tests.support import manage_as_owner
+    from firstgen.models import ImportedRecord
+
+    _, instance, envelope_id = queued_orphan_cancel(r, monkeypatch)
+    original = provider.read
+    reads = []
+
+    def import_completed_instrument():
+        source = V1(r.committed.connect("owner", autocommit=True))
+        try:
+            at = source.at(1)
+            source.insert(
+                "ua_details_capture",
+                envelope_id=envelope_id,
+                outcome="written",
+                completed_at=at,
+                first_seen_at=at,
+                updated_at=at,
+            )
+            manage_as_owner(
+                "catalyst_import_v1",
+                "--source-dsn",
+                source.dsn,
+                "--run-by",
+                "synthetic owner",
+            )
+        finally:
+            source.drop()
+        assert ImportedRecord.objects.filter(
+            v1_table="ua_details_capture",
+            v1_id=envelope_id,
+            application__isnull=True,
+        ).exists()
+
+    if timing == "before_read":
+        import_completed_instrument()
+    if timing == "legacy_account":
+        settings.CATALYST_AGREEMENT_LEGACY_ENVELOPES = {
+            envelope_id: {
+                "external_key": instance.attempts.get(
+                    outcome="orphan_found"
+                ).external_key
+            },
+        }
+
+    def read_with_import(requested):
+        reads.append(requested)
+        result = original(requested)
+        if timing == "during_read":
+            import_completed_instrument()
+        return result
+
+    monkeypatch.setattr(provider, "read", read_with_import)
+    assert ledger.run_one({handlers.CANCEL: handlers.CancelEnvelope()})
+    action = PendingAction.objects.get(kind=handlers.CANCEL)
+    assert action.status == "held"
+    assert reads == ([envelope_id] if timing == "during_read" else [])
+    assert not r.fake.calls("POST", "/envelope/cancel")
+    assert r.fake.envelopes[envelope_id]["status"] == "PENDING"
+    if timing == "during_read":
+        assert instance.attempts.get(step="cancel").outcome == "not_sent"
+    else:
+        assert not instance.attempts.filter(step="cancel").exists()
+
+
+def test_historical_tombstone_on_another_case_preserves_the_native_orphan_stop(
+    r, monkeypatch, decided
+):  # noqa: F811
+    from applications.models import ApplicationEvent
+    from firstgen.adoption import EVENT
+    from tests.test_erasure import erase
+
+    # Reproduce the A15 erased-row boundary using the existing retention service.
+    other = Application.objects.create(
+        email="past@example.test",
+        email_key="past@example.test",
+        display_name="Previous member",
+        stage="closed",
+    )
+    marker = ApplicationEvent.objects.create(
+        application=other,
+        kind=EVENT,
+        actor_type="system",
+        data={
+            "ua_record": 172,
+            "ua_envelope_id": "other_ua",
+            "nda_envelope_id": "other_nda",
+        },
+    )
+    assert erase(r.committed, other.public_ref).status == "erased"
+    marker.refresh_from_db()
+    assert marker.data == {}
+    _, _, envelope_id = queued_orphan_cancel(r, monkeypatch)
+    assert ledger.run_one({handlers.CANCEL: handlers.CancelEnvelope()})
+    assert r.fake.envelopes[envelope_id]["status"] == "CANCELLED"
+    assert len(r.fake.calls("POST", "/envelope/cancel")) == 1
+
+
+def test_distribution_reconciliation_settles_only_its_origin_and_preserves_the_stop(
+    r, monkeypatch
+):
+    app = admitted(r, monkeypatch)
+    approve(r)
+    activate()
+    r.fake.fault("POST /envelope/distribute", ("drop_after",))
+    # The stop is committed while the distribution attempt still owns its dispatch.
+    monkeypatch.setattr(
+        handlers.DistributeAgreement,
+        "after_call",
+        lambda self, claim, result: services.stop_agreements(
+            app.pk, r.agreement_decider, "on_hold"
+        ),
+    )
+    assert ledger.run_one({handlers.ISSUE_NDA: handlers.IssueAgreement()})
+    assert ledger.run_one({handlers.CREATE: handlers.CreateAgreement()})
+    assert ledger.run_one({handlers.DISTRIBUTE: handlers.DistributeAgreement()})
+    instance = nda(app)
+    attempt = instance.attempts.get(step="distribute")
+    origin = PendingAction.objects.get(pk=attempt.pending_action_id)
+    assert (origin.status, attempt.outcome, instance.issue_status) == (
+        "uncertain",
+        "unknown",
+        "distribute_uncertain",
+    )
+    assert instance.cancel_requested_at is not None
+    sibling = handlers.enqueue_distribute(instance, series=2)
+    PendingAction.objects.filter(pk=sibling.pk).update(status="uncertain")
+    assert ledger.run_one({handlers.RECONCILE: handlers.ReconcileAgreement()})
+    assert PendingAction.objects.filter(pk=sibling.pk, status="uncertain").exists()
+    assert PendingAction.objects.filter(
+        pk=origin.pk, status="done", last_error="found_by_evidence"
+    ).exists()
+    assert instance.attempts.get(pk=attempt.pk).outcome == "found_by_evidence"
+    instance.refresh_from_db()
+    assert instance.issue_status == "cancel_pending"
+    assert ledger.run_one({completion.CANCEL_INSTANCE: completion.CancelAgreement()})
+    assert r.fake.envelopes[instance.envelope_id]["status"] == "CANCELLED"
+    assert len(r.fake.calls("POST", "/envelope/distribute")) == 1
+    assert len(r.fake.calls("POST", "/envelope/cancel")) == 1
 
 
 def test_hdg6_reissue_refuses_a_superseded_instance_and_reports_an_unverified_contact(
@@ -769,18 +1116,34 @@ def test_review_an_unknown_create_found_after_a_stop_is_kept_undistributed_and_w
     r.fake.fault(
         "POST /envelope/use", ("drop_after",)
     )  # created at the provider, the answer lost
+
+    def stop_with_an_older_unresolved_series(handler, claim, result):
+        PendingAction.objects.create(
+            kind=claim.kind,
+            subject_type=claim.subject_type,
+            subject_id=claim.subject_id,
+            input_ref=claim.input_ref,
+            idempotency_key=f"{claim.kind}:{claim.input_ref}:prior-key",
+            status="uncertain",
+        )
+        services.stop_agreements(app.pk, r.agreement_decider, "on_hold")
+
     monkeypatch.setattr(
-        handlers.CreateAgreement,
-        "after_call",
-        lambda self, claim, result: services.stop_agreements(
-            app.pk, r.agreement_decider, "on_hold"
-        ),
+        handlers.CreateAgreement, "after_call", stop_with_an_older_unresolved_series
     )
     run_worker()
     instance = AgreementInstance.objects.get(application=app)
     assert (
         instance.issue_status == "cancelled" and instance.envelope_id
     )  # found by evidence, recorded, closed
+    origin = instance.attempts.get(step="create", outcome="found_by_evidence")
+    assert PendingAction.objects.get(pk=origin.pending_action_id).status == "done"
+    assert (
+        PendingAction.objects.get(
+            idempotency_key=f"{handlers.CREATE}:{instance.public_id}:prior-key"
+        ).status
+        == "uncertain"
+    )
     assert not r.fake.calls("POST", "/envelope/distribute")
     assert r.fake.envelopes[instance.envelope_id]["status"] == "DRAFT"
     assert PendingAction.objects.filter(

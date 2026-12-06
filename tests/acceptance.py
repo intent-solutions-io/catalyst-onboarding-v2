@@ -897,6 +897,7 @@ P4_CASES = {
         "test_agreements::test_p4_11_a_reconciliation_that_cannot_finish_opens_a_staff_item",
     ],
     "TEST-P4-12": [
+        "test_agreement_recovery::test_distribution_reconciliation_settles_only_its_origin_and_preserves_the_stop",
         "test_agreement_parity::test_distribution_rechecks_membership_after_the_provider_draft_read",
         "test_agreements::test_p4_12_distribute_rereads_first_and_never_distributes_twice",
         "test_agreements::test_p4_12_an_unknown_distribute_reconciles_without_a_second_send",
@@ -990,10 +991,18 @@ P4_CASES = {
         "test_agreements::test_p4_28_the_client_bounds_time_encoding_truncation_and_its_own_configuration",
     ],
     "TEST-P4-29": [
+        "test_agreement_recovery::test_cancellation_requires_matching_provider_identity_and_pending_status",
+        "test_agreement_recovery::test_cancellation_rechecks_ownership_after_provider_read",
+        "test_agreement_recovery::test_cancel_acceptance_needs_matched_terminal_readback",
         "test_agreement_completion::test_p4_29_cancel_is_reconciled_at_the_provider_and_a_later_completion_goes_to_staff",
         "test_agreement_completion::test_p4_29_a_valid_completion_on_a_closed_instance_is_never_verified",
     ],
     "TEST-P4-30": [
+        "test_agreement_recovery::test_historical_tombstone_on_another_case_preserves_the_native_orphan_stop",
+        "test_agreement_recovery::test_orphan_cancel_preserves_historical_instrument_ownership",
+        "test_agreement_recovery::test_cancellation_requires_matching_provider_identity_and_pending_status",
+        "test_agreement_recovery::test_cancellation_rechecks_ownership_after_provider_read",
+        "test_agreement_recovery::test_cancel_acceptance_needs_matched_terminal_readback",
         "test_agreements::test_p4_11_with_no_evidence_a_decision_maker_decides_and_p4_30_a_late_orphan_is_cancelled",
         "test_agreements::test_p4_30_a_late_draft_orphan_is_recorded_left_and_kept_open_for_staff",
         "test_agreements::test_p4_30_an_orphan_cancel_without_a_provider_goes_to_staff",
