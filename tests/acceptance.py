@@ -1427,6 +1427,7 @@ P6_CASES = {
         "test_db_roles::test_6b6_the_backup_role_reads_every_sequence_and_can_never_draw_or_set_one",
         "test_staging_alerts::test_6b13_a_stale_backup_and_an_overdue_restore_drill_are_reported",
         "test_staging_alerts::test_6b13_a_missing_or_empty_receipt_directory_counts_as_stale",
+        "test_staging_alerts::test_offhost_backup_receipt_requires_its_ciphertext_and_matching_sidecar",
     ],
     "TEST-P6-22": [
         "test_restore_rehearsal::test_9kg_7_backup_restore_elsewhere_and_verify_rows_files_roles_and_triggers",
