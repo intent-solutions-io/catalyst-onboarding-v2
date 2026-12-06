@@ -363,6 +363,8 @@ P2_CASES = {
     ],
     "TEST-P2-26": [
         "test_inbound::test_p2_26_an_accepted_send_files_one_copy_and_an_append_failure_never_sends_again",
+        "test_inbound::test_file_copy_refuses_unaccepted_or_misbound_historical_work",
+        "test_erasure_replay::test_restored_file_copy_work_cannot_recreate_erased_correspondence",
         "test_outbound::test_p2_26_a_permanent_rejection_is_never_resent_unchanged_only_revised",
         "test_outbound::test_p2_26_a_resend_after_a_held_channel_cancels_the_held_action_and_counts_blocks_per_series",
         "test_outbound::test_p2_26_a_resend_is_refused_for_a_withdrawn_question_and_a_note_with_a_link_changes_nothing",

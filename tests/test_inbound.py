@@ -950,10 +950,26 @@ def test_p2_19_a_collector_killed_mid_message_loses_nothing_and_duplicates_nothi
 
 
 def test_p2_26_an_accepted_send_files_one_copy_and_an_append_failure_never_sends_again(
-    mailbox, settings
+    mailbox, settings, monkeypatch
 ):
     settings.CATALYST_MAIL_SENT_FOLDER = "Sent"
+    append = MailboxClient.append
+    appended = []
+
+    def lose_first_reply(client, folder, data):
+        result = append(client, folder, data)
+        appended.append(folder)
+        if len(appended) == 1:
+            raise TimeoutError("synthetic lost APPEND acknowledgment")
+        return result
+
+    monkeypatch.setattr(MailboxClient, "append", lose_first_reply)
     _, message = sent_question(mailbox)
+    assert appended == ["Sent"]
+    assert (
+        PendingAction.objects.get(kind="file_copy", input_ref=message.send_ref).attempts
+        == 2
+    )
     [copy] = mailbox.imap.folders["Sent"].messages
     assert (
         mime.FILED_COPY_HEADER.encode() in copy[1]
@@ -983,6 +999,66 @@ def test_p2_26_an_accepted_send_files_one_copy_and_an_append_failure_never_sends
     assert (
         len(mailbox.server.messages) == 2
     )  # one SMTP send per message: an APPEND failure never re-sends
+
+
+def test_file_copy_refuses_unaccepted_or_misbound_historical_work(mailbox, settings):
+    """Only confirmed sends for this exact application can create a Sent-folder record."""
+    settings.CATALYST_MAIL_SENT_FOLDER = "Sent"
+    _, accepted = ask(mailbox)
+    assert ledger.run_one({outbound.SEND: ledger.handlers()[outbound.SEND]})
+    correct_job = PendingAction.objects.get(
+        kind=inbound.FILE_COPY, input_ref=accepted.send_ref
+    )
+    PendingAction.objects.filter(pk=correct_job.pk).update(
+        due_at=Now() + timedelta(hours=1)
+    )
+    _, unsent = ask(mailbox, text="A separate synthetic question")
+    for message, subject in [
+        (unsent, mailbox.app.public_ref),
+        (accepted, uuid.uuid4()),
+    ]:
+        work = PendingAction.objects.create(
+            kind=inbound.FILE_COPY,
+            subject_type="application",
+            subject_id=subject,
+            input_ref=str(message.send_ref),
+            idempotency_key=f"historical-file:{message.send_ref}",
+        )
+        assert ledger.run_one({inbound.FILE_COPY: inbound.FileCopy()})
+        work.refresh_from_db()
+        assert (work.status, work.last_error) == (
+            "held",
+            "file_copy_evidence_unverified",
+        )
+    assert not mailbox.imap.folders["Sent"].messages
+    assert len(mailbox.server.messages) == 1
+    assert (
+        OutboundMessage.objects.get(approved_message=accepted).filed_copy_state
+        == "pending"
+    )
+    assert not OutboundMessage.objects.filter(approved_message=unsent).exists()
+
+    # The provider returns a search hit for the same Message-ID, but it is not
+    # the frozen, accepted message's own filed copy. Preserve it for reconciliation.
+    unrelated = reply(
+        accepted,
+        sender="other@example.test",
+        in_reply_to=False,
+        headers=[f"{mime.FILED_COPY_HEADER}: {uuid.uuid4()}"],
+    ).replace(b"Message-ID: <", b"X-Synthetic-Original: <", 1)
+    unrelated = (
+        f"Message-ID: {outbound.message_id(accepted.send_ref)}\r\n".encode() + unrelated
+    )
+    mailbox.imap.deliver(unrelated, folder="Sent")
+    PendingAction.objects.filter(pk=correct_job.pk).update(due_at=Now())
+    assert ledger.run_one({inbound.FILE_COPY: inbound.FileCopy()})
+    correct_job.refresh_from_db()
+    assert (correct_job.status, correct_job.last_error) == (
+        "held",
+        "file_copy_identity_unverified",
+    )
+    assert [m[1] for m in mailbox.imap.folders["Sent"].messages] == [unrelated]
+    assert len(mailbox.server.messages) == 1
 
 
 def test_p2_25_a_catalyst_filed_copy_in_sent_is_never_evidence_even_if_mislabelled(

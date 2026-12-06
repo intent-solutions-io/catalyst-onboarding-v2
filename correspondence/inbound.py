@@ -23,6 +23,9 @@ import hashlib
 import logging
 import time
 from datetime import timedelta
+from email import policy
+from email.parser import BytesHeaderParser
+from uuid import UUID
 
 from django.conf import settings
 from django.db import (
@@ -33,6 +36,7 @@ from django.db import (
     connection,
     transaction,
 )
+from django.db.models import F
 from django.db.models.functions import Now
 
 from applications.models import TERMINAL_STAGES, Application, ApplicationEvent
@@ -53,7 +57,7 @@ from .models import (
     StaffItem,
 )
 from .common import Refused
-from .rendering import TemplateRefused, frozen_html
+from .rendering import TemplateRefused, canonical_digest, frozen_html
 from .messages import (
     FILE_COPY,
     build_email,
@@ -936,19 +940,59 @@ class FileCopy:
             public_ref=claim.subject_id
         ).first()
 
+    def _accepted_attempt(self, claim):
+        """A4 files the exact SMTP-accepted attempt for this case. Evidence-only acceptance has no such attempt."""
+        from .outbound import SEND_KINDS
+
+        if claim.subject_type != "application":
+            return None
+        try:
+            ref = UUID(claim.input_ref)
+        except TypeError, ValueError:
+            return None
+        matches = list(
+            OutboundMessage.objects.exclude(
+                application__email_key__startswith="erased:"
+            )
+            .exclude(recipient="")
+            .select_related(
+                "approved_message__application", "approved_message__template_version"
+            )
+            .filter(
+                approved_message__send_ref=ref,
+                approved_message__application__public_ref=claim.subject_id,
+                approved_message__disposition=ApprovedMessage.Disposition.ACCEPTED_BY_SERVER,
+                application__public_ref=claim.subject_id,
+                pending_action__kind__in=SEND_KINDS,
+                pending_action__subject_type="application",
+                pending_action__subject_id=claim.subject_id,
+                pending_action__input_ref=str(ref),
+                status=OutboundMessage.Status.ACCEPTED_BY_SERVER,
+                server_accepted_at__isnull=False,
+                recipient=F("approved_message__recipient"),
+                message_id=message_id(ref),
+            )[:2]
+        )
+        if len(matches) != 1:
+            return None
+        attempt = matches[0]
+        message = attempt.approved_message
+        digest = canonical_digest(message.frozen_subject, message.frozen_body)
+        return (
+            attempt
+            if digest == message.content_sha256 == attempt.rendered_sha256
+            else None
+        )
+
     def record(self, claim, kind, data) -> None:
         if kind == "action_attempts_exhausted" or (
             kind == "action_failed" and data.get("final")
         ):
-            message = (
-                ApprovedMessage.objects.select_related("application")
-                .filter(send_ref=claim.input_ref)
-                .first()
-            )
-            if message is not None:
-                OutboundMessage.objects.filter(
-                    approved_message=message, filed_copy_state="pending"
-                ).update(filed_copy_state="failed")
+            attempt = self._accepted_attempt(claim)
+            if attempt and OutboundMessage.objects.filter(
+                pk=attempt.pk, filed_copy_state="pending"
+            ).update(filed_copy_state="failed"):
+                message = attempt.approved_message
                 open_item(
                     "filed_copy_failed",
                     str(message.send_ref),
@@ -957,16 +1001,16 @@ class FileCopy:
                 )
 
     def run(self, claim) -> None:
-        message = (
-            ApprovedMessage.objects.select_related("application", "template_version")
-            .filter(send_ref=claim.input_ref)
-            .first()
-        )
-        if message is None:
+        attempt = self._accepted_attempt(claim)
+        if attempt is None or attempt.filed_copy_state not in ("pending", "filed"):
             ledger.finish(
-                claim, self, status=Status.FAILED, error="approved_message_not_found"
+                claim, self, status=Status.HELD, error="file_copy_evidence_unverified"
             )
             return
+        if attempt.filed_copy_state == "filed":
+            ledger.finish(claim, self, status=Status.DONE)
+            return
+        message = attempt.approved_message
         from .messages import secret_bearing
 
         if secret_bearing(message):
@@ -974,20 +1018,46 @@ class FileCopy:
                 claim, self, status=Status.CANCELLED, error="secret_bearing_never_filed"
             )
             return
+        try:
+            page = frozen_html(message)
+        except TemplateRefused:
+            ledger.finish(
+                claim, self, status=Status.HELD, error="file_copy_content_unverified"
+            )
+            return
         mid = message_id(message.send_ref)
         try:
             with MailboxClient(
                 timeout=settings.CATALYST_MAIL_SEND_DEADLINE_SECONDS
             ) as client:
-                if not client.search_message_id(
+                matches = client.search_message_id(
                     settings.CATALYST_MAIL_SENT_FOLDER, mid
-                ):
-                    try:
-                        page = frozen_html(
-                            message
-                        )  # bgl.11: the filed copy carries the HTML the send carried
-                    except TemplateRefused:
-                        page = ""  # the send itself refused this message; a text-only copy is the most that left
+                )
+                if matches:
+                    # SEARCH HEADER can yield partial matches. A previous APPEND is
+                    # conclusive here only for the exact Catalyst-marked copy.
+                    found = False
+                    if len(matches) == 1:
+                        size, _ = client.meta(matches[0])
+                        if size <= settings.CATALYST_MAIL_MAX_MESSAGE_BYTES:
+                            headers = BytesHeaderParser(
+                                policy=policy.default
+                            ).parsebytes(client.fetch_headers(matches[0]))
+                            found = (
+                                headers.get_all("Message-ID") == [mid]
+                                and headers.get_all(mime.FILED_COPY_HEADER)
+                                == [str(message.send_ref)]
+                                and headers.get_all("To") == [message.recipient]
+                            )
+                    if not found:
+                        ledger.finish(
+                            claim,
+                            self,
+                            status=Status.HELD,
+                            error="file_copy_identity_unverified",
+                        )
+                        return
+                else:
                     data = build_email(
                         message,
                         message.frozen_subject,
@@ -995,7 +1065,26 @@ class FileCopy:
                         html=page,
                         extra_headers={mime.FILED_COPY_HEADER: str(message.send_ref)},
                     )
+                    with transaction.atomic():
+                        self.lock_subject(claim)
+                        ledger.fence_subject(
+                            claim,
+                            kind=self.kind,
+                            subject_type="application",
+                            subject_id=message.application.public_ref,
+                        )
+                        current = self._accepted_attempt(claim)
+                        if current is None or current.filed_copy_state != "pending":
+                            ledger.finish(
+                                claim,
+                                self,
+                                status=Status.HELD,
+                                error="file_copy_evidence_unverified",
+                            )
+                            return
                     client.append(settings.CATALYST_MAIL_SENT_FOLDER, data)
+        except ledger.LeaseLost:
+            return
         except (MailboxError, *NETWORK_ERRORS) as exc:
             ledger.fail_or_retry(
                 claim,
@@ -1013,6 +1102,6 @@ class FileCopy:
             self,
             status=Status.DONE,
             write=lambda: OutboundMessage.objects.filter(
-                approved_message=message, filed_copy_state="pending"
+                pk=attempt.pk, filed_copy_state="pending"
             ).update(filed_copy_state="filed"),
         )
