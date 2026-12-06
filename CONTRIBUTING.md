@@ -65,6 +65,9 @@ Use an imperative Conventional Commit subject and the required body in
 [the commit template](.gitmessage). Record the reason, change, architectural impact, verification,
 risk and rollback, and references. The tracked template can be supplied to Git with
 `git commit -t .gitmessage`. This repository does not enable it in a developer's local Git config.
+Before publishing an implementation candidate, run the [source commit evidence check](000-docs/009-DR-STND-developer-workflow-and-quality-contract.md#commit-and-review-evidence)
+over its exact base and head. Identify the preparer and directing authority separately from Git identity
+and obtain independent review on the resulting revision.
 
 ### Code Style
 
