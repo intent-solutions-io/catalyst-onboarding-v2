@@ -553,10 +553,7 @@ The file is `{"members": [...]}`; each entry has `email`, `display_name`,
 optionally `nda_envelope_id` with `nda_version` and `mailbox_local_part` (the domain is
 `--mailbox-domain`, default `CATALYST_PROVISIONING_DOMAIN`). The report gives counts, the outcome
 of each entry by its index, refusal codes and public references, never an address, name or
-envelope id. Exit 0 when every entry is adopted or unchanged, 1 when one is refused. Erasing an
-attached person clears every row the attachment wrote (`erasure.catalog`); a later re-run of the
-same file would attach them again, so the owner removes an erased person from the file. Tests:
-`tests/test_member_adopt.py`.
+envelope id. Exit 0 when every entry is adopted or unchanged, 1 when one is refused. Local erasure scrubs the adoption event payload. Historical agreement-on-file material can remain under review, and an unattached import capture can still exist. Retire the old input roster in accordance with the applicable privacy decision. If the surviving records cannot exclude an earlier erased adoption, the committing service requires independent evidence before creating another active dossier. Reusing an old input, changing the address or claiming the same agreement under a different name cannot settle that question. Tests: `tests/test_member_adopt.py`.
 
 ## 18. Commissioning historical evidence for a single outbound obligation
 
@@ -573,3 +570,6 @@ The November 3 import is a bounded snapshot. The November 11 retirement fenced t
 | Correspondence | Correspondence operator matches the exact obligation to frozen messages, historical sends, SMTP acceptance, Sent filing and uncertain effects. A failed filing cannot authorize retransmission. |
 
 For one isolated synthetic obligation, run the existing compiler with the exact scope digest and effect. Use each publisher's restricted, bounded regular export at its designated source path. Demonstrate that a complete current bundle permits that obligation on both applicable runtime roles. Remove a source, let the observation expire, and change the input in separate trials. Each trial must withhold clearance. Confirm the service roles cannot publish, substitute or extend the observations. Recheck after configuration rendering, service recreation and restore. Retain aggregate findings and restricted evidence digests with observation times and responsible operators. Use a verified, scoped producer and atomic publication for each source. A correctly shaped fixture exercises the software only. Production activation needs actual authoritative coverage and a separate release decision.
+
+
+For an adoption that overlaps incomplete erasure history, bind the independent review to the exact input digest, proving historical instrument and current suppression evidence. All seven findings must authorize the historical adoption purpose. Establish an existing member, unclaimed historical instruments and exclusion of a previously erased adoption. An ordinary new-onboarding clearance or an invitation cannot authorize reconstructing erased information. If the evidence cannot exclude the prior subject or instrument, keep the dossier uncreated. No additional identity lookup archive is required.

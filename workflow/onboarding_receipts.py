@@ -37,6 +37,16 @@ SERVICE = {"service_correspondence", "identity_confirmation", "withdrawal_confir
 
 
 def required_findings(effect):
+    if effect == "historical_member_adoption":
+        return {
+            "flask_history": "historical_source_reconciled",
+            "django_history": "prior_erased_adoption_excluded",
+            "identity": "same_subject_verified",
+            "membership": "existing_member_verified",
+            "mailbox": "ownership_reconciled",
+            "agreements": "historical_instruments_unclaimed",
+            "correspondence": "no_outbound_obligation",
+        }
     service = effect in SERVICE
     return {
         "flask_history": "history_complete",

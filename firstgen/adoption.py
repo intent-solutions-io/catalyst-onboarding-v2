@@ -41,7 +41,7 @@ from dataclasses import asdict, dataclass
 
 from django.conf import settings
 from django.db import IntegrityError, connection, transaction
-from django.db.models import Q
+from django.db.models import Count, Max, Q
 from django.utils import timezone
 
 from agreements import provider
@@ -226,6 +226,57 @@ def nda_record(envelope: str):
     return records[0] if records else None
 
 
+def _mailbox_digests(ua_record):
+    facts = {"source": "existing_member", "ua_record": ua_record}
+    return {
+        "prerequisite_digest": _digest(facts),
+        "approval_digest": _digest({**facts, "approval": True}),
+    }
+
+
+def _check_missing_claims(entry, input_digest, ua):
+    """A tombstoned event no longer proves which historical envelopes were already used."""
+    missing = ApplicationEvent.objects.filter(kind=EVENT).exclude(
+        data__has_keys=["ua_record", "ua_envelope_id", "nda_envelope_id"]
+    )
+    coverage = missing.aggregate(
+        missing_claims=Count("pk"), last_missing_claim=Max("pk")
+    )
+    if not coverage["missing_claims"]:
+        return
+
+    # An adoption with a mailbox also bound its UA proving row in immutable
+    # provisioning digests. This surviving claim applies in either envelope role.
+    requests = ProvisioningRequest.objects.filter(
+        application_id__in=missing.values("application_id"), method="checklist"
+    )
+    candidates = {ua.pk}
+    if entry.nda_envelope:
+        candidates.update(
+            ImportedRecord.objects.filter(
+                v1_table="ua_details_capture", data__envelope_id=entry.nda_envelope
+            ).values_list("pk", flat=True)
+        )
+    if any(requests.filter(**_mailbox_digests(pk)).exists() for pk in candidates):
+        raise Refused("historical_envelope_already_adopted")
+
+    # Even a recently imported capture could have been an earlier unrecorded NDA.
+    # Only independent, subject- and envelope-specific disjointness can clear this gap.
+    from workflow.onboarding_guard import independent_disposition
+
+    problem = independent_disposition(
+        {
+            "version": 1,
+            "effect": "historical_member_adoption",
+            "input": input_digest,
+            "ua_record": ua.pk,
+            **coverage,
+        }
+    )
+    if problem:
+        raise Refused(problem)
+
+
 def adopt(
     entry: Entry, recorder: str, domain: str, created: Counter
 ) -> tuple[str, Application]:
@@ -267,6 +318,7 @@ def adopt(
         raise Refused("mailbox_domain_not_configured")
     ua = proof(entry.ua_envelope)
     nda = nda_record(entry.nda_envelope)
+    _check_missing_claims(entry, digest, ua)
     if (
         entry.local_part
         and AddressReservation.objects.filter(
@@ -310,15 +362,13 @@ def adopt(
             basis="reviewed_exception",
             reviewed_by=ACTOR,
         )
-        facts = {"source": "existing_member", "ua_record": ua.pk}
         ProvisioningRequest.objects.create(
             application=app,
             reservation=reservation,
             method="checklist",
             quota_mb=settings.CATALYST_PROVISIONING_QUOTA_MB,
             send_limit=settings.CATALYST_PROVISIONING_SEND_LIMIT,
-            prerequisite_digest=_digest(facts),
-            approval_digest=_digest({**facts, "approval": True}),
+            **_mailbox_digests(ua.pk),
             status="active",
             approved_by=f"owner:{recorder}",
             approved_at=timezone.now(),

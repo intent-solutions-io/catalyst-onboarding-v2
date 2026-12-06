@@ -134,7 +134,7 @@ def write(tmp_path, entries, name="members.json"):
     return str(path)
 
 
-def adopt(path, *extra, recorder=RECORDER, domain=DOMAIN):
+def adopt(path, *extra, recorder=RECORDER, domain=DOMAIN, receipt_directory=None):
     """The command as the owner, whatever its exit status. Returns (process, report or None)."""
     from django.conf import settings
     from django.db import connection
@@ -142,6 +142,21 @@ def adopt(path, *extra, recorder=RECORDER, domain=DOMAIN):
     args = ["catalyst_member_adopt", "--input", path, "--recorded-by", recorder, *extra]
     if domain is not None:
         args += ["--mailbox-domain", domain]
+    if receipt_directory is not None:
+        # Only this isolated owner process sees the synthetic custodian's directory.
+        args = [
+            "shell",
+            "--verbosity",
+            "0",
+            "-c",
+            (
+                "from pathlib import Path; import os; from workflow import onboarding_guard; "
+                "from django.core.management import call_command; "
+                f"onboarding_guard.DIRECTORY = Path({str(receipt_directory)!r}); "
+                "onboarding_guard.TRUSTED_UID = os.getuid(); "
+                f"call_command(*{args!r})"
+            ),
+        ]
     result = run(
         [sys.executable, "manage.py", *args],
         CATALYST_DB_NAME=connection.settings_dict["NAME"],
@@ -855,7 +870,7 @@ def test_dy7_5_the_proving_record_is_locked_before_the_adoption_check():
 
 
 def test_dy7_5_erasing_an_adopted_member_clears_everything_the_adoption_wrote(
-    snapshot, tmp_path, privileged_reset, decided
+    snapshot, v1, tmp_path, privileged_reset, decided
 ):  # noqa: F811
     result, _ = adopt(write(tmp_path, [zeph()]))
     assert result.returncode == 0, result.stderr
@@ -889,4 +904,117 @@ def test_dy7_5_erasing_an_adopted_member_clears_everything_the_adoption_wrote(
         "applications_memberagreementonfile"
     }
     assert MemberAgreementOnFile.objects.filter(email_key=ZEPH[1]).exists()
-    assert ApplicationEvent.objects.get(application=app, kind=adoption.EVENT).data == {}
+    tombstone = ApplicationEvent.objects.get(application=app, kind=adoption.EVENT)
+    assert tombstone.data == {}
+
+    # The old optional NDA had no import row. A later snapshot supplying a UA
+    # capture under that identifier cannot prove the envelope was unclaimed.
+    old_nda = zeph()["nda_envelope_id"]
+    v1.insert(
+        "ua_details_capture",
+        envelope_id=old_nda,
+        outcome="written",
+        completed_at=v1.at(20),
+        first_seen_at=v1.at(20),
+        updated_at=v1.at(20),
+    )
+    manage_as_owner("catalyst_import_v1", "--source-dsn", v1.dsn, "--run-by", RECORDER)
+    later_capture = ImportedRecord.objects.get(
+        v1_table="ua_details_capture", data__envelope_id=old_nda
+    )
+    assert later_capture.imported_at >= tombstone.occurred_at
+
+    known_replays = [
+        zeph(),
+        entry(*QUILL, envelope=OUTSIDE[0]),
+        entry(
+            *QUILL,
+            envelope=OUTSIDE[1],
+            nda_envelope_id=OUTSIDE[0],
+            nda_version="nda-v1",
+        ),
+    ]
+    uncertain = [
+        entry(*QUILL, envelope=old_nda),
+        entry(
+            *QUILL, envelope=OUTSIDE[1], nda_envelope_id=old_nda, nda_version="nda-v1"
+        ),
+    ]
+    unrelated = entry(*QUILL, envelope=OUTSIDE[1])
+    before = (
+        Application.objects.count(),
+        PendingAction.objects.count(),
+        OutboundMessage.objects.count(),
+    )
+    result, report = adopt(write(tmp_path, known_replays + uncertain + [unrelated]))
+    assert result.returncode == 1 and report["created"] == {}
+    assert report["refusals"] == {
+        "historical_envelope_already_adopted": len(known_replays),
+        "onboarding_history_unverified": len(uncertain) + 1,
+    }
+    assert (
+        Application.objects.count(),
+        PendingAction.objects.count(),
+        OutboundMessage.objects.count(),
+    ) == before
+
+    import time
+    from workflow import onboarding_receipts
+
+    protected = tmp_path / "isolated-owner-receipts"
+    protected.mkdir(mode=0o700)
+    now = int(time.time())
+    for candidate in known_replays + [unrelated]:
+        parsed = adoption.parse(candidate)
+        capture = ImportedRecord.objects.get(
+            v1_table="ua_details_capture", data__envelope_id=parsed.ua_envelope
+        )
+        effect = "historical_member_adoption"
+        scope = onboarding_receipts.digest(
+            {
+                "version": 1,
+                "effect": effect,
+                "input": parsed.digest(DOMAIN),
+                "ua_record": capture.pk,
+                "missing_claims": 1,
+                "last_missing_claim": tombstone.pk,
+            }
+        )
+        observations = {
+            source: {
+                "scope": scope,
+                "finding": finding,
+                "receipt_sha256": onboarding_receipts.digest([source, scope]),
+                "observed_at": now,
+                "expires_at": now + 600,
+            }
+            for source, finding in onboarding_receipts.required_findings(effect).items()
+        }
+        path = protected / (scope + ".json")
+        path.write_text(json.dumps(observations))
+        path.chmod(0o600)
+
+    # Independent assertions cannot override the retained local UA claim in
+    # either role. Only an affirmative receipt for the unrelated input clears it.
+    result, report = adopt(
+        write(tmp_path, known_replays + [unrelated]), receipt_directory=protected
+    )
+    assert result.returncode == 1 and report["counts"] == {
+        "adopted": 1,
+        "unchanged": 0,
+        "refused": 3,
+    }
+    assert report["refusals"] == {"historical_envelope_already_adopted": 3}
+    assert report["entries"][-1]["outcome"] == "adopted"
+    app.refresh_from_db()
+    assert app.email_key == f"erased:{app.public_ref}"
+    assert not Application.objects.filter(email_key=ZEPH[1]).exists()
+    assert (
+        Application.objects.count(),
+        PendingAction.objects.count(),
+        OutboundMessage.objects.count(),
+    ) == (
+        before[0] + 1,
+        before[1],
+        before[2],
+    )

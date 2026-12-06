@@ -297,3 +297,55 @@ def test_independent_source_coverage_binds_the_first_credential_to_the_same_new_
         receipts.main(args)
     assert refused.value.code == 1
     assert capsys.readouterr().out == ""
+
+
+def test_erasure_reconciliation_evidence_is_specific_to_one_historical_adoption(
+    tmp_path, monkeypatch
+):
+    import os
+    from workflow import onboarding_guard, onboarding_receipts as receipts
+
+    scope = {
+        "effect": "historical_member_adoption",
+        "input": receipts.digest("reviewed entry"),
+    }
+    key = receipts.digest(scope)
+    observed = int(time.time())
+    monkeypatch.setattr(onboarding_guard, "DIRECTORY", tmp_path)
+    monkeypatch.setattr(onboarding_guard, "TRUSTED_UID", os.getuid())
+    bundle = tmp_path / (key + ".json")
+    assert onboarding_guard.independent_disposition(scope) == onboarding_guard.HISTORY
+    facts = {
+        source: {
+            "scope": key,
+            "finding": finding,
+            "receipt_sha256": receipts.digest(["synthetic adoption evidence", source]),
+            "observed_at": observed,
+            "expires_at": observed + 60,
+        }
+        for source, finding in receipts.required_findings(
+            "historical_member_adoption"
+        ).items()
+    }
+    assert facts["django_history"]["finding"] == "prior_erased_adoption_excluded"
+    assert facts["agreements"]["finding"] == "historical_instruments_unclaimed"
+    assert facts["membership"]["finding"] == "existing_member_verified"
+    bundle.write_text(json.dumps(facts))
+    bundle.chmod(0o640)
+    assert onboarding_guard.independent_disposition(scope) == ""
+    assert (
+        onboarding_guard.independent_disposition({**scope, "input": "different"})
+        == onboarding_guard.HISTORY
+    )
+    for source in ("django_history", "membership", "agreements", "correspondence"):
+        effects = {
+            **facts,
+            source: {
+                **facts[source],
+                "finding": receipts.required_findings("initial_welcome")[source],
+            },
+        }
+        bundle.write_text(json.dumps(effects))
+        assert (
+            onboarding_guard.independent_disposition(scope) == onboarding_guard.INVALID
+        )
