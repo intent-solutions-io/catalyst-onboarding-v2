@@ -12,8 +12,8 @@ Every restored instance that is live is checked against Documenso:
 
 Then every envelope Catalyst may have created after the backup is listed (9kg.76): the team's documents from every
 template, newest first, back to an hour before the backup's start, so a template the restored tables do not know is
-covered too. An envelope with Catalyst's key shape that no restored instance or attempt names, by envelope id or
-external key, was created for an agreement the restore dropped; the restored system would create and distribute a
+covered too. An envelope with Catalyst's key shape whose ID is absent from the restored instances, attempts and
+positively matched case observations represents an unaccounted provider object; the restored system would create and distribute a
 second one to the same signer, so it opens one `restore_effect_envelope` item keyed by the envelope id, which the
 report also lists (the application is attached when exactly one verified applicant is a signer). The owner looks the
 envelope up at Documenso and cancels or keeps it before the restored system issues its own, then resolves the item.
@@ -59,13 +59,8 @@ KEY = re.compile(
 )  # handlers.new_key: an envelope without it is not Catalyst's (one writer per team)
 
 
-def _restored_envelope(instance, since):
+def _direct_envelope(instance):
     """Return whether a case needs review and any gap that independently prevents lifting the hold."""
-    if not instance.envelope_id:
-        floor = since or timezone.now() - timedelta(days=30)
-        found, complete = handlers.search(instance, instance.external_key, floor)
-        return bool(found), "" if complete else "incomplete:instance_listing"
-
     binding = provider.legacy_binding(instance.envelope_id)
     if instance.external_key.startswith("ag_"):
         owned = not binding and KEY.fullmatch(instance.external_key)
@@ -115,9 +110,20 @@ def read_envelopes(since, opener) -> dict:
             "unknown_envelopes": [],
         }
     items, instance_gap = 0, ""
+    case_envelope_ids = set()
+    floor = since or timezone.now() - timedelta(days=30)
     for checked, instance in enumerate(instances):
         try:
-            moved, gap = _restored_envelope(instance, since)
+            if instance.envelope_id:
+                moved, gap = _direct_envelope(instance)
+                review_ids = [instance.envelope_id] if moved else []
+            else:
+                found, complete = handlers.search(
+                    instance, instance.external_key, floor
+                )
+                review_ids = sorted({env.id for env in found})
+                gap = "" if complete else "incomplete:instance_listing"
+                case_envelope_ids.update(review_ids)
             if gap and not instance_gap:
                 instance_gap = gap
         except provider.ProviderError as exc:
@@ -128,25 +134,27 @@ def read_envelopes(since, opener) -> dict:
                 "unknown": 0,
                 "unknown_envelopes": [],
             }
-        if moved:
+        for envelope_id in review_ids:
+            key = f"agreement:{instance.public_id}"
+            details = {
+                "instance": str(instance.public_id),
+                "had_envelope": bool(instance.envelope_id),
+            }
+            if not instance.envelope_id:
+                # A creation key can produce siblings. A previous disposition may clear only this concrete object.
+                key = f"{key}:{envelope_id}"
+                details["envelope_id"] = envelope_id
             with transaction.atomic():
-                if opener(
-                    ITEM_ENVELOPE,
-                    f"agreement:{instance.public_id}",
-                    application=instance.application,
-                ):
+                if opener(ITEM_ENVELOPE, key, application=instance.application):
                     event(
                         instance.application,
                         "restore_effect_envelope",
-                        {
-                            "instance": str(instance.public_id),
-                            "had_envelope": bool(instance.envelope_id),
-                        },
+                        details,
                         actor_ref=ACTOR,
                     )
                     items += 1
     try:
-        unknown, status = _unknown_envelopes(since)
+        unknown, status = _unknown_envelopes(since, case_envelope_ids)
     except provider.ProviderError as exc:
         return {
             "status": f"unreachable:{exc.code}",
@@ -178,7 +186,7 @@ def read_envelopes(since, opener) -> dict:
     }
 
 
-def _unknown_envelopes(since) -> tuple[list, str]:
+def _unknown_envelopes(since, case_envelope_ids) -> tuple[list, str]:
     """Catalyst-keyed envelopes created since an hour before the backup's start that no restored row names, and the
     listing's status: "ok" only when it provably reached the floor or its end."""
     floor = (since or (timezone.now() - timedelta(days=30))) - timedelta(hours=1)
@@ -191,9 +199,7 @@ def _unknown_envelopes(since) -> tuple[list, str]:
             "envelope_id", flat=True
         )
     )
-    keys = set(AgreementInstance.objects.values_list("external_key", flat=True)) | set(
-        EnvelopeAttempt.objects.values_list("external_key", flat=True)
-    )
+    ids.update(case_envelope_ids)
     unknown, last = [], None
     for page in range(1, settings.CATALYST_AGREEMENT_LIST_PAGES + 1):
         batch, reached = provider.find_recent(page), False
@@ -214,9 +220,9 @@ def _unknown_envelopes(since) -> tuple[list, str]:
                 env.type == "DOCUMENT"
                 and KEY.fullmatch(env.external_id or "")
                 and env.id not in ids
-                and env.external_id not in keys
             ):
                 unknown.append(env)
+                ids.add(env.id)  # a repeated listing observation is one provider object
         if reached or len(batch) < settings.CATALYST_AGREEMENT_LIST_PAGE_SIZE:
             return (
                 unknown,

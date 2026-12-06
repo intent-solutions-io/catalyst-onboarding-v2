@@ -466,7 +466,7 @@ def test_restore_distinguishes_empty_matched_and_incomplete_instance_listings(
     assert not items(app, restore.ITEM_ENVELOPE).exists()
 
     def add(key):
-        r.fake.add_envelope(
+        return r.fake.add_envelope(
             template_ref=r.template.provider_template_ref,
             external_id=key,
             status="PENDING",
@@ -475,25 +475,41 @@ def test_restore_distinguishes_empty_matched_and_incomplete_instance_listings(
 
     settings.CATALYST_AGREEMENT_LIST_PAGE_SIZE = 1
     settings.CATALYST_AGREEMENT_LIST_PAGES = 1
-    add(instance.external_key)
+    first = add(instance.external_key)["id"]
+    single = restore.read_envelopes(None, opener)
+    assert (single["items"], single["unknown"]) == (1, 0)
+    assert (
+        items(app, restore.ITEM_ENVELOPE).get().dedupe_key
+        == f"agreement:{instance.public_id}:{first}"
+    )
     add("another_key")
     incomplete = restore.read_envelopes(None, opener)
     assert (incomplete["status"], incomplete["items"]) == (
         "incomplete:instance_listing",
         0,
     )
-    add(instance.external_key)
+    sibling = add(instance.external_key)["id"]
     partial = restore.read_envelopes(None, opener)
     assert (partial["status"], partial["items"]) == ("incomplete:instance_listing", 1)
     assert (
-        items(app, restore.ITEM_ENVELOPE).get().dedupe_key
-        == f"agreement:{instance.public_id}"
-    )
+        partial["unknown"] == 0
+    )  # the concrete sibling already has its own scoped case review
+    assert set(
+        items(app, restore.ITEM_ENVELOPE).values_list("dedupe_key", flat=True)
+    ) == {
+        f"agreement:{instance.public_id}:{first}",
+        f"agreement:{instance.public_id}:{sibling}",
+    }
+    assert set(
+        app.events.filter(kind="restore_effect_envelope").values_list(
+            "data__envelope_id", flat=True
+        )
+    ) == {first, sibling}
 
     settings.CATALYST_AGREEMENT_LIST_PAGES = 8
     complete = restore.read_envelopes(None, opener)
-    assert (complete["status"], complete["items"]) == ("ok", 0)
-    assert items(app, restore.ITEM_ENVELOPE).count() == 1
+    assert (complete["status"], complete["items"], complete["unknown"]) == ("ok", 0, 0)
+    assert items(app, restore.ITEM_ENVELOPE).count() == 2
     assert not r.fake.calls("POST", "/envelope/use") and not r.fake.calls(
         "POST", "/envelope/cancel"
     )
@@ -521,8 +537,17 @@ def test_restore_holds_when_a_direct_envelope_read_cannot_attest_identity_or_sta
             patch.setitem(envelope, field, invalid)
             evidence = restore.read_envelopes(None, opener)
             assert evidence["status"] == f"incomplete:envelope_{reason}"
-    assert items(app, restore.ITEM_ENVELOPE).count() == 1
-    assert restore.read_envelopes(None, opener)["status"] == "ok"
+            if field == "id":
+                # The independent team listing also sees this distinct ID on the creation key.
+                assert evidence["unknown_envelopes"] == [invalid]
+    assert set(
+        items(app, restore.ITEM_ENVELOPE).values_list("dedupe_key", flat=True)
+    ) == {
+        f"agreement:{instance.public_id}",
+        "unknown_envelope:sibling_envelope",
+    }
+    restored = restore.read_envelopes(None, opener)
+    assert (restored["status"], restored["items"], restored["unknown"]) == ("ok", 0, 0)
     assert not r.fake.calls("POST", "/envelope/cancel")
 
 

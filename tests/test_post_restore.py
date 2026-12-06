@@ -1672,15 +1672,15 @@ def test_9kg_76_an_envelope_created_for_an_agreement_the_restore_dropped_opens_a
     assert (
         agreements_restore.read_envelopes(None, opener)["unknown"] == 0
     )  # every envelope is a restored row's
-    # Not Catalyst's (another writer's key shape) and Catalyst's own restored keys are never reported.
+    # Another writer's key is outside scope. A separate provider ID under our restored key is a real sibling.
     _late_envelope(pv, instance, "legacy-envelope-key")
-    _late_envelope(pv, instance, instance.external_key)
+    sibling = _late_envelope(pv, instance, instance.external_key)
     assert agreements_restore.read_envelopes(None, opener) == {
         "status": "ok",
         "checked": 2,
-        "items": 0,
-        "unknown": 0,
-        "unknown_envelopes": [],
+        "items": 1,
+        "unknown": 1,
+        "unknown_envelopes": [sibling["id"]],
     }
     late = _late_envelope(
         pv, instance, f"ag_{secrets.token_hex(16)}"
@@ -1689,8 +1689,8 @@ def test_9kg_76_an_envelope_created_for_an_agreement_the_restore_dropped_opens_a
         "status": "ok",
         "checked": 2,
         "items": 1,
-        "unknown": 1,
-        "unknown_envelopes": [late["id"]],
+        "unknown": 2,
+        "unknown_envelopes": sorted([late["id"], sibling["id"]]),
     }
     # Keyed by the envelope id, so the owner can look it up at Documenso (review of PR #119); never an address.
     [item] = StaffItem.objects.filter(
@@ -1699,13 +1699,15 @@ def test_9kg_76_an_envelope_created_for_an_agreement_the_restore_dropped_opens_a
     )
     assert item.application == app  # the signer is this applicant's verified address
     [event] = ApplicationEvent.objects.filter(
-        application=app, kind="restore_effect_unknown_envelope"
+        application=app,
+        kind="restore_effect_unknown_envelope",
+        data__envelope_id=late["id"],
     )
     assert event.data == {"envelope_id": late["id"]} and "@" not in json.dumps(
         event.data
     )
     again = agreements_restore.read_envelopes(None, opener)
-    assert again["unknown"] == 1 and again["items"] == 0  # opened once
+    assert again["unknown"] == 2 and again["items"] == 0  # opened once
     # An envelope from before the backup's start (less the hour's margin) is the backup's own business, not an effect.
     assert (
         agreements_restore.read_envelopes(timezone.now() + timedelta(hours=2), opener)[
@@ -1758,6 +1760,24 @@ def test_9kg_76_the_listing_fails_closed(pv, monkeypatch, settings):
     assert (
         result["status"] == "incomplete:listing_limit" and result["unknown"] == 2
     )  # what it saw is still reported
+    # Page overlap repeats the same provider identity. Keep the incomplete outcome and count the ID once.
+    find_recent = agreements_restore.provider.find_recent
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            agreements_restore.provider, "find_recent", lambda page: find_recent(1)
+        )
+        overlap = agreements_restore.read_envelopes(None, opener)
+    assert (
+        overlap["status"],
+        overlap["unknown"],
+        overlap["unknown_envelopes"],
+        overlap["items"],
+    ) == (
+        "incomplete:listing_limit",
+        1,
+        [late[-1]],
+        0,
+    )
     settings.CATALYST_AGREEMENT_LIST_PAGES = 20
     assert agreements_restore.read_envelopes(None, opener)["status"] == "ok"
     # A provider that omits the page count: the listing ends only on a short page, so nothing is skipped.
