@@ -8,7 +8,7 @@ The owner requires one authorized initiative, one active implementation branch a
 PR through reviewed merge and evidence-backed closure. Before editing, run the session preflight in
 [the workflow contract](000-docs/009-DR-STND-developer-workflow-and-quality-contract.md#owner-governance-for-sequential-development-2026-12-04).
 Resume the active Bead after handoff. Inventory conflicts and preserve unique work. Owner-authorized
-exceptions require a recorded return path. This policy takes precedence over managed Beads defaults.
+exceptions require a recorded return path. This policy takes precedence over managed Beads defaults. For task authority, product decisions and fresh-checkout guidance, see [009 §1.1](000-docs/009-DR-STND-developer-workflow-and-quality-contract.md#11-finding-the-governing-source).
 
 ## Getting Started
 

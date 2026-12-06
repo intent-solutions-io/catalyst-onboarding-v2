@@ -115,8 +115,7 @@ the audit command is in `009` section 5.1. If `.claude/agents/` changes, run
 
 ## Task tracking and memory
 
-Use the Beads CLI (`bd`) and the project skill `.agents/skills/beads/SKILL.md`. Inspect existing
-work, create or claim a bounded bead before implementation, and record validation and handoff evidence.
+Use the Beads CLI (`bd`) and the tracked [source and authority guide](000-docs/009-DR-STND-developer-workflow-and-quality-contract.md#11-finding-the-governing-source). A locally installed Beads skill can supplement the tracked procedure. Inspect the active shared Bead before implementation and record verification and handoff evidence there.
 Run `bd prime` when context is missing or stale. Never hand-edit `.beads/issues.jsonl`.
 
 Use `bd remember` for persistent project knowledge; do not create Markdown task lists or repository

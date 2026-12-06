@@ -30,7 +30,7 @@ A fresh session reads this file first, then follows the links. Each fact has one
 | What the first implementation slice includes, excludes and must prove | `005-AT-DSGN-technical-spec.md` section S1 (tests `TEST-S1-`) |
 | Who may authorize what, which policies are still open, how work is phased | this document, sections 4 to 7 |
 | Where the project stands today | `006-LS-STAT-status.md` |
-| How development work is authorized, checked and published | `009` (workflow contract), `010` (hooks and memory), `007`/`008` (specialist agents) |
+| How development work is authorized, checked and published | [009 §1.1](009-DR-STND-developer-workflow-and-quality-contract.md#11-finding-the-governing-source) (authority and workflow contract), `010` (hooks and memory), `007`/`008` (specialist agents) |
 | Who owns candidate selection quality, how the selection standard changes, which milestone needs what | this document, section 11; methods and validation in `019` |
 
 Task state lives only in Beads. Bead identifiers appear in this document once, in section 7, so the
