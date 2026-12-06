@@ -317,3 +317,86 @@ outward actions. Where those confirmations cannot be recovered, keep the hold an
 obtain fresh identity evidence through the authorized procedure. Record the affected
 scope and resolution in restricted restoration evidence. The risk and follow-up owners
 are documented in [remediation 097](../../000-docs/000-aars/097-AA-AACR-remediation-a07-workflow-architecture-and-recovery.md).
+
+### Ciphertext-only independent journal custody
+
+The receiver-initiated v2 cycle uses the existing home backup receiver, age,
+OpenSSH signatures and a separately authorized protected verifier. The v1 clear
+export remains internal to the source helper. The receiver stores signed age
+packets by digest. Only the isolated verifier holds decryption access. Commission
+this lane after candidate acceptance, using the estate custody and access controls.
+
+1. Bind the source, receiver and verifier SSH host keys and use three distinct
+   role signing identities. Pin their public identities as `source`, `receiver`
+   and `verifier` in an OpenSSH allowed-signers file. Bind the age recipients
+   to the designated recovery custodian and verify recovery without the source.
+   Enforce a fixed absolute executable path and trusted PATH on all endpoints.
+2. For each remote principal install a root-owned wrapper with fixed environment
+   and the literal role argument to `journal-cipher-command.sh`. Enroll a dedicated
+   transport public key with `restrict,command="..."`. Disable shell/PTY,
+   forwarding, user environment and unrelated operations. The source accepts
+   `export-sealed-v2` and `ack-verified-v2`; the store accepts `fetch-stored-v2`
+   from the verifier; the verifier accepts only `verify-stored-v2`. Never expose
+   the native export or the local `recover` mode to a transport principal.
+3. Configure absolute paths with the `CATALYST_JOURNAL_` prefix. The source
+   needs `SOURCE_HELPER` (the native source gateway), `RECIPIENTS`,
+   `SIGNING_KEY` and `ALLOWED_SIGNERS`. The ciphertext receiver needs `STORE`,
+   `SIGNING_KEY`, `ALLOWED_SIGNERS` and a site-sized free-space floor
+   `RESERVE_BYTES`. Use the designated independent mounted
+   volume, restrict its private directory to the custodian, provision
+   `.ciphertext-store` and `.cycle` there, and leave the bare mountpoint
+   unprovisioned. Maintain the existing separate root sealing and access boundary.
+4. The protected verifier needs `RECOVERY_IDENTITY`, `SIGNING_KEY`,
+   `ALLOWED_SIGNERS`, `CHECK_HELPER` (pinned
+   `python -m workflow.journal_gateway check`), `FETCH_HELPER` (pinned SSH to
+   the receiving host, invoking `fetch-stored-v2`), `CHECKPOINT` and
+   `BACKUP_ANCHOR`. Prevent core dumps, uncontrolled swap, terminal logging,
+   applicant access and outbound application effects. Retain checkpoint and
+   signed proofs independently of the source with custodian-controlled access.
+   Seed mode-0700 checkpoint storage with the `.verifier` marker and, **only
+   for attributable first enrollment**, `head.json` containing a `head` string
+   in native identity:sequence:hash format. Pin the separate backup anchor
+   from the independently authenticated recovery set. A bootstrap has no
+   earlier independent-custody date. If state disappears or conflicts, stop
+   and reconcile the independently retained evidence.
+5. Schedule `journal-cipher-cycle.sh` on the receiver using the existing pull
+   mechanism and pinned SSH aliases `journal-source` and `journal-verifier`
+   in `CATALYST_JOURNAL_SSH_CONFIG`. Verify the mount, refusal boundaries,
+   initial and subsequent scheduled receipts, independent fetch and lag before
+   admitting the channel. Only a signed verification following actual readback,
+   decryption and both anchor checks can acknowledge the native export.
+   A missing predecessor, stale receipt, failed fsync, oversize transfer or
+   inaccessible verifier requires operator reconciliation. Bound this whole-file
+   transport to 64 MiB and monitor size and journal growth before reaching it.
+   Each fresh cycle retains a full object even at an unchanged head. Estimate
+   the capacity from packet size × scheduled cycles × retention horizon plus
+   growth and reserve. Verify the filesystem quota, free-space alert, protection
+   of the oldest recoverable anchor and separately approved expiry procedure
+   before activation. The receiver refuses new objects below its reserve.
+   This code never prunes the receiver.
+6. During an approved drill, obtain the object digest from the current protected
+   checkpoint. Pipe the digest to local `journal_ciphertext.py recover` in the
+   isolated verifier. Stream its output directly to the native
+   `journal_gateway receive --stage STAGE --to COPY` on the protected recovery
+   target. Provision both private directories through the native procedure above.
+   Keep plaintext out of the ciphertext store, logs and terminal. Use the native
+   restore against the verified copy, preserve the hold and reconcile destroyed
+   keys, identities, erasures and external effects before assessing lift.
+
+### Changes while the application-health check remains down
+
+Keep the host timer, dead-man alert and email transitions. On the already
+authorized estate observer use the existing quarter-hour application-health
+runner and its incident destination. Run `health_changes.py --state DIR`
+with a custodian-owned mode-0700 directory and the pre-existing protected
+project credential. Set `CATALYST_HEALTH_CHECK_ID`, `HC_API_KEY` and
+`CATALYST_HEALTH_FLOOR_NOTIFY` (absolute path of the estate floor notifier)
+there. Reading the confirmed ping body requires the project credential.
+No additional secret belongs on the serving host. Bootstrap once with
+`--bootstrap-at N` after confirming the current sample and active findings.
+A changed set must reach the notifier before advancing its cursor. Gaps,
+a replaced check, unexpected payloads or failed dispatch need an operator
+alert from the existing job-failure route; never reset a cursor automatically.
+A crash between notification and checkpoint can repeat the numbered alert.
+Verify tagged additions and resolutions against the operator destination before
+accepting this observer in production.

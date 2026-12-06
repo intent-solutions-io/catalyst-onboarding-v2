@@ -1568,6 +1568,7 @@ P6_CASES = {
         "test_release::test_6b10_the_image_workflow_attests_only_main_and_pushes_nowhere",
     ],
     "TEST-P6-38": [
+        "test_health_changes::test_confirmed_changes_retry_in_sequence_and_skip_unchanged_samples",
         "test_staging_alerts::test_6b12_an_alert_carries_signal_codes_and_nothing_else",
         "test_system_health::test_6b4_the_report_never_carries_applicant_data",
     ],
@@ -1854,6 +1855,7 @@ P6_SUPPORTING = {
         "test_journal_gateway::test_bad_streams_and_staged_receipts_preserve_receiver_and_watermark",
         "test_journal_gateway::test_oversized_receipt_and_overlapping_paths_refuse",
         "test_journal_gateway::test_cli_export_receive_ack_needs_no_database_or_production_settings",
+        "test_journal_gateway::test_isolated_checker_requires_both_pinned_anchors_before_returning_receipt",
         "test_journal_pull::test_only_a_verified_receiver_receipt_marks_the_current_export_shipped",
         "test_journal_pull::test_corrupted_or_mixed_packages_never_overwrite_the_receiver",
         "test_journal_pull::test_a_lost_source_tail_refuses_acknowledgment_and_cannot_replace_the_receiver",

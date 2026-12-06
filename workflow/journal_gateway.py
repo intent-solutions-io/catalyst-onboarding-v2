@@ -8,6 +8,7 @@ Only a trusted receiver may submit acknowledgments; this is not proof of host lo
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import sys
 
@@ -62,6 +63,23 @@ def receive_stream(incoming, stage, destination):
         os.close(lock)
 
 
+def checked_receipt(incoming, anchors):
+    """Validate the decrypted source export in memory against independently held anchors."""
+    header = incoming.readline(METADATA_LIMIT + 1)
+    if len(header) > METADATA_LIMIT or not header.endswith(b"\n"):
+        raise shipping.ShipError("transport_header_invalid")
+    packet = journal_pull._packet(json.loads(header), "staged")
+    raw = incoming.read(64 * 1024 * 1024 + 1)
+    if len(raw) > 64 * 1024 * 1024:
+        raise shipping.ShipError("transport_export_too_large")
+    entries = journal_pull.validate_content(packet, raw)
+    for anchor in anchors:
+        if not re.fullmatch(r"[a-f0-9]{32}:[1-9][0-9]*:[a-f0-9]{64}", anchor):
+            raise shipping.ShipError("independent_anchor_required")
+        journal.verify_anchor(entries, *journal.parse_anchor("backup|" + anchor))
+    return {**packet, "state": "received"}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     commands = parser.add_subparsers(dest="mode", required=True)
@@ -72,16 +90,26 @@ def main():
     receiver = commands.add_parser("receive", allow_abbrev=False)
     receiver.add_argument("--stage", required=True)
     receiver.add_argument("--to", required=True)
+    check = commands.add_parser("check", allow_abbrev=False)
+    check.add_argument("--backup-anchor", required=True)
+    check.add_argument("--previous-anchor", required=True)
     args = parser.parse_args()
     # No Django setup, database, production settings, custody keys or provider secrets.
     settings.configure(
         CATALYST_EFFECT_JOURNAL_DIR=str(
-            Path(args.journal if args.mode == "source" else args.stage).resolve()
+            Path(
+                getattr(args, "journal", None) or getattr(args, "stage", ".")
+            ).resolve()
         )
     )
     try:
         if args.mode == "source":
             serve(args.operation, args.stage, sys.stdin.buffer, sys.stdout.buffer)
+        elif args.mode == "check":
+            receipt = checked_receipt(
+                sys.stdin.buffer, (args.backup_anchor, args.previous_anchor)
+            )
+            print(json.dumps(receipt, sort_keys=True))
         else:
             result = receive_stream(sys.stdin.buffer, args.stage, args.to)
             print(json.dumps(result, sort_keys=True))
