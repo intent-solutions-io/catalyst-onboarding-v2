@@ -195,6 +195,14 @@ End the exception as soon as its work completes, the time limit is reached or th
   reasons. Material that cannot safely be public is not tracked here; escalate it to the owner for
   private tracking.
 
+### Reconstructing the current state of a numbered remediation
+
+Start with the numbered row in [register 090](090-RA-REFF-remediation-register.md). Read the original audit Bead, its related remediation Bead, the AAR and its exact-revision verification receipt. On an integrated initiative, fetch main, match the recorded merge SHA to the PR and check its ancestry with `git merge-base --is-ancestor MERGE origin/main`. Compare `git rev-parse MERGE^{tree}` with the reviewed integration tree. The commit on a squash-merged feature branch can differ from the integration SHA.
+
+Read dated notes, close reasons and dependencies alongside the issue status. A discovery or related link records provenance. A blocking edge controls sequencing only while its underlying requirement remains applicable. When an earlier decision has been superseded, append the later authority and its scope. Preserve the original record and keep distinct operational work open until its own criteria pass.
+
+For a release claim, identify the observed serving revision, configuration, effective capability and operational receipt separately. Keep receipt contents under their approved access controls. A fresh agent can use `bd show ISSUE --json` and `bd dep tree ISSUE` in the authorized shared tracker. Never infer deployment, delivery, provider consent, remote key custody or recovery from the issue census or a passing test suite.
+
 ## 4. Brain discipline
 
 - **Retrieve narrowly**: only when a task needs institutional context, through

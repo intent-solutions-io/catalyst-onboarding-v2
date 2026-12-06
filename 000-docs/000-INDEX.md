@@ -81,7 +81,8 @@ Every document in this directory is **preliminary and subject to review** until 
 | [105-AA-AACR-a12-3-independent-recovery-and-privacy-containment.md](000-aars/105-AA-AACR-a12-3-independent-recovery-and-privacy-containment.md) | Independent recovery architecture, alert reconciliation and provider privacy containment | Engineering accepted; production HOLD |
 | [106-AA-AACR-remediation-a13-applicant-backlog-accounting.md](000-aars/106-AA-AACR-remediation-a13-applicant-backlog-accounting.md) | Applicant backlog accounting, autonomous operations and operational reconciliation | Integrated, see register 090 |
 | [107-AA-AACR-remediation-a14-independent-production-regressions.md](000-aars/107-AA-AACR-remediation-a14-independent-production-regressions.md) | Independent tests and production regressions | Integrated, see register 090 |
-| [108-AA-AACR-remediation-a15-first-generation-continuity.md](000-aars/108-AA-AACR-remediation-a15-first-generation-continuity.md) | First-generation continuity and historical evidence | Candidate, see register 090 |
+| [108-AA-AACR-remediation-a15-first-generation-continuity.md](000-aars/108-AA-AACR-remediation-a15-first-generation-continuity.md) | First-generation continuity and historical evidence | Integrated, see register 090 |
+| [109-AA-AACR-remediation-a16-beads-and-project-records.md](000-aars/109-AA-AACR-remediation-a16-beads-and-project-records.md) | Beads and project records | Candidate, see register 090 |
 
 Next free number: `106`. Numbers 040–086 are assigned to the historical audit, including the restricted originals in [register 090](090-RA-REFF-remediation-register.md).
 
