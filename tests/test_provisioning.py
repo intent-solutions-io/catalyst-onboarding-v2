@@ -793,10 +793,17 @@ def test_review_after_a_late_mailbox_the_stage_waits_for_the_watch_and_staff_rel
         services.release_address(request.pk, pv.op1, "ok")
     services.release_address(request.pk, pv.op1, "Late mailbox recorded for revocation")
     assert Application.objects.get(pk=app.pk).stage == "agreements_complete"
-    assert release()["released"] == 1
+    result = release()
+    assert result["released"] == 0 and result["onboarding_prior_mailbox"] == 1
+    assert app.provisioning_requests.count() == 1
+    assert not AddressReservation.objects.filter(
+        application=app, released_at__isnull=True
+    ).exists()
     assert (
-        request_of(app).reservation.local_part == "ada.example2"
-    )  # a tried address is never proposed again
+        request.attempts.get(step="create").outcome
+        == ProvisioningAttempt.Outcome.FOUND_BY_EVIDENCE
+    )
+    assert not request.setups.exists()
 
 
 def test_review_two_applicants_with_the_same_name_never_share_an_address(
@@ -1032,7 +1039,7 @@ def test_review_a_clean_watch_end_releases_the_address_and_returns_the_stage(
 def test_membership_arriving_during_mailbox_lookup_prevents_create_and_preserves_attempt(
     pv, monkeypatch
 ):
-    from tests.test_intake_notice import on_file
+    from tests.support import on_file
 
     app, request = approved(pv, monkeypatch)
     lookup = FakeMailHost.read

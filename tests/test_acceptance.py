@@ -222,9 +222,6 @@ class Capture(logging.Handler):
 def test_s1_16_no_log_record_across_the_whole_flow_carries_a_token_address_or_name(
     flow, caplog, monkeypatch, settings
 ):
-    settings.CATALYST_WORKER_RETRY_SECONDS = (
-        0  # the failed first send is retried at once
-    )
     sends = []
     real_send = verification.EmailMessage.send
 
@@ -264,8 +261,21 @@ def test_s1_16_no_log_record_across_the_whole_flow_carries_a_token_address_or_na
         with connection.execute_wrapper(failing_on("workflow_pendingaction")):
             assert submit().status_code == 503  # a database failure: nothing committed
         assert submit().status_code == 302
-        run_worker()  # attempt 1 fails at the sink, attempt 2 sends
-        assert len(sends) == 2 and PendingAction.objects.get().status == "done"
+        run_worker()
+        failed = PendingAction.objects.get()
+        assert (len(sends), failed.status, failed.last_error) == (
+            1,
+            "uncertain",
+            "intake_mail_acceptance_unknown",
+        )
+        assert (
+            submit().status_code == 302
+        )  # new intake supersedes the unusable challenge
+        run_worker()
+        assert len(sends) == 2
+        assert PendingAction.objects.exclude(pk=failed.pk).get().status == "done"
+        failed.refresh_from_db()
+        assert failed.status == "uncertain"
         path, token = link_from_sink()
         assert Client().get(path[:-12] + "AAAAAAAAAAA/").status_code == 404  # tampered
         assert Client().put(path).status_code == 405
@@ -311,11 +321,13 @@ def test_s1_16_no_log_record_across_the_whole_flow_carries_a_token_address_or_na
     assert (
         len(records) >= 12
     )  # the flow did log: refusals, 4xx lines, the failed send, the 503
-    challenge = ContactChallenge.objects.get()
     secrets = [
         token,
         path,
-        str(challenge.public_id),
+        *(
+            str(ref)
+            for ref in ContactChallenge.objects.values_list("public_id", flat=True)
+        ),
         VALID["email"],
         VALID["name"],
         VALID["reason"],

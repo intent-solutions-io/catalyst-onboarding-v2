@@ -37,7 +37,7 @@ from correspondence import outbound
 from correspondence.models import MessageTemplateVersion, StaffItem
 from correspondence.rendering import canonical_digest
 from correspondence.roles import TEMPLATE_OWNER
-from tests.support import ROOT, manage_as_owner, run
+from tests.support import ROOT, manage_as_owner, on_file, run
 from tests.test_agreement_completion import h  # noqa: F401  (fixture: g plus a User Agreement template)
 from tests.test_agreements import (  # noqa: F401  (fixture chain and helpers)
     a,
@@ -122,19 +122,6 @@ def owner_env():
         CATALYST_DB_NAME=connection.settings_dict["NAME"],
         CATALYST_DB_USER=conf.CATALYST_DB_ROLES["owner"],
         CATALYST_DB_PASSWORD=os.environ["CATALYST_DB_OWNER_PASSWORD"],
-    )
-
-
-def on_file(email, *args):
-    return json.loads(
-        manage_as_owner(
-            "catalyst_member_on_file",
-            email,
-            *args,
-            "--completion-verified",
-            "--recorded-by",
-            "owner probe",
-        ).stdout
     )
 
 
@@ -889,11 +876,6 @@ def test_9kg_52_the_dossier_shows_the_member_on_file_state(privileged_reset, set
     assert (
         "issued by the owner; issued before the data notice existed" in before
     )  # this row was inserted bare
-    manage_as_owner("catalyst_invite", ADA, "--issued-by", "the owner")
-    assert (
-        "its mail carried data notice version 1"
-        in staff.get(change_url(app)).content.decode()
-    )
     on_file(ADA, "--nda", LABEL_A, "--user-agreement", LABEL_B)
     after = staff.get(change_url(app)).content.decode()
     assert (
@@ -910,14 +892,18 @@ def test_9kg_52_the_dossier_shows_the_member_on_file_state(privileged_reset, set
         f"first-generation: nda {LABEL_C};" in corrected
         and f"corrected from nda {LABEL_A}, user_agreement {LABEL_B}" in corrected
     )
-    invite(owner, BOB)  # the state follows the address, not the application
+    # A separate new applicant has an invitation from the notice-aware issuance path.
+    manage_as_owner("catalyst_invite", BOB, "--issued-by", "the owner")
     other = intake(
         Client(), email=BOB, name="Other Example"
     )  # a name on the scan's fixture list (9kg.40)
+    other_dossier = staff.get(change_url(other)).content.decode()
+    assert members.on_file(other) is None and "new participant" in other_dossier
     assert (
-        members.on_file(other) is None
-        and "new participant" in staff.get(change_url(other)).content.decode()
+        "issued by the owner; its mail carried data notice version 1" in other_dossier
     )
+    assert "issued by the owner; issued before the data notice existed" in corrected
+    assert Invitation.objects.filter(email_key=app.email_key).count() == 1
     assert Application.objects.count() == 2
 
 

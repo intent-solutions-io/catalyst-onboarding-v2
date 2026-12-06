@@ -812,7 +812,7 @@ def test_lapse_rechecks_onboarding_history_before_moving_stage(
         sent_question,
         stage,
     )
-    from tests.test_intake_notice import on_file
+    from tests.support import on_file
     from workflow import ledger, onboarding_guard
 
     sent_question(parity)

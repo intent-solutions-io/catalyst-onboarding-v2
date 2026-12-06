@@ -437,7 +437,7 @@ def test_staff_reply_accounting_requires_a_bound_accepted_response(
     # An established member can receive the independently reconciled service response.
     # The real dispatch guard uses the production profile; SMTP and IMAP stay local fakes.
     from django.test import override_settings
-    from tests.test_intake_notice import on_file
+    from tests.support import on_file
     from workflow import onboarding_guard
 
     on_file(mailbox.app.email, "--user-agreement", "Synthetic prior membership")

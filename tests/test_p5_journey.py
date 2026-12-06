@@ -623,7 +623,8 @@ def test_p5_22_nothing_closes_an_application_for_want_of_a_response(
 
 def test_p5_22_a_new_application_after_a_withdrawal_inherits_nothing(cl, monkeypatch):
     from provisioning import closure
-    from tests.test_outbound import verified_application
+    from correspondence.models import OutboundMessage
+    from tests.test_intake import post
 
     app, request = active_member(cl, monkeypatch)
     old_setup = request.setups.get()
@@ -631,13 +632,19 @@ def test_p5_22_a_new_application_after_a_withdrawal_inherits_nothing(cl, monkeyp
         app.pk, cl.closer, "withdrawn", "Applicant asked by phone to withdraw"
     )
     run_worker()
-    again = verified_application(email="ada@example.test")
-    assert again.pk != app.pk and again.stage not in (
-        "withdrawn",
-        "closed",
-        "active",
-        "provisioning",
+    assert post(Client(), email=app.email).status_code == 302
+    again = Application.objects.exclude(pk=app.pk).get(email_key=app.email_key)
+    run_worker()
+    again.refresh_from_db()
+    verification = PendingAction.objects.get(
+        subject_id=again.public_ref, kind="send_verification"
     )
+    assert (verification.status, verification.last_error) == (
+        "held",
+        "onboarding_identity_ambiguous",
+    )
+    assert not OutboundMessage.objects.filter(pending_action=verification).exists()
+    assert again.stage == "submitted" and again.contact_verified_at is None
     from provisioning.models import AddressReservation, CredentialSetup
 
     assert not ProvisioningRequest.objects.filter(application=again).exists()

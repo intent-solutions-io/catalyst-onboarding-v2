@@ -1179,7 +1179,7 @@ class CancelAgreement(_ProviderStep):
             external_key=instance.external_key,
         )
 
-    def call(self, plan: Plan):
+    def call(self, plan: Plan, claim):
         try:
             current = provider.read(plan.envelope_id)
         except provider.ProviderError as exc:

@@ -544,7 +544,7 @@ def test_coordinator_rechecks_same_action_when_history_arrives(
 ):
     from django.utils import timezone
     from tests.test_claims_and_unmatched import _run_start, _strip_claims
-    from tests.test_intake_notice import on_file
+    from tests.support import on_file
     from workflow import ledger, onboarding_guard
 
     with monkeypatch.context() as legacy:

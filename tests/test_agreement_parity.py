@@ -1000,7 +1000,7 @@ def test_bgl11_the_signing_link_and_the_cover_are_sent_multipart_and_greet_by_fi
 def test_signing_link_rechecks_newly_recorded_membership_after_provider_read(
     s, monkeypatch
 ):
-    from tests.test_intake_notice import on_file
+    from tests.support import on_file
 
     lookup = provider.signing_token
 
@@ -1096,7 +1096,7 @@ def test_signing_link_crash_after_smtp_is_reconciled_without_another_dispatch(
 
 
 def test_distribution_rechecks_membership_after_the_provider_draft_read(g, monkeypatch):
-    from tests.test_intake_notice import on_file
+    from tests.support import on_file
 
     app = admitted(g, monkeypatch)
     approve(g)

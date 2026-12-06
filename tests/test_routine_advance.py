@@ -505,7 +505,7 @@ def test_bgl12_below_the_activation_nothing_is_queued_and_shadow_records_without
 
     # The writer also protects an already successful assessment when called directly.
     from assessments import decisions
-    from tests.test_intake_notice import on_file
+    from tests.support import on_file
 
     settings.CATALYST_ROUTINE_ADVANCE_ACTIVATION = 2
     on_file(app2.email, "--user-agreement", "Verified synthetic membership")

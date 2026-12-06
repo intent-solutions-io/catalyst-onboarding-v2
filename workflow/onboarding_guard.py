@@ -159,6 +159,41 @@ def _new_mailbox(application, effect, input_ref):
         application.provisioning_requests.exclude(pk=request.pk)
     ).exists():
         return False
+    if request.attempts.filter(
+        step="create", outcome="found_by_evidence", absent_before=True
+    ).exists():
+        # The adapter timed out on this request's create. Only the affirmative staff
+        # ownership decision followed by the worker's own verification settles it.
+        decision = (
+            request.evidence.filter(kind="staff_confirmed").order_by("-pk").first()
+        )
+        if not decision or decision.facts.get("decision") != "ours":
+            return False
+        verification = application.events.filter(
+            kind="provisioning_verified",
+            data__request=str(request.public_id),
+            data__by="api",
+            occurred_at__gte=decision.created_at,
+        )
+        return (
+            application.events.filter(
+                kind="provisioning_found_decided",
+                actor_type="staff",
+                actor_ref=decision.actor_ref,
+                data__request=str(request.public_id),
+                data__decision="ours",
+            ).exists()
+            and request.evidence.filter(
+                kind="adapter_read",
+                pk__gt=decision.pk,
+                actor_ref__in=verification.values("actor_ref"),
+                facts__local_part=request.reservation.local_part,
+                facts__domain=request.reservation.domain,
+                facts__quota_mb=request.quota_mb,
+                facts__send_limit=request.send_limit,
+                facts__suspended=False,
+            ).exists()
+        )
     return (
         request.attempts.filter(
             step="create", outcome="succeeded", absent_before=True

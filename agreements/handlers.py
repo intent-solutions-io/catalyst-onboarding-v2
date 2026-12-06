@@ -226,8 +226,52 @@ def _reconcile_number(claim) -> tuple[str, int]:
     return parts[2], int(parts[3])
 
 
+def _eligible_history(prior, application, input_ref, replacing):
+    """Ignore only D-43 predecessors of this specific generation, retaining their verified history."""
+    retired = {
+        str(ref)
+        for ref in prior.filter(
+            replaced_at__isnull=False, replacement_reason="integrity_replaced"
+        ).values_list("public_id", flat=True)
+    }
+    if not retired:
+        return prior
+    current = str(input_ref)
+    # During the permissioned replacement transaction the new generation and receipt
+    # do not exist yet. The service has already verified the hold and bound its digest.
+    covered = {current} if replacing and current in retired else set()
+    edges = application.events.filter(
+        kind="agreement_integrity_resolved",
+        actor_type="staff",
+        data__disposition="replace",
+    )
+    while True:
+        predecessor = list(
+            edges.filter(data__replacement=current).values_list(
+                "data__instance", flat=True
+            )[:2]
+        )
+        if (
+            len(predecessor) != 1
+            or not isinstance(predecessor[0], str)
+            or predecessor[0] not in retired
+            or predecessor[0] in covered
+        ):
+            break
+        current = predecessor[0]
+        covered.add(current)
+    return prior.exclude(public_id__in=covered)
+
+
 def onboarding_problem(
-    application, effect, type_key, *, input_ref, claim=None, undispatched=False
+    application,
+    effect,
+    type_key,
+    *,
+    input_ref,
+    claim=None,
+    undispatched=False,
+    replacing=False,
 ):
     """An outstanding signing duty must belong to this case and type across both generations."""
     from applications.members import covers
@@ -241,6 +285,7 @@ def onboarding_problem(
     prior = AgreementInstance.objects.filter(
         application=application, agreement_type__key=type_key
     )
+    prior = _eligible_history(prior, application, input_ref, replacing)
     if (
         type_key in covers(application)
         or prior.filter(signing_status="signing_complete_verified").exists()

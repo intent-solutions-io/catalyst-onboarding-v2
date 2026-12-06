@@ -822,6 +822,7 @@ def resolve_integrity(
                 handlers.CREATE,
                 instance.agreement_type.key,
                 input_ref=str(instance.public_id),
+                replacing=True,
             )
             if reason:
                 raise Refused(reason)

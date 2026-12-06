@@ -236,7 +236,7 @@ def test_a13_shared_signer_role_distinguishes_uniform_and_ambiguous_states(
 def test_new_membership_after_signature_field_keeps_recipient_completion_pending(
     cs, monkeypatch
 ):
-    from tests.test_intake_notice import on_file
+    from tests.support import on_file
 
     app = issued(cs, monkeypatch)
     instance = applicant_signs(cs, app)
