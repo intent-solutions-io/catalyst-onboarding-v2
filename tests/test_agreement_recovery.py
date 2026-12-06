@@ -448,6 +448,84 @@ def test_distribution_reconciliation_settles_only_its_origin_and_preserves_the_s
     assert len(r.fake.calls("POST", "/envelope/cancel")) == 1
 
 
+def test_restore_distinguishes_empty_matched_and_incomplete_instance_listings(
+    r, monkeypatch, settings
+):
+    from agreements import restore
+    from config.post_restore import EffectOpener
+
+    app = admitted(r, monkeypatch)
+    approve(r)
+    activate()
+    assert ledger.run_one({handlers.ISSUE_NDA: handlers.IssueAgreement()})
+    instance = nda(app)
+    assert not instance.envelope_id
+    opener = EffectOpener(None)
+    empty = restore.read_envelopes(None, opener)
+    assert (empty["status"], empty["checked"], empty["items"]) == ("ok", 1, 0)
+    assert not items(app, restore.ITEM_ENVELOPE).exists()
+
+    def add(key):
+        r.fake.add_envelope(
+            template_ref=r.template.provider_template_ref,
+            external_id=key,
+            status="PENDING",
+            recipients=[{"id": 7001, "email": "ada@example.test"}],
+        )
+
+    settings.CATALYST_AGREEMENT_LIST_PAGE_SIZE = 1
+    settings.CATALYST_AGREEMENT_LIST_PAGES = 1
+    add(instance.external_key)
+    add("another_key")
+    incomplete = restore.read_envelopes(None, opener)
+    assert (incomplete["status"], incomplete["items"]) == (
+        "incomplete:instance_listing",
+        0,
+    )
+    add(instance.external_key)
+    partial = restore.read_envelopes(None, opener)
+    assert (partial["status"], partial["items"]) == ("incomplete:instance_listing", 1)
+    assert (
+        items(app, restore.ITEM_ENVELOPE).get().dedupe_key
+        == f"agreement:{instance.public_id}"
+    )
+
+    settings.CATALYST_AGREEMENT_LIST_PAGES = 8
+    complete = restore.read_envelopes(None, opener)
+    assert (complete["status"], complete["items"]) == ("ok", 0)
+    assert items(app, restore.ITEM_ENVELOPE).count() == 1
+    assert not r.fake.calls("POST", "/envelope/use") and not r.fake.calls(
+        "POST", "/envelope/cancel"
+    )
+
+
+def test_restore_holds_when_a_direct_envelope_read_cannot_attest_identity_or_status(
+    r, monkeypatch
+):
+    from agreements import restore
+    from config.post_restore import EffectOpener
+
+    app = issued(r, monkeypatch)
+    instance = nda(app)
+    envelope = r.fake.envelopes[instance.envelope_id]
+    opener = EffectOpener(None)
+    assert restore.read_envelopes(None, opener)["status"] == "ok"
+    for field, invalid, reason in (
+        ("id", "sibling_envelope", "identity"),
+        ("externalId", "different_key", "identity"),
+        ("type", "TEMPLATE", "identity"),
+        ("templateId", 999, "identity"),
+        ("status", "UNRECOGNIZED", "status"),
+    ):
+        with monkeypatch.context() as patch:
+            patch.setitem(envelope, field, invalid)
+            evidence = restore.read_envelopes(None, opener)
+            assert evidence["status"] == f"incomplete:envelope_{reason}"
+    assert items(app, restore.ITEM_ENVELOPE).count() == 1
+    assert restore.read_envelopes(None, opener)["status"] == "ok"
+    assert not r.fake.calls("POST", "/envelope/cancel")
+
+
 def test_hdg6_reissue_refuses_a_superseded_instance_and_reports_an_unverified_contact(
     r, monkeypatch
 ):

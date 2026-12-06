@@ -1680,6 +1680,8 @@ P6_SUPPORTING = {
         "test_post_restore::test_9kg_33_staff_access_removed_after_the_backup_is_removed_again_and_grants_wait_for_the_owner",
         "test_post_restore::test_9kg_33_model_usage_never_drops_below_the_journal_high_water_mark",
         "test_post_restore::test_9kg_33_provider_reads_report_moved_envelopes_and_unexpected_mailboxes_or_unreachable_evidence",
+        "test_agreement_recovery::test_restore_distinguishes_empty_matched_and_incomplete_instance_listings",
+        "test_agreement_recovery::test_restore_holds_when_a_direct_envelope_read_cannot_attest_identity_or_status",
         "test_post_restore::test_9kg_33_the_post_restore_step_runs_as_the_reconcile_kind_and_never_as_a_sender",
         "test_post_restore::test_9kg_33_the_restore_drill_pins_its_shape_for_the_effect_reconciliation",
         "test_startup::test_9kg_33_a_deployment_needs_an_effect_journal_directory_outside_the_repository",
