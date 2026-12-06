@@ -41,19 +41,19 @@ from dataclasses import asdict, dataclass
 
 from django.conf import settings
 from django.db import IntegrityError, connection, transaction
-from django.db.models import Q
+from django.db.models import Count, Max, Q
 from django.utils import timezone
 
 from agreements import provider
 from agreements.models import AgreementInstance
 from applications import members
 from applications.forms import EMAIL_MAX
-from applications.identity import email_key
+from applications.identity import email_key, lock_recipient
 from applications.models import Application, ApplicationEvent, Stage
 from provisioning.models import AddressReservation, ProvisioningRequest
 from workflow.models import AutomationPause
 
-from .importer import LOCAL_PART
+from .importer import LOCAL_PART, restore_hold_active
 from .models import ImportedRecord
 
 ACTOR = "system:adopt:existing-member"  # a system pause: resuming it needs the decision-maker review and a reason
@@ -226,19 +226,87 @@ def nda_record(envelope: str):
     return records[0] if records else None
 
 
+def _mailbox_digests(ua_record):
+    facts = {"source": "existing_member", "ua_record": ua_record}
+    return {
+        "prerequisite_digest": _digest(facts),
+        "approval_digest": _digest({**facts, "approval": True}),
+    }
+
+
+def _check_independent_history(entry, input_digest, ua):
+    """Local history can be tombstoned or restored from before a previous adoption."""
+    from workflow import onboarding_guard
+
+    missing = ApplicationEvent.objects.filter(kind=EVENT).exclude(
+        data__has_keys=["ua_record", "ua_envelope_id", "nda_envelope_id"]
+    )
+    coverage = missing.aggregate(
+        missing_claims=Count("pk"), last_missing_claim=Max("pk")
+    )
+    if not coverage["missing_claims"] and onboarding_guard._isolated_recipient(
+        [entry.key]
+    ):
+        return
+
+    # An adoption with a mailbox also bound its UA proving row in immutable
+    # provisioning digests. This surviving claim applies in either envelope role.
+    requests = ProvisioningRequest.objects.filter(
+        application_id__in=missing.values("application_id"), method="checklist"
+    )
+    candidates = {ua.pk}
+    if entry.nda_envelope:
+        candidates.update(
+            ImportedRecord.objects.filter(
+                v1_table="ua_details_capture", data__envelope_id=entry.nda_envelope
+            ).values_list("pk", flat=True)
+        )
+    if any(requests.filter(**_mailbox_digests(pk)).exists() for pk in candidates):
+        raise Refused("historical_envelope_already_adopted")
+
+    # Even a recently imported capture could have been an earlier unrecorded NDA.
+    # Only independent, subject- and envelope-specific disjointness can clear this gap.
+    problem = onboarding_guard.independent_disposition(
+        {
+            "version": 1,
+            "effect": "historical_member_adoption",
+            "input": input_digest,
+            "ua_record": ua.pk,
+            **coverage,
+        }
+    )
+    if problem:
+        raise Refused(problem)
+
+
 def adopt(
     entry: Entry, recorder: str, domain: str, created: Counter
 ) -> tuple[str, Application]:
     """Attach one person, inside the caller's transaction. Returns ("adopted" | "unchanged", application)."""
     digest = entry.digest(domain)
-    known = (
-        Application.objects.select_for_update()
-        .filter(email_key=entry.key)
-        .order_by("pk")
+    # Owner-only adoptions share one transaction lock. An optional NDA can have no
+    # import row to lock, and two dry-run batches can list the same envelopes in reverse order.
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended('firstgen.member_adoption', 0))"
+        )
+    lock_recipient(entry.key)
+    known = list(
+        Application.objects.filter(
+            Q(email_key=entry.key)
+            | Q(
+                address_changes__state="confirmed",
+                address_changes__new_address__iexact=entry.key,
+            )
+        )
+        .values_list("pk", "email_key")
+        .distinct()[:2]
     )
-    if known.exists():
+    if known:
+        if len(known) != 1 or known[0][1] != entry.key:
+            raise Refused("address_known_to_v2")
         event = (
-            ApplicationEvent.objects.filter(application__in=known, kind=EVENT)
+            ApplicationEvent.objects.filter(application_id=known[0][0], kind=EVENT)
             .select_related("application")
             .order_by("pk")
             .first()
@@ -248,10 +316,13 @@ def adopt(
         if event.data.get("input_sha256") != digest:
             raise Refused("adopted_with_different_input")
         return "unchanged", event.application
+    if restore_hold_active():
+        raise Refused("restore_hold")
     if entry.local_part and not domain:
         raise Refused("mailbox_domain_not_configured")
     ua = proof(entry.ua_envelope)
     nda = nda_record(entry.nda_envelope)
+    _check_independent_history(entry, digest, ua)
     if (
         entry.local_part
         and AddressReservation.objects.filter(
@@ -295,15 +366,13 @@ def adopt(
             basis="reviewed_exception",
             reviewed_by=ACTOR,
         )
-        facts = {"source": "existing_member", "ua_record": ua.pk}
         ProvisioningRequest.objects.create(
             application=app,
             reservation=reservation,
             method="checklist",
             quota_mb=settings.CATALYST_PROVISIONING_QUOTA_MB,
             send_limit=settings.CATALYST_PROVISIONING_SEND_LIMIT,
-            prerequisite_digest=_digest(facts),
-            approval_digest=_digest({**facts, "approval": True}),
+            **_mailbox_digests(ua.pk),
             status="active",
             approved_by=f"owner:{recorder}",
             approved_at=timezone.now(),

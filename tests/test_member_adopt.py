@@ -37,6 +37,7 @@ from tests.firstgen_v1 import V1
 from tests.support import manage_as_owner, run
 from tests.test_agreements import grant
 from tests.test_erasure import decided, erase, owner_scan  # noqa: F401  (decided is a fixture)
+from tests.test_inbound import mailbox, p2, ready, tls  # noqa: F401 (isolated mail fixtures)
 from tests.test_outbound import staff
 from workflow.models import AutomationPause, PendingAction
 
@@ -133,7 +134,44 @@ def write(tmp_path, entries, name="members.json"):
     return str(path)
 
 
-def adopt(path, *extra, recorder=RECORDER, domain=DOMAIN):
+def publish_synthetic_receipt(
+    protected, candidate, *, missing_claims=0, last_missing_claim=None
+):
+    import time
+    from workflow import onboarding_receipts
+
+    now = int(time.time())
+    parsed = adoption.parse(candidate)
+    capture = ImportedRecord.objects.get(
+        v1_table="ua_details_capture", data__envelope_id=parsed.ua_envelope
+    )
+    effect = "historical_member_adoption"
+    scope = onboarding_receipts.digest(
+        {
+            "version": 1,
+            "effect": effect,
+            "input": parsed.digest(DOMAIN),
+            "ua_record": capture.pk,
+            "missing_claims": missing_claims,
+            "last_missing_claim": last_missing_claim,
+        }
+    )
+    observations = {
+        source: {
+            "scope": scope,
+            "finding": finding,
+            "receipt_sha256": onboarding_receipts.digest([source, scope]),
+            "observed_at": now,
+            "expires_at": now + 600,
+        }
+        for source, finding in onboarding_receipts.required_findings(effect).items()
+    }
+    path = protected / (scope + ".json")
+    path.write_text(json.dumps(observations))
+    path.chmod(0o600)
+
+
+def adopt(path, *extra, recorder=RECORDER, domain=DOMAIN, receipt_directory=None):
     """The command as the owner, whatever its exit status. Returns (process, report or None)."""
     from django.conf import settings
     from django.db import connection
@@ -141,6 +179,22 @@ def adopt(path, *extra, recorder=RECORDER, domain=DOMAIN):
     args = ["catalyst_member_adopt", "--input", path, "--recorded-by", recorder, *extra]
     if domain is not None:
         args += ["--mailbox-domain", domain]
+    if receipt_directory is not None:
+        # Exercise the real receipt requirement with only synthetic addresses,
+        # isolated PostgreSQL and a temporary custodian. No service configuration changes.
+        args = [
+            "shell",
+            "--verbosity",
+            "0",
+            "-c",
+            (
+                "from pathlib import Path; import os; from workflow import onboarding_guard; "
+                "from django.core.management import call_command; from django.test import override_settings; "
+                f"onboarding_guard.DIRECTORY = Path({str(receipt_directory)!r}); "
+                "onboarding_guard.TRUSTED_UID = os.getuid(); "
+                f"override_settings(CATALYST_ENV='development')(call_command)(*{args!r})"
+            ),
+        ]
     result = run(
         [sys.executable, "manage.py", *args],
         CATALYST_DB_NAME=connection.settings_dict["NAME"],
@@ -765,6 +819,77 @@ def test_dy7_5_an_envelope_already_adopted_in_either_role_is_refused_in_both_gat
     ]
 
 
+def test_member_adoption_refuses_current_and_superseded_confirmed_addresses(
+    snapshot, mailbox, runtime_agent, tmp_path
+):
+    from correspondence.messages import verified_address
+    from correspondence.models import AddressChange
+    from tests.mail_proof_helpers import confirm_delivered
+    from tests.test_inbound import collect, reply, sent_question
+
+    addresses = ["first-alias@example.test", "current-alias@example.test"]
+    for address in addresses:
+        _, original = sent_question(mailbox)
+        mailbox.imap.deliver(reply(original, sender=address))
+        collect()
+        change = AddressChange.objects.get(application=mailbox.app, new_address=address)
+        confirm_delivered(mailbox, change.verified_request)
+        confirm_delivered(mailbox, change.new_address_challenge)
+        assert verified_address(mailbox.app) == address
+
+    entries = [
+        entry(name=f"Different name {i}", email=address.upper(), envelope=OUTSIDE[i])
+        for i, address in enumerate(addresses)
+    ]
+    before = PendingAction.objects.count(), len(mailbox.server.messages)
+    result, report = adopt(write(tmp_path, entries))
+    assert result.returncode == 1
+    assert report["refusals"] == {"address_known_to_v2": 2}
+    assert report["created"] == {}
+    assert not Application.objects.filter(email_key__in=addresses).exists()
+    assert not ApplicationEvent.objects.filter(kind=adoption.EVENT).exists()
+    assert verified_address(mailbox.app) == addresses[-1]
+    assert (PendingAction.objects.count(), len(mailbox.server.messages)) == before
+
+
+def test_concurrent_adoptions_with_distinct_user_agreements_claim_one_unrecorded_nda(
+    snapshot, privileged_reset, tmp_path
+):
+    from concurrent.futures import ThreadPoolExecutor
+    from tests.test_intake import wait_for_waiters
+
+    shared_nda = "synthetic-nda-outside-import"
+    assert not adoption._records(shared_nda).exists()
+    paths = [
+        write(
+            tmp_path,
+            [entry(name, email, ua, nda_envelope_id=shared_nda, nda_version="nda-v1")],
+            f"case-{i}.json",
+        )
+        for i, (name, email, ua) in enumerate(
+            [(ZEPH[0], ZEPH[1], OUTSIDE[0]), (QUILL[0], QUILL[1], OUTSIDE[1])]
+        )
+    ]
+    # Let both owner commands enter their transactions, then release the event-write
+    # gate. Without serialized ownership both can pass the check before either commits.
+    monitor = privileged_reset.connect("owner", autocommit=True)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        with privileged_reset.connect("owner") as holder:
+            holder.execute("LOCK TABLE applications_applicationevent IN SHARE MODE")
+            futures = [pool.submit(adopt, path) for path in paths]
+            wait_for_waiters(monitor, expected=2)
+        results = [future.result(timeout=60) for future in futures]
+    assert sorted(result.returncode for result, _ in results) == [0, 1]
+    assert [report["refusals"] for result, report in results if result.returncode] == [
+        {"nda_envelope_already_adopted": 1}
+    ]
+    adopted = ApplicationEvent.objects.get(kind=adoption.EVENT)
+    assert adopted.data["nda_envelope_id"] == shared_nda
+    assert adopted.data["nda_record"] is None
+    assert Application.objects.filter(email_key__in=[ZEPH[1], QUILL[1]]).count() == 1
+    assert not PendingAction.objects.exists() and not OutboundMessage.objects.exists()
+
+
 def test_dy7_5_the_proving_record_is_locked_before_the_adoption_check():
     """#207 review: proof() locks the proving import record (SELECT ... FOR UPDATE) before it looks for an earlier
     adoption, so a concurrent run waits and then sees the committed event. FOR UPDATE needs the owner role the command
@@ -782,8 +907,66 @@ def test_dy7_5_the_proving_record_is_locked_before_the_adoption_check():
 # --- erasure ------------------------------------------------------------------------------------------------------
 
 
+def test_fresh_adoption_requires_independent_history_and_respects_restore_hold(
+    snapshot, tmp_path, privileged_reset
+):
+    from tests.support import place_restore_hold
+
+    protected = tmp_path / "isolated-owner-receipts"
+    protected.mkdir(mode=0o700)
+    first, second = zeph(), entry(*QUILL, envelope=OUTSIDE[1])
+    assert not ApplicationEvent.objects.filter(kind=adoption.EVENT).exists()
+    before = Application.objects.count()
+    result, report = adopt(write(tmp_path, [first]), receipt_directory=protected)
+    assert result.returncode == 1 and report["refusals"] == {
+        "onboarding_history_unverified": 1
+    }
+    assert Application.objects.count() == before
+
+    # Existing matching contractual evidence on file remains valid for a
+    # separately verified, paused historical attachment. It cannot clear it alone.
+    with privileged_reset.connect("owner", autocommit=True) as owner:
+        owner.execute(
+            "INSERT INTO applications_invitation (public_id, email_key, issued_by, note, issued_at, expires_at)"
+            " VALUES (gen_random_uuid(), %s, 'test owner', '', now(), now() + interval '1 day')",
+            [ZEPH[1]],
+        )
+    manage_as_owner(
+        "catalyst_member_on_file",
+        ZEPH[1],
+        "--nda",
+        "nda-v1.1",
+        "--user-agreement",
+        "ua-v2.4",
+        "--completion-verified",
+        "--recorded-by",
+        RECORDER,
+    )
+    existing = MemberAgreementOnFile.objects.get(email_key=ZEPH[1])
+    for candidate in [first, second]:
+        publish_synthetic_receipt(protected, candidate)
+    result, report = adopt(write(tmp_path, [first]), receipt_directory=protected)
+    assert result.returncode == 0 and report["counts"]["adopted"] == 1
+    assert MemberAgreementOnFile.objects.get(email_key=ZEPH[1]).pk == existing.pk
+
+    hold = place_restore_hold()
+    result, report = adopt(
+        write(tmp_path, [first, second]), receipt_directory=protected
+    )
+    assert result.returncode == 1 and report["counts"] == {
+        "adopted": 0,
+        "unchanged": 1,
+        "refused": 1,
+    }
+    assert report["refusals"] == {"restore_hold": 1} and report["created"] == {}
+    assert AutomationPause.objects.filter(pk=hold).exists()
+    assert not Application.objects.filter(email_key=QUILL[1]).exists()
+    assert Application.objects.count() == before + 1
+    assert not PendingAction.objects.exists() and not OutboundMessage.objects.exists()
+
+
 def test_dy7_5_erasing_an_adopted_member_clears_everything_the_adoption_wrote(
-    snapshot, tmp_path, privileged_reset, decided
+    snapshot, v1, tmp_path, privileged_reset, decided
 ):  # noqa: F811
     result, _ = adopt(write(tmp_path, [zeph()]))
     assert result.returncode == 0, result.stderr
@@ -817,4 +1000,88 @@ def test_dy7_5_erasing_an_adopted_member_clears_everything_the_adoption_wrote(
         "applications_memberagreementonfile"
     }
     assert MemberAgreementOnFile.objects.filter(email_key=ZEPH[1]).exists()
-    assert ApplicationEvent.objects.get(application=app, kind=adoption.EVENT).data == {}
+    tombstone = ApplicationEvent.objects.get(application=app, kind=adoption.EVENT)
+    assert tombstone.data == {}
+
+    # The old optional NDA had no import row. A later snapshot supplying a UA
+    # capture under that identifier cannot prove the envelope was unclaimed.
+    old_nda = zeph()["nda_envelope_id"]
+    v1.insert(
+        "ua_details_capture",
+        envelope_id=old_nda,
+        outcome="written",
+        completed_at=v1.at(20),
+        first_seen_at=v1.at(20),
+        updated_at=v1.at(20),
+    )
+    manage_as_owner("catalyst_import_v1", "--source-dsn", v1.dsn, "--run-by", RECORDER)
+    later_capture = ImportedRecord.objects.get(
+        v1_table="ua_details_capture", data__envelope_id=old_nda
+    )
+    assert later_capture.imported_at >= tombstone.occurred_at
+
+    known_replays = [
+        zeph(),
+        entry(*QUILL, envelope=OUTSIDE[0]),
+        entry(
+            *QUILL,
+            envelope=OUTSIDE[1],
+            nda_envelope_id=OUTSIDE[0],
+            nda_version="nda-v1",
+        ),
+    ]
+    uncertain = [
+        entry(*QUILL, envelope=old_nda),
+        entry(
+            *QUILL, envelope=OUTSIDE[1], nda_envelope_id=old_nda, nda_version="nda-v1"
+        ),
+    ]
+    unrelated = entry(*QUILL, envelope=OUTSIDE[1])
+    before = (
+        Application.objects.count(),
+        PendingAction.objects.count(),
+        OutboundMessage.objects.count(),
+    )
+    result, report = adopt(write(tmp_path, known_replays + uncertain + [unrelated]))
+    assert result.returncode == 1 and report["created"] == {}
+    assert report["refusals"] == {
+        "historical_envelope_already_adopted": len(known_replays),
+        "onboarding_history_unverified": len(uncertain) + 1,
+    }
+    assert (
+        Application.objects.count(),
+        PendingAction.objects.count(),
+        OutboundMessage.objects.count(),
+    ) == before
+
+    protected = tmp_path / "isolated-owner-receipts"
+    protected.mkdir(mode=0o700)
+    for candidate in known_replays + [unrelated]:
+        publish_synthetic_receipt(
+            protected, candidate, missing_claims=1, last_missing_claim=tombstone.pk
+        )
+
+    # Independent assertions cannot override the retained local UA claim in
+    # either role. Only an affirmative receipt for the unrelated input clears it.
+    result, report = adopt(
+        write(tmp_path, known_replays + [unrelated]), receipt_directory=protected
+    )
+    assert result.returncode == 1 and report["counts"] == {
+        "adopted": 1,
+        "unchanged": 0,
+        "refused": 3,
+    }
+    assert report["refusals"] == {"historical_envelope_already_adopted": 3}
+    assert report["entries"][-1]["outcome"] == "adopted"
+    app.refresh_from_db()
+    assert app.email_key == f"erased:{app.public_ref}"
+    assert not Application.objects.filter(email_key=ZEPH[1]).exists()
+    assert (
+        Application.objects.count(),
+        PendingAction.objects.count(),
+        OutboundMessage.objects.count(),
+    ) == (
+        before[0] + 1,
+        before[1],
+        before[2],
+    )
