@@ -28,7 +28,8 @@ from datetime import datetime, timedelta
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models.functions import Now
+from django.db.models import CharField
+from django.db.models.functions import Cast, Now
 
 from applications.models import TERMINAL_STAGES, Application, ApplicationEvent, Stage
 from applications.stages import transition
@@ -743,6 +744,9 @@ class _ProviderStep(_AgreementAction):
             ).order_by("id")
         )
 
+    def _issue_result_target(self, instance_id, binding):
+        return AgreementInstance.objects.filter(pk=instance_id)
+
     def _to_reconcile(self, claim, instance, attempts) -> Decision:
         def write():
             EnvelopeAttempt.objects.filter(
@@ -752,7 +756,7 @@ class _ProviderStep(_AgreementAction):
                 outcome_code="earlier_exchange_unknown",
                 finished_at=Now(),
             )
-            AgreementInstance.objects.filter(pk=instance.pk).update(
+            self._issue_result_target(instance.pk, attempts[-1]).update(
                 issue_status=self.uncertain_status, updated_at=Now()
             )
             event(
@@ -800,7 +804,7 @@ class _ProviderStep(_AgreementAction):
 
             def write():
                 self._finish_attempt(plan.attempt_id, Out.UNKNOWN, exc.code)
-                AgreementInstance.objects.filter(pk=instance.pk).update(
+                self._issue_result_target(instance.pk, plan).update(
                     issue_status=self.uncertain_status, updated_at=Now()
                 )
                 event(
@@ -818,7 +822,7 @@ class _ProviderStep(_AgreementAction):
 
             def write():  # a definite refusal by the provider: nothing was created or sent
                 self._finish_attempt(plan.attempt_id, Out.REJECTED, exc.code)
-                AgreementInstance.objects.filter(pk=instance.pk).update(
+                self._issue_result_target(instance.pk, plan).update(
                     issue_status="failed_needs_staff", updated_at=Now()
                 )
                 open_item(
@@ -843,7 +847,7 @@ class _ProviderStep(_AgreementAction):
 
             def write():
                 self._finish_attempt(plan.attempt_id, Out.NOT_SENT, exc.code)
-                AgreementInstance.objects.filter(pk=instance.pk).update(
+                self._issue_result_target(instance.pk, plan).update(
                     issue_status="failed_needs_staff", updated_at=Now()
                 )
                 open_item(
@@ -900,10 +904,87 @@ class _ProviderStep(_AgreementAction):
         ).update(
             outcome=Out.UNKNOWN, outcome_code="attempts_exhausted", finished_at=Now()
         )
-        AgreementInstance.objects.filter(pk=instance.pk).update(
+        self._issue_result_target(instance.pk, attempts[-1]).update(
             issue_status=self.uncertain_status, updated_at=Now()
         )
         enqueue_reconcile(attempts[-1], 1)
+
+
+class _CancellationStep(_ProviderStep):
+    """Both cancel actions inspect the exact envelope before and after a fresh provider write."""
+
+    step = Step.CANCEL
+    automated = (
+        False  # protective cancellation remains available during an automation pause
+    )
+    observed_states = {}
+
+    def call(self, plan: Plan, claim):
+        try:
+            current = provider.read(plan.envelope_id)
+        except provider.ProviderError as exc:
+            raise provider.ProviderError(
+                exc.code, sent=False, status=exc.status, retry_after=exc.retry_after
+            ) from None
+
+        # Recheck the reserved business obligation and lease after the GET. The
+        # provider does not offer a conditional write; keep both HTTP calls outside the lock.
+        with transaction.atomic():
+            self.lock_subject(claim)
+            ledger.fence_subject(
+                claim,
+                kind=self.kind,
+                subject_type="application",
+                subject_id=claim.subject_id,
+            )
+            from config.backup import RESTORE_HOLD
+
+            if AutomationPause.objects.filter(
+                subject_type=RESTORE_HOLD[0], subject_id=RESTORE_HOLD[1]
+            ).exists():
+                decision = Decision(
+                    Status.QUEUED, "restore_hold", refund=True, due_in=_poll()
+                )
+                self._finish_attempt(plan.attempt_id, Out.NOT_SENT, decision.reason)
+                settle(claim, self, decision)
+                return decision
+            reserved = EnvelopeAttempt.objects.filter(
+                pk=plan.attempt_id,
+                instance_id=plan.instance_id,
+                step=Step.CANCEL,
+                outcome=Out.SENDING,
+                pending_action_id=claim.id,
+                external_key=plan.external_key,
+                envelope_id=plan.envelope_id,
+                instance__application__public_ref=claim.subject_id,
+            ).exists()
+            if not reserved or not self.obligation_current(claim, plan):
+                decision = Decision(Status.HELD, "cancellation_obligation_changed")
+                if reserved:
+                    self._finish_attempt(plan.attempt_id, Out.NOT_SENT, decision.reason)
+                settle(claim, self, decision)
+                return decision
+
+        if current.id != plan.envelope_id or current.external_id != plan.external_key:
+            return "mismatch"
+        if current.status != "PENDING":
+            return self.observed_states.get(
+                current.status, f"status_{current.status.lower()}"
+            )
+        provider.cancel(plan.envelope_id)
+        try:
+            observed = provider.read(plan.envelope_id)
+        except provider.ProviderError:
+            raise provider.ProviderError(
+                "cancel_observation_unconfirmed", sent=True
+            ) from None
+        if (observed.id, observed.external_id, observed.status) != (
+            plan.envelope_id,
+            plan.external_key,
+            "CANCELLED",
+        ):
+            raise provider.ProviderError("cancel_observation_unconfirmed", sent=True)
+        return "cancelled"
 
 
 class CreateAgreement(_ProviderStep):
@@ -1446,6 +1527,20 @@ class ReconcileAgreement:
                 )
             ):
                 return  # decided meanwhile: the watch, not this check, handles a late match
+            PendingAction.objects.filter(
+                pk=attempt.pending_action_id,
+                kind=CREATE,
+                subject_type="application",
+                subject_id=current.application.public_ref,
+                input_ref=str(current.public_id),
+                idempotency_key=f"{CREATE}:{current.public_id}:{attempt.external_key}",
+                status=Status.UNCERTAIN,
+            ).update(
+                status=Status.DONE,
+                last_error="found_by_evidence",
+                completed_at=Now(),
+                updated_at=Now(),
+            )
             if (
                 current.cancel_requested_at
             ):  # D-42: the draft is recorded, never distributed
@@ -1453,16 +1548,6 @@ class ReconcileAgreement:
                     envelope_id=envelope_id,
                     issue_status="cancelled",
                     signing_status="cancelled",
-                    updated_at=Now(),
-                )
-                PendingAction.objects.filter(
-                    kind=CREATE,
-                    input_ref=str(instance.public_id),
-                    status=Status.UNCERTAIN,
-                ).update(
-                    status=Status.DONE,
-                    last_error="found_by_evidence",
-                    completed_at=Now(),
                     updated_at=Now(),
                 )
                 event(
@@ -1476,14 +1561,6 @@ class ReconcileAgreement:
             AgreementInstance.objects.filter(pk=instance.pk).update(
                 envelope_id=envelope_id,
                 issue_status="distribute_pending",
-                updated_at=Now(),
-            )
-            PendingAction.objects.filter(
-                kind=CREATE, input_ref=str(instance.public_id), status=Status.UNCERTAIN
-            ).update(
-                status=Status.DONE,
-                last_error="found_by_evidence",
-                completed_at=Now(),
                 updated_at=Now(),
             )
             for item in StaffItem.objects.filter(
@@ -1508,6 +1585,44 @@ class ReconcileAgreement:
 
         self._finish_check(claim, attempt, observation, write=write)
 
+    def _settle_observed_origin(self, attempt):
+        """Complete only the action that reserved this exchange. Return whether its input names the instance."""
+        instance = attempt.instance
+        origin = PendingAction.objects.filter(
+            pk=attempt.pending_action_id,
+            subject_type="application",
+            subject_id=instance.application.public_ref,
+        )
+        completed = dict(
+            status=Status.DONE,
+            last_error="found_by_evidence",
+            completed_at=Now(),
+            updated_at=Now(),
+        )
+        kind = DISTRIBUTE if attempt.step == Step.DISTRIBUTE else "cancel_agreement"
+        regular = origin.filter(kind=kind, input_ref=str(instance.public_id))
+        if regular.exists():
+            # A prior administrative disposition remains intact. The separate provider
+            # observation can still update the same current instance when it is uncertain.
+            regular.filter(status=Status.UNCERTAIN).update(**completed)
+            return True
+        if attempt.step == Step.CANCEL:
+            # An orphan action names the exact late-create referral; it never closes its parent instance.
+            referrals = EnvelopeAttempt.objects.filter(
+                instance_id=instance.pk,
+                step=Step.CREATE,
+                outcome=Out.ORPHAN_FOUND,
+                external_key=attempt.external_key,
+                envelope_id=attempt.envelope_id,
+            ).values_list(Cast("public_id", CharField()), flat=True)
+            origin.filter(
+                kind=CANCEL,
+                status=Status.UNCERTAIN,
+                input_ref__in=referrals,
+                idempotency_key=f"{CANCEL}:{attempt.envelope_id}",
+            ).update(**completed)
+        return False
+
     def read_back(self, claim, attempt, n) -> None:
         """An unknown distribute (after the settle window) or cancel: a fresh read decides, else staff."""
         instance = attempt.instance
@@ -1520,6 +1635,21 @@ class ReconcileAgreement:
             "matches": None,
             "complete": False,
         }
+        orphan = (
+            attempt.step == Step.CANCEL
+            and PendingAction.objects.filter(
+                pk=attempt.pending_action_id,
+                kind=CANCEL,
+                subject_type="application",
+                subject_id=instance.application.public_ref,
+            ).exists()
+        )
+        if orphan and CancelEnvelope.claimed_elsewhere(
+            attempt.envelope_id, instance.application.public_ref
+        ):
+            observation["ownership_conflict"] = True
+            self._again_or_item(claim, attempt, n, reason, observation)
+            return
         try:
             current = provider.read(attempt.envelope_id)
         except provider.ProviderError as exc:
@@ -1543,60 +1673,50 @@ class ReconcileAgreement:
         actor = f"pending_action:{claim.id}"
 
         def write():
+            if orphan and CancelEnvelope.claimed_elsewhere(
+                attempt.envelope_id, instance.application.public_ref
+            ):
+                open_item(
+                    CANCEL_UNKNOWN,
+                    f"cancel:{attempt.public_id}",
+                    application=instance.application,
+                    pending_action_id=claim.id,
+                )
+                return
             if not EnvelopeAttempt.objects.filter(
                 pk=attempt.pk, outcome=Out.UNKNOWN
             ).update(outcome=Out.FOUND_BY_EVIDENCE, finished_at=Now()):
                 return
-            if attempt.step == Step.CANCEL and AgreementInstance.objects.filter(
+            native = self._settle_observed_origin(attempt)
+            current_instance = AgreementInstance.objects.filter(
                 pk=instance.pk,
-                issue_status="cancel_uncertain",
                 envelope_id=attempt.envelope_id,
-            ).update(
-                issue_status="cancelled", signing_status="cancelled", updated_at=Now()
-            ):
-                PendingAction.objects.filter(
-                    kind="cancel_agreement",
-                    input_ref=str(instance.public_id),
-                    status=Status.UNCERTAIN,
-                ).update(
-                    status=Status.DONE,
-                    last_error="found_by_evidence",
-                    completed_at=Now(),
+                external_key=attempt.external_key,
+                custody_status="not_due",
+                replaced_at__isnull=True,
+            ).exclude(signing_status="signing_complete_verified")
+            if native and attempt.step == Step.CANCEL:
+                current_instance.filter(issue_status="cancel_uncertain").update(
+                    issue_status="cancelled",
+                    signing_status="cancelled",
                     updated_at=Now(),
                 )
-            if (
-                attempt.step == Step.DISTRIBUTE
-                and AgreementInstance.objects.filter(
-                    pk=instance.pk,
-                    issue_status="distribute_uncertain",
-                    cancel_requested_at__isnull=False,
-                ).exists()
-            ):
-                _cancel_after_send(
-                    AgreementInstance.objects.get(pk=instance.pk)
-                )  # D-42: sent, then cancelled
-            elif attempt.step == Step.DISTRIBUTE and AgreementInstance.objects.filter(
-                pk=instance.pk, issue_status="distribute_uncertain"
-            ).update(issue_status="issued", updated_at=Now()):
-                # Distribution is proved, completion is not: the fresh read still verifies every signer
-                # and custody. A completed envelope needs no signing-link email or reminder.
-                _start_sweep(instance, completed=current.status == "COMPLETED")
-                PendingAction.objects.filter(
-                    kind=DISTRIBUTE,
-                    input_ref=str(instance.public_id),
-                    status=Status.UNCERTAIN,
-                ).update(
-                    status=Status.DONE,
-                    last_error="found_by_evidence",
-                    completed_at=Now(),
-                    updated_at=Now(),
-                )
-                event(
-                    instance.application,
-                    "agreement_issued",
-                    {"instance": str(instance.public_id), "how": "found_by_evidence"},
-                    actor_ref=actor,
-                )
+            if native and attempt.step == Step.DISTRIBUTE:
+                uncertain = current_instance.filter(issue_status="distribute_uncertain")
+                if uncertain.filter(cancel_requested_at__isnull=False).exists():
+                    _cancel_after_send(instance)  # D-42: sent, then cancelled
+                elif uncertain.update(issue_status="issued", updated_at=Now()):
+                    # Distribution alone cannot prove every signature or document custody.
+                    _start_sweep(instance, completed=current.status == "COMPLETED")
+                    event(
+                        instance.application,
+                        "agreement_issued",
+                        {
+                            "instance": str(instance.public_id),
+                            "how": "found_by_evidence",
+                        },
+                        actor_ref=actor,
+                    )
             for item in StaffItem.objects.filter(
                 reason_code=reason,
                 dedupe_key=f"{attempt.step}:{attempt.public_id}",
@@ -1684,10 +1804,9 @@ class ReconcileAgreement:
 # --- cancelling an orphan at the provider (021 section 4; 4B.2 generalizes it to any instance) ------------------
 
 
-class CancelEnvelope(_ProviderStep):
+class CancelEnvelope(_CancellationStep):
     kind = CANCEL
-    step = Step.CANCEL
-    automated = False  # protective: it runs while automation is paused
+    observed_states = {"CANCELLED": "already_cancelled"}
 
     def lock_subject(self, claim) -> None:
         ReconcileAgreement.lock_subject(self, claim)
@@ -1721,7 +1840,9 @@ class CancelEnvelope(_ProviderStep):
     def check(self, claim):
         orphan = (
             EnvelopeAttempt.objects.select_related("instance__application")
-            .filter(public_id=claim.input_ref, outcome=Out.ORPHAN_FOUND)
+            .filter(
+                public_id=claim.input_ref, step=Step.CREATE, outcome=Out.ORPHAN_FOUND
+            )
             .first()
         )
         if (
@@ -1764,6 +1885,8 @@ class CancelEnvelope(_ProviderStep):
             return Decision(
                 Status.UNCERTAIN, "earlier_exchange_outcome_unknown", write=write
             ), None
+        if self.claimed_elsewhere(orphan.envelope_id, claim.subject_id):
+            return Decision(Status.HELD, "orphan_ownership_requires_review"), None
         attempt = EnvelopeAttempt.objects.create(
             instance=orphan.instance,
             step=Step.CANCEL,
@@ -1778,21 +1901,26 @@ class CancelEnvelope(_ProviderStep):
             external_key=orphan.external_key,
         )
 
-    def call(self, plan: Plan, claim):
-        try:
-            current = provider.read(plan.envelope_id)
-        except provider.ProviderError as exc:
-            raise provider.ProviderError(
-                exc.code, sent=False, status=exc.status
-            ) from None
-        if current.external_id != plan.external_key:
-            return "mismatch"
-        if current.status == "CANCELLED":
-            return "already_cancelled"
-        if current.status == "PENDING":
-            provider.cancel(plan.envelope_id)
-            return "cancelled"
-        return f"status_{current.status.lower()}"  # a draft was never sent; a completed orphan goes to staff
+    @staticmethod
+    def claimed_elsewhere(envelope_id, application_ref):
+        from firstgen.adoption import historical_envelope_conflict
+
+        return bool(provider.legacy_binding(envelope_id)) or (
+            AgreementInstance.objects.filter(envelope_id=envelope_id).exists()
+            or historical_envelope_conflict(envelope_id, application_ref)
+        )
+
+    def obligation_current(self, claim, plan):
+        return EnvelopeAttempt.objects.filter(
+            public_id=claim.input_ref,
+            instance_id=plan.instance_id,
+            step=Step.CREATE,
+            outcome=Out.ORPHAN_FOUND,
+            envelope_id=plan.envelope_id,
+            external_key=plan.external_key,
+        ).exists() and not self.claimed_elsewhere(
+            plan.envelope_id, application_ref=claim.subject_id
+        )
 
     def record_result(self, claim, plan: Plan, result) -> bool:
         if isinstance(result, provider.ProviderError):
@@ -1853,6 +1981,13 @@ class CancelEnvelope(_ProviderStep):
                 Out.SUCCEEDED if succeeded else Out.NOT_SENT,
                 "left_draft" if result == "status_draft" else result,
             )
+            if result in ("mismatch", "status_unknown"):
+                open_item(
+                    CANCEL_UNKNOWN,
+                    f"cancel:{claim.input_ref}",
+                    application=instance.application,
+                    pending_action_id=claim.id,
+                )
             if result == "status_completed":
                 open_item(
                     SIGNED_ORPHAN,
@@ -1867,4 +2002,12 @@ class CancelEnvelope(_ProviderStep):
                 actor_ref=actor,
             )
 
-        return ledger.finish(claim, self, status=Status.DONE, error=result, write=write)
+        return ledger.finish(
+            claim,
+            self,
+            status=Status.FAILED
+            if result in ("mismatch", "status_unknown")
+            else Status.DONE,
+            error=result,
+            write=write,
+        )

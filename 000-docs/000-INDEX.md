@@ -82,7 +82,8 @@ Every document in this directory is **preliminary and subject to review** until 
 | [106-AA-AACR-remediation-a13-applicant-backlog-accounting.md](000-aars/106-AA-AACR-remediation-a13-applicant-backlog-accounting.md) | Applicant backlog accounting, autonomous operations and operational reconciliation | Integrated, see register 090 |
 | [107-AA-AACR-remediation-a14-independent-production-regressions.md](000-aars/107-AA-AACR-remediation-a14-independent-production-regressions.md) | Independent tests and production regressions | Integrated, see register 090 |
 | [108-AA-AACR-remediation-a15-first-generation-continuity.md](000-aars/108-AA-AACR-remediation-a15-first-generation-continuity.md) | First-generation continuity and historical evidence | Integrated, see register 090 |
-| [109-AA-AACR-remediation-a16-beads-and-project-records.md](000-aars/109-AA-AACR-remediation-a16-beads-and-project-records.md) | Beads and project records | Candidate, see register 090 |
+| [109-AA-AACR-remediation-a16-beads-and-project-records.md](000-aars/109-AA-AACR-remediation-a16-beads-and-project-records.md) | Beads and project records | Integrated, see register 090 |
+| [110-AA-AACR-remediation-a17-engineering-standards.md](000-aars/110-AA-AACR-remediation-a17-engineering-standards.md) | Engineering standards comparison and overnight handoff | Candidate, see register 090 |
 
 Allocate the next global number after the highest filed or reserved document. Check the final numbered row above and the reservations in [register 090](090-RA-REFF-remediation-register.md) before assigning it. Numbers 040–086 belong to the historical audit, including restricted originals.
 

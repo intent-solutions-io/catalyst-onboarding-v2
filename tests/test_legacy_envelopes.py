@@ -483,10 +483,11 @@ def test_late_source_final_states_and_duplicate_envelopes_are_refused_before_pro
 
 
 def test_handover_keeps_legacy_recipients_and_allows_only_adopted_countersigning(
-    envelopes, settings
+    envelopes, settings, monkeypatch
 ):
     from django.db import transaction
-    from agreements import countersign
+    from agreements import countersign, restore
+    from config.post_restore import EffectOpener
     from tests.documenso_fake import TOKEN
 
     application = app("CAT-ND00-0007")
@@ -503,6 +504,14 @@ def test_handover_keeps_legacy_recipients_and_allows_only_adopted_countersigning
     }
     instance = adopt(envelopes, application)
     assert countersign.owned(instance)
+    assert restore.read_envelopes(None, EffectOpener(None))["status"] == "ok"
+    with monkeypatch.context() as changed:
+        changed.setitem(data["recipients"][1], "role", "SIGNER")
+        assert (
+            restore.read_envelopes(None, EffectOpener(None))["status"]
+            == "incomplete:envelope_recipients"
+        )
+    assert restore.read_envelopes(None, EffectOpener(None))["status"] == "ok"
     recipient = instance.recipients.get(who="staff")
     assert (recipient.email, recipient.role) == ("company@example.test", "APPROVER")
     with transaction.atomic():
@@ -526,6 +535,15 @@ def test_handover_keeps_legacy_recipients_and_allows_only_adopted_countersigning
         "onb_other"
     )
     assert not countersign.owned(instance)
+    direct_reads = len(envelopes.fake.calls("GET", f"/envelope/{instance.envelope_id}"))
+    assert (
+        restore.read_envelopes(None, EffectOpener(None))["status"]
+        == "incomplete:envelope_ownership"
+    )
+    assert (
+        len(envelopes.fake.calls("GET", f"/envelope/{instance.envelope_id}"))
+        == direct_reads
+    )
     with pytest.raises(provider.CountersignRefused, match="not_a_v2_envelope"):
         provider.countersign(
             data["id"],

@@ -42,7 +42,7 @@ from .handlers import (
     PROVIDER_UNAVAILABLE,
     Decision,
     Plan,
-    _ProviderStep,
+    _CancellationStep,
     approved_version,
     paused,
     start_agreement,
@@ -1136,11 +1136,15 @@ class AdvanceAgreements:
 # --- cancelling an instance at the provider (P4-D-18) ------------------------------------------------------------------
 
 
-class CancelAgreement(_ProviderStep):
+class CancelAgreement(_CancellationStep):
     kind = CANCEL_INSTANCE
-    step = EnvelopeAttempt.Step.CANCEL
     uncertain_status = "cancel_uncertain"
-    automated = False  # protective: it runs while automation is paused
+    observed_states = {
+        "CANCELLED": "already_closed",
+        "REJECTED": "already_closed",
+        "DRAFT": "left_draft",
+        "COMPLETED": "completed",
+    }
 
     def check(self, claim):
         application = Application.objects.filter(public_ref=claim.subject_id).first()
@@ -1155,7 +1159,11 @@ class CancelAgreement(_ProviderStep):
             or instance.application_id != application.pk
         ):
             return Decision(Status.FAILED, "instance_not_found"), None
-        pending = self._pending(instance, instance.external_key)
+        pending = [
+            attempt
+            for attempt in self._pending(instance, instance.external_key)
+            if attempt.envelope_id == instance.envelope_id
+        ]
         if pending:
             return self._to_reconcile(claim, instance, pending), None
         if instance.issue_status != "cancel_pending" or not instance.envelope_id:
@@ -1179,23 +1187,22 @@ class CancelAgreement(_ProviderStep):
             external_key=instance.external_key,
         )
 
-    def call(self, plan: Plan, claim):
-        try:
-            current = provider.read(plan.envelope_id)
-        except provider.ProviderError as exc:
-            raise provider.ProviderError(
-                exc.code, sent=False, status=exc.status
-            ) from None
-        if current.external_id != plan.external_key:
-            return "mismatch"
-        if current.status in ("CANCELLED", "REJECTED"):
-            return "already_closed"
-        if current.status == "DRAFT":
-            return "left_draft"  # never sent: nobody can sign it; the installed API cannot cancel a draft
-        if current.status == "COMPLETED":
-            return "completed"
-        provider.cancel(plan.envelope_id)
-        return "cancelled"
+    def obligation_current(self, claim, plan):
+        return (
+            self._issue_result_target(plan.instance_id, plan)
+            .filter(public_id=claim.input_ref, application__public_ref=claim.subject_id)
+            .exists()
+        )
+
+    def _issue_result_target(self, instance_id, binding):
+        return AgreementInstance.objects.filter(
+            pk=instance_id,
+            issue_status="cancel_pending",
+            envelope_id=binding.envelope_id,
+            external_key=binding.external_key,
+            custody_status="not_due",
+            replaced_at__isnull=True,
+        ).exclude(signing_status="signing_complete_verified")
 
     def record_result(self, claim, plan: Plan, result) -> bool:
         if isinstance(result, provider.ProviderError):
@@ -1215,9 +1222,7 @@ class CancelAgreement(_ProviderStep):
                 result,
             )
             if closed:
-                AgreementInstance.objects.filter(
-                    pk=instance.pk, issue_status="cancel_pending"
-                ).update(
+                self._issue_result_target(instance.pk, plan).update(
                     issue_status="cancelled",
                     signing_status="cancelled",
                     updated_at=Now(),
@@ -1232,11 +1237,13 @@ class CancelAgreement(_ProviderStep):
                 reason = (
                     COMPLETED_AFTER_CANCEL
                     if result == "completed"
+                    else CANCEL_UNKNOWN
+                    if result.startswith("status_")
                     else ENVELOPE_MISMATCH
                 )
-                AgreementInstance.objects.filter(
-                    pk=instance.pk, issue_status="cancel_pending"
-                ).update(issue_status="failed_needs_staff", updated_at=Now())
+                self._issue_result_target(instance.pk, plan).update(
+                    issue_status="failed_needs_staff", updated_at=Now()
+                )
                 open_item(
                     reason,
                     f"cancel:{instance.public_id}",
@@ -1253,7 +1260,9 @@ class CancelAgreement(_ProviderStep):
         return ledger.finish(
             claim,
             self,
-            status=Status.DONE if result != "mismatch" else Status.FAILED,
+            status=Status.FAILED
+            if result == "mismatch" or result.startswith("status_")
+            else Status.DONE,
             error=result,
             write=write,
         )
