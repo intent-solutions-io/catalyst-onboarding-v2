@@ -38,7 +38,7 @@ from applications.models import Application, Stage
 from applications.stages import transition
 from config.mail import from_header, reply_to
 from correspondence.messages import verified_address
-from workflow import ledger
+from workflow import ledger, onboarding_guard
 from workflow.models import PendingAction
 
 from . import adapter, core
@@ -93,12 +93,91 @@ def recipient_problem(application, setup) -> str:
     return ""
 
 
+def delivery_history_problem(application, setup=None, *, for_redemption=False):
+    """A later series/request cannot erase an earlier credential exchange's receipt.
+
+    Redeeming this exact invitation is its intended purpose. Other accepted or
+    unresolved sends for the case still block. OTP failures known to precede SMTP
+    may still follow the existing, bounded retry and owner recovery contracts.
+    """
+    accepted = application.events.filter(
+        kind__in=(
+            "provisioning_welcome_password_sent",
+            "provisioning_setup_invited",
+            "provisioning_setup_completed",
+        )
+    )
+    if for_redemption:
+        accepted = accepted.exclude(
+            kind="provisioning_setup_invited",
+            data__request=str(setup.request.public_id),
+            data__series=setup.series,
+        )
+    if accepted.exists():
+        return "onboarding_credential_already_delivered"
+
+    earlier = CredentialSetup.objects.filter(request__application=application)
+    if setup is not None:
+        earlier = earlier.exclude(pk=setup.pk)
+    if (
+        earlier.exclude(token_sha256="").exists()
+        or earlier.filter(state="cancelled", set_attempts__gt=0).exists()
+        or earlier.filter(
+            state__in=(
+                "invited",
+                "presented",
+                "expired",
+                "completed",
+                "invitation_uncertain",
+                "set_uncertain",
+                "invitation_sending",
+                "set_pending",
+            )
+        ).exists()
+    ):
+        return "onboarding_delivery_unresolved"
+    superseded = {
+        (str(request), series)
+        for request, series in earlier.filter(state="superseded").values_list(
+            "request__public_id", "series"
+        )
+    }
+    for facts in application.events.filter(
+        kind="provisioning_setup_superseded"
+    ).values_list("data", flat=True):
+        if not isinstance(facts, dict):
+            return "onboarding_delivery_unresolved"
+        key = (facts.get("request"), facts.get("series"))
+        code = facts.get("code")
+        if (
+            not isinstance(code, str)
+            or not isinstance(key[0], str)
+            or type(key[1]) is not int
+        ):
+            return "onboarding_delivery_unresolved"
+        if not (
+            code.startswith(("login_check_", "password_set_rejected_"))
+            or code
+            in (
+                "delivery_hold_before_password",
+                "delivery_hold_after_password",
+                "operator_reissue_before_dispatch",
+            )
+        ):
+            return "onboarding_delivery_unresolved"
+        superseded.discard(key)
+    return "onboarding_delivery_unresolved" if superseded else ""
+
+
 def open_setup(request, actor_ref: str) -> CredentialSetup | None:
     """Inside the caller's transaction, with the application and request locked. The recipient is the verified
     external address now, never the new mailbox or any company-domain address."""
     if request.method != ProvisioningRequest.Method.API:
         # The set-your-own-password flow needs the API (P5-D-6 option a). On the checklist path the credential is
         # the owner's separately approved contingency (option b): staff are told, nothing is sent.
+        core.item(ITEM_SETUP, request)
+        return None
+    if delivery_history_problem(request.application):
         core.item(ITEM_SETUP, request)
         return None
     recipient = verified_address(request.application)
@@ -206,6 +285,8 @@ class SendSetupInvitation(_Action):
                     ledger.finish(
                         claim, self, status=Status.DONE, error="nothing_to_send"
                     )
+                    return
+                if self._onboarding_wait(claim, application, setup.public_id):
                     return
                 problem = core.database_problem(
                     application, request
@@ -353,6 +434,9 @@ def set_password(token: str, password: str) -> str:
         if (
             setup.state not in ("invited", "presented")
             or setup.token_sha256 != token_hash(token)
+            or onboarding_guard.problem(
+                application, "provision_set_password", input_ref=str(setup.public_id)
+            )
             or request.status != "setup_pending"
             or core.database_problem(application, request)
             or recipient_problem(
@@ -543,9 +627,22 @@ def reissue(request_id: int, user, reason: str) -> CredentialSetup:
             raise services.Refused("set_in_progress")
         if request.setups.filter(state="invitation_sending").exists():
             raise services.Refused("invitation_in_flight")
-        request.setups.filter(
-            state__in=("invitation_pending", "invited", "presented")
-        ).update(state="superseded", updated_at=Now())
+        if reason := delivery_history_problem(application):
+            raise services.Refused(reason)
+        for pending in request.setups.filter(state="invitation_pending"):
+            CredentialSetup.objects.filter(pk=pending.pk).update(
+                state="superseded", updated_at=Now()
+            )
+            core.record(
+                application,
+                "provisioning_setup_superseded",
+                {
+                    "request": str(request.public_id),
+                    "series": pending.series,
+                    "code": "operator_reissue_before_dispatch",
+                },
+                services.actor(user),
+            )
         setup = open_setup(request, services.actor(user))
         if setup is None:
             raise services.Refused("recipient_not_usable")
@@ -590,6 +687,8 @@ class Activate(_Action):
             return
         with transaction.atomic():
             application, request = core.lock(request.application_id, request.pk)
+            if self._onboarding_wait(claim, application, request.public_id):
+                return
             if not problem and core.automatically_released(application, request):
                 hold = core.database_problem(application, request)
                 if hold in core.MAIL_WAITS:

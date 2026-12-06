@@ -787,3 +787,80 @@ def test_restore_distinguishes_matching_conflicting_and_unknown_closure(p2):
         other.stage == original
         and not other.events.filter(kind="application_closed").exists()
     )
+
+
+@pytest.mark.parametrize(
+    "member_on_file", [False, True], ids=["missing_then_verified", "late_membership"]
+)
+def test_lapse_rechecks_onboarding_history_before_moving_stage(
+    parity,
+    settings,
+    monkeypatch,
+    tmp_path,
+    reconciled_synthetic_sources,
+    member_on_file,
+):
+    from applications.models import ApplicationEvent
+    from correspondence.lapse import Lapse
+    from correspondence.models import ApprovedMessage, MailboxCursor
+    from tests.test_reminders import (
+        LAPSE_SUBJECT,
+        collect,
+        fire,
+        lapse_actions,
+        mails,
+        sent_question,
+        stage,
+    )
+    from tests.test_intake_notice import on_file
+    from workflow import ledger, onboarding_guard
+
+    sent_question(parity)
+    fire()
+    [action] = lapse_actions()
+    # The timer was legitimately scheduled. Reconcile the same obligation after queuing.
+    if member_on_file:
+        on_file(
+            parity.app.email_key, "--user-agreement", "Synthetic historical membership"
+        )
+    collect()
+    watermark = MailboxCursor.objects.get().complete_through_at
+    PendingAction.objects.filter(pk=action.pk).update(due_at=watermark)
+    settings.CATALYST_ENV = "production"
+    worker = {action.kind: Lapse()}
+    empty = tmp_path / "awaiting-lapse-evidence"
+    empty.mkdir(mode=0o700)
+    with monkeypatch.context() as absent:
+        absent.setattr(onboarding_guard, "DIRECTORY", empty)
+        assert ledger.run_one(worker)
+    action.refresh_from_db()
+    assert stage(parity) == "awaiting_answers"
+    assert not ApplicationEvent.objects.filter(
+        application=parity.app, kind="application_lapsed"
+    ).exists()
+    assert not ApprovedMessage.objects.filter(
+        application=parity.app, kind="lapse_note"
+    ).exists()
+    assert mails(parity, LAPSE_SUBJECT) == []
+    if member_on_file:
+        assert (action.status, action.last_error) == (
+            "held",
+            "onboarding_existing_member",
+        )
+    else:
+        assert (action.status, action.last_error, action.attempts) == (
+            "queued",
+            onboarding_guard.HISTORY,
+            0,
+        )
+        assert action.due_at > watermark
+        PendingAction.objects.filter(pk=action.pk).update(due_at=watermark)
+        assert ledger.run_one(worker)
+        action.refresh_from_db()
+        assert (action.status, action.attempts, stage(parity)) == ("done", 1, "lapsed")
+        assert (
+            ApprovedMessage.objects.filter(
+                application=parity.app, kind="lapse_note"
+            ).count()
+            == 1
+        )

@@ -354,6 +354,7 @@ def p3_hint(user, item):
 @login_required(login_url="admin:login")
 def reply_detail(request, public_id):
     from provisioning import mail_holds
+    from .reply_review import response_evidence
 
     mail_staff = request.user.is_staff and any(
         can(request.user, perm) for perm in REPLY
@@ -409,6 +410,7 @@ def reply_detail(request, public_id):
             "advice": advice,
             "mailbox_holds": holds,
             "clearance_reasons": mail_holds.JUSTIFICATIONS.items(),
+            "response_evidence": response_evidence(message) if mail_staff else None,
             "outcomes": OUTCOME_CHOICES,
             "close_reasons": processing.CLOSE_REASONS,
             "can_decide": can(request.user, "confirm_question_outcome")
@@ -682,6 +684,7 @@ def close_reply(request, public_id):
             request.user,
             reason=request.POST.get("reason", ""),
             note=request.POST.get("note", ""),
+            send_ref=request.POST.get("send_ref", "").strip(),
         ),
         "Reply closed.",
     )

@@ -484,7 +484,11 @@ def test_9kg_51_each_aged_wait_raises_its_code_and_clears_when_resolved(
     )  # twice the threshold: a slow database never makes a wait look fresh, and the resolutions below
     # are checked well inside the next three seconds
     assert aged_codes() == sorted(classes) and health()[0] == 1
-    assert health()[1]["aged_waits"]["on_hold"]["oldest_seconds"] >= 3
+    aged_report = health()[1]["aged_waits"]
+    assert aged_report["on_hold"]["oldest_seconds"] >= 3
+    reply_wait = aged_report["replies_awaiting_processing"]
+    assert reply_wait["aged_by_response"] == {"unknown_historical_handling": 1}
+    assert reply_wait["actionable_aged"] == 1
     # The held follow-ons have their own test (9kg.57); the decisions below create fresh ones, so stop paging that class.
     PendingAction.objects.filter(pk=followon.pk).update(status="cancelled")
     settings.CATALYST_HEALTH_AGED_WAITS_PAGE = [

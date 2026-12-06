@@ -139,6 +139,9 @@ _PROVIDER = re.compile(r"^[a-z][a-z0-9-]{1,39}$")
 _MODEL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 
 
+APPROVAL_REFUSALS = frozenset({"model_use_not_approved", "model_use_approval_stale"})
+
+
 class NotApproved(Exception):
     """The message is a reason code."""
 

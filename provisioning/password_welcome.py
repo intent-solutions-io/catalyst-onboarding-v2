@@ -50,7 +50,7 @@ from applications.reference import with_reference
 from config.mail import from_header, reply_to
 from correspondence.outbound import current_template_version
 from correspondence.rendering import TemplateRefused, first_name, render, render_html
-from workflow import ledger
+from workflow import ledger, onboarding_guard
 from workflow.models import PendingAction
 
 from . import adapter, core, mxroute
@@ -179,6 +179,8 @@ class SendPasswordWelcome(_Action):
                         claim, self, status=Status.DONE, error="nothing_to_send"
                     )
                     return
+                if self._onboarding_wait(claim, application, setup.public_id):
+                    return
                 problem = (
                     core.database_problem(application, request)
                     or recipient_problem(application, setup)
@@ -230,16 +232,19 @@ class SendPasswordWelcome(_Action):
             raise RuntimeError("refusing to call the mail host inside a transaction")
         try:  # a defect from here on leaves the action running until its lease ends: the next run treats the round as unknown
             code = self._exchange(setup, version, claim)
-            if code in core.MAIL_WAITS:
+            if code in core.MAIL_WAITS or code.startswith("onboarding_"):
                 # The final pre-password check observed a hold. No request went to the host.
                 # Retain the same series and its action; the already queued sweep sees no pending set.
+                retry = code in core.MAIL_WAITS or code == onboarding_guard.HISTORY
                 ledger.finish(
                     claim,
                     self,
-                    status=Status.QUEUED,
+                    status=Status.QUEUED if retry else Status.HELD,
                     error=code,
-                    refund_attempt=True,
-                    due_in=timedelta(seconds=settings.CATALYST_RELEASE_RECHECK_SECONDS),
+                    refund_attempt=retry,
+                    due_in=timedelta(seconds=settings.CATALYST_RELEASE_RECHECK_SECONDS)
+                    if retry
+                    else None,
                     write=lambda: CredentialSetup.objects.filter(
                         pk=setup.pk, state="set_pending"
                     ).update(
@@ -345,8 +350,12 @@ class SendPasswordWelcome(_Action):
             setup.refresh_from_db()
             if setup.state != "set_pending" or request.status != "setup_pending":
                 return "setup_changed"
-            return core.database_problem(application, request) or recipient_problem(
-                application, setup
+            return (
+                core.database_problem(application, request)
+                or recipient_problem(application, setup)
+                or onboarding_guard.problem(
+                    application, self.kind, input_ref=str(setup.public_id), claim=claim
+                )
             )
 
     @sensitive_variables(
@@ -361,7 +370,7 @@ class SendPasswordWelcome(_Action):
         if problem:
             return (
                 problem
-                if problem in core.MAIL_WAITS
+                if problem in core.MAIL_WAITS or problem.startswith("onboarding_")
                 else "delivery_hold_before_password"
             )
         password = generate_password()

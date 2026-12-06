@@ -280,6 +280,13 @@ class StartEvidenceCollection(_ApplicationAction):
                     pending_action_id=claim.id,
                 ),
             )
+        from workflow import onboarding_guard
+
+        reason = onboarding_guard.before_dispatch(
+            application, self.kind, input_ref=claim.input_ref, claim=claim
+        )
+        if reason:
+            return Decision(Status.HELD, reason)
         version = adoption.submission_version
         from applications import geographic_review
 

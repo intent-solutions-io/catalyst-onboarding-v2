@@ -29,7 +29,7 @@ from django.db.models.functions import Now
 
 from applications.models import Application
 from correspondence.staff_items import event
-from workflow import ledger
+from workflow import ledger, onboarding_guard
 from workflow.models import PendingAction
 
 from . import adapter, core
@@ -90,6 +90,14 @@ class _Action:
             .first()
             or ""
         )
+
+    def _onboarding_wait(self, claim, application, input_ref):
+        reason = onboarding_guard.before_dispatch(
+            application, self.kind, input_ref=str(input_ref), claim=claim
+        )
+        if reason:
+            ledger.finish(claim, self, status=Status.HELD, error=reason)
+        return bool(reason)
 
     def _wait_for_mail(self, claim, reason):
         ledger.finish(
@@ -205,6 +213,8 @@ class CreateMailbox(_Action):
                     return
                 if problem:
                     raise _Blocked(problem)
+                if self._onboarding_wait(claim, application, request.public_id):
+                    return
                 series = request.attempts.filter(step="create").count()
                 attempt = ProvisioningAttempt.objects.create(
                     request=request, step="create", series=series
@@ -251,20 +261,33 @@ class CreateMailbox(_Action):
             with transaction.atomic():
                 application, request = core.lock(request.application_id, request.pk)
                 ledger.fence(claim)
-                problem = core.database_problem(application, request)
+                problem = core.database_problem(
+                    application, request
+                ) or onboarding_guard.problem(
+                    application,
+                    self.kind,
+                    input_ref=str(request.public_id),
+                    claim=claim,
+                )
                 if problem or request.status != "create_pending":
                     reason = problem or "request_changed"
                     self._not_sent(request, attempt, reason, prefix="create_not_sent_")
-                    ledger.finish(
-                        claim,
-                        self,
-                        status=Status.QUEUED,
-                        error=reason,
-                        refund_attempt=True,
-                        due_in=timedelta(
-                            seconds=settings.CATALYST_RELEASE_RECHECK_SECONDS
-                        ),
-                    )
+                    if (
+                        reason.startswith("onboarding_")
+                        and reason != onboarding_guard.HISTORY
+                    ):
+                        ledger.finish(claim, self, status=Status.HELD, error=reason)
+                    else:
+                        ledger.finish(
+                            claim,
+                            self,
+                            status=Status.QUEUED,
+                            error=reason,
+                            refund_attempt=True,
+                            due_in=timedelta(
+                                seconds=settings.CATALYST_RELEASE_RECHECK_SECONDS
+                            ),
+                        )
                     return
                 ProvisioningAttempt.objects.filter(pk=attempt.pk).update(
                     absent_before=True

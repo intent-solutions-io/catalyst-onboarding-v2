@@ -23,12 +23,18 @@ def timeline(application) -> list:
         StaffItem,
     )
 
+    from correspondence.reply_review import response_evidence_for
+
     rows = []
 
     def add(at, source, kind, **facts):
         rows.append({"at": _iso(at), "source": source, "kind": kind, **facts})
 
-    for m in InboundMessage.objects.filter(application=application):
+    incoming = list(InboundMessage.objects.filter(application=application))
+    responses = response_evidence_for(
+        application.pk, (m for m in incoming if m.classification == "human")
+    )
+    for m in incoming:
         add(
             m.received_at,
             "inbound",
@@ -37,6 +43,7 @@ def timeline(application) -> list:
             trust=m.trust_decision,
             from_verified=m.from_matches_verified_address,
             text_sha256=m.derived_text_sha256,
+            response_evidence=responses.get(m.pk),
         )
     for m in ApprovedMessage.objects.filter(application=application):
         add(

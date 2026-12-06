@@ -23,7 +23,7 @@ from tests.test_legacy_mailbox_history import account, changed, job
 from tests.test_legacy_mailboxes import revoke_once
 from tests.test_legacy_review import app, legacy, v1  # noqa: F401
 from tests.test_outbound import run_worker
-from tests.test_parity_mxroute import password_template, nowhere_in_the_database
+from tests.test_parity_mxroute import password_template
 from tests.test_staff import logged_in
 from workflow.models import AutomationPause, PendingAction
 
@@ -130,7 +130,7 @@ def resume(env):
     )
 
 
-def test_absent_legacy_create_requires_new_approval_then_creates_once(recovery):
+def test_absent_legacy_read_retains_uncertain_history_and_refuses_new_mailbox(recovery):
     old = recovery.request
     identity = (
         old.approval_digest,
@@ -159,11 +159,14 @@ def test_absent_legacy_create_requires_new_approval_then_creates_once(recovery):
         services.approve(new.pk, recovery.user, new.approval_digest)
     assert all(call[0] == "read" for call in FakeMailHost.calls)
     resume(recovery)
-    services.approve(new.pk, recovery.user, new.approval_digest)
+    with pytest.raises(
+        services.Refused, match="onboarding_existing_member|onboarding_prior_mailbox"
+    ):
+        services.approve(new.pk, recovery.user, new.approval_digest)
     run_worker()
     new.refresh_from_db()
-    assert new.status == "setup_pending" and new.setups.count() == 1
-    assert len([c for c in FakeMailHost.calls if c[0] == "create"]) == 1
+    assert new.status == "awaiting_approval" and not new.setups.exists()
+    assert all(c[0] == "read" for c in FakeMailHost.calls)
     with pytest.raises(services.Refused, match="address_transferred_to_successor"):
         services.release_address(
             old.pk, recovery.user, "The successor still holds this address"
@@ -178,11 +181,11 @@ def test_absent_legacy_create_requires_new_approval_then_creates_once(recovery):
         kind=closure.REVOKE, input_ref=str(old.public_id)
     ).exists()
     revoke_once()
-    assert len([c for c in FakeMailHost.calls if c[0] == "set_password"]) == 1
+    assert not [c for c in FakeMailHost.calls if c[0] == "set_password"]
     assert not old.revocations.exists()
 
 
-def test_found_legacy_create_recovers_through_native_password_welcome_without_recreating(
+def test_found_legacy_mailbox_preserves_ownership_without_new_password_or_welcome(
     recovery, settings, monkeypatch
 ):
     key = present(recovery)
@@ -209,16 +212,23 @@ def test_found_legacy_create_recovers_through_native_password_welcome_without_re
     run_worker()
     new.refresh_from_db()
     recovery.application.refresh_from_db()
-    assert new.status == recovery.application.stage == "active"
-    assert len(mail.outbox) == 1 and mail.outbox[0].to == [recovery.application.email]
-    assert all(c[0] != "create" for c in FakeMailHost.calls)
-    assert len([c for c in FakeMailHost.calls if c[0] == "set_password"]) == 1
-    password = FakeMailHost.current_passwords[key]
-    assert password != "synthetic-existing-password" and password in mail.outbox[0].body
-    nowhere_in_the_database(password)
+    assert (
+        recovery.application.stage == "provisioning" and new.status == "setup_pending"
+    )
+    assert new.evidence.filter(kind="adapter_read").exists()
+    assert len(mail.outbox) == 0
+    assert FakeMailHost.current_passwords[key] == "synthetic-existing-password"
+    assert all(c[0] == "read" for c in FakeMailHost.calls)
+    waiting = PendingAction.objects.get(
+        kind=password_welcome.SendPasswordWelcome.kind, input_ref=str(new.public_id)
+    )
+    assert waiting.status == "held" and waiting.last_error in (
+        "onboarding_existing_member",
+        "onboarding_prior_mailbox",
+    )
     assert reconcile(recovery, "recover_credentials").pk == receipt.pk
     run_worker()
-    assert len(mail.outbox) == 1
+    assert len(mail.outbox) == 0
     closure.close_application(
         recovery.application.pk,
         recovery.user,
@@ -229,7 +239,7 @@ def test_found_legacy_create_recovers_through_native_password_welcome_without_re
         kind=closure.REVOKE, input_ref=str(recovery.request.public_id)
     ).exists()
     revoke_once()
-    assert len([c for c in FakeMailHost.calls if c[0] == "set_password"]) == 2
+    assert len([c for c in FakeMailHost.calls if c[0] == "set_password"]) == 1
 
 
 @pytest.mark.parametrize("recovery", ["CAT-AC00-0011"], indirect=True)

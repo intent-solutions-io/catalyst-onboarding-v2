@@ -42,7 +42,7 @@ from correspondence.staff_items import (
     open_item,
     resolve_item,
 )  # one bounce rule (9kg.3)
-from workflow import ledger
+from workflow import ledger, onboarding_guard
 from workflow.models import AutomationPause, PendingAction
 
 from . import provider
@@ -224,6 +224,35 @@ def _reconcile_number(claim) -> tuple[str, int]:
     if len(parts) != 4 or parts[2] not in ("check", "watch") or not parts[3].isdigit():
         return "", 0
     return parts[2], int(parts[3])
+
+
+def onboarding_problem(
+    application, effect, type_key, *, input_ref, claim=None, undispatched=False
+):
+    """An outstanding signing duty must belong to this case and type across both generations."""
+    from applications.members import covers
+    from firstgen.agreements import unadopted
+
+    reason = onboarding_guard.problem(
+        application, effect, input_ref=input_ref, claim=claim
+    )
+    if reason and reason != onboarding_guard.HISTORY:
+        return reason
+    prior = AgreementInstance.objects.filter(
+        application=application, agreement_type__key=type_key
+    )
+    if (
+        type_key in covers(application)
+        or prior.filter(signing_status="signing_complete_verified").exists()
+    ):
+        # A change in legal version needs separate review. This guard never claims the earlier
+        # version satisfied a different legal obligation or reverses its existing custody.
+        return "onboarding_agreement_already_signed"
+    if prior.filter(signing_status="signing_complete_observed").exists() or unadopted(
+        application, type_key
+    ):
+        return "onboarding_agreement_history_unresolved"
+    return onboarding_guard.undispatched_disposition(reason) if undispatched else reason
 
 
 def start_agreement(
@@ -450,6 +479,16 @@ class IssueAgreement(_AgreementAction):
                 enqueue_advance(application)
 
             return Decision(Status.DONE, write=start_referenced)
+        reason = onboarding_problem(
+            application,
+            self.kind,
+            "nda",
+            input_ref=claim.input_ref,
+            claim=claim,
+            undispatched=True,
+        )
+        if reason:
+            return held(reason)
         version = approved_version("nda", for_update=True)
         if version is None:
             return held("no_approved_template")
@@ -531,7 +570,9 @@ class _ProviderStep(_AgreementAction):
         if transaction.get_connection().in_atomic_block:
             raise RuntimeError("refusing to call the provider inside a transaction")
         try:
-            result = self.call(plan)
+            result = self.call(plan, claim)
+        except ledger.LeaseLost:
+            return
         except provider.ProviderError as exc:
             result = exc
         except Exception as exc:  # a defect during the exchange: the request may have left, so the outcome is unknown
@@ -542,6 +583,8 @@ class _ProviderStep(_AgreementAction):
                 type(exc).__name__,
             )
             result = provider.ProviderError("handler_error", sent=True)
+        if isinstance(result, Decision):
+            return  # the fenced, undispatched attempt was settled after its provider read
         try:
             self.after_call(claim, result)
             self.record_result(claim, plan, result)
@@ -555,7 +598,7 @@ class _ProviderStep(_AgreementAction):
 
     # --- shared checks ---------------------------------------------------------------------------------------
 
-    def _context(self, claim, key: str):
+    def _context(self, claim, key: str, *, reserved_attempt=None):
         """Load the subject, then, before any other check, reconcile an earlier exchange whose outcome is unknown: no
         refusal, pause or stage change may strand it (4B.1 review)."""
         application = Application.objects.filter(public_ref=claim.subject_id).first()
@@ -573,6 +616,8 @@ class _ProviderStep(_AgreementAction):
         ):
             return None, None, Decision(Status.FAILED, "instance_not_found")
         pending = self._pending(instance, key)
+        if reserved_attempt is not None:
+            pending = [attempt for attempt in pending if attempt.pk != reserved_attempt]
         if pending:
             return application, instance, self._to_reconcile(claim, instance, pending)
         from .completion import stopped  # completion builds on this module
@@ -830,6 +875,16 @@ class CreateAgreement(_ProviderStep):
             return Decision(
                 Status.DONE, "not_pending"
             ), None  # created, decided or superseded meanwhile
+        reason = onboarding_problem(
+            application,
+            self.kind,
+            instance.agreement_type.key,
+            input_ref=str(instance.public_id),
+            claim=claim,
+            undispatched=True,
+        )
+        if reason:
+            return Decision(Status.HELD, reason), None
         recipients = list(instance.recipients.order_by("signing_order", "id"))
         if any(
             r.who == "applicant" and r.email != verified_address(application)
@@ -868,7 +923,7 @@ class CreateAgreement(_ProviderStep):
             recipients=tuple(payload),
         )
 
-    def call(self, plan: Plan):
+    def call(self, plan: Plan, claim):
         return provider.create_from_template(
             plan.template_ref, plan.external_key, list(plan.recipients)
         )
@@ -935,6 +990,16 @@ class DistributeAgreement(_ProviderStep):
             return early, None
         if instance.issue_status != "distribute_pending" or not instance.envelope_id:
             return Decision(Status.DONE, "not_pending"), None
+        reason = onboarding_problem(
+            application,
+            self.kind,
+            instance.agreement_type.key,
+            input_ref=str(instance.public_id),
+            claim=claim,
+            undispatched=True,
+        )
+        if reason:
+            return Decision(Status.HELD, reason), None
         # The P2 send checks (021 step 3): Documenso will email the applicant, outside P2's own sending.
         reason = ""
         applicant = instance.recipients.filter(who="applicant").first()
@@ -974,7 +1039,7 @@ class DistributeAgreement(_ProviderStep):
             recipients=ours,
         )
 
-    def call(self, plan: Plan):
+    def call(self, plan: Plan, claim):
         """Re-read first (021 section 5): a repeat distribute is avoided, because its behaviour is NOT VERIFIED."""
         try:
             current = provider.read(plan.envelope_id)
@@ -995,6 +1060,54 @@ class DistributeAgreement(_ProviderStep):
             return "already_completed"  # signed after the last reconciliation but before a staff retry
         if current.status != "DRAFT":
             return f"status_{current.status.lower()}"
+        # A membership, recipient or protective hold can change while the GET is in flight.
+        # This attempt reserved its dispatch before the read, but has not sent a POST.
+        with transaction.atomic():
+            self.lock_subject(claim)
+            ledger.fence(claim)
+            application, instance, early = self._context(
+                claim,
+                plan.external_key,
+                reserved_attempt=plan.attempt_id,
+            )
+            if early is None:
+                reason = onboarding_problem(
+                    application,
+                    self.kind,
+                    instance.agreement_type.key,
+                    input_ref=str(instance.public_id),
+                    claim=claim,
+                )
+                if not reason and (
+                    instance.issue_status != "distribute_pending"
+                    or instance.envelope_id != plan.envelope_id
+                ):
+                    reason = "distribution_changed"
+                if (
+                    not reason
+                    and not instance.recipients.filter(
+                        who="applicant", email=verified_address(application)
+                    ).exists()
+                ):
+                    reason = "recipient_not_verified_address"
+                if not reason and hard_bounce_open(application):
+                    reason = "hard_bounce_open"
+                if reason:
+                    retry = reason == onboarding_guard.HISTORY
+                    early = Decision(
+                        Status.QUEUED if retry else Status.HELD,
+                        reason,
+                        refund=retry,
+                        due_in=timedelta(
+                            seconds=settings.CATALYST_RELEASE_RECHECK_SECONDS
+                        )
+                        if retry
+                        else None,
+                    )
+            if early is not None:
+                self._finish_attempt(plan.attempt_id, Out.NOT_SENT, early.reason)
+                settle(claim, self, early)
+                return early
         provider.distribute(plan.envelope_id)
         return "distributed"
 
@@ -1620,7 +1733,7 @@ class CancelEnvelope(_ProviderStep):
             external_key=orphan.external_key,
         )
 
-    def call(self, plan: Plan):
+    def call(self, plan: Plan, claim):
         try:
             current = provider.read(plan.envelope_id)
         except provider.ProviderError as exc:

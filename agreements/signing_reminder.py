@@ -179,6 +179,18 @@ class RemindSigning:
                 refund=True,
                 due_in=timedelta(seconds=settings.CATALYST_WORKER_POLL_SECONDS),
             )
+        from .handlers import onboarding_problem
+
+        reason = onboarding_problem(
+            application,
+            self.kind,
+            instance.agreement_type.key,
+            input_ref=str(instance.public_id),
+            claim=claim,
+            undispatched=True,
+        )
+        if reason:
+            return Decision(Status.HELD, reason)
         now = reminders.db_now()
         quiet = reminders.quiet_until(now)
         if quiet is not None:

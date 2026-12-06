@@ -190,7 +190,7 @@ def test_offline_citation_and_routing_comparison(
 
 @pytest.mark.parametrize("with_proposal", [False, True], ids=["review", "clarify"])
 def test_unsupported_repeated_citation_cannot_admit_through_worker(
-    p2, settings, monkeypatch, with_proposal
+    p2, settings, monkeypatch, with_proposal, reconciled_synthetic_sources
 ):
     from assessments import decisions, live
     from assessments.models import QualificationDecision

@@ -298,6 +298,10 @@ def _hand_off(claim_id, instance, code: str) -> None:
         )
 
 
+class _DispatchHeld(Exception):
+    """Local eligibility changed before a remaining recipient write."""
+
+
 class CountersignAgreement:
     kind = COUNTERSIGN
     automated = True  # a paused case is never countersigned: the claim waits
@@ -380,6 +384,27 @@ class CountersignAgreement:
             ),
         )
 
+    def _check_before_write(self, claim):
+        from .handlers import onboarding_problem, paused
+
+        with transaction.atomic():
+            self.lock_subject(claim)
+            ledger.fence(claim)
+            instance = self._instance(claim)
+            if instance is None:
+                raise _DispatchHeld("instance_not_found")
+            if not automatic() or paused(instance.application):
+                raise _DispatchHeld("automation_paused")
+            reason = eligible(instance) or onboarding_problem(
+                instance.application,
+                self.kind,
+                instance.agreement_type.key,
+                input_ref=str(instance.public_id),
+                claim=claim,
+            )
+            if reason:
+                raise _DispatchHeld(reason)
+
     def run(self, claim) -> None:
         instance = self._instance(claim)
         reason = (
@@ -428,6 +453,25 @@ class CountersignAgreement:
             with transaction.atomic():
                 self.lock_subject(claim)
                 ledger.fence(claim)
+                instance = self._instance(claim)
+                if instance is None:
+                    ledger.finish(
+                        claim, self, status=Status.FAILED, error="instance_not_found"
+                    )
+                    return
+                from .handlers import onboarding_problem
+
+                reason = onboarding_problem(
+                    instance.application,
+                    self.kind,
+                    instance.agreement_type.key,
+                    input_ref=str(instance.public_id),
+                    claim=claim,
+                    undispatched=True,
+                )
+                if reason:
+                    ledger.finish(claim, self, status=Status.HELD, error=reason)
+                    return
                 taken = take_claim(instance, claim.id)
         except ledger.LeaseLost:
             return
@@ -445,7 +489,22 @@ class CountersignAgreement:
                 recipient.email,
                 recipient.role,
                 settings.CATALYST_AGREEMENT_COUNTERSIGN_SIGNATURE,
+                lambda: self._check_before_write(claim),
             )
+        except ledger.LeaseLost:
+            return
+        except _DispatchHeld as exc:
+            # The next worker first reads the envelope. A prior field write may
+            # have been accepted while the final recipient completion is still due.
+            ledger.finish(
+                claim,
+                self,
+                status=Status.QUEUED,
+                error=str(exc),
+                refund_attempt=True,
+                due_in=timedelta(seconds=settings.CATALYST_RELEASE_RECHECK_SECONDS),
+            )
+            return
         except provider.CountersignRefused as exc:
             code = exc.code
             ledger.finish(

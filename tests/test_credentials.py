@@ -202,34 +202,22 @@ def test_p5_13_a_definite_rejection_lets_the_applicant_choose_again_within_the_b
     assert post(path).status_code == 200 and setup_of(request).state == "completed"
 
 
-def test_p5_16_an_unknown_password_outcome_blocks_activation_and_a_new_link_is_sent(
+def test_p5_16_unknown_password_outcome_requires_reconciliation_before_further_credentials(
     pv, monkeypatch
 ):
     app, request, path = invited(pv, monkeypatch)
     sent = len(mail.outbox)
     FakeMailHost.faults.append("set_unknown")
-    assert post(path).status_code == 404  # the same closed page
-    states = list(
-        CredentialSetup.objects.filter(request=request)
-        .order_by("series")
-        .values_list("state", flat=True)
-    )
-    assert states == ["superseded", "invitation_pending"]
+    assert post(path).status_code == 404
     run_worker()
-    assert (
-        len(mail.outbox) == sent + 1
-        and Application.objects.get(pk=app.pk).stage == "provisioning"
-    )
-    assert post(path).status_code == 404  # the old link is dead
-    assert (
-        sum(c[0] == "set_password" for c in FakeMailHost.calls) == 1
-    )  # the unknown set was never replayed
-    new_path = LINK.search(mail.outbox[-1].body).group(1)
-    assert (
-        new_path != path and post(new_path).status_code == 200
-    )  # never replayed: the applicant chooses again
-    run_worker()
-    assert Application.objects.get(pk=app.pk).stage == "active"
+    assert list(request.setups.values_list("state", flat=True)) == ["superseded"]
+    assert post(path).status_code == 404
+    assert sum(c[0] == "set_password" for c in FakeMailHost.calls) == 1
+    assert len(mail.outbox) == sent
+    assert Application.objects.get(pk=app.pk).stage == "provisioning"
+    assert StaffItem.objects.filter(
+        application=app, reason_code=credentials.ITEM_SETUP, status="open"
+    ).exists()
 
 
 def test_p5_16_a_set_that_never_returns_is_swept_to_uncertain(
@@ -263,7 +251,10 @@ def test_p5_16_a_set_that_never_returns_is_swept_to_uncertain(
         .order_by("series")
         .values_list("state", flat=True)
     )
-    assert states[0] == "superseded" and states[-1] == "invited"
+    assert states == ["superseded"]
+    assert StaffItem.objects.filter(
+        application=app, reason_code=credentials.ITEM_SETUP, status="open"
+    ).exists()
 
 
 def test_p5_14_an_uncertain_invitation_supersedes_and_is_bounded(
@@ -285,9 +276,8 @@ def test_p5_14_an_uncertain_invitation_supersedes_and_is_bounded(
         .values_list("state", flat=True)
     )
     assert states == [
-        "superseded",
-        "superseded",
-    ]  # never reconciled by evidence; a new token each time
+        "superseded"
+    ]  # the first uncertain dispatch remains subject to reconciliation
     assert (
         StaffItem.objects.filter(
             application=app, reason_code=credentials.ITEM_SETUP, status="open"
@@ -385,20 +375,20 @@ def test_review_a_changed_contact_closes_a_link_already_sent(pv, monkeypatch):
     assert not FakeMailHost.current_passwords
 
 
-def test_review_an_unused_link_expires_visibly_and_a_new_one_follows_then_staff_reissue(
+def test_expired_accepted_invitation_requires_review_before_staff_reissue(
     pv, monkeypatch, settings
 ):
     settings.CATALYST_SETUP_LINK_SECONDS = 0
     settings.CATALYST_SETUP_INVITE_MAX_SERIES = 2
     welcome_template(pv)
     app, request = approved(pv, monkeypatch)
-    run_worker()  # verify, invite, expire, a second series, expire again, then the bound
+    run_worker()  # verify, invite, expire; the accepted send is still recorded
     states = list(
         CredentialSetup.objects.filter(request=request)
         .order_by("series")
         .values_list("state", flat=True)
     )
-    assert states == ["expired", "expired"]
+    assert states == ["expired"]
     assert (
         StaffItem.objects.filter(
             application=app, reason_code=credentials.ITEM_SETUP, status="open"
@@ -410,13 +400,16 @@ def test_review_an_unused_link_expires_visibly_and_a_new_one_follows_then_staff_
 
     with pytest.raises(PermissionDenied):
         credentials.reissue(request.pk, pv.approver, "Applicant asked for a new link")
-    credentials.reissue(request.pk, pv.op1, "Applicant asked for a new link")
-    run_worker()
-    path = LINK.search(mail.outbox[-1].body).group(1)
-    assert post(path).status_code == 200
-    assert not StaffItem.objects.filter(
+    from provisioning import services
+
+    with pytest.raises(
+        services.Refused, match="onboarding_credential_already_delivered"
+    ):
+        credentials.reissue(request.pk, pv.op1, "Applicant asked for a new link")
+    assert StaffItem.objects.filter(
         application=app, reason_code=credentials.ITEM_SETUP, status="open"
     ).exists()
+    assert request.setups.count() == 1
 
 
 def test_review_a_refused_activation_can_be_retried_once_its_cause_is_fixed(
@@ -511,10 +504,7 @@ def test_review_definite_rejections_are_bounded(pv, monkeypatch, settings):
     assert (
         post(path, password="second-choice-2").status_code == 404
     )  # the bound: this series ends
-    assert (
-        setup_of(request).state == "invitation_pending"
-        and setup_of(request).series == 1
-    )
+    assert setup_of(request).state == "superseded" and setup_of(request).series == 0
 
 
 def test_review_an_invitation_is_never_sent_into_the_company_domain(pv, monkeypatch):
@@ -605,3 +595,30 @@ def test_review_staff_reissue_recovers_a_request_whose_contact_was_not_usable_at
     )
     run_worker()
     assert post(LINK.search(mail.outbox[-1].body).group(1)).status_code == 200
+
+
+def test_prior_request_unknown_credential_receipt_blocks_new_request(pv, monkeypatch):
+    from uuid import uuid4
+
+    app, request = approved(pv, monkeypatch)
+    from provisioning import core
+
+    # Retained immutable evidence can outlive its original request or series. A
+    # different new request ID therefore cannot establish that the credential was never sent.
+    core.record(
+        app,
+        "provisioning_setup_superseded",
+        {
+            "request": str(uuid4()),
+            "series": 0,
+            "code": "welcome_send_uncertain",
+        },
+        "synthetic-reconciliation",
+    )
+    run_worker()
+    assert not request.setups.exists()
+    assert not any(c[0] == "set_password" for c in FakeMailHost.calls)
+    assert StaffItem.objects.filter(
+        application=app, reason_code=credentials.ITEM_SETUP, status="open"
+    ).exists()
+    assert not app.events.filter(kind="provisioning_setup_invited").exists()

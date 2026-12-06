@@ -3,6 +3,8 @@
 <h1>Reply</h1>
 <p>From <bdi>{{ message.from_address|visible }}</bdi>; status {{ message.status }}; classification {{ message.classification }};
 trust {{ message.trust_decision }}. Derivation version {{ message.derivation_version }}{% if message.truncated %}; truncated{% endif %}{% if message.omitted_parts %}; some parts omitted{% endif %}.</p>
+{% if response_evidence %}<p>Response evidence: {{ response_evidence.response }}.
+Review: {{ response_evidence.review }}. Referral: {{ response_evidence.referral }}.</p>{% endif %}
 <h2>Derivative text (not the original message)</h2>
 <pre class="untrusted">{{ message.derived_text|visible }}</pre>
 {% if interpretation %}<h2>Model reading (advisory)</h2>
@@ -25,6 +27,7 @@ trust {{ message.trust_decision }}. Derivation version {{ message.derivation_ver
 {% if can_decide and not pending %}
 <form method="post" action="{% url 'correspondence_staff:close_reply' message.public_id %}">{% csrf_token %}
 <select name="reason">{% for r in close_reasons %}<option value="{{ r }}">{{ r }}</option>{% endfor %}</select>
+<label>Send reference for the SMTP-accepted staff message that answers this reply <input name="send_ref" maxlength="36"></label>
 <label>Note <input name="note" maxlength="500"></label> <button>Close without an outcome</button></form>
 {% endif %}
 {% for item in mailbox_holds %}

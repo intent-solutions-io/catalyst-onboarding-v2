@@ -78,7 +78,8 @@ Every document in this directory is **preliminary and subject to review** until 
 | [102-AA-AACR-remediation-a12-release-readiness-and-corporate-retention.md](000-aars/102-AA-AACR-remediation-a12-release-readiness-and-corporate-retention.md) | Production release, health, corporate retention reconciliation and proposed website amendments | Engineering accepted |
 | [103-AA-AACR-a12-1-operational-recovery.md](000-aars/103-AA-AACR-a12-1-operational-recovery.md) | Independent recovery, operational assurance and production release decision | Engineering accepted, see register 090 |
 | [104-AA-AACR-a12-2-production-release-readiness.md](000-aars/104-AA-AACR-a12-2-production-release-readiness.md) | Independent journal, custody recovery, monitoring and production release readiness | Engineering accepted, see register 090 |
-| [105-AA-AACR-a12-3-independent-recovery-and-privacy-containment.md](000-aars/105-AA-AACR-a12-3-independent-recovery-and-privacy-containment.md) | Independent recovery architecture, alert reconciliation and provider privacy containment | Candidate, see register 090 |
+| [105-AA-AACR-a12-3-independent-recovery-and-privacy-containment.md](000-aars/105-AA-AACR-a12-3-independent-recovery-and-privacy-containment.md) | Independent recovery architecture, alert reconciliation and provider privacy containment | Engineering accepted; production HOLD |
+| [106-AA-AACR-remediation-a13-applicant-backlog-accounting.md](000-aars/106-AA-AACR-remediation-a13-applicant-backlog-accounting.md) | Applicant backlog accounting, autonomous operations and operational reconciliation | Candidate, see register 090 |
 
 Next free number: `106`. Numbers 040–086 are assigned to the historical audit, including the restricted originals in [register 090](090-RA-REFF-remediation-register.md).
 

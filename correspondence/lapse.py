@@ -40,7 +40,7 @@ from django.db import transaction
 
 from applications.models import TERMINAL_STAGES, Application, ApplicationEvent, Stage
 from applications.stages import StageConflict, transition
-from workflow import ledger
+from workflow import ledger, onboarding_guard
 from workflow.models import AutomationPause, PendingAction
 
 from . import association, reminders
@@ -289,6 +289,11 @@ class Lapse:
             return refused("lapse_note_content_refused")
         if version.secret_bearing:
             return refused("secret_bearing_lapse_note_template")
+        reason = onboarding_guard.before_dispatch(
+            application, self.kind, input_ref=claim.input_ref, claim=claim
+        )
+        if reason:
+            return Decision(Status.HELD, reason)
         actor = f"pending_action:{claim.id}"
 
         def write():

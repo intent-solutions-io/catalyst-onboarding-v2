@@ -76,7 +76,9 @@ def change_source(env, table, column, value):
     import_v1(env.source)
 
 
-def test_legacy_release_handoff_is_held_once_and_keeps_native_owner_approval(pending):
+def test_legacy_release_handoff_preserves_coverage_and_blocks_duplicate_onboarding(
+    pending,
+):
     application = pending.application
     assert not PendingAction.objects.filter(subject_id=application.public_ref).exists()
     receipt = prepare(pending)
@@ -91,15 +93,18 @@ def test_legacy_release_handoff_is_held_once_and_keeps_native_owner_approval(pen
     assert services.release(handoff.pk, 1, "synthetic-release-review") == "paused"
     assert not ProvisioningRequest.objects.filter(application=application).exists()
     resume(pending)
-    assert services.release(handoff.pk, 1, "synthetic-release-review") == "released"
-    request = ProvisioningRequest.objects.get(application=application)
-    assert request.status == "awaiting_approval" and request.approved_by == ""
+    assert (
+        services.release(handoff.pk, 1, "synthetic-release-review")
+        == "onboarding_existing_member"
+    )
+    handoff.refresh_from_db()
+    assert handoff.status == "held"
+    assert not ProvisioningRequest.objects.filter(application=application).exists()
     assert not any(c[0] == "create" for c in FakeMailHost.calls)
-    assert services.release(handoff.pk, 1, "synthetic-release-review") == "not_held"
-    assert application.events.filter(kind="provisioning_released").count() == 1
+    assert not application.events.filter(kind="provisioning_released").exists()
 
 
-def test_legacy_release_automatic_mode_waits_for_resume_then_creates_once(
+def test_legacy_release_automatic_mode_preserves_membership_hold_after_resume(
     pending, settings
 ):
     settings.CATALYST_RELEASE_MODE = "automatic"
@@ -113,19 +118,17 @@ def test_legacy_release_automatic_mode_waits_for_resume_then_creates_once(
     resume(pending)
     PendingAction.objects.filter(pk=automatic.pk).update(due_at=timezone.now())
     run_worker()
-    request = ProvisioningRequest.objects.get(application=pending.application)
-    assert request.approved_by == "auto-release" and request.status == "setup_pending"
-    assert len([c for c in FakeMailHost.calls if c[0] == "create"]) == 1
+    automatic.refresh_from_db()
+    assert (automatic.status, automatic.last_error) == (
+        "held",
+        "onboarding_existing_member",
+    )
     assert not pending.application.agreements.exists()
-    assert request.setups.count() == 1
-    PendingAction.objects.filter(pk=automatic.pk).update(
-        status="queued", due_at=timezone.now()
-    )
-    run_worker()
-    assert len([c for c in FakeMailHost.calls if c[0] == "create"]) == 1
-    assert (
-        ProvisioningRequest.objects.filter(application=pending.application).count() == 1
-    )
+    assert not ProvisioningRequest.objects.filter(
+        application=pending.application
+    ).exists()
+    assert all(c[0] == "read" for c in FakeMailHost.calls)
+    assert not pending.application.events.filter(kind="provisioning_activated").exists()
 
 
 def test_legacy_release_requires_authority_attestations_and_current_member_reference(

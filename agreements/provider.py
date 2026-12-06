@@ -599,7 +599,9 @@ def read_fields(envelope_id: str) -> tuple:
     )
 
 
-def signing_token(envelope_id: str, email: str) -> str | None:
+def signing_token(
+    envelope_id: str, email: str, *, outstanding_for: str | None = None
+) -> str | None:
     """The signing token of the recipient with this address and the SIGNER role, from a fresh envelope read (bgl.8;
     034 row 27: the service-sent link). The one place a token crosses the allowlist: it goes straight into the mail
     body of `agreements.signing_mail`, in memory, and is never recorded or logged. None when that recipient is not
@@ -614,16 +616,34 @@ def signing_token(envelope_id: str, email: str) -> str | None:
     recipients = raw.get("recipients", []) if isinstance(raw, dict) else []
     if not isinstance(recipients, list):
         return None
-    for item in recipients:
+    matches = [
+        item
+        for item in recipients
+        if isinstance(item, dict)
+        and item.get("role") == "SIGNER"
+        and isinstance(item.get("email"), str)
+        and item["email"].casefold() == email.casefold()
+    ]
+    if len(matches) != 1:
+        return None
+    signer = matches[0]
+    if outstanding_for is not None:
         if (
-            isinstance(item, dict)
-            and item.get("role") == "SIGNER"
-            and isinstance(item.get("email"), str)
-            and item["email"].casefold() == email.casefold()
+            not outstanding_for
+            or raw.get("id") != envelope_id
+            or raw.get("externalId") != outstanding_for
         ):
-            token = item.get("token")
-            return token if isinstance(token, str) and TOKEN.fullmatch(token) else None
-    return None
+            raise ProviderError("onboarding_signer_history_unresolved", sent=False)
+        if raw.get("status") == "COMPLETED" or signer.get("signingStatus") == "SIGNED":
+            raise ProviderError("onboarding_signer_already_signed", sent=False)
+        if (
+            raw.get("status") != "PENDING"
+            or signer.get("signingStatus") != "NOT_SIGNED"
+            or signer.get("expired")
+        ):
+            raise ProviderError("onboarding_signer_history_unresolved", sent=False)
+    token = signer.get("token")
+    return token if isinstance(token, str) and TOKEN.fullmatch(token) else None
 
 
 def find(template_number: int, page: int) -> tuple[list[Envelope], int]:
@@ -719,7 +739,12 @@ class CountersignRefused(Exception):
 
 
 def countersign(
-    envelope_id: str, external_key: str, email: str, role: str, signature: str
+    envelope_id: str,
+    external_key: str,
+    email: str,
+    role: str,
+    signature: str,
+    before_write=None,
 ) -> str:
     """Sign as the company recipient (`email`, `role`, order 2) and complete its part; returns the provider's status
     for the completion (`SIGNED`, or `ALREADY_SIGNED` when the recipient had completed meanwhile).
@@ -817,6 +842,8 @@ def countersign(
                 }
             }
         ).encode()
+        if before_write is not None:
+            before_write()
         _json(
             exchange(
                 "POST",
@@ -829,6 +856,8 @@ def countersign(
     body = json.dumps(
         {"json": {"token": token, "documentId": int(number.group(1))}}
     ).encode()
+    if before_write is not None:
+        before_write()
     data = _json(
         exchange(
             "POST",

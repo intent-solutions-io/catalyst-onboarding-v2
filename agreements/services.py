@@ -477,6 +477,14 @@ def reissue_agreement(instance_id: int, user) -> AgreementInstance:
             issue_status="superseded", updated_at=Now()
         )
         try:
+            reason = handlers.onboarding_problem(
+                application,
+                handlers.CREATE,
+                old.agreement_type.key,
+                input_ref=str(old.public_id),
+            )
+            if reason:
+                raise Refused(reason)
             new = handlers.start_agreement(application, version, actor)
         except ValueError as exc:
             raise Refused(str(exc)) from None
@@ -809,6 +817,14 @@ def resolve_integrity(
             replaced_at=Now(), replacement_reason="integrity_replaced", updated_at=Now()
         )
         try:
+            reason = handlers.onboarding_problem(
+                application,
+                handlers.CREATE,
+                instance.agreement_type.key,
+                input_ref=str(instance.public_id),
+            )
+            if reason:
+                raise Refused(reason)
             new = handlers.start_agreement(application, version, actor)
         except ValueError as exc:
             raise Refused(str(exc)) from None

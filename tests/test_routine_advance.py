@@ -503,6 +503,19 @@ def test_bgl12_below_the_activation_nothing_is_queued_and_shadow_records_without
         and not QualificationDecision.objects.filter(application=app2).exists()
     )
 
+    # The writer also protects an already successful assessment when called directly.
+    from assessments import decisions
+    from tests.test_intake_notice import on_file
+
+    settings.CATALYST_ROUTINE_ADVANCE_ACTIVATION = 2
+    on_file(app2.email, "--user-agreement", "Verified synthetic membership")
+    with pytest.raises(decisions.Refused, match="onboarding_existing_member"):
+        decisions.record_routine_admit(app2, run2)
+    assert not QualificationDecision.objects.filter(application=app2).exists()
+    assert not PendingAction.objects.filter(
+        subject_id=app2.public_ref, kind="issue_nda"
+    ).exists()
+
 
 def test_bgl12_a_routine_applicant_is_admitted_on_the_existing_path_without_a_person(
     r, monkeypatch, settings

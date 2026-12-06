@@ -18,7 +18,7 @@ from django.core.management import CommandError, call_command
 
 from applications import staff as staff_view
 from applications.models import Application, ApplicationEvent, VersionAdoption
-from correspondence import processing
+from correspondence import processing, reply_review
 from correspondence.health import reply_health
 from correspondence.models import (
     InboundMessage,
@@ -365,9 +365,7 @@ def test_c4_resolution_codes_are_an_allow_list_per_reason(mailbox):
     assert StaffItemResolution.objects.get(item=item).resolution_code == "mark_spoof"
 
 
-def test_d4_an_associated_unmatched_reply_without_questions_is_closed_by_staff(
-    mailbox, monkeypatch
-):
+def associated_reply_without_questions(mailbox, monkeypatch):
     _without_slice_j(
         monkeypatch
     )  # the per-message staff path (slice J attaches this sender's mail by rule)
@@ -384,15 +382,117 @@ def test_d4_an_associated_unmatched_reply_without_questions_is_closed_by_staff(
         received.status == "awaiting_processing"
         and QuestionReplyLink.objects.count() == 0
     )
-    processing.close_reply_without_outcome(received.pk, mailbox.operator)
+    return received
+
+
+@pytest.mark.parametrize(
+    ("reason", "expected"),
+    [
+        ("no_question_outcome", "unknown_historical_handling"),
+        ("informational_no_response", "informational_no_response"),
+    ],
+)
+def test_d4_an_associated_unmatched_reply_without_questions_is_closed_by_staff(
+    mailbox, monkeypatch, reason, expected
+):
+    received = associated_reply_without_questions(mailbox, monkeypatch)
+    processing.close_reply_without_outcome(received.pk, mailbox.operator, reason)
     received.refresh_from_db()
     assert received.status == "processed"
+    evidence = reply_review.response_evidence(received)
+    assert evidence["review"] == "review_resolved"
+    assert evidence["response"] == expected
     assert (
         StaffItem.objects.filter(
             reason_code="reply_needs_review", status="open"
         ).count()
         == 0
     )
+
+
+def test_staff_reply_accounting_requires_a_bound_accepted_response(
+    mailbox, monkeypatch, settings, reconciled_synthetic_sources
+):
+    from correspondence import staff_actions
+    from tests.test_outbound import verified_application
+
+    received = associated_reply_without_questions(mailbox, monkeypatch)
+
+    def freeze(app):
+        draft = staff_actions.preview_staff_message(
+            app.pk,
+            mailbox.operator,
+            "Synthetic follow-up",
+            "The requested synthetic answer.",
+        )
+        return staff_actions.confirm_staff_message(
+            draft.pk, draft.content_sha256, mailbox.operator
+        )
+
+    settings.CATALYST_MAIL_SENT_FOLDER = "Sent"
+    other = verified_application("other@example.test")
+    other_answer = freeze(other)
+    answer = freeze(mailbox.app)
+
+    # An established member can receive the independently reconciled service response.
+    # The real dispatch guard uses the production profile; SMTP and IMAP stay local fakes.
+    from django.test import override_settings
+    from tests.test_intake_notice import on_file
+    from workflow import onboarding_guard
+
+    on_file(mailbox.app.email, "--user-agreement", "Synthetic prior membership")
+    evaluate = onboarding_guard.problem
+
+    def production_check(*args, **kwargs):
+        with override_settings(CATALYST_ENV="production"):
+            return evaluate(*args, **kwargs)
+
+    monkeypatch.setattr(onboarding_guard, "problem", production_check)
+    assert (
+        production_check(mailbox.app, "staff_message", input_ref=answer.send_ref)
+        == "onboarding_existing_member"
+    )
+    assert (
+        production_check(
+            mailbox.app,
+            "staff_message",
+            input_ref=answer.send_ref,
+            service_digest="wrong-digest",
+        )
+        == "onboarding_existing_member"
+    )
+
+    def close_with(ref):
+        processing.close_reply_without_outcome(
+            received.pk, mailbox.operator, "staff_response_accepted", send_ref=ref
+        )
+
+    with pytest.raises(Refused, match="accepted_staff_response_required"):
+        close_with(str(answer.send_ref))
+    run_worker()
+    for ref in ("malformed", str(other_answer.send_ref)):
+        with pytest.raises(Refused, match="accepted_staff_response_required"):
+            close_with(ref)
+    # Even an accepted same-case message is not linked solely by chronology.
+    assert (
+        reply_review.response_evidence(received)["review"]
+        == "staff_response_outstanding"
+    )
+    assert (
+        reply_review.response_evidence(received)["response"]
+        == "unknown_historical_handling"
+    )
+    close_with(str(answer.send_ref))
+    received.refresh_from_db()
+    evidence = reply_review.response_evidence(received)
+    assert evidence["review"] == "review_resolved"
+    assert evidence["response"] == "smtp_accepted_filed"
+    assert not evidence["awaiting_flag_superseded"]
+    # An older processing flag is explained without mutating it or sending again.
+    InboundMessage.objects.filter(pk=received.pk).update(status="awaiting_processing")
+    received.refresh_from_db()
+    assert reply_review.response_evidence(received)["awaiting_flag_superseded"]
+    assert InboundMessage.objects.get(pk=received.pk).status == "awaiting_processing"
 
 
 def test_p2_52_each_2b3_service_needs_its_role(mailbox):

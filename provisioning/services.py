@@ -23,6 +23,7 @@ from applications.models import Stage
 from applications.stages import transition
 from correspondence.models import StaffItem
 from correspondence.staff_items import clean_note, resolve_item
+from workflow import onboarding_guard
 from workflow.models import PendingAction
 
 from . import adapter, core, naming
@@ -207,6 +208,11 @@ def release(
             if actor == "auto-release" and problem in core.MAIL_WAITS:
                 return problem  # the recurring automatic handoff owns this wait
             return _refused(application, problem, dry_run, actor)
+        reason = onboarding_guard.problem(
+            application, core.HANDOFF, input_ref=action.input_ref
+        )
+        if reason:
+            return reason
         _, digest, _ = prerequisites(application)
         if read_digest is not None and digest != read_digest:
             return "prerequisites_changed_during_read"
@@ -368,6 +374,11 @@ def approve(request_id: int, user, expected_digest: str) -> ProvisioningRequest:
         problem = core.database_problem(application, request)
         if problem:
             raise Refused(problem)
+        reason = onboarding_guard.problem(
+            application, core.CREATE, input_ref=str(request.public_id)
+        )
+        if reason:
+            raise Refused(reason)
         _approved(application, request, actor(user), {}, actor_type="staff")
     return request
 
@@ -420,6 +431,11 @@ def approve_automatically(request_id: int, who: str, approval_ref: str) -> str:
         problem = core.database_problem(application, request, automatic=True)
         if problem:
             return problem
+        reason = onboarding_guard.problem(
+            application, core.CREATE, input_ref=str(request.public_id)
+        )
+        if reason:
+            return reason
         _approved(
             application, request, who, {"approval_ref": approval_ref, "by": "automatic"}
         )
@@ -440,6 +456,11 @@ def record_checklist_creation(request_id: int, user, note: str) -> None:
             or request.status != "approved"
         ):
             raise Refused("not_an_approved_checklist_request")
+        reason = onboarding_guard.problem(
+            application, "provision_checklist_create", input_ref=str(request.public_id)
+        )
+        if reason:
+            raise Refused(reason)
         problem = core.database_problem(
             application, request, handling_reason=core.ITEM_CHECKLIST
         )

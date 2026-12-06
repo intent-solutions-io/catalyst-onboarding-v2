@@ -443,6 +443,13 @@ class RoutineAdvance:
             or application.stage != Stage.AWAITING_DECISION
         ):
             return (Status.DONE, "superseded", None, None), None
+        from workflow import onboarding_guard
+
+        problem = onboarding_guard.before_dispatch(
+            application, self.kind, input_ref=run.public_id, claim=claim
+        )
+        if problem:
+            return (Status.HELD, problem, None, None), None
         state = decisions.decision_state(application)
         if state["run"] is None or state["run"].pk != run.pk or state["pack"] is None:
             return (Status.DONE, "superseded", None, None), None
@@ -465,7 +472,9 @@ class RoutineAdvance:
                 with (
                     transaction.atomic()
                 ):  # a refusal inside leaves no decision row behind
-                    decision = decisions.record_routine_admit(application, run)
+                    decision = decisions.record_routine_admit(
+                        application, run, claim=claim
+                    )
             except Refused as exc:
                 reason = str(exc)
                 return (

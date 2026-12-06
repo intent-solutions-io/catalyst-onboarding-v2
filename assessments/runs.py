@@ -440,6 +440,7 @@ class RunAssessment:
             item = (
                 "assessment_suspended"
                 if settings.CATALYST_ASSESSMENT_MODEL == "none"
+                or reason in approval.APPROVAL_REFUSALS
                 else "assessment_failed"
             )
             return (
@@ -471,6 +472,13 @@ class RunAssessment:
                 None,
                 None,
             )
+        from workflow import onboarding_guard
+
+        reason = onboarding_guard.before_dispatch(
+            application, self.kind, input_ref=run.public_id, claim=claim
+        )
+        if reason:
+            return (Status.HELD, reason, False, None, None), None, None
         try:
             pack = packs.load(run.prompt_pack)
         except packs.PackRefused:

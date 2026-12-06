@@ -17,10 +17,10 @@ instance and series; automation is not paused (the mail waits); the agreements a
 requested; the instance is issued and the applicant has not signed; the recipient is still the verified address; no hard
 bounce is open (9kg.3). The provider read at send time is the last word: a recipient already SIGNED gets no link.
 
-At least once, like the verification mail (D-20): an interrupted attempt may be followed by the identical link; the
-token is the same one, so a repeat discloses nothing new. The series number is the seam for the signing reminder
-(bgl.7): series 0 is the first delivery, a reminder is `enqueue_signing_link(instance, series=n)`; this handler already
-skips once the applicant has signed. Under distribution "provider" the action is never queued, and a queued one skips.
+An outbound attempt is durably reserved before SMTP. An interrupted or ambiguous dispatch holds every later
+signing-link series on this envelope for reconciliation. Once the first delivery was accepted, a separately scheduled
+reminder can send only for a still-unsigned applicant. Series 0 is the initial delivery and n >= 1 identifies each
+reminder. Under provider distribution the action is never queued, and a previously queued service action skips.
 
 The signing reminder (agreements.signing_reminder, bgl.7) asks `available()` and calls `resend_link` inside its fenced
 transaction: under distribution "service" that queues this same send as series n (database rows only, no provider or
@@ -149,6 +149,7 @@ class Proceed:
     type_key: str
     series: int
     reference: str = ""
+    external_key: str = ""
 
 
 @dataclass(frozen=True)
@@ -185,7 +186,9 @@ def _series(claim) -> int | None:
 
 class SendSigningLink:
     kind = KIND
-    redeliverable = True  # at least once, the identical link (module docstring)
+    redeliverable = (
+        True  # a resumed handler checks its durable SMTP reservation before any send
+    )
     automated = True
 
     def lock_subject(self, claim) -> None:
@@ -231,8 +234,25 @@ class SendSigningLink:
                 "refusing to read the provider or send inside a transaction"
             )
         try:
-            token = provider.signing_token(decision.envelope_id, decision.recipient)
+            token = provider.signing_token(
+                decision.envelope_id,
+                decision.recipient,
+                outstanding_for=decision.external_key,
+            )
         except provider.ProviderError as exc:  # a read: nothing was sent; retry within the attempt bound, then staff
+            if exc.code == "onboarding_signer_already_signed":
+                self._stop(claim, Stop(Status.CANCELLED, exc.code))
+                return
+            if exc.code == "onboarding_signer_history_unresolved":
+                self._stop(
+                    claim,
+                    Stop(
+                        Status.QUEUED,
+                        exc.code,
+                        settings.CATALYST_RELEASE_RECHECK_SECONDS,
+                    ),
+                )
+                return
             if claim.final:
                 self._stop(claim, Stop(Status.FAILED, exc.code))
             else:
@@ -283,6 +303,28 @@ class SendSigningLink:
             "series": decision.series,
             "attempt": claim.attempt,
         }
+        # The provider read and template rendering took place outside the case lock.
+        # Recheck the exact instance and recipient before SMTP.
+        with transaction.atomic():
+            current = self.check(claim)
+            if current is None:
+                return
+            if isinstance(current, Stop):
+                self._stop(claim, current)
+                return
+            if current != decision:
+                self._stop(
+                    claim,
+                    Stop(
+                        Status.QUEUED,
+                        "signing_recipient_or_instance_changed",
+                        settings.CATALYST_RELEASE_RECHECK_SECONDS,
+                    ),
+                )
+                return
+            attempt = OutboundMessage.objects.create(
+                status=OutboundMessage.Status.SENDING, **outbound
+            )
         try:
             sent = message.send(fail_silently=False)
             if sent != 1:
@@ -297,8 +339,14 @@ class SendSigningLink:
             )
 
             def write_failure():
-                OutboundMessage.objects.create(
-                    status=OutboundMessage.Status.FAILED, **outbound
+                OutboundMessage.objects.filter(
+                    pk=attempt.pk, status=OutboundMessage.Status.SENDING
+                ).update(status=OutboundMessage.Status.UNKNOWN)
+                open_item(
+                    LINK_SEND_FAILED,
+                    f"link:{claim.input_ref}",
+                    application=Application.objects.get(pk=decision.application_id),
+                    pending_action_id=claim.id,
                 )
                 self.record(
                     claim,
@@ -306,15 +354,19 @@ class SendSigningLink:
                     {**data, "error": error, "final": claim.final},
                 )
 
-            ledger.fail_or_retry(
-                claim, self, f"send failed: {error}", write=write_failure
+            ledger.finish(
+                claim,
+                self,
+                status=Status.UNCERTAIN,
+                error="signing_link_outcome_unknown",
+                write=write_failure,
             )
             return
 
         def write_success():
-            OutboundMessage.objects.create(
-                status=OutboundMessage.Status.ACCEPTED, sent_at=Now(), **outbound
-            )
+            OutboundMessage.objects.filter(
+                pk=attempt.pk, status=OutboundMessage.Status.SENDING
+            ).update(status=OutboundMessage.Status.ACCEPTED, sent_at=Now())
             self.record(
                 claim,
                 "agreement_link_sent",
@@ -363,6 +415,31 @@ class SendSigningLink:
             series = _series(claim)
             if series is None:
                 return None
+            try:
+                ledger.fence(claim)
+            except ledger.LeaseLost:
+                return None
+            previous = OutboundMessage.objects.filter(
+                application=application,
+                pending_action__kind=self.kind,
+                pending_action__input_ref=str(instance.public_id),
+            )
+            if previous.filter(
+                status__in=(
+                    OutboundMessage.Status.SENDING,
+                    OutboundMessage.Status.UNKNOWN,
+                    OutboundMessage.Status.FAILED,
+                )
+            ).exists():
+                return Stop(Status.UNCERTAIN, "signing_link_outcome_unknown")
+            if previous.filter(
+                pending_action_id=claim.id,
+                status__in=(
+                    OutboundMessage.Status.ACCEPTED,
+                    OutboundMessage.Status.ACCEPTED_BY_SERVER,
+                ),
+            ).exists():
+                return Stop(Status.DONE, "signing_link_already_accepted")
             if series < 0:
                 return refuse("idempotency_key_does_not_match_the_instance")
             if settings.CATALYST_AGREEMENT_DISTRIBUTION != "service":
@@ -392,6 +469,18 @@ class SendSigningLink:
                     "hard_bounce_open",
                     settings.CATALYST_HARD_BOUNCE_RECHECK_SECONDS,
                 )
+            from .handlers import onboarding_problem
+
+            reason = onboarding_problem(
+                application,
+                self.kind,
+                instance.agreement_type.key,
+                input_ref=str(instance.public_id),
+                claim=claim,
+                undispatched=True,
+            )
+            if reason:
+                return Stop(Status.HELD, reason)
             return Proceed(
                 application.pk,
                 instance.pk,
@@ -401,6 +490,7 @@ class SendSigningLink:
                 instance.agreement_type.key,
                 series,
                 application.reference,
+                instance.external_key,
             )
 
     def _stop(self, claim, decision: Stop, *, refund: bool = True) -> None:
@@ -423,7 +513,7 @@ class SendSigningLink:
             return
         name = (
             "agreement_link_send_refused"
-            if decision.status == Status.FAILED
+            if decision.status in (Status.FAILED, Status.UNCERTAIN)
             else "agreement_link_send_skipped"
         )
 
@@ -437,7 +527,7 @@ class SendSigningLink:
                     "reason": decision.reason,
                 },
             )
-            if decision.status == Status.FAILED:
+            if decision.status in (Status.FAILED, Status.UNCERTAIN):
                 application = Application.objects.filter(
                     public_ref=claim.subject_id
                 ).first()
