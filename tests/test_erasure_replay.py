@@ -823,3 +823,78 @@ def test_a11_both_proven_addresses_survive_as_independent_scopes_and_old_backup_
                 )
     finally:
         drop(database)
+
+
+def test_restored_file_copy_work_cannot_recreate_erased_correspondence(
+    mailbox, settings
+):
+    from correspondence import inbound, outbound, staff_actions
+    from correspondence.models import OutboundMessage
+    from provisioning.closure import close_application
+    from tests.test_outbound import run_worker
+    from workflow import ledger
+
+    settings.CATALYST_MAIL_SENT_FOLDER = "Sent"
+    draft = staff_actions.preview_staff_message(
+        mailbox.app.pk, mailbox.operator, "Synthetic inquiry", "A synthetic response."
+    )
+    accepted = staff_actions.confirm_staff_message(
+        draft.pk, draft.content_sha256, mailbox.operator
+    )
+    assert ledger.run_one({outbound.SEND_STAFF: ledger.handlers()[outbound.SEND_STAFF]})
+    attempt = OutboundMessage.objects.get(approved_message=accepted)
+    assert (attempt.status, attempt.filed_copy_state) == (
+        "accepted_by_server",
+        "pending",
+    )
+    # Cancel only this unexecuted synthetic filing before erasure: fresh erasure
+    # refuses open jobs. Its independently accepted SMTP receipt still awaits filing.
+    filing = inbound.FileCopy()
+    claim = ledger.claim_next({inbound.FILE_COPY: filing})
+    assert claim.input_ref == str(accepted.send_ref)
+    assert ledger.finish(claim, filing, status="cancelled", error="synthetic_cancel")
+    with mailbox.committed.connect("owner", autocommit=True) as owner:
+        owner.execute(
+            "INSERT INTO accounts_user_user_permissions (user_id, permission_id) "
+            "SELECT %s, id FROM auth_permission WHERE codename='close_application' "
+            "ON CONFLICT DO NOTHING",
+            [mailbox.decider.pk],
+        )
+    close_application(
+        mailbox.app.pk,
+        type(mailbox.decider).objects.get(pk=mailbox.decider.pk),
+        "withdrawn",
+        "Synthetic confirmed withdrawal",
+    )
+    run_worker()
+    settings.CATALYST_ERASURE_KEY = support.ERASURE_KEY
+    result = service.erase(
+        mailbox.committed.connect("retention"),
+        str(mailbox.app.public_ref),
+        "pol-10:synthetic-decision",
+        "subject-request",
+    )
+    assert result.status == "erased"
+    mailbox.app.refresh_from_db()
+    attempt.refresh_from_db()
+    accepted.refresh_from_db()
+    assert mailbox.app.email_key == f"erased:{mailbox.app.public_ref}"
+    assert (
+        attempt.filed_copy_state == "pending"
+        and attempt.server_accepted_at
+        and attempt.recipient == accepted.recipient == "[erased]"
+    )
+
+    work = PendingAction.objects.create(
+        kind=inbound.FILE_COPY,
+        subject_type="application",
+        subject_id=mailbox.app.public_ref,
+        input_ref=str(accepted.send_ref),
+        idempotency_key=f"stale-file:{accepted.send_ref}",
+    )
+    assert ledger.run_one({inbound.FILE_COPY: inbound.FileCopy()})
+    work.refresh_from_db()
+    assert (work.status, work.last_error) == ("held", "file_copy_evidence_unverified")
+    assert (
+        not mailbox.imap.folders["Sent"].messages and len(mailbox.server.messages) == 1
+    )
