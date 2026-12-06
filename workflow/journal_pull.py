@@ -168,6 +168,7 @@ def validate_content(packet, raw):
         != {k: packet[k] for k in ("identity", "seq", "hash")}
     ):
         raise shipping.ShipError("transfer_content_mismatch")
+    return entries
 
 
 def receive(source, destination):

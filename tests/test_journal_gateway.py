@@ -125,3 +125,31 @@ def test_cli_export_receive_ack_needs_no_database_or_production_settings(
     rejected = run(source + ["--operation=export-v1; cat /etc/passwd"])
     assert rejected.returncode != 0
     assert not rejected.stdout
+
+
+def test_isolated_checker_requires_both_pinned_anchors_before_returning_receipt(
+    transfer,
+):
+    stage, _ = transfer
+    initial = journal_pull.stage(str(stage))
+    journal.append("model_usage", "usage:2026-11-02", {"requests": 1})
+    wire = BytesIO()
+    journal_gateway.serve("export-v1", str(stage), BytesIO(), wire)
+    current, _ = journal_pull.package(stage)
+    anchors = [shipping.head_string(packet) for packet in (initial, current)]
+    assert journal_gateway.checked_receipt(BytesIO(wire.getvalue()), anchors) == {
+        **current,
+        "state": "received",
+    }
+    for position in (0, 1):
+        for invalid in (
+            "",
+            "bad",
+            f"{current['identity']}:0:{current['hash']}",
+            f"{current['identity']}:{current['seq']}:{'a' * 64}",
+        ):
+            changed = anchors.copy()
+            changed[position] = invalid
+            with pytest.raises((journal.JournalError, shipping.ShipError)):
+                journal_gateway.checked_receipt(BytesIO(wire.getvalue()), changed)
+    assert shipping.last_shipped() is None

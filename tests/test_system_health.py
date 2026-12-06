@@ -11,6 +11,7 @@ from django.utils import timezone
 
 from applications.models import Application
 from config import system_health
+from deploy.production import health_changes
 from tests.mxroute_fake import FakeMailHost
 from tests.support import resume_pauses
 from tests.test_provisioning import (  # noqa: F401  (fixture chain and helpers)
@@ -683,3 +684,42 @@ def test_9kg_57_held_followons_age_each_held_kind_from_its_last_hold_and_raise_t
     assert (
         health()[1]["aged_waits"]["held_followons"]["aged"] == 0 and aged_codes() == []
     )
+
+
+def test_confirmed_changes_retry_in_sequence_and_skip_unchanged_samples(tmp_path):
+    path = tmp_path / "cursor.json"
+    samples = {
+        1: health_changes.FINDINGS + "journal.stale",
+        2: health_changes.FINDINGS + "journal.stale",
+        3: health_changes.FINDINGS + "journal.stale worker.heartbeat_missing",
+        4: health_changes.FINDINGS + "worker.heartbeat_missing",
+        5: health_changes.HEALTHY,
+    }
+    notices = []
+
+    def accept(level, message):
+        notices.append((level, message))
+
+    health_changes.poll(path, "test", 1, samples.__getitem__, accept, bootstrap=1)
+
+    def unavailable(*_):
+        raise OSError
+
+    with pytest.raises(OSError):
+        health_changes.poll(path, "test", 5, samples.__getitem__, unavailable)
+    health_changes.poll(path, "test", 5, samples.__getitem__, accept)
+    health_changes.poll(path, "test", 5, samples.__getitem__, accept)
+    assert len(notices) == 3
+    assert (
+        notices[0][0] == "urgent" and "New: worker.heartbeat_missing." in notices[0][1]
+    )
+    assert "Cleared: journal.stale." in notices[1][1]
+    assert "Active: none." in notices[2][1]
+    before = path.read_bytes()
+    with pytest.raises(ValueError):
+        health_changes.poll(path, "other", 5, samples.__getitem__, accept)
+    with pytest.raises(ValueError):
+        health_changes.poll(path, "test", 6, lambda _: "arbitrary message text", accept)
+    with pytest.raises(KeyError):
+        health_changes.poll(path, "test", 7, samples.__getitem__, accept)
+    assert path.read_bytes() == before
