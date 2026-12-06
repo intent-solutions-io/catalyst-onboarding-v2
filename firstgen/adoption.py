@@ -48,7 +48,7 @@ from agreements import provider
 from agreements.models import AgreementInstance
 from applications import members
 from applications.forms import EMAIL_MAX
-from applications.identity import email_key
+from applications.identity import email_key, lock_recipient
 from applications.models import Application, ApplicationEvent, Stage
 from provisioning.models import AddressReservation, ProvisioningRequest
 from workflow.models import AutomationPause
@@ -231,14 +231,29 @@ def adopt(
 ) -> tuple[str, Application]:
     """Attach one person, inside the caller's transaction. Returns ("adopted" | "unchanged", application)."""
     digest = entry.digest(domain)
-    known = (
-        Application.objects.select_for_update()
-        .filter(email_key=entry.key)
-        .order_by("pk")
+    # Owner-only adoptions share one transaction lock. An optional NDA can have no
+    # import row to lock, and two dry-run batches can list the same envelopes in reverse order.
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended('firstgen.member_adoption', 0))"
+        )
+    lock_recipient(entry.key)
+    known = list(
+        Application.objects.filter(
+            Q(email_key=entry.key)
+            | Q(
+                address_changes__state="confirmed",
+                address_changes__new_address__iexact=entry.key,
+            )
+        )
+        .values_list("pk", "email_key")
+        .distinct()[:2]
     )
-    if known.exists():
+    if known:
+        if len(known) != 1 or known[0][1] != entry.key:
+            raise Refused("address_known_to_v2")
         event = (
-            ApplicationEvent.objects.filter(application__in=known, kind=EVENT)
+            ApplicationEvent.objects.filter(application_id=known[0][0], kind=EVENT)
             .select_related("application")
             .order_by("pk")
             .first()

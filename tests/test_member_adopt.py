@@ -37,6 +37,7 @@ from tests.firstgen_v1 import V1
 from tests.support import manage_as_owner, run
 from tests.test_agreements import grant
 from tests.test_erasure import decided, erase, owner_scan  # noqa: F401  (decided is a fixture)
+from tests.test_inbound import mailbox, p2, ready, tls  # noqa: F401 (isolated mail fixtures)
 from tests.test_outbound import staff
 from workflow.models import AutomationPause, PendingAction
 
@@ -763,6 +764,77 @@ def test_dy7_5_an_envelope_already_adopted_in_either_role_is_refused_in_both_gat
         "envelope_already_adopted",
         "nda_envelope_already_adopted",
     ]
+
+
+def test_member_adoption_refuses_current_and_superseded_confirmed_addresses(
+    snapshot, mailbox, runtime_agent, tmp_path
+):
+    from correspondence.messages import verified_address
+    from correspondence.models import AddressChange
+    from tests.mail_proof_helpers import confirm_delivered
+    from tests.test_inbound import collect, reply, sent_question
+
+    addresses = ["first-alias@example.test", "current-alias@example.test"]
+    for address in addresses:
+        _, original = sent_question(mailbox)
+        mailbox.imap.deliver(reply(original, sender=address))
+        collect()
+        change = AddressChange.objects.get(application=mailbox.app, new_address=address)
+        confirm_delivered(mailbox, change.verified_request)
+        confirm_delivered(mailbox, change.new_address_challenge)
+        assert verified_address(mailbox.app) == address
+
+    entries = [
+        entry(name=f"Different name {i}", email=address.upper(), envelope=OUTSIDE[i])
+        for i, address in enumerate(addresses)
+    ]
+    before = PendingAction.objects.count(), len(mailbox.server.messages)
+    result, report = adopt(write(tmp_path, entries))
+    assert result.returncode == 1
+    assert report["refusals"] == {"address_known_to_v2": 2}
+    assert report["created"] == {}
+    assert not Application.objects.filter(email_key__in=addresses).exists()
+    assert not ApplicationEvent.objects.filter(kind=adoption.EVENT).exists()
+    assert verified_address(mailbox.app) == addresses[-1]
+    assert (PendingAction.objects.count(), len(mailbox.server.messages)) == before
+
+
+def test_concurrent_adoptions_with_distinct_user_agreements_claim_one_unrecorded_nda(
+    snapshot, privileged_reset, tmp_path
+):
+    from concurrent.futures import ThreadPoolExecutor
+    from tests.test_intake import wait_for_waiters
+
+    shared_nda = "synthetic-nda-outside-import"
+    assert not adoption._records(shared_nda).exists()
+    paths = [
+        write(
+            tmp_path,
+            [entry(name, email, ua, nda_envelope_id=shared_nda, nda_version="nda-v1")],
+            f"case-{i}.json",
+        )
+        for i, (name, email, ua) in enumerate(
+            [(ZEPH[0], ZEPH[1], OUTSIDE[0]), (QUILL[0], QUILL[1], OUTSIDE[1])]
+        )
+    ]
+    # Let both owner commands enter their transactions, then release the event-write
+    # gate. Without serialized ownership both can pass the check before either commits.
+    monitor = privileged_reset.connect("owner", autocommit=True)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        with privileged_reset.connect("owner") as holder:
+            holder.execute("LOCK TABLE applications_applicationevent IN SHARE MODE")
+            futures = [pool.submit(adopt, path) for path in paths]
+            wait_for_waiters(monitor, expected=2)
+        results = [future.result(timeout=60) for future in futures]
+    assert sorted(result.returncode for result, _ in results) == [0, 1]
+    assert [report["refusals"] for result, report in results if result.returncode] == [
+        {"nda_envelope_already_adopted": 1}
+    ]
+    adopted = ApplicationEvent.objects.get(kind=adoption.EVENT)
+    assert adopted.data["nda_envelope_id"] == shared_nda
+    assert adopted.data["nda_record"] is None
+    assert Application.objects.filter(email_key__in=[ZEPH[1], QUILL[1]]).count() == 1
+    assert not PendingAction.objects.exists() and not OutboundMessage.objects.exists()
 
 
 def test_dy7_5_the_proving_record_is_locked_before_the_adoption_check():

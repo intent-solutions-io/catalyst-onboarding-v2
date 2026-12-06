@@ -535,12 +535,12 @@ is queued. Nothing is sent, nothing is queued, and the import records stay uncha
 Refusals, each a code: the User Agreement envelope is not an unattached `ua_details_capture`
 record of the snapshot (`envelope_not_in_first_generation_snapshot`), belongs to an imported case
 (`envelope_attached_to_a_case`), is an agreement instance of v2 or was adopted already; the address
-already has an application (`address_known_to_v2`); a re-run of the same entry reports `unchanged`
+matches an intake address or a confirmed current or historical recipient on an existing application (`address_known_to_v2`); a re-run of the same entry reports `unchanged`
 and a changed one is refused (`adopted_with_different_input`; label corrections go through
 `catalyst_member_on_file --correct`); the mailbox name is already reserved; or the name matches
 an existing case, regardless of address (`name_matches_existing_case_needs_review`). A name
 match is a reason for manual identity review, not proof that the two entries are the same person.
-This check alone cannot detect aliases or all concurrent duplicates. The provider is not read:
+Distinct aliases without established identity proof still need independent reconciliation. The adoption command serializes ownership checks for historical agreement envelopes, including an optional NDA without a corresponding snapshot row. The provider is not read:
 the V2 signing account cannot read first-generation envelopes (section 16).
 
 ```text
@@ -557,3 +557,19 @@ envelope id. Exit 0 when every entry is adopted or unchanged, 1 when one is refu
 attached person clears every row the attachment wrote (`erasure.catalog`); a later re-run of the
 same file would attach them again, so the owner removes an erased person from the file. Tests:
 `tests/test_member_adopt.py`.
+
+## 18. Commissioning historical evidence for a single outbound obligation
+
+The November 3 import is a bounded snapshot. The November 11 retirement fenced the Flask writers. Neither operation continuously observes identities, membership, mailboxes, signatures or later correspondence. The release operator must establish each source below before commissioning the read-only mount defined in [blueprint 011](011-PP-PLAN-master-blueprint.md#evidence-required-to-release-one-dispatch).
+
+| Source | Evidence the responsible operator must verify |
+|---|---|
+| Flask history | Archive custodian verifies the original export identity, table inventory, extraction cutoff and retired-writer evidence. Account for unattached rows and any later legacy interval before clearing an absence. |
+| Django history | Application operator reconciles the dossier, imported record identifiers, pauses, adoption events and durable actions at the exact case, input and stage. |
+| Identity | Identity operator verifies original and confirmed historical addresses, current recipient proof and competing claims. A shared address or similar name goes to review. |
+| Membership | Membership operator compares the authorized roster, historical adoption and applicable community access. Community access alone cannot establish that a new applicant owns an existing account. |
+| Mailbox | Provisioning operator reconciles the provider account, reservation, original create attempt and any previous credential exchange. The first verified credential can go once to the same newly created mailbox. |
+| Agreements | Agreement operator reconciles historical and native envelope identities, the applicable agreement version, signer status and custody evidence. Blocking or contradictory evidence requires review. |
+| Correspondence | Correspondence operator matches the exact obligation to frozen messages, historical sends, SMTP acceptance, Sent filing and uncertain effects. A failed filing cannot authorize retransmission. |
+
+For one isolated synthetic obligation, run the existing compiler with the exact scope digest and effect. Use each publisher's restricted, bounded regular export at its designated source path. Demonstrate that a complete current bundle permits that obligation on both applicable runtime roles. Remove a source, let the observation expire, and change the input in separate trials. Each trial must withhold clearance. Confirm the service roles cannot publish, substitute or extend the observations. Recheck after configuration rendering, service recreation and restore. Retain aggregate findings and restricted evidence digests with observation times and responsible operators. Use a verified, scoped producer and atomic publication for each source. A correctly shaped fixture exercises the software only. Production activation needs actual authoritative coverage and a separate release decision.

@@ -282,7 +282,17 @@ def test_independent_source_coverage_binds_the_first_credential_to_the_same_new_
         assert (
             onboarding_guard.independent_disposition(scope) == onboarding_guard.INVALID
         )
-    (tmp_path / "membership" / (key + ".json")).unlink()
+    # The estate publisher provides one bounded regular export at each named source.
+    # A missing export or a reference to another location cannot issue a clearance.
+    membership = tmp_path / "membership" / (key + ".json")
+    saved = tmp_path / "previous-export"
+    membership.rename(saved)
+    membership.symlink_to(saved)
+    with pytest.raises(SystemExit) as refused:
+        receipts.main(args)
+    assert refused.value.code == 1
+    assert capsys.readouterr().out == ""
+    membership.unlink()
     with pytest.raises(SystemExit) as refused:
         receipts.main(args)
     assert refused.value.code == 1

@@ -6,7 +6,9 @@ No field supplied by an applicant, a model or the job itself can attest to a sou
 
 import hashlib
 import json
+import os
 import re
+import stat
 
 
 def digest(value):
@@ -82,6 +84,41 @@ def verified(observations, scope, effect, now):
     return True
 
 
+def _read_observations(directory, scope):
+    """Read bounded regular exports from the designated source directories.
+
+    The commissioning operator establishes publisher ownership and mount provenance.
+    A link, device or incomplete transfer cannot stand in for an exported receipt.
+    """
+    directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    root = os.open(directory, directory_flags)
+    try:
+        observations = {}
+        for source in sorted(SOURCES):
+            source_dir = os.open(source, directory_flags, dir_fd=root)
+            try:
+                fd = os.open(
+                    scope + ".json",
+                    os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                    dir_fd=source_dir,
+                )
+                try:
+                    meta = os.fstat(fd)
+                    if not stat.S_ISREG(meta.st_mode) or meta.st_size > 2048:
+                        raise ValueError("invalid source export")
+                    contents = os.read(fd, 2049)
+                    if len(contents) != meta.st_size:
+                        raise ValueError("incomplete source export")
+                    observations[source] = json.loads(contents)
+                finally:
+                    os.close(fd)
+            finally:
+                os.close(source_dir)
+        return observations
+    finally:
+        os.close(root)
+
+
 def main(argv=None):
     """Compose existing source exports for the estate's read-only dispatch mount."""
     import argparse
@@ -101,15 +138,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not re.fullmatch("[0-9a-f]{64}", args.scope):
         parser.error("invalid scope digest")
-    observations = {}
     try:
-        for source in sorted(SOURCES):
-            path = args.observations / source / (args.scope + ".json")
-            with path.open("rb") as stream:
-                contents = stream.read(2049)
-            if len(contents) > 2048:
-                raise ValueError
-            observations[source] = json.loads(contents)
+        observations = _read_observations(args.observations, args.scope)
     except OSError, ValueError, RecursionError:
         parser.exit(1, "missing or unreadable source observation\n")
     if not verified(observations, args.scope, args.effect, time.time()):
