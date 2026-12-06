@@ -1,0 +1,52 @@
+# Catalyst Remediation G04 — Session Preflight and Reconciliation
+
+December 6, 2026 UTC. The G04 entry preflight found one authorized implementation initiative, five retained clean auxiliary worktrees and no open implementation PR at the time of inspection. Ten remote branch tips matched ten closed, unmerged PRs. One additional remote tip had no matching PR and was preserved. Git status alone could not establish those dispositions.
+
+| Record | Identification |
+|---|---|
+| Historical investigation | Restricted original 064, audit Bead `catalyst-v2-6dt.25`, [audited revision cedaaf76](https://github.com/intent-solutions-io/catalyst-onboarding-v2/tree/cedaaf760c904d4b7f5f323d535faee4c0f7be1f). The authorized evidence custodian retains the original and its preflight receipt. |
+| Predecessor | [G03 integration receipt](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/264#issuecomment-7464729452), merge `bd385d8de2130ec48850e66c9d48c3386fe4822f`. Its reviewed candidate passed 3,123 tests and 340 acceptance groups with 48.67 hosted runner-minutes. |
+| G04 candidate | Remediation Bead `catalyst-v2-hde`, branch `docs/catalyst-v2-hde-g04-session-preflight`. The owner reserved G04 for exact-revision pre-merge acceptance. Its PR and shared Bead carry candidate review and verification evidence. |
+
+## Historical checkout and subsequent dispositions
+
+The December 4 preflight at 19:08:58 UTC recorded six registered worktrees, 16 advertised remote heads, a local fix with five modified application/test files, two separate tracking-export changes and an untracked directory. The fix had an in-progress Bead and no PR. Its original five-file patch still matches the recorded SHA-256. All five sampled worker-file digests matched the corresponding blobs of historical main, including both application modules touched locally. These samples do not establish whole-image equivalence or current deployment. [Local fix and preservation evidence](087-AA-AACR-applicant-release-reconciliation.md)
+
+| Work open or unpublished at the historical preflight | Subsequent verified result on December 4 UTC |
+|---|---|
+| Local release correction, subsequently [#237](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/237) | Independent review narrowed a proposed blanket exception to message-specific clearance. The corrected revision merged at 22:17:26. Preserving the patch did not authorize integrating it unchanged. |
+| [#212](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/212), three successful required checks | Later merged at 22:32:00. [Dependency reconciliation 088](088-AA-AACR-ci-action-dependency-reconciliation.md) |
+| [#213](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/213), failing runtime aggregate and one failed shard | Subsequent correction and verification preceded merge at 22:52:56. GitHub recorded closure at 22:52:57. The earlier failure remains part of the record. [Dependency reconciliation 089](089-AA-AACR-python-dependency-reconciliation.md) |
+
+All three merge commits are ancestors of G03's integrated main. The retained historical receipt gives the remote-head count without enumerating its tips. The present comparison below substantiates ten retained closed-PR tips and their dated dispositions. It cannot establish that each remote ref remained present continuously since the historical inspection.
+
+## Live entry readback
+
+The bounded readback began at **20:54:15 UTC on December 6**, before G04's document edits and publication. The date applies to the inspection of the delegated checkout, live GitHub repository and synchronized tracker. Later CI and PR observations are recorded separately.
+
+| Surface | Observation and disposition |
+|---|---|
+| Authorized slot and candidate base | Local HEAD, the local remote-tracking main, live main and the recorded G03 merge agreed. The merge tree matched G03's independently reviewed candidate. The G03 engineering Bead was closed, G04 was claimed and the previous engineering branch had been retired. G03's final evidence included two exact-head independent reviews, all three required contexts successful and zero unresolved GitHub review threads. No G04 PR existed yet. |
+| Main checkout | Thirteen local branches. Zero staged changes, two unstaged passive Beads exports and zero ordinary untracked files. Git listed five nested untracked directory entries. Checking their roots individually established that all five were registered linked worktrees. The metadata-only scan found no additional Git roots on this checkout's inspected filesystem. |
+| Auxiliary checkouts | All five had zero staged, unstaged or untracked changes. Against the corresponding merged PR heads, the worktree for #232 was equal, and #208, #233 and #234 were each two commits behind. The locked worktree for #235 was three commits behind. The comparison establishes ancestry. Neither ancestry nor a clean index authorizes deleting a ref, unlocking or removing a worktree. |
+| Advertised remote branches | **14** heads consisting of main, two tracker-related heads, ten exact matches to closed-unmerged PR heads, and one additional unmatched branch. The active G04 feature branch existed only locally. The nine parity/import matches were #149, #150 and #152–158, closed November 1. The release match was #211, closed December 3. The unmatched published tip was already an ancestor of main. Its PR disposition, owner and any unpublished work remained unknown. It was preserved. The 14-head count excludes the separately named Dolt data ref. |
+| Tracker and continuing work | The synchronized tracker contained the active G04 record. The local passive JSONL export omitted it. Its two dirty tracking exports were left intact. The original historical audit record and the separately carried operational recovery obligation retained their own status. An in-progress recovery obligation is compatible with the single engineering slot under its recorded owner disposition. Authority for the implementation comes from the owner directive. |
+| Coverage limits | The checkout census covers accessible paths within the inspected filesystem and the advertised live repository. Disconnected machines, unadvertised or inaccessible refs, ignored non-Git content and work outside those roots remain unknown. Missing evidence about an unrelated ref grants no cleanup authority. A material overlap or missing evidence about the intended operation requires reconciliation. |
+
+## Corrective procedure
+
+The earlier branch-creation checklist began with a pruning fetch, and its primary inventory could collapse a nested working copy into a single untracked directory. Its short PR listing could also obscure closed-unmerged heads and exact-revision review conditions. G04 gives the maintainer a read-only first pass with existing Git, GitHub and Beads commands. It distinguishes ordinary untracked work from nested repositories, matches refs to actual PR heads and dispositions, checks the authorized tracker and records unobserved surfaces. A subsequent synchronization has its own purpose and authority. [Workflow contract §8.2](../009-DR-STND-developer-workflow-and-quality-contract.md#82-before-creating-a-branch)
+
+Resume an existing authorized initiative when its Bead, refs and review status agree. Preserve accounted historical work outside the active slot. An unexplained ref can remain in place while independently authorized work proceeds if its separation is established. When uncertainty affects the proposed action, stop that action, preserve the work and follow the existing G03 reconciliation and owner-exception procedure. G04 exercised only inventory and reconciliation. [Conflict decision and return path](../009-DR-STND-developer-workflow-and-quality-contract.md#resolving-a-conflict-or-requesting-an-exception)
+
+## Verification and engineering efficiency
+
+The source and read-only status verification took **10.658 seconds**. It compared 263 GitHub PR records with current remote heads, inspected all six registered checkouts and matched the nested Git markers, checked five auxiliary tip relationships, reconciled five tracker records, verified three historical integrations and G03's final review and checks, and verified the preserved patch and five historical worker-file digests. It reused bounded earlier receipts for historical facts. No live worker inspection was needed. A second 9.783-second readback exercised the documented per-command index-refresh protection. All six index digests and modification times were identical before and after the inventory. That later pass saw the new report as one ordinary untracked file. The restricted evidence retains both observations and their source references.
+
+G04 changes the workflow contract and repository report, with the associated index and register update. Local verification is proportionate to those documentation changes. The G04 hosted checks, workflow elapsed time and runner utilization belong to its own exact-candidate receipt. G03's measurements above cannot certify G04. Any later correction to the procedure should preserve the historical observations and their time boundaries. No application change, deployment, ref retirement, tracker overwrite or new release authority follows from this preflight.
+
+## Candidate verification and integration record
+
+This December 6, 2026 candidate starts at `bd385d8de2130ec48850e66c9d48c3386fe4822f` on `docs/catalyst-v2-hde-g04-session-preflight`. Remediation Bead `catalyst-v2-hde` links original audit `catalyst-v2-6dt.25`. The sole implementation PR carries the immutable candidate SHA, reviewed tree, independent findings, exact required check results, local elapsed time and measured hosted runner utilization. The scoped documentation checks include the canonical index, report links, register ancestry, disclosure, dependency and whitespace checks. GitHub runs its existing mandatory gates. Billing data is unavailable. [Implementation PR and receipts](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pulls?q=head%3Adocs/catalyst-v2-hde-g04-session-preflight)
+
+Engineering acceptance, integration and release have separate records. After a guarded integration, register 090 and the shared Bead record the merge SHA. The recovery Bead `catalyst-v2-9kg.78.4` retains the production HOLD. [Remediation register](../090-RA-REFF-remediation-register.md#remediation-status)
