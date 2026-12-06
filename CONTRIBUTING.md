@@ -47,6 +47,8 @@ cd catalyst-onboarding-v2
 
 Select an authorized Bead, run the session preflight and complete the existing initiative first.
 Use a branch such as `docs/<bead-id>-architecture-audit` only after preflight clears.
+From the implementation checkout, run the [active Bead and branch check](000-docs/009-DR-STND-developer-workflow-and-quality-contract.md#82-before-creating-a-branch)
+against the authorized synchronized tracker before editing and before publication.
 Open one documented draft PR for the initiative. Record independent review, resolved findings,
 required checks and owner approval before an approved merge.
 

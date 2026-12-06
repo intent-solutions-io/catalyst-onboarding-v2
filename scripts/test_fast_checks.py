@@ -1,5 +1,6 @@
 """Host-side integration checks for Git index handling and Beads hook chaining (no database)."""
 
+import json
 import os
 from pathlib import Path
 import shlex
@@ -153,6 +154,140 @@ class StagedChecks(unittest.TestCase):
         # A previous hook's refusal propagates and prevents the checker.
         (hooks / "pre-commit.before-catalyst").write_text("#!/bin/sh\nexit 9\n")
         self.assertEqual(subprocess.run([str(shim)], cwd=self.root).returncode, 9)
+
+
+class ImplementationBranchChecks(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.checkout = self.root / "checkout"
+        self.tracker = self.root / "tracker"
+        (self.tracker / ".beads").mkdir(parents=True)
+        self.bead = "catalyst-v2-abc.12"
+        self.origin = (
+            "https://github.com/intent-solutions-io/catalyst-onboarding-v2.git"
+        )
+        subprocess.run(["git", "init", "-q", str(self.checkout)], check=True)
+        self.git("config", "core.hooksPath", str(self.root / "empty-hooks"))
+        self.git("remote", "add", "origin", self.origin)
+        self.git(
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "Synthetic commit",
+        )
+        # The host regression uses real Git refs and synthetic read-only bd responses.
+        fake = self.root / "bd"
+        fake.write_text(
+            f"#!{sys.executable}\n"
+            "from pathlib import Path\nimport json, sys\n"
+            "assert sys.argv[1:3] == ['--sandbox', '--readonly'] and sys.argv[-1] == '--json'\n"
+            "rows = json.loads(Path('responses.json').read_text())\n"
+            "print(json.dumps(rows[' '.join(sys.argv[3:-1])]))\n"
+        )
+        fake.chmod(0o755)
+        self.rows = {
+            "where": {"prefix": "catalyst-v2", "path": str(self.tracker / ".beads")},
+            "dolt remote list": [
+                {"name": "origin", "url": "git+" + self.origin, "status": "ok"}
+            ],
+            "show " + self.bead: [{"id": self.bead, "status": "in_progress"}],
+        }
+        self.branch("fix/" + self.bead + "-preserve-signatures")
+
+    def git(self, *args):
+        return subprocess.run(
+            ["git", *args], cwd=self.checkout, check=True, capture_output=True
+        )
+
+    def branch(self, name):
+        self.git("switch", "-C", name, "HEAD")
+
+    def check(self):
+        (self.tracker / "responses.json").write_text(json.dumps(self.rows))
+        return subprocess.run(
+            [
+                sys.executable,
+                str(CHECKER.with_name("check_implementation_branch.py")),
+                self.bead,
+                "--tracker-workspace",
+                str(self.tracker),
+            ],
+            cwd=self.checkout,
+            env={
+                **os.environ,
+                "PATH": str(self.root) + os.pathsep + os.environ["PATH"],
+            },
+            capture_output=True,
+            text=True,
+        )
+
+    def assert_refused(self):
+        result = self.check()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Branch association refused", result.stderr)
+
+    def test_allowed_branch_types_and_exact_active_child(self):
+        for kind in ("feat", "fix", "refactor", "docs", "test", "security"):
+            with self.subTest(kind=kind):
+                self.branch(f"{kind}/{self.bead}-review")
+                result = self.check()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(self.bead, result.stdout)
+
+    def test_detached_main_wrong_issue_and_invalid_scope_refuse(self):
+        for name in (
+            "main",
+            "fix/old-feature",
+            "chore/" + self.bead + "-review",
+            "fix/catalyst-v2-abc-review",
+            "fix/" + self.bead + "3-review",
+            "fix/" + self.bead,
+            "fix/" + self.bead + "-",
+            "fix/" + self.bead + "-part/nested",
+        ):
+            with self.subTest(name=name):
+                self.branch(name)
+                self.assert_refused()
+        self.git("switch", "--detach", "HEAD")
+        self.assert_refused()
+        self.git("switch", "--orphan", "fix/" + self.bead + "-unborn")
+        self.assert_refused()
+
+    def test_tracker_identity_exact_result_and_activity_are_required(self):
+        key = "show " + self.bead
+        valid = self.rows[key]
+        for records in (
+            [],
+            valid * 2,
+            [{"id": "catalyst-v2-abc", "status": "in_progress"}],
+            [{"id": self.bead, "status": "open"}],
+            [{"id": self.bead, "status": "closed"}],
+        ):
+            with self.subTest(records=records):
+                self.rows[key] = records
+                self.assert_refused()
+        self.rows[key] = valid
+        self.rows["where"]["path"] = str(self.root / ".beads")
+        self.assert_refused()
+        self.rows["where"]["path"] = str(self.tracker / ".beads")
+        self.rows["dolt remote list"][0]["url"] = self.origin.replace(
+            "intent-solutions-io", "other-project"
+        )
+        self.assert_refused()
+        self.rows["dolt remote list"][0]["url"] = self.origin
+        self.git(
+            "remote",
+            "set-url",
+            "origin",
+            self.origin.replace("intent-solutions-io", "other-project"),
+        )
+        self.assert_refused()
 
 
 if __name__ == "__main__":
