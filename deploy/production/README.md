@@ -288,6 +288,17 @@ Only a top-level pass with a full revision and UTC completion in the last 35 day
 satisfies that check. Both directory settings are optional in the adapter. Verify
 their presence before accepting host coverage.
 
+The estate timer accepts a JSON report command. Install `app-health-report.sh`
+beside the reviewed adapter, receipt parser and its shell dependencies in the
+protected host tools directory. Set `CATALYST_APP_HEALTH_CMD` to the absolute
+bridge path in the timer configuration. Supply both receipt directories to the
+service and restrict writes to their authorized producers. The bridge reads the
+protected stack environment, the deploy-wrapper hold marker, both producer unit
+results and the worker's global restore hold. Its output contains anomaly codes.
+The timer owns notification credentials, persistence and delivery. Verify the
+installed file digests, timer cadence and real receiver transitions after an
+installation. Keep the separate infrastructure timer active.
+
 Route failed backup and staging service runs at the producer, so a failure is visible
 while an earlier good set remains fresh. Route a failed deploy operation from the
 deploy wrapper after its smoke or receipt gate refuses. Verify each route using a

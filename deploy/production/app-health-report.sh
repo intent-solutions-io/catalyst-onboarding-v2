@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Bridge the existing host alert timer to the repository health adapter.
+# The timer consumes JSON and owns notification delivery and debouncing.
+set -euo pipefail
+set -a
+source /etc/intentsolutions/catalyst-v2/stack.env
+set +a
+: "${CATALYST_BACKUP_RECEIPTS:?}" "${CATALYST_DRILL_RECEIPTS:?}"
+export CATALYST_HEALTH_STATE=/var/lib/catalyst-v2-offhost/app-health/adapter
+export CATALYST_NOTIFY_CMD="/usr/bin/printf '%s %s\n'"
+# The companion host monitor already probes the public form.
+unset CATALYST_SMOKE_URL
+rc=0
+message=$("$(dirname "$0")/health.sh") || rc=$?
+if (( rc > 1 )); then exit 2; fi
+
+# The older serving image omits the system-wide restore hold from catalyst_health.
+# Bind the observation to its existing application role and supported hold identity.
+held=$(/usr/local/sbin/catalyst-v2-compose exec -T \
+  -e "PGOPTIONS=-c default_transaction_read_only=on -c statement_timeout=4000" worker \
+  python -c 'import django; django.setup()
+from config.backup import RESTORE_HOLD
+from workflow.models import AutomationPause
+print(int(AutomationPause.objects.filter(subject_type=RESTORE_HOLD[0], subject_id=RESTORE_HOLD[1]).exists()))') || exit 2
+extra=()
+case "$held" in
+  1) extra+=(queue.restore_hold);;
+  0) ;;
+  *) exit 2;;
+esac
+[[ -d "$CATALYST_DEPLOY_STATE/deploy-wrapper" ]] || exit 2
+if [[ -f "$CATALYST_DEPLOY_STATE/deploy-wrapper/HOLD" ]]; then extra+=(deployment.held); fi
+for unit in catalyst-v2-backup catalyst-v2-offhost-stage; do
+  [[ "$(systemctl show "$unit.service" --property LoadState --value)" == loaded ]] || exit 2
+  result=$(systemctl show "$unit.service" --property Result --value) || exit 2
+  if [[ "$result" != success ]]; then extra+=(backup.producer_failed); fi
+done
+
+python3 - "$rc" "$message" "${extra[@]}" <<'PYTHON'
+import json
+import re
+import sys
+
+codes = set(sys.argv[3:])
+if sys.argv[1] == "1":
+    match = re.fullmatch(
+        r"(?:high|urgent) catalyst production: ([a-z_]+\.[a-z_]+(?: [a-z_]+\.[a-z_]+)*)",
+        sys.argv[2],
+    )
+    if not match:
+        raise SystemExit(2)
+    codes.update(match[1].split())
+print(json.dumps({"anomalies": sorted(codes)}))
+raise SystemExit(int(bool(codes)))
+PYTHON
