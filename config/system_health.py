@@ -5,7 +5,9 @@ any part has an anomaly, so a host timer can alert through the estate alert floo
 until POL-16 (P6-D-9). No applicant name, address, token or message text is ever part of a report.
 """
 
+from collections import Counter, defaultdict
 from datetime import timedelta
+from itertools import groupby
 
 from django.conf import settings
 from django.db.models import Exists, Min, OuterRef
@@ -598,29 +600,214 @@ def _stage_wait(stage: str):
     )
 
 
-def signature_waits(application):
-    """Owners of outstanding steps on issued agreements. Completion observation still needs confirmation."""
+def issued_waits():
     from agreements.models import AgreementInstance
 
-    states = set(
-        AgreementInstance.objects.filter(
-            application=application,
-            replaced_at__isnull=True,
-            issue_status="issued",
-            signing_status__in=AWAITING_SIGNATURE,
-        ).values_list("signing_status", flat=True)
+    return AgreementInstance.objects.filter(
+        replaced_at__isnull=True,
+        issue_status="issued",
+        signing_status__in=AWAITING_SIGNATURE,
     )
-    if "signing_complete_observed" in states:
-        yield "awaiting_provider_confirmation"
-    if "partially_signed" in states:
-        yield "awaiting_remaining_signature"
-    if "not_started" in states:
-        yield "waiting_on_signature"
+
+
+def _signature_evidence(queryset, now):
+    from django.db.models import CharField, F, Prefetch, Q
+    from django.db.models.functions import Cast
+
+    from agreements.completion import READ
+    from agreements.models import AgreementRecipient, ProviderObservation
+    from correspondence.models import StaffItem
+
+    # The latest webhook is still a hint. Independent reads each have their own immutable row.
+    observations = ProviderObservation.objects.only(
+        "instance_id",
+        "application_id",
+        "source",
+        "envelope_status",
+        "recipients",
+        "identity_match",
+        "recipients_match",
+        "all_required_signed",
+        "observed_at",
+    ).order_by("-observed_at", "-pk")[:1]
+    slots = AgreementRecipient.objects.only(
+        "instance_id", "role", "signing_order", "who", "required"
+    )
+    grace = timedelta(seconds=settings.CATALYST_HEALTH_PENDING_AGE_SECONDS)
+    cadence = timedelta(
+        seconds=max(
+            settings.CATALYST_AGREEMENT_READ_INTERVAL_SECONDS,
+            settings.CATALYST_AGREEMENT_READ_MIN_INTERVAL_SECONDS,
+        )
+    )
+    reads = PendingAction.objects.filter(
+        kind=READ,
+        subject_type="application",
+        subject_id=OuterRef("application__public_ref"),
+        input_ref=Cast(OuterRef("public_id"), CharField()),
+    ).filter(
+        Q(status="running", lease_expires_at__gt=now)
+        | Q(status="queued", due_at__gte=now - grace, due_at__lte=now + cadence + grace)
+    )
+    pauses = AutomationPause.objects.filter(
+        subject_type="application", subject_id=OuterRef("application__public_ref")
+    )
+    return (
+        queryset.only(
+            "application_id", "public_id", "signing_status", "cancel_requested_at"
+        )
+        .annotate(
+            case_stage=F("application__stage"),
+            read_expected=Exists(reads),
+            case_paused=Exists(pauses),
+            review_open=Exists(
+                StaffItem.objects.filter(
+                    application_id=OuterRef("application_id"), status="open"
+                )
+            ),
+        )
+        .prefetch_related(
+            Prefetch(
+                "observations", queryset=observations, to_attr="last_observations"
+            ),
+            Prefetch("recipients", queryset=slots, to_attr="signer_slots"),
+        )
+    )
+
+
+def signature_condition(instance, now):
+    """Classify the latest attributable signer evidence. Read-only and aggregate-safe."""
+    if instance.cancel_requested_at:
+        return "agreement_cancellation_pending"
+    obs = next(iter(instance.last_observations), None)
+    if obs is None or obs.source != "read":
+        if instance.signing_status == "signing_complete_observed":
+            return "awaiting_provider_confirmation"
+        return "agreement_read_needed"
+    if not (
+        obs.identity_match
+        and obs.recipients_match
+        and obs.application_id == instance.application_id
+    ):
+        return "agreement_read_needs_review"
+    if obs.envelope_status == "COMPLETED" and obs.all_required_signed:
+        return "awaiting_provider_confirmation"
+    if (
+        obs.envelope_status != "PENDING"
+        or obs.all_required_signed
+        or instance.signing_status == "signing_complete_observed"
+    ):
+        return "agreement_read_needs_review"
+    freshness = (
+        max(
+            settings.CATALYST_AGREEMENT_READ_INTERVAL_SECONDS,
+            settings.CATALYST_AGREEMENT_READ_MIN_INTERVAL_SECONDS,
+        )
+        + settings.CATALYST_HEALTH_PENDING_AGE_SECONDS
+    )
+    if not now - timedelta(seconds=freshness) <= obs.observed_at <= now:
+        return "agreement_read_needed"
+    rows = obs.recipients
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        return "agreement_read_needs_review"
+    slots = instance.signer_slots
+    if any(
+        not isinstance(row.get("role"), str)
+        or type(row.get("order")) is not int
+        or row.get("expired") is not False
+        for row in rows
+    ):
+        return "agreement_read_needs_review"
+    if Counter((s.role, s.signing_order) for s in slots) != Counter(
+        (r["role"], r["order"]) for r in rows
+    ):
+        return "agreement_read_needs_review"
+    states = defaultdict(set)
+    for row in rows:
+        state = row.get("signing_status")
+        if state not in ("SIGNED", "NOT_SIGNED"):
+            return "agreement_read_needs_review"
+        states[row["role"]].add(state)
+    any_signed = any("SIGNED" in values for values in states.values())
+    if (instance.signing_status == "partially_signed") != any_signed:
+        return "agreement_read_needs_review"
+    # Frozen identity_match/recipients_match bind addresses to roles, not to a position
+    # within a shared role. Uniform states are attributable; mixed states are ambiguous.
+    remaining = set()
+    for slot in slots:
+        if slot.required:
+            seen = states[slot.role]
+            if seen == {"NOT_SIGNED"}:
+                remaining.add(slot.who)
+            elif seen != {"SIGNED"}:
+                return "agreement_read_needs_review"
+    if "applicant" in remaining:
+        return "waiting_on_signature"
+    if remaining == {"staff"}:
+        return "awaiting_countersignature"
+    return "agreement_read_needs_review"
+
+
+def signature_waits(application):
+    now = timezone.now()
+    instances = _signature_evidence(issued_waits().filter(application=application), now)
+    yield from sorted({signature_condition(row, now) for row in instances})
+
+
+def _aged_agreements(queryset, now):
+    by_condition = Counter()
+    monitored_waits = 0
+    lapsed = 0
+    for row in _signature_evidence(queryset, now).iterator(chunk_size=100):
+        code = signature_condition(row, now)
+        by_condition[code] += 1
+        lapsed += row.case_stage == "lapsed"
+        if (
+            code == "waiting_on_signature"
+            and row.case_stage == "agreements"
+            and row.read_expected
+            and not row.case_paused
+            and not row.review_open
+        ):
+            monitored_waits += 1
+    return {
+        "aged_by_condition": dict(by_condition),
+        "lapsed_issued": lapsed,
+        "actionable_aged": sum(by_condition.values()) - monitored_waits,
+    }
+
+
+def _aged_replies(queryset):
+    from correspondence.reply_review import response_evidence_for
+
+    responses, reviews, referrals = Counter(), Counter(), Counter()
+    actionable = 0
+    messages = queryset.only(
+        "id",
+        "public_id",
+        "application_id",
+        "received_at",
+        "derived_text_sha256",
+        "status",
+    ).order_by("application_id", "id")
+    for app_id, group in groupby(
+        messages.iterator(chunk_size=100), key=lambda m: m.application_id
+    ):
+        for facts in response_evidence_for(app_id, group).values():
+            responses[facts["response"]] += 1
+            reviews[facts["review"]] += 1
+            referrals[facts["referral"]] += 1
+            actionable += not facts["awaiting_flag_superseded"]
+    return {
+        "aged_by_response": dict(responses),
+        "aged_by_review": dict(reviews),
+        "aged_by_referral": dict(referrals),
+        "actionable_aged": actionable,
+    }
 
 
 def _waits() -> dict:
     """Each wait class as (queryset, the name of its start-time column)."""
-    from agreements.models import AgreementInstance
     from correspondence.models import InboundMessage, StaffItem
     from workflow.models import AutomationPause
 
@@ -644,11 +831,7 @@ def _waits() -> dict:
                 "received_at",
             ),
             "issued_agreements": (
-                AgreementInstance.objects.filter(
-                    replaced_at__isnull=True,
-                    issue_status="issued",
-                    signing_status__in=AWAITING_SIGNATURE,
-                ),
+                issued_waits(),
                 "updated_at",
             ),
             "provisioning_activation": (
@@ -691,6 +874,16 @@ def aged_waits_health() -> dict:
             "threshold_seconds": int(threshold),
             "pages": name in settings.CATALYST_HEALTH_AGED_WAITS_PAGE,
         }
+        if name in ("issued_agreements", "replies_awaiting_processing") and aged:
+            past = queryset.filter(
+                **{f"{column}__lt": now - timedelta(seconds=threshold)}
+            )
+            extra = (
+                _aged_agreements(past, now)
+                if name == "issued_agreements"
+                else _aged_replies(past)
+            )
+            report[name].update(extra)
         if (
             name == "held_followons"
         ):  # which follow-on is waiting: kind names and counts, never an identifier
@@ -701,7 +894,9 @@ def aged_waits_health() -> dict:
                 kind: past.filter(kind=kind).count() for kind in HELD_FOLLOWONS
             }
     report["anomalies"] = sorted(
-        name for name, values in report.items() if values["aged"] and values["pages"]
+        name
+        for name, values in report.items()
+        if values.get("actionable_aged", values["aged"]) and values["pages"]
     )
     return report
 

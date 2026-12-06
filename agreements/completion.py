@@ -46,6 +46,7 @@ from .handlers import (
     approved_version,
     paused,
     start_agreement,
+    onboarding_problem,
 )
 from .models import (
     AgreementInstance,
@@ -1006,12 +1007,27 @@ class AdvanceAgreements:
                 else:
                     ledger.finish(claim, self, status=Status.QUEUED, error=exc.code)
                 return
-        ledger.finish(
-            claim,
-            self,
-            status=Status.DONE,
-            write=lambda: self.issue(claim, application, previous, next_type, env),
-        )
+        with transaction.atomic():
+            application = Application.objects.select_for_update(of=("self",)).get(
+                pk=application.pk
+            )
+            reason = onboarding_problem(
+                application,
+                self.kind,
+                next_type.key,
+                input_ref=next_type.key,
+                claim=claim,
+                undispatched=True,
+            )
+            if reason:
+                ledger.finish(claim, self, status=Status.HELD, error=reason)
+                return
+            ledger.finish(
+                claim,
+                self,
+                status=Status.DONE,
+                write=lambda: self.issue(claim, application, previous, next_type, env),
+            )
 
     def hand_off(self, claim, application) -> None:
         """021 step 8: every required agreement has passed its gate (signing and custody by default) and every required
@@ -1163,7 +1179,7 @@ class CancelAgreement(_ProviderStep):
             external_key=instance.external_key,
         )
 
-    def call(self, plan: Plan):
+    def call(self, plan: Plan, claim):
         try:
             current = provider.read(plan.envelope_id)
         except provider.ProviderError as exc:

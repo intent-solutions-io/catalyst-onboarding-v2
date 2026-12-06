@@ -691,6 +691,24 @@ class SendMessage:
                     "hard_bounce_open",
                     settings.CATALYST_HARD_BOUNCE_RECHECK_SECONDS,
                 )
+            from workflow import onboarding_guard
+
+            effect = message.kind
+            if effect == ApprovedMessage.Kind.WELCOME:
+                effect = "initial_welcome"
+            elif address_change.is_change_message(message):
+                effect = "identity_confirmation"
+            problem = onboarding_guard.before_dispatch(
+                application,
+                effect,
+                input_ref=message.send_ref,
+                claim=claim,
+                service_digest=message.content_sha256
+                if message.authority == "staff"
+                else "",
+            )
+            if problem:
+                return Stop(Status.HELD, problem)
             subject, body = message.frozen_subject, message.frozen_body
             digest = canonical_digest(subject, body)
             if digest != message.content_sha256:

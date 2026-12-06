@@ -21,9 +21,8 @@ puts the action back in the queue without counting the attempt; the claim query 
 Boundary, stated rather than hidden: the check is the last word before sending. A repeat submission,
 pause or confirmation that commits after the check, or a lease lost while the message is in flight, cannot
 recall it; a stale worker's result is then discarded by the fence, and the confirmation step (S1-T6)
-independently rejects any challenge that is no longer valid. Delivery to the sink is at least once (D-20):
-an interrupted attempt may be followed by the identical invitation. Sink acceptance is not inbox delivery,
-and nothing here claims exactly-once external effects.
+independently rejects any challenge that is no longer valid. A committed reservation prevents another dispatch of the same
+challenge after an interrupted exchange. Provider acceptance and recipient inbox delivery are distinct.
 
 bgl.5: in "verification" receipt mode (applications.notices.receipt_mode) the mail is the receipt with the link
 (`intake_receipt_confirm`, correspondence.receipt), recorded under that template key; every template version may ask
@@ -64,6 +63,7 @@ from config.mail import from_header, reply_to
 from workflow import ledger
 from workflow.models import AutomationPause, PendingAction
 
+from . import intake_dispatch
 from .models import OutboundMessage
 
 logger = logging.getLogger(__name__)
@@ -154,7 +154,8 @@ def _after_send(claim) -> None:
 
 class SendVerification:
     kind = SEND_VERIFICATION
-    redeliverable = True  # D-20, this kind only
+    redeliverable = False
+    may_have_dispatched = staticmethod(intake_dispatch.may_have_dispatched)
     automated = True
 
     # --- ledger interface -------------------------------------------------------------------------------
@@ -180,55 +181,61 @@ class SendVerification:
             )
 
     def run(self, claim) -> None:
-        decision = self.check(claim)
-        if (
-            decision is None
-        ):  # the lease is already gone: another worker owns the action
-            logger.warning(
-                "action %s attempt %s: lease lost before sending; nothing sent",
-                claim.id,
-                claim.attempt,
-            )
-            return
-        if isinstance(decision, Stop):
-            self._stop(claim, decision)
-            return
         if connection.in_atomic_block:
             raise RuntimeError("refusing to send inside a transaction")
-        try:
-            mail = mail_for(
-                decision.application_id, verification_link(decision.challenge_public_id)
+        with transaction.atomic():
+            decision = self.check(claim)
+            if (
+                decision is None
+            ):  # the lease is already gone: another worker owns the action
+                logger.warning(
+                    "action %s attempt %s: lease lost before sending; nothing sent",
+                    claim.id,
+                    claim.attempt,
+                )
+                return
+            if isinstance(decision, Stop):
+                self._stop(claim, decision)
+                return
+            try:
+                mail = mail_for(
+                    decision.application_id,
+                    verification_link(decision.challenge_public_id),
+                )
+            except notices.Unavailable as refused:  # 9kg.80: no approvable wording here; wait for the owner's approval
+                self._stop(
+                    claim, Stop(Status.QUEUED, str(refused), WORDING_RECHECK_SECONDS)
+                )
+                return
+            message_id = make_msgid(
+                idstring=f"a{claim.attempt}",
+                domain=urlsplit(settings.CATALYST_PUBLIC_BASE_URL).hostname,
             )
-        except notices.Unavailable as refused:  # 9kg.80: no approvable wording here; wait for the owner's approval
-            self._stop(
-                claim, Stop(Status.QUEUED, str(refused), WORDING_RECHECK_SECONDS)
+            # bgl.11: multipart/alternative (text, then HTML) when the approved version has an HTML part; with no
+            # alternative attached, EmailMultiAlternatives sends the same single text/plain part EmailMessage did.
+            message = EmailMultiAlternatives(
+                subject=mail.subject_for(decision.reference),
+                body=mail.display,
+                from_email=from_header(),  # bgl.6: the configured sender's name and Reply-To (config.mail)
+                to=[decision.recipient],
+                reply_to=reply_to(),
+                headers={"Message-ID": message_id},
             )
-            return
-        message_id = make_msgid(
-            idstring=f"a{claim.attempt}",
-            domain=urlsplit(settings.CATALYST_PUBLIC_BASE_URL).hostname,
-        )
-        # bgl.11: multipart/alternative (text, then HTML) when the approved version has an HTML part; with no
-        # alternative attached, EmailMultiAlternatives sends the same single text/plain part EmailMessage did.
-        message = EmailMultiAlternatives(
-            subject=mail.subject_for(decision.reference),
-            body=mail.display,
-            from_email=from_header(),  # bgl.6: the configured sender's name and Reply-To (config.mail)
-            to=[decision.recipient],
-            reply_to=reply_to(),
-            headers={"Message-ID": message_id},
-        )
-        if mail.html:
-            message.attach_alternative(mail.html, "text/html")
-        outbound = dict(
-            application_id=decision.application_id,
-            pending_action_id=claim.id,
-            attempt_number=claim.attempt,
-            template_key=mail.key,
-            template_version=f"{mail.version}:{mail.sha256[:24]}",
-            recipient=decision.recipient,
-            message_id=message_id,
-        )
+            if mail.html:
+                message.attach_alternative(mail.html, "text/html")
+            outbound = dict(
+                application_id=decision.application_id,
+                pending_action_id=claim.id,
+                attempt_number=claim.attempt,
+                template_key=mail.key,
+                template_version=f"{mail.version}:{mail.sha256[:24]}",
+                recipient=decision.recipient,
+                message_id=message_id,
+            )
+            ledger.fence(claim)
+            attempt = OutboundMessage.objects.create(
+                status=OutboundMessage.Status.SENDING, **outbound
+            )
         try:
             sent = message.send(fail_silently=False)
             if sent != 1:
@@ -239,26 +246,20 @@ class SendVerification:
                 "action %s attempt %s: send failed (%s)", claim.id, claim.attempt, error
             )
 
-            def write_failure():
-                OutboundMessage.objects.create(
-                    status=OutboundMessage.Status.FAILED, **outbound
-                )
-                self.record(
-                    claim,
-                    "verification_send_failed",
-                    {"attempt": claim.attempt, "error": error, "final": claim.final},
-                )
-
-            ledger.fail_or_retry(
-                claim, self, f"send failed: {error}", write=write_failure
+            # The Django backend has no reliable protocol phase for an exception or
+            # an unexpected return count. The committed reservation stays accountable.
+            ledger.finish(
+                claim,
+                self,
+                status=Status.UNCERTAIN,
+                error=intake_dispatch.UNCERTAIN,
+                write=lambda: intake_dispatch.mark_uncertain(claim, self),
             )
             return
         _after_send(claim)
 
         def write_success():
-            OutboundMessage.objects.create(
-                status=OutboundMessage.Status.ACCEPTED, sent_at=Now(), **outbound
-            )
+            intake_dispatch.record_acceptance(attempt)
             sent_data = {
                 "attempt": claim.attempt,
                 "template_version": mail.version,
@@ -278,7 +279,7 @@ class SendVerification:
             )
         except Exception as exc:
             # The sink has the message; recording failed. Never report that as a failed send: leave the
-            # action running for lease recovery, which may redeliver the identical invitation (D-20).
+            # action running for lease recovery, which observes the committed reservation.
             raise ledger.LeftForRecovery from exc
         if not recorded:
             logger.warning(
@@ -325,6 +326,15 @@ class SendVerification:
                 return None
             if action != send_verification_key(challenge.public_id):
                 return refuse("idempotency key does not match the challenge")
+            previous = intake_dispatch.previous_result(
+                claim,
+                application,
+                challenge.email_at_issue,
+                (TEMPLATE_KEY, notices.RECEIPT_CONFIRM),
+                "verification_sent",
+            )
+            if previous is not None:
+                return Stop(*previous)
             if AutomationPause.objects.filter(
                 subject_type="application", subject_id=application.public_ref
             ).exists():
@@ -367,6 +377,13 @@ class SendVerification:
                     "hard bounce open",
                     settings.CATALYST_HARD_BOUNCE_RECHECK_SECONDS,
                 )
+            from workflow import onboarding_guard
+
+            problem = onboarding_guard.before_dispatch(
+                application, self.kind, input_ref=claim.input_ref, claim=claim
+            )
+            if problem:
+                return Stop(Status.HELD, problem)
             return Proceed(
                 application.pk,
                 challenge.email_at_issue,
@@ -375,6 +392,20 @@ class SendVerification:
             )
 
     def _stop(self, claim, decision: Stop) -> None:
+        if decision.status in (Status.DONE, Status.UNCERTAIN):
+            reconcile = (
+                (lambda: intake_dispatch.mark_uncertain(claim, self))
+                if decision.status == Status.UNCERTAIN
+                else None
+            )
+            ledger.finish(
+                claim,
+                self,
+                status=decision.status,
+                error=decision.reason,
+                write=reconcile,
+            )
+            return
         if decision.status == Status.QUEUED:
             logger.info(
                 "action %s: %s; returned to the queue", claim.id, decision.reason

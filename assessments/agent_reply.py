@@ -717,7 +717,7 @@ class AgentReplyAction:
                 )
                 if reply_review.needs_personal_review(application, message):
                     return None
-                self._settle_review(message, "answered_by_agent")
+                self._settle_review(message, approved)
                 return None
         if code:
             item = escalate(application, message, row, code, attempted)
@@ -727,7 +727,7 @@ class AgentReplyAction:
         return finish(AgentReply.Status.RECORDED, "nothing_to_send")
 
     @staticmethod
-    def _settle_review(message, resolution: str) -> None:
+    def _settle_review(message, approved) -> None:
         """The reply's review item says what a person still has to do: when the reply answers no question of ours,
         the agent's answer (or its Tier 3 item) replaces it; otherwise the interpretation path still owns it."""
         if QuestionReplyLink.objects.filter(
@@ -739,13 +739,15 @@ class AgentReplyAction:
             pk=message.pk, status=InboundMessage.Status.AWAITING_PROCESSING
         ).update(status=InboundMessage.Status.PROCESSED, processed_at=Now())
         for item in StaffItem.objects.filter(
+            application_id=message.application_id,
             reason_code="reply_needs_review",
             dedupe_key=f"inbound:{message.public_id}",
             status=StaffItem.Status.OPEN,
         ):
             resolve_item(
                 item,
-                code=resolution,
+                code="agent_answer_queued",
+                effects={"send_ref": str(approved.send_ref)},
                 actor_ref=ACTOR,
                 actor_type=ApplicationEvent.ActorType.AGENT,
             )

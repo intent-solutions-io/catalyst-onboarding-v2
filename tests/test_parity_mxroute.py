@@ -1141,7 +1141,7 @@ def test_9kg110_a_paused_application_is_not_resumed(otp, monkeypatch, settings):
     )
 
 
-def test_bgl10_an_unknown_password_set_sends_nothing_checks_nothing_and_the_next_round_succeeds(
+def test_bgl10_an_unknown_password_set_holds_further_credential_delivery(
     otp, monkeypatch
 ):
     password_template(otp)
@@ -1149,23 +1149,19 @@ def test_bgl10_an_unknown_password_set_sends_nothing_checks_nothing_and_the_next
     app, request = approved(otp, monkeypatch)
     sent_before = len(mail.outbox)
     run_worker()
-    assert setups(request) == [
-        ("one_time_password", "superseded"),
-        ("one_time_password", "completed"),
-    ]
-    assert otp.imap.logins == 1 and [m for m, _ in otp.stub.calls].count("PATCH") == 2
-    lost, used = otp.stub.passwords_seen[-2:]
-    assert lost != used and len(mail.outbox) == sent_before + 1
-    assert (
-        used in mail.outbox[-1].body and lost not in mail.outbox[-1].body
-    )  # only a password proven to work is sent
-    assert Application.objects.get(pk=app.pk).stage == "active"
+    assert setups(request) == [("one_time_password", "superseded")]
+    assert otp.imap.logins == 0 and [m for m, _ in otp.stub.calls].count("PATCH") == 1
+    assert len(mail.outbox) == sent_before
+    assert Application.objects.get(pk=app.pk).stage == "provisioning"
+    assert StaffItem.objects.filter(
+        application=app, reason_code=credentials.ITEM_SETUP, status="open"
+    ).exists()
 
 
 def test_bgl10_an_uncertain_welcome_send_is_never_repeated_with_the_same_password(
     otp, monkeypatch, settings
 ):
-    settings.CATALYST_SETUP_INVITE_MAX_SERIES = 1
+    settings.CATALYST_SETUP_INVITE_MAX_SERIES = 3
     password_template(otp)
 
     class Unanswered(
@@ -1245,12 +1241,12 @@ def test_bgl10_a_crash_during_the_exchange_is_never_replayed_and_the_sweep_cover
     PendingAction.objects.filter(pk=action.pk).update(
         lease_expires_at=Now() - timedelta(seconds=1)
     )
-    run_worker()  # the earlier exchange's outcome is unknown: superseded, and a new round runs with a new password
-    assert setups(request) == [
-        ("one_time_password", "superseded"),
-        ("one_time_password", "completed"),
-    ]
-    assert Application.objects.get(pk=app.pk).stage == "active"
+    run_worker()
+    assert setups(request) == [("one_time_password", "superseded")]
+    assert StaffItem.objects.filter(
+        application=app, reason_code=credentials.ITEM_SETUP, status="open"
+    ).exists()
+    assert Application.objects.get(pk=app.pk).stage == "provisioning"
 
 
 def test_bgl10_the_link_flow_and_its_records_are_untouched_when_the_mode_stays_default(

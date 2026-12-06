@@ -1399,7 +1399,9 @@ def test_p2_46_a_crash_during_resync_recovers_with_no_new_effect(
 
 
 def test_p2_18_a_reply_to_a_closed_application_is_never_applied_to_a_newer_one(mailbox):
-    from tests.test_outbound import verified_application
+    from django.test import Client
+    from applications.models import Application
+    from tests.test_intake import post
 
     question, message = sent_question(mailbox)
     owner = mailbox.committed.connect("owner", autocommit=True)
@@ -1407,10 +1409,19 @@ def test_p2_18_a_reply_to_a_closed_application_is_never_applied_to_a_newer_one(m
         "UPDATE applications_application SET stage = 'closed' WHERE id = %s",
         [mailbox.app.pk],
     )
-    newer = (
-        verified_application()
-    )  # the same applicant applies again: a new application
-    assert newer.pk != mailbox.app.pk
+    assert post(Client(), email=mailbox.app.email).status_code == 302
+    newer = Application.objects.exclude(pk=mailbox.app.pk).get(
+        email_key=mailbox.app.email_key
+    )
+    run_worker()
+    verification = PendingAction.objects.get(
+        subject_id=newer.public_ref, kind="send_verification"
+    )
+    assert (verification.status, verification.last_error) == (
+        "held",
+        "onboarding_identity_ambiguous",
+    )
+    assert not OutboundMessage.objects.filter(pending_action=verification).exists()
     mailbox.imap.deliver(reply(message))
     collect()
     received = InboundMessage.objects.get()

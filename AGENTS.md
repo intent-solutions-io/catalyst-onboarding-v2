@@ -24,6 +24,10 @@ exceptions require a recorded return path. This policy takes precedence over man
 
 Use the owner decision in [blueprint 011 §4.6](000-docs/011-PP-PLAN-master-blueprint.md#corporate-retention-and-privacy-decision-december-5-2026) and the published corporate retention policy for privacy work. Verify subject scope, record class, minimization, access, holds, third-party interests, provider evidence, retries, immutable receipts and restore suppression. Eligibility, case-specific authority, operational activation and external completion require separate evidence.
 
+## Duplicate onboarding prevention
+
+Before applicant-facing communication or automated onboarding, reconcile Flask v1 and Django v2 history, verified identities, membership, existing company mailboxes, executed agreements and previous correspondence. Recheck the individual and the specific outstanding obligation at dispatch and provisioning, including older queued actions after migration or restore. Existing members, prior mailbox owners, completed steps and ambiguous history require suppression of redundant onboarding. Never blindly replay historical work. A genuinely new applicant may automatically receive the verified first credential delivery once for the same newly created mailbox. Exercise remediation, migration, recovery and deployment checks with synthetic recipients only. See the controlling owner decision in blueprint 011.
+
 ## Read first
 
 | Need | Document |

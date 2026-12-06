@@ -482,6 +482,15 @@ def test_oc4_9_a_run_with_a_live_value_and_no_approval_is_refused_before_any_res
         0,
     )
     assert AssessmentInvocation.objects.count() == 0
+    from assessments import decisions
+
+    assert app.staff_items.filter(
+        reason_code="assessment_suspended", status="open"
+    ).exists()
+    assert not app.staff_items.filter(reason_code="assessment_failed").exists()
+    assert (
+        decisions.decision_state(app)["human_only_code"] == "model_approval_unavailable"
+    )
 
 
 def test_oc4_9_the_reply_interpreter_needs_its_own_approval(privileged_reset, settings):

@@ -533,11 +533,12 @@ def test_native_confirmation_keeps_a_new_case_distinct_from_a_confirmed_recipien
     mailbox, runtime_agent, monkeypatch
 ):
     from django.test import Client
-    from django.core import mail
-    from applications.models import Application
+    from applications.links import verification_link
+    from applications.models import Application, ContactChallenge
     from tests.test_outbound import FORM, VALID
-    from urllib.parse import urlencode
+    from urllib.parse import urlencode, urlsplit
     from applications.identity import email_key
+    from workflow.models import PendingAction
     import re
 
     typed = "ada.new@bücher.example.test"
@@ -557,7 +558,15 @@ def test_native_confirmation_keeps_a_new_case_distinct_from_a_confirmed_recipien
     )
     second = Application.objects.get(email_key=NEW)
     run_worker()
-    link = re.search(r"(/confirm/[^/\s]+/)", mail.outbox[-1].body).group(1)
+    challenge = ContactChallenge.objects.get(application=second)
+    send = PendingAction.objects.get(
+        kind="send_verification", input_ref=str(challenge.public_id)
+    )
+    assert (send.status, send.last_error) == ("held", "onboarding_identity_ambiguous")
+    assert not OutboundMessage.objects.filter(pending_action=send).exists()
+    # Even presentation of the exact signed challenge cannot authorize overlapping
+    # identities. Exercise the HTTP boundary without pretending a message was sent.
+    link = urlsplit(verification_link(challenge.public_id)).path
     client = Client()
     page = client.get(link)
     version = re.search(r'name="version" value="([^"]+)"', page.content.decode()).group(

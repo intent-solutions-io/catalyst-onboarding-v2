@@ -87,6 +87,7 @@ HUMAN_ONLY_CODES = (
     "advice_suspended",
     "run_capped",
     "run_failed",
+    "model_approval_unavailable",
     "run_cap_reached",
     "returned_without_reassessment",
     "sanctions_concern",
@@ -214,6 +215,10 @@ def human_only_code(application, run, current: str, succeeded, in_flight: bool) 
     on_current = run is not None and run.snapshot_sha256 == current
     if on_current and run.status == "capped":
         return "run_capped" if capped_exit else ""
+    from .approval import APPROVAL_REFUSALS
+
+    if on_current and run.status == "refused" and run.error_code in APPROVAL_REFUSALS:
+        return "model_approval_unavailable"
     if on_current and run.status in FAILED:
         return "run_failed"
     if application.stage in (Stage.AWAITING_DECISION, Stage.ON_HOLD):
@@ -651,7 +656,7 @@ ROUTINE_REASON = "routine_advance"  # the reason code of every automatic admit; 
 
 
 @transaction.atomic
-def record_routine_admit(application, run) -> QualificationDecision:
+def record_routine_admit(application, run, *, claim=None) -> QualificationDecision:
     """bgl.12 (034 rows 15 and 18): the routine-advance policy's admit, on the existing admit path and with the same
     record, inside the caller's transaction with the application locked. The decision stands on the valid succeeded run
     for the current snapshot (basis `model_assisted`), carries the policy's per-criterion rationale (validated like a
@@ -732,6 +737,13 @@ def record_routine_admit(application, run) -> QualificationDecision:
     decision_policy, rationale = routine.evaluate(application, run, state["pack"])
     if decision_policy.outcome != policy.ADVANCE:
         raise Refused(decision_policy.reason)
+    from workflow import onboarding_guard
+
+    reason = onboarding_guard.problem(
+        application, routine.KIND, input_ref=run.public_id, claim=claim
+    )
+    if reason:
+        raise Refused(reason)
     checked = _rationale(state["pack"], rationale)
     verdict = decision_policy.record()
     actor = routine.ACTOR

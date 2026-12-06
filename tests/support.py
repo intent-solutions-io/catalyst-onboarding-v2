@@ -1,5 +1,6 @@
 """Shared test helpers: child-process environments and owner-run management commands (D-21)."""
 
+import json
 import os
 import subprocess
 import sys
@@ -236,3 +237,16 @@ def bootstrap_runtime_agent(*args, expect=0):
     )
     assert result.returncode == expect, (result.stdout, result.stderr)
     return result.stdout + result.stderr
+
+
+def on_file(email, *args):
+    return json.loads(
+        manage_as_owner(
+            "catalyst_member_on_file",
+            email,
+            *args,
+            "--completion-verified",
+            "--recorded-by",
+            "owner probe",
+        ).stdout
+    )

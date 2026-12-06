@@ -58,21 +58,21 @@ PDF = b"%PDF-1.7 synthetic placeholder agreement"
 SECRETS = ("secret-signing-token", "/sign/", TOKEN)
 
 
-def company_templates(env):
-    """Template version 2 of each type with a company recipient slot (APPROVER at order 2), approved; the fake's
+def company_templates(env, company_role="APPROVER"):
+    """Template version 2 of each type with a company recipient slot at order 2, approved; the fake's
     templates know the slot's role."""
     for key, ref, number, slots in (
         (
             "nda",
             "envelope_template_nda_cs",
             111,
-            {"SIGNER:1": 7001, "APPROVER:2": 7011},
+            {"SIGNER:1": 7001, f"{company_role}:2": 7011},
         ),
         (
             "user_agreement",
             "envelope_template_ua_cs",
             112,
-            {"SIGNER:1": 7002, "APPROVER:2": 7012},
+            {"SIGNER:1": 7002, f"{company_role}:2": 7012},
         ),
     ):
         env.fake.templates[ref] = {
@@ -209,6 +209,59 @@ def test_bgl9_the_company_countersigns_once_after_the_applicant_and_the_read_pat
     ) + json.dumps(list(CountersignClaim.objects.values()), default=str)
     for secret in SECRETS:
         assert secret not in history and secret not in caplog.text
+
+
+def test_a13_shared_signer_role_distinguishes_uniform_and_ambiguous_states(
+    pv, settings, monkeypatch
+):
+    from config import system_health
+
+    settings.CATALYST_AGREEMENT_COMPANY_EMAIL = COMPANY
+    settings.CATALYST_AGREEMENT_COMPANY_NAME = "Synthetic Company"
+    settings.CATALYST_AGREEMENT_COMPANY_ROLE = "SIGNER"
+    settings.CATALYST_AGREEMENT_COUNTERSIGN = "manual"
+    company_templates(pv, company_role="SIGNER")
+    app = issued(pv, monkeypatch)
+    instance = of(app, "nda").get()
+    assert list(
+        instance.recipients.order_by("signing_order").values_list("role", flat=True)
+    ) == ["SIGNER", "SIGNER"]
+    reads_now()
+    assert list(system_health.signature_waits(app)) == ["waiting_on_signature"]
+    applicant_signs(pv, app)
+    reads_now()
+    assert list(system_health.signature_waits(app)) == ["agreement_read_needs_review"]
+
+
+def test_new_membership_after_signature_field_keeps_recipient_completion_pending(
+    cs, monkeypatch
+):
+    from tests.support import on_file
+
+    app = issued(cs, monkeypatch)
+    instance = applicant_signs(cs, app)
+    exchange = provider.exchange
+
+    def record_membership_after_field(method, path, **kwargs):
+        response = exchange(method, path, **kwargs)
+        if method == "POST" and path == provider.SIGN_FIELD:
+            on_file(app.email_key, "--user-agreement", "Verified first generation")
+        return response
+
+    monkeypatch.setattr(provider, "exchange", record_membership_after_field)
+    with transaction.atomic():
+        countersign.enqueue(instance)
+    run_worker()
+    action = countersign_actions().get()
+    assert (action.status, action.last_error) == (
+        "queued",
+        "onboarding_existing_member",
+    )
+    assert len(trpc(cs, "envelope.field.sign")) == 1
+    assert not trpc(cs, "recipient.completeDocumentWithToken")
+    assert cs.fake.envelopes[instance.envelope_id]["status"] == "PENDING"
+    assert journal_entries() == [(f"countersign:{instance.public_id}", "begun")]
+    assert not app.events.filter(kind="agreement_countersigned").exists()
 
 
 def test_bgl9_a_countersignature_is_verified_by_a_fresh_read_not_by_the_call(
@@ -445,8 +498,21 @@ def test_bgl9_a_lapsed_case_is_never_countersigned_and_the_signature_that_reopen
     from applications.stages import transition
     from correspondence import lapse
 
+    from config import system_health
+
     app = issued(cs, monkeypatch)
     instance = of(app, "nda").get()
+    reads_now()
+    waiting = system_health.issued_waits().filter(pk=instance.pk)
+    observed = timezone.now()
+    waiting_now = system_health._aged_agreements(waiting, observed)
+    assert waiting_now["aged_by_condition"] == {"waiting_on_signature": 1}
+    assert waiting_now["actionable_aged"] == 0
+    # The old read remains historical evidence when its deadline and scheduled follow-up pass.
+    after_deadline = observed + timedelta(days=5)
+    stale = system_health._aged_agreements(waiting, after_deadline)
+    assert stale["aged_by_condition"] == {"agreement_read_needed": 1}
+    assert stale["actionable_aged"] == 1
     with (
         transaction.atomic()
     ):  # as correspondence.lapse does after ten quiet business days
@@ -458,6 +524,12 @@ def test_bgl9_a_lapsed_case_is_never_countersigned_and_the_signature_that_reopen
             data={"trigger": f"agreement:{instance.public_id}"},
             actor_ref="test",
         )
+    lapsed = system_health._aged_agreements(waiting, timezone.now())
+    assert lapsed == {
+        "aged_by_condition": {"waiting_on_signature": 1},
+        "lapsed_issued": 1,
+        "actionable_aged": 1,
+    }
     applicant_signs(cs, app)
     fresh = AgreementInstance.objects.select_related("application").get(pk=instance.pk)
     assert countersign.eligible(fresh) == "not_in_agreements"

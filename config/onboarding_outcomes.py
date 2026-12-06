@@ -18,6 +18,7 @@ from firstgen.models import ImportedCase
 from provisioning.credentials import ITEM_ACTIVATION, ITEM_SETUP
 from provisioning.core import HANDOFF, automatically_released
 from provisioning.models import CommunityAccess, ProvisioningRequest
+from workflow.models import PendingAction
 
 
 def with_origin(queryset):
@@ -46,7 +47,6 @@ def with_origin(queryset):
 def automatic_mailbox_handoff_pending(application):
     """An outstanding automatic release is already responsible for checking the held handoff."""
     from provisioning.auto_release import AUTO_RELEASE
-    from workflow.models import PendingAction
 
     return PendingAction.objects.filter(
         subject_type="application",
@@ -56,7 +56,7 @@ def automatic_mailbox_handoff_pending(application):
     ).exists()
 
 
-def case_explanation(application):
+def case_explanation(application, *, mail_down=None, inspect_import_history=True):
     """Read-only staff projection. Its conditions do not authorize a workflow handler."""
     from provisioning import mail_holds
 
@@ -125,6 +125,26 @@ def case_explanation(application):
             "Applicant",
             "A reply or signature can reopen this lapsed case",
         ),
+        "assessment_suspended": (
+            "Model operations",
+            "Model use is restricted. Review the applicable approval or use the authorized human decision path.",
+        ),
+        "agreement_read_needed": (
+            "Agreement operations",
+            "An issued envelope has no independent signer read supporting attribution.",
+        ),
+        "agreement_read_needs_review": (
+            "Agreement operations",
+            "Reconcile the envelope and signer evidence.",
+        ),
+        "agreement_cancellation_pending": (
+            "Agreement operations",
+            "An issued agreement has an unresolved cancellation request.",
+        ),
+        "awaiting_countersignature": (
+            "Authorized countersigner",
+            "The provider read records an outstanding company signature.",
+        ),
         "waiting_on_signature": (
             "Applicant",
             "Waiting for signature on an issued agreement",
@@ -160,7 +180,9 @@ def case_explanation(application):
         coordinator.WAITING: "Waiting",
     }
     result = []
-    for v in coordinator.explain(application):
+    for v in coordinator.explain(
+        application, mail_down=mail_down, inspect_import_history=inspect_import_history
+    ):
         owner, text = labels.get(
             v.code,
             (parties.get(v.kind, "Technical recovery"), v.code.replace("_", " ")),
@@ -191,7 +213,50 @@ def case_explanation(application):
                 "reasons": facts,
             }
         )
-    if application.stage in (Stage.AGREEMENTS_COMPLETE, Stage.PROVISIONING):
+    held_history = PendingAction.objects.filter(
+        subject_type="application",
+        subject_id=application.public_ref,
+        status__in=("held", "queued"),
+        last_error__startswith="onboarding_",
+    )
+    if held_history.exists():
+        result.append(
+            {
+                "code": "reconcile_onboarding_history",
+                "kind": "technical",
+                "scope": "dispatch",
+                "owner": "Onboarding operations",
+                "text": "Reconcile cross-generation history before the held action.",
+                "reasons": sorted(set(held_history.values_list("kind", flat=True))),
+            }
+        )
+    from assessments.approval import APPROVAL_REFUSALS
+
+    if application.stage in (Stage.ASSESSING, Stage.AWAITING_DECISION):
+        denied_runs = application.assessment_runs.filter(
+            status="refused", error_code__in=APPROVAL_REFUSALS
+        )
+        for run_ref in denied_runs.values_list("public_id", flat=True):
+            if application.staff_items.filter(
+                status="open",
+                reason_code__in=("assessment_suspended", "assessment_failed"),
+                dedupe_key=f"run:{run_ref}",
+            ).exists():
+                result.append(
+                    {
+                        "code": "model_approval_refusal",
+                        "kind": "waiting",
+                        "scope": "assessment",
+                        "owner": "Model operations",
+                        "text": "An open assessment item has a recorded model approval refusal.",
+                        "reasons": [],
+                    }
+                )
+                break
+    if inspect_import_history and application.stage in (
+        Stage.AGREEMENTS_COMPLETE,
+        Stage.PROVISIONING,
+    ):
         # The authoritative message-specific rule includes fresh unprocessed mail and scoped clearances.
         # This read explains only the mail prerequisite. The committing service rechecks every prerequisite.
         reason = mail_holds.problem(application)
@@ -417,6 +482,9 @@ def report(start, end):
         datetime.combine(day, time.min, timezone.utc) for day in (start, end)
     )
     origins, routes, waits = Counter(), Counter(), Counter()
+    stages = dict.fromkeys(Stage.values, 0)
+    owners = Counter()
+    attempt_history_cases = Counter()
     counts = dict.fromkeys(
         (
             "native_core_completed",
@@ -448,19 +516,36 @@ def report(start, end):
         down = coordinator.collector_down()
         for application in cohort.iterator():
             events = application.events
+            stages[application.stage] += 1
+            conditions = case_explanation(
+                application, mail_down=down, inspect_import_history=False
+            )
+            owners.update(
+                {
+                    condition["owner"]
+                    for condition in conditions
+                    if condition["code"] not in ("done", "mail_hold_clear")
+                    and condition["scope"] != "attempt_history"
+                }
+            )
+            attempt_history_cases.update(
+                {
+                    condition["code"]
+                    for condition in conditions
+                    if condition["scope"] == "attempt_history"
+                }
+            )
             origin = application.onboarding_origin
             origins[origin] += 1
             counts["current_verified_community_access"] += int(
                 _community_verified(application)
             )
             if application.stage != Stage.ACTIVE:
-                verdict = coordinator.classify(
-                    application, mail_down=down, inspect_import_history=False
-                )
+                primary = conditions[0]
                 # Aggregate defined reasons only; free-form staff reasons never go to stdout.
                 wait = (
-                    verdict.code
-                    if verdict.code
+                    primary["code"]
+                    if primary["code"]
                     in {
                         "paused",
                         "imported_review_or_decision",
@@ -479,9 +564,9 @@ def report(start, end):
                         "held_for_activation",
                         "on_hold",
                     }
-                    else verdict.kind
+                    else primary["kind"]
                 )
-                waits[application.stage if verdict.code == "done" else wait] += 1
+                waits[application.stage if primary["code"] == "done" else wait] += 1
             if origin != "native":
                 continue
             contact = (
@@ -629,6 +714,9 @@ def report(start, end):
         "observed_at": observed.isoformat(),
         "population": sum(origins.values()),
         "origins": dict(origins),
+        "stages": stages,
+        "cases_by_concurrent_owner": dict(owners),
+        "cases_with_attempt_history": dict(attempt_history_cases),
         "native_active_routes": dict(routes),
         "current_nonactive_waits": dict(waits),
         **counts,

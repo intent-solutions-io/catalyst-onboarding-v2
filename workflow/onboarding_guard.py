@@ -1,0 +1,418 @@
+"""Cross-generation onboarding preflight. Code-only refusals; no applicant data in the ledger.
+
+The deployment's independently maintained, read-only reconciliation receipts are outside
+the database and its backups. A missing source or receipt never establishes absence.
+"""
+
+import json
+import os
+import stat
+from pathlib import Path
+from uuid import UUID
+
+from django.conf import settings
+from django.utils import timezone
+from django.db import connection
+from django.db.models import Q
+from django.db.models.functions import Lower
+
+from applications.identity import email_key, lock_recipient
+from applications.models import Application, Invitation, MemberAgreementOnFile, Stage
+from correspondence.models import AddressChange, ApprovedMessage
+from firstgen.models import ImportedRecord
+from provisioning.models import CredentialSetup, ProvisioningRequest
+
+from . import ledger
+from . import onboarding_receipts as receipts
+
+DIRECTORY = Path("/run/catalyst/onboarding-reconciliation")
+HISTORY = "onboarding_history_unverified"
+INVALID = "onboarding_source_evidence_invalid"
+CREDENTIAL_EFFECTS = {
+    "provision_invite",
+    "provision_welcome_password",
+    "provision_set_password",
+}
+AFTER_CREATE = CREDENTIAL_EFFECTS | {"provision_activate", "initial_welcome"}
+NON_ONBOARDING = {
+    "withdrawal_confirmation",
+    "identity_confirmation",
+}
+
+
+TRUSTED_UID = 0
+
+
+def read_receipt(key):
+    """Read one exact decision from the deployment custodian's immutable-to-runtime mount.
+
+    No API for the web process, worker, operator screen or model to write a clearance.
+    The commissioning operator must verify the mount's provenance before enabling it.
+    """
+    try:
+        directory = os.open(DIRECTORY, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            ds = os.fstat(directory)
+            if ds.st_uid != TRUSTED_UID or ds.st_mode & 0o027:
+                return INVALID
+            fd = os.open(
+                key + ".json",
+                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                dir_fd=directory,
+            )
+            with os.fdopen(fd, "rb") as stream:
+                meta = os.fstat(stream.fileno())
+                if (
+                    not stat.S_ISREG(meta.st_mode)
+                    or meta.st_uid != TRUSTED_UID
+                    or meta.st_mode & 0o027
+                ):
+                    return INVALID
+                data = json.loads(stream.read(8193)) if meta.st_size <= 8192 else None
+        finally:
+            os.close(directory)
+    except FileNotFoundError:
+        return None
+    except OSError, ValueError, RecursionError:
+        return INVALID
+    return data if data is not None else INVALID
+
+
+def independent_disposition(scope, *, service_reply=False):
+    key = receipts.digest(scope)
+    effect = "service_correspondence" if service_reply else scope["effect"]
+    data = read_receipt(key)
+    if data is None:
+        return HISTORY
+    if not receipts.verified(data, key, effect, timezone.now().timestamp()):
+        return INVALID
+    return ""
+
+
+def _new_mailbox(application, effect, input_ref):
+    """The first credential is tied to this case's specific newly created and verified mailbox."""
+    try:
+        ref = UUID(str(input_ref))
+    except ValueError:
+        return False
+    requests = ProvisioningRequest.objects.filter(
+        application=application,
+        reservation__application=application,
+        reservation__released_at__isnull=True,
+    )
+    if effect in CREDENTIAL_EFFECTS:
+        setup = CredentialSetup.objects.filter(
+            request__in=requests, public_id=ref
+        ).first()
+        if setup is None:
+            return False
+        request = requests.get(pk=setup.request_id)
+        from provisioning.credentials import delivery_history_problem
+
+        if delivery_history_problem(
+            application, setup, for_redemption=effect == "provision_set_password"
+        ):
+            return False
+    elif effect == "initial_welcome":
+        msg = ApprovedMessage.objects.filter(
+            application=application,
+            send_ref=ref,
+            kind="welcome",
+            authority="system_policy",
+        ).first()
+        if msg is None or not msg.authorized_by.startswith("pending_action:"):
+            return False
+        activation = (
+            application.events.filter(
+                kind="provisioning_activated",
+                actor_ref=msg.authorized_by,
+                data__welcome="queued",
+            )
+            .values_list("data__request", flat=True)
+            .first()
+        )
+        try:
+            req_ref = UUID(str(activation))
+        except ValueError:
+            return False
+        request = requests.filter(public_id=req_ref).first()
+        previous = application.approved_messages.filter(kind="welcome").exclude(
+            pk=msg.pk
+        )
+        if previous.filter(
+            Q(disposition__in=("accepted_by_server", "accepted_by_evidence"))
+            | Q(
+                attempts__status__in=(
+                    "sending",
+                    "unknown",
+                    "accepted",
+                    "accepted_by_server",
+                )
+            )
+        ).exists():
+            return False
+    else:
+        request = requests.filter(public_id=ref).first()
+    if not request:
+        return False
+    if _mailbox_evidence(
+        application.provisioning_requests.exclude(pk=request.pk)
+    ).exists():
+        return False
+    if request.attempts.filter(
+        step="create", outcome="found_by_evidence", absent_before=True
+    ).exists():
+        # The adapter timed out on this request's create. Only the affirmative staff
+        # ownership decision followed by the worker's own verification settles it.
+        decision = (
+            request.evidence.filter(kind="staff_confirmed").order_by("-pk").first()
+        )
+        if not decision or decision.facts.get("decision") != "ours":
+            return False
+        verification = application.events.filter(
+            kind="provisioning_verified",
+            data__request=str(request.public_id),
+            data__by="api",
+            occurred_at__gte=decision.created_at,
+        )
+        return (
+            application.events.filter(
+                kind="provisioning_found_decided",
+                actor_type="staff",
+                actor_ref=decision.actor_ref,
+                data__request=str(request.public_id),
+                data__decision="ours",
+            ).exists()
+            and request.evidence.filter(
+                kind="adapter_read",
+                pk__gt=decision.pk,
+                actor_ref__in=verification.values("actor_ref"),
+                facts__local_part=request.reservation.local_part,
+                facts__domain=request.reservation.domain,
+                facts__quota_mb=request.quota_mb,
+                facts__send_limit=request.send_limit,
+                facts__suspended=False,
+            ).exists()
+        )
+    return (
+        request.attempts.filter(
+            step="create", outcome="succeeded", absent_before=True
+        ).exists()
+        and request.evidence.filter(kind="adapter_read").exists()
+    ) or (
+        request.method == "checklist"
+        and request.evidence.filter(kind="checklist_created").exists()
+        and request.evidence.filter(kind="checklist_attested")
+        .exclude(
+            actor_ref__in=request.evidence.filter(kind="checklist_created").values(
+                "actor_ref"
+            )
+        )
+        .exists()
+    )
+
+
+def _mailbox_evidence(requests):
+    return requests.filter(
+        Q(
+            evidence__kind__in=(
+                "adapter_read",
+                "staff_confirmed",
+                "checklist_created",
+                "checklist_attested",
+            )
+        )
+        | Q(
+            attempts__step="create",
+            attempts__outcome__in=("succeeded", "found_by_evidence", "unknown"),
+        )
+        | Q(
+            status__in=(
+                "active",
+                "conflict",
+                "create_uncertain",
+                "recovered_after_stop",
+            )
+        )
+    )
+
+
+def _isolated_recipient(aliases):
+    return settings.CATALYST_ENV == "test" and all(
+        address.endswith(
+            (".test", ".invalid", "@example.com", "@example.org", "@example.net")
+        )
+        for address in aliases
+    )
+
+
+def invitation_problem(key, mail):
+    """An invitation can precede an application. Check before superseding or preparing mail."""
+    lock_recipient(key)
+    if (
+        Application.objects.filter(email_key=key).exists()
+        or AddressChange.objects.filter(
+            state="confirmed", new_address__iexact=key
+        ).exists()
+        or MemberAgreementOnFile.objects.filter(
+            email_key=key, superseded_at__isnull=True
+        ).exists()
+        or Invitation.objects.filter(email_key=key, used_at__isnull=False).exists()
+    ):
+        return "onboarding_prior_application"
+    if _isolated_recipient([key]):
+        return ""
+    return independent_disposition(
+        {
+            "version": 1,
+            "effect": "issue_invitation",
+            "identity": receipts.digest(key),
+            "template": mail.template.sha256,
+            "notice": mail.notice.sha256,
+            "previous": Invitation.objects.filter(email_key=key)
+            .order_by("-pk")
+            .values_list("pk", flat=True)
+            .first(),
+        }
+    )
+
+
+def before_dispatch(application, effect, *, input_ref, claim, service_digest=""):
+    """Only an undispatched worker attempt may wait automatically for absent source evidence."""
+    reason = problem(
+        application,
+        effect,
+        input_ref=input_ref,
+        claim=claim,
+        service_digest=service_digest,
+    )
+    return undispatched_disposition(reason)
+
+
+def undispatched_disposition(reason):
+    if reason == HISTORY:
+        raise ledger.AwaitingSourceEvidence(reason)
+    return reason
+
+
+def problem(application, effect, *, input_ref="", claim=None, service_digest=""):
+    """Recheck local authoritative facts and the exact externally reconciled obligation before effect."""
+    if (
+        not application
+        or not application.email_key
+        or application.email_key.startswith("erased:")
+    ):
+        return "onboarding_identity_unverified"
+    aliases = {application.email_key}
+    changes = AddressChange.objects.filter(application=application, state="confirmed")
+    try:
+        aliases.update(
+            email_key(address)
+            for address in changes.values_list("new_address", flat=True)
+        )
+    except ValueError:
+        return "onboarding_identity_unverified"
+    if connection.in_atomic_block:
+        for alias in sorted(aliases):
+            lock_recipient(alias)
+    competing_changes = (
+        AddressChange.objects.exclude(application=application)
+        .filter(state="confirmed")
+        .annotate(normalized=Lower("new_address"))
+        .filter(normalized__in=aliases)
+    )
+    if (
+        Application.objects.exclude(pk=application.pk)
+        .filter(email_key__in=aliases)
+        .exists()
+        or competing_changes.exists()
+    ):
+        return "onboarding_identity_ambiguous"
+    service_reply = False
+    if (
+        effect == ApprovedMessage.Kind.STAFF_MESSAGE
+        and service_digest
+        and not _isolated_recipient(aliases)
+    ):
+        # An independent, purpose-specific decision can authorize replying to an existing
+        # member. Bind it to the exact human-approved message, contents and recipient.
+        service_reply = ApprovedMessage.objects.filter(
+            application=application,
+            send_ref=input_ref,
+            kind=effect,
+            authority="staff",
+            staff_draft__isnull=False,
+            content_sha256=service_digest,
+        ).exists()
+    onboarding = effect not in NON_ONBOARDING and not service_reply
+    if onboarding:
+        if (
+            MemberAgreementOnFile.objects.filter(
+                email_key__in=aliases,
+                superseded_at__isnull=True,
+                covers__has_key="user_agreement",
+            ).exists()
+            or application.events.filter(kind="adopted_existing_member").exists()
+            or application.stage == Stage.ACTIVE
+            and effect != "initial_welcome"
+        ):
+            return "onboarding_existing_member"
+        if ImportedRecord.objects.filter(
+            application=application, v1_table="mailbox_account"
+        ).exists():
+            return "onboarding_prior_mailbox"
+        if effect in AFTER_CREATE:
+            if not _new_mailbox(application, effect, input_ref):
+                return "onboarding_mailbox_delivery_unverified"
+        elif _mailbox_evidence(application.provisioning_requests.all()).exists():
+            return "onboarding_prior_mailbox"
+    # All real deployments require independent evidence, even for a reserved-domain address.
+    # A hermetic test estate has no external roster or first-generation service.
+    if not service_reply and _isolated_recipient(aliases):
+        return ""
+    scope = obligation_scope(
+        application,
+        effect,
+        input_ref=input_ref,
+        aliases=aliases,
+        action_id=claim.id if claim else None,
+    )
+    if service_reply:
+        scope["content"] = service_digest
+    return independent_disposition(scope, service_reply=service_reply)
+
+
+def obligation_scope(application, effect, *, input_ref, aliases, action_id):
+    """Stable through retries of one unfulfilled intent. Identity, effect and history remain bound."""
+    return {
+        "version": 1,
+        "case": str(application.public_ref),
+        "effect": effect,
+        "input": str(input_ref),
+        "identities": receipts.digest(sorted(aliases)),
+        "stage": application.stage,
+        "action": action_id,
+        "last_event": application.events.filter(
+            kind__in=(
+                "contact_verified",
+                "address_change_confirmed",
+                "adopted_existing_member",
+                "verification_sent",
+                "repeat_submission",
+                "provisioning_activated",
+                "provisioning_welcome_password_sent",
+                "provisioning_setup_invited",
+                "agreement_signing_verified",
+                "message_accepted_by_server",
+                "message_accepted_by_evidence",
+                "staff_message_confirmed",
+            )
+        )
+        .order_by("-pk")
+        .values_list("pk", flat=True)
+        .first(),
+        "last_import": ImportedRecord.objects.filter(application=application)
+        .order_by("-pk")
+        .values_list("pk", flat=True)
+        .first(),
+    }

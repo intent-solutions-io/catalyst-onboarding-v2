@@ -528,3 +528,91 @@ def test_unusable_challenge_send_is_owned_by_recovery(case):
     simultaneous = case_status.summary(app)["obligations"]
     assert simultaneous[0]["code"] == "sender_mismatch"
     assert "verification_send_needs_recovery" in {row["code"] for row in simultaneous}
+
+
+@pytest.mark.parametrize(
+    "new_member", [False, True], ids=["history_arrives", "prior_membership"]
+)
+def test_coordinator_rechecks_same_action_when_history_arrives(
+    p2,
+    runtime_agent,
+    settings,
+    monkeypatch,
+    tmp_path,
+    reconciled_synthetic_sources,
+    new_member,
+):
+    from django.utils import timezone
+    from tests.test_claims_and_unmatched import _run_start, _strip_claims
+    from tests.support import on_file
+    from workflow import ledger, onboarding_guard
+
+    with monkeypatch.context() as legacy:
+        legacy.setattr(authority, "LIVE", authority.LIVE - {"J"})
+        app = verified_application()
+        _strip_claims(p2, app)
+        _run_start(app)
+    assert coordinator.classify(app).action == "proceed_without_claims"
+    original = PendingAction.objects.get(
+        kind="start_evidence_collection", subject_id=app.public_ref
+    )
+    recovery = PendingAction.objects.filter(
+        idempotency_key=f"claims_missing_recovery:{original.pk}"
+    )
+    settings.CATALYST_ENV = "production"
+    assert coordinator.queue(app)
+    action = PendingAction.objects.get(kind=coordinator.KIND, subject_id=app.public_ref)
+    registry = {action.kind: coordinator.CoordinateCase()}
+    empty = tmp_path / "awaiting-coordinator-evidence"
+    empty.mkdir(mode=0o700)
+    with monkeypatch.context() as absent:
+        absent.setattr(onboarding_guard, "DIRECTORY", empty)
+        assert ledger.run_one(registry)
+        action.refresh_from_db()
+        assert (action.status, action.last_error, action.attempts) == (
+            "queued",
+            onboarding_guard.HISTORY,
+            0,
+        )
+        assert action.due_at > timezone.now()
+        assert not recovery.exists()
+        assert coordinator.classify(app).code == onboarding_guard.HISTORY
+        assert not coordinator.queue(app)
+        assert not ledger.run_one(registry)
+
+    if new_member:
+        on_file(app.email_key, "--user-agreement", "Synthetic prior membership")
+    PendingAction.objects.filter(pk=action.pk).update(due_at=timezone.now())
+    assert ledger.run_one(registry)
+    action.refresh_from_db()
+    assert action.attempts == 1
+    if new_member:
+        assert (action.status, action.last_error) == (
+            "held",
+            "onboarding_existing_member",
+        )
+        assert not recovery.exists()
+        assert not coordinator.queue(app)
+        for dry in (True, False):
+            row = next(
+                row
+                for row in coordinator.reconcile(dry_run=dry)
+                if row["reference"] == app.reference
+            )
+            assert (row["code"], row["kind"], row["queued"]) == (
+                action.last_error,
+                coordinator.TECHNICAL,
+                False,
+            )
+    else:
+        assert (action.status, action.last_error) == ("done", "")
+        assert recovery.get().status == "queued"
+        assert not StaffItem.objects.filter(
+            application=app, reason_code="claims_missing", status="open"
+        ).exists()
+    assert (
+        PendingAction.objects.filter(
+            kind=coordinator.KIND, subject_id=app.public_ref
+        ).count()
+        == 1
+    )

@@ -32,7 +32,7 @@ from applications.models import Application, Stage
 from correspondence.messages import verified_address
 from correspondence.models import StaffItem
 from correspondence.staff_items import event, open_item, resolve_item
-from workflow import ledger
+from workflow import ledger, onboarding_guard
 from workflow.models import PendingAction
 
 from . import core, mail_holds, services
@@ -139,14 +139,15 @@ class AutoRelease:
 
     def _recheck(self, claim, application, reason: str) -> None:
         """A refusal: recorded once, then checked again later (or never again for a closed case)."""
-        status, due = (
-            (Status.DONE, None)
-            if reason in TERMINAL
-            else (
+        if reason in TERMINAL:
+            status, due = Status.DONE, None
+        elif reason.startswith("onboarding_") and reason != onboarding_guard.HISTORY:
+            status, due = Status.HELD, None
+        else:
+            status, due = (
                 Status.QUEUED,
                 timedelta(seconds=settings.CATALYST_RELEASE_RECHECK_SECONDS),
             )
-        )
         ledger.finish(
             claim,
             self,

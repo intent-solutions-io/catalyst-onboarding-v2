@@ -940,3 +940,43 @@ def runtime_agent(privileged_reset):
 
     bootstrap_runtime_agent("--approval-ref", "synthetic A05")
     return get_user_model().objects.get(username=authority.AGENT_USERNAME)
+
+
+@pytest.fixture
+def reconciled_synthetic_sources(monkeypatch, tmp_path):
+    """An isolated collector publishes seven scoped observations through the real receipt reader."""
+    import json
+    import os
+
+    from django.utils import timezone
+    from workflow import onboarding_guard, onboarding_receipts
+
+    directory = tmp_path / "synthetic-reconciliation"
+    directory.mkdir(mode=0o700)
+    monkeypatch.setattr(onboarding_guard, "DIRECTORY", directory)
+    monkeypatch.setattr(onboarding_guard, "TRUSTED_UID", os.getuid())
+    evaluate = onboarding_guard.independent_disposition
+
+    def reconcile(scope, *, service_reply=False):
+        key = onboarding_receipts.digest(scope)
+        now = int(timezone.now().timestamp())
+        effect = "service_correspondence" if service_reply else scope["effect"]
+        data = {
+            source: {
+                "scope": key,
+                "finding": finding,
+                "observed_at": now,
+                "expires_at": now + 60,
+                "receipt_sha256": onboarding_receipts.digest(
+                    ["synthetic", source, key]
+                ),
+            }
+            for source, finding in onboarding_receipts.required_findings(effect).items()
+        }
+        receipt = directory / (key + ".json")
+        receipt.write_text(json.dumps(data))
+        receipt.chmod(0o640)
+        return evaluate(scope, service_reply=service_reply)
+
+    monkeypatch.setattr(onboarding_guard, "independent_disposition", reconcile)
+    return reconcile

@@ -109,10 +109,16 @@ def classify(application, *, mail_down=None, inspect_import_history=True) -> Ver
     )
 
 
-def explain(application) -> list[Verdict]:
+def explain(
+    application, *, mail_down=None, inspect_import_history=True
+) -> list[Verdict]:
     """The first condition is primary. Later conditions are concurrent work, never permission to act."""
     conditions = list(
-        _conditions(application, mail_down=None, inspect_import_history=True)
+        _conditions(
+            application,
+            mail_down=mail_down,
+            inspect_import_history=inspect_import_history,
+        )
     )
     if not conditions:
         conditions.append(Verdict(f"unowned_{application.stage}", NONE))
@@ -265,7 +271,23 @@ def _conditions(application, *, mail_down, inspect_import_history):
         subject_type="application", subject_id=application.public_ref
     )
     pending = sorted(set(_pending(application).values_list("kind", flat=True)))
-    held = sorted(set(jobs.filter(status=Status.HELD).values_list("kind", flat=True)))
+    # Report the receipt disposition between attempts. The running coordinator must
+    # re-evaluate under its own lease once the delayed action becomes eligible.
+    holds = set()
+    for kind, status, reason in (
+        jobs.filter(
+            Q(status=Status.HELD)
+            | Q(kind=KIND, status=Status.QUEUED, last_error__startswith="onboarding_")
+        )
+        .values_list("kind", "status", "last_error")
+        .distinct()
+        .order_by("kind", "status", "last_error")
+    ):
+        if kind == KIND and reason.startswith("onboarding_"):
+            yield Verdict(reason, TECHNICAL, detail={"kinds": [KIND]})
+        elif status == Status.HELD:
+            holds.add(kind)
+    held = sorted(holds)
     if stage == Stage.ASSESSING:
         runs = AssessmentRun.objects.filter(
             application=application,
@@ -356,7 +378,7 @@ def _conditions(application, *, mail_down, inspect_import_history):
             yield Verdict("reply_awaiting_review", WAITING)
         if applicant_owes:
             yield Verdict("waiting_on_applicant", WAITING)
-    if stage in (Stage.ADMITTED, Stage.AGREEMENTS):
+    if stage in (Stage.ADMITTED, Stage.AGREEMENTS, Stage.LAPSED):
         from config.system_health import signature_waits
 
         for code in signature_waits(application):
@@ -618,6 +640,14 @@ def coordinate(application, *, claim=None) -> Verdict:
             return classify(application)
         if attempted_today(application, verdict):
             return verdict  # nothing changed since today's attempt: no new event, no second try
+        if verdict.code != "assessment_recovery_recorded":
+            from workflow import onboarding_guard
+
+            reason = onboarding_guard.before_dispatch(
+                application, verdict.action, input_ref=claim.input_ref, claim=claim
+            )
+            if reason:
+                return Verdict(reason, TECHNICAL)
         if verdict.code == "assessment_recovery_recorded":
             item = _recovered_assessment(application)
             if item:
@@ -671,12 +701,13 @@ def coordinate(application, *, claim=None) -> Verdict:
 
 @transaction.atomic
 def queue(application) -> bool:
-    """Queue one coordinate_case for this case unless one is already queued or running."""
+    """Preserve existing queued, running and onboarding-held coordinator work."""
     Application.objects.select_for_update().only("pk").get(pk=application.pk)
     if PendingAction.objects.filter(
+        Q(status__in=(Status.QUEUED, Status.RUNNING))
+        | Q(status=Status.HELD, last_error__startswith="onboarding_"),
         kind=KIND,
         subject_id=application.public_ref,
-        status__in=(Status.QUEUED, Status.RUNNING),
     ).exists():
         return False
     n = (
@@ -720,11 +751,12 @@ class CoordinateCase:
                 public_ref=claim.subject_id
             )
             verdict = coordinate(application, claim=claim)
+            error = verdict.code if verdict.kind == TECHNICAL else ""
             ledger.finish(
                 claim,
                 self,
-                status=Status.DONE,
-                error=verdict.code if verdict.kind == TECHNICAL else "",
+                status=Status.HELD if error.startswith("onboarding_") else Status.DONE,
+                error=error,
             )
 
 

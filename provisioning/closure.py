@@ -815,6 +815,17 @@ class SendWithdrawalLink(_Action):
                         ),
                     )
                     return
+            from workflow import onboarding_guard
+
+            problem = onboarding_guard.before_dispatch(
+                row.application,
+                "withdrawal_confirmation",
+                input_ref=row.public_id,
+                claim=claim,
+            )
+            if problem:
+                ledger.finish(claim, self, status=Status.HELD, error=problem)
+                return
             WithdrawalConfirmation.objects.filter(pk=row.pk).update(
                 state="uncertain", updated_at=Now()
             )

@@ -33,11 +33,28 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument("email")
-        parser.add_argument("--issued-by", required=True, help="who authorized this invitation (recorded, never a secret)")
-        parser.add_argument("--days", type=int, default=None, help="lifetime in days (default: CATALYST_INVITATION_LIFETIME_SECONDS)")
-        parser.add_argument("--note", default="", help="a short reason, recorded on the row (no personal data beyond the address)")
-        parser.add_argument("--format", choices=("json", "text"), default="json",
-                            help="json (the default) or text: the mail alone, for a hand send")
+        parser.add_argument(
+            "--issued-by",
+            required=True,
+            help="who authorized this invitation (recorded, never a secret)",
+        )
+        parser.add_argument(
+            "--days",
+            type=int,
+            default=None,
+            help="lifetime in days (default: CATALYST_INVITATION_LIFETIME_SECONDS)",
+        )
+        parser.add_argument(
+            "--note",
+            default="",
+            help="a short reason, recorded on the row (no personal data beyond the address)",
+        )
+        parser.add_argument(
+            "--format",
+            choices=("json", "text"),
+            default="json",
+            help="json (the default) or text: the mail alone, for a hand send",
+        )
 
     def handle(self, *args, email, issued_by, days, note, format, **options):
         try:
@@ -49,37 +66,76 @@ class Command(BaseCommand):
         if not issued_by.strip():
             raise CommandError("--issued-by must name who authorized the invitation")
         if len(issued_by) > 200 or len(note) > 500:
-            raise CommandError("--issued-by is at most 200 characters and --note at most 500")
+            raise CommandError(
+                "--issued-by is at most 200 characters and --note at most 500"
+            )
         if registry.intake_locked():
-            raise CommandError("refused (registry_provisional): the retention values are provisional until counsel"
-                               " answers (9kg.84); nothing was issued")
-        lifetime = timedelta(days=days) if days is not None else timedelta(seconds=settings.CATALYST_INVITATION_LIFETIME_SECONDS)
+            raise CommandError(
+                "refused (registry_provisional): the retention values are provisional until counsel"
+                " answers (9kg.84); nothing was issued"
+            )
+        lifetime = (
+            timedelta(days=days)
+            if days is not None
+            else timedelta(seconds=settings.CATALYST_INVITATION_LIFETIME_SECONDS)
+        )
         if lifetime <= timedelta(0):
             raise CommandError("the lifetime must be positive")
         try:
             mail = notices.invitation_mail()  # before any write: no invitation without the mail that carries the notice
         except notices.Unavailable as refused:
-            raise CommandError(f"refused ({refused}): the owner approves the wording on the template screen first;"
-                               " nothing was issued") from None
+            raise CommandError(
+                f"refused ({refused}): the owner approves the wording on the template screen first;"
+                " nothing was issued"
+            ) from None
         try:
-            invitation, superseded = invitations.issue(email, issued_by.strip(), lifetime, note.strip(), mail=mail)
+            invitation, superseded = invitations.issue(
+                email, issued_by.strip(), lifetime, note.strip(), mail=mail
+            )
+        except invitations.InvitationRefused as refused:
+            raise CommandError(f"refused ({refused})") from None
         except IntegrityError:  # before DatabaseError: a concurrent run for the same address committed first
-            raise CommandError("refused (concurrent_issue): another run for this address committed first; run it again"
-                               " to supersede it") from None
-        except DatabaseError as exc:  # the class only: a permission refusal names the table, never a value
-            raise CommandError(f"the invitation could not be written ({type(exc).__name__}); run this as the migration owner") from None
-        logger.warning("invitation issued by %s%s", issued_by.strip(), " (superseding the live one)" if superseded else "")
+            raise CommandError(
+                "refused (concurrent_issue): another run for this address committed first; run it again"
+                " to supersede it"
+            ) from None
+        except (
+            DatabaseError
+        ) as exc:  # the class only: a permission refusal names the table, never a value
+            raise CommandError(
+                f"the invitation could not be written ({type(exc).__name__}); run this as the migration owner"
+            ) from None
+        logger.warning(
+            "invitation issued by %s%s",
+            issued_by.strip(),
+            " (superseding the live one)" if superseded else "",
+        )
         if format == "text":
-            self.stdout.write(f"Subject: {mail.subject}\n\n{mail.body}\n"
-                              f"-- recorded: data notice version {mail.notice.version} ({mail.notice.sha256}),"
-                              f" invitation wording {mail.template.sha256}{'; DRAFT, not approved' if mail.draft else ''}"
-                              f"\n-- invitation reference: {invitation.public_id}")
+            self.stdout.write(
+                f"Subject: {mail.subject}\n\n{mail.body}\n"
+                f"-- recorded: data notice version {mail.notice.version} ({mail.notice.sha256}),"
+                f" invitation wording {mail.template.sha256}{'; DRAFT, not approved' if mail.draft else ''}"
+                f"\n-- invitation reference: {invitation.public_id}"
+            )
             return
-        self.stdout.write(json.dumps({
-            "issued": True, "invitation": str(invitation.public_id), "expires_at": invitation.expires_at.isoformat(),
-            "superseded": superseded,
-            "mode": settings.CATALYST_INTAKE_MODE,
-            "mail": {"subject": mail.subject, "body": mail.body, "draft": mail.draft,
-                     "notice_version": mail.notice.version, "notice_sha256": mail.notice.sha256,
-                     "template_version": mail.template.version, "template_sha256": mail.template.sha256},
-        }, sort_keys=True))
+        self.stdout.write(
+            json.dumps(
+                {
+                    "issued": True,
+                    "invitation": str(invitation.public_id),
+                    "expires_at": invitation.expires_at.isoformat(),
+                    "superseded": superseded,
+                    "mode": settings.CATALYST_INTAKE_MODE,
+                    "mail": {
+                        "subject": mail.subject,
+                        "body": mail.body,
+                        "draft": mail.draft,
+                        "notice_version": mail.notice.version,
+                        "notice_sha256": mail.notice.sha256,
+                        "template_version": mail.template.version,
+                        "template_sha256": mail.template.sha256,
+                    },
+                },
+                sort_keys=True,
+            )
+        )

@@ -33,29 +33,51 @@ def required() -> bool:
 
 def admits(key: str, application) -> bool:
     """Inside the intake transaction: a live invitation for the key, or the one this application already consumed."""
-    return Invitation.objects.filter(Q(email_key=key) & (LIVE | Q(application=application))).exists()
+    return Invitation.objects.filter(
+        Q(email_key=key) & (LIVE | Q(application=application))
+    ).exists()
 
 
 def consume(application) -> bool:
     """Inside the confirmation transaction, after the application and challenge locks: spend the live invitation for
     the application's key. False when there is none to spend."""
-    return bool(Invitation.objects.filter(LIVE, email_key=application.email_key)
-                .update(used_at=Now(), application=application, updated_at=Now()))
+    return bool(
+        Invitation.objects.filter(LIVE, email_key=application.email_key).update(
+            used_at=Now(), application=application, updated_at=Now()
+        )
+    )
 
 
-def issue(email: str, issued_by: str, lifetime: timedelta, note: str = "", *, mail) -> tuple[Invitation, int]:
+class InvitationRefused(ValueError):
+    """The recipient already has onboarding history or its coverage is uncertain."""
+
+
+def issue(
+    email: str, issued_by: str, lifetime: timedelta, note: str = "", *, mail
+) -> tuple[Invitation, int]:
     """Owner path only (the application role may not insert). Supersedes the live invitation for the address, if any,
     and issues a new one, recording which wording its mail carries (9kg.52: `mail` is the
     `applications.notices.InvitationMail` rendered before any write; the notice's version and digest and the
     invitation template's digest are fixed on the row). Returns it and how many were superseded (0 or 1)."""
     key = email_key(email)
     with transaction.atomic():
-        superseded = Invitation.objects.filter(email_key=key, used_at__isnull=True, superseded_at__isnull=True).update(
-            superseded_at=Now(), updated_at=Now())
+        from workflow.onboarding_guard import invitation_problem
+
+        reason = invitation_problem(key, mail)
+        if reason:
+            raise InvitationRefused(reason)
+        superseded = Invitation.objects.filter(
+            email_key=key, used_at__isnull=True, superseded_at__isnull=True
+        ).update(superseded_at=Now(), updated_at=Now())
         invitation = Invitation.objects.create(
-            email_key=key, issued_by=issued_by, note=note, expires_at=Now() + lifetime,
-            notice_template_version=mail.notice.version, notice_sha256=mail.notice.sha256,
-            mail_template_sha256=mail.template.sha256)
+            email_key=key,
+            issued_by=issued_by,
+            note=note,
+            expires_at=Now() + lifetime,
+            notice_template_version=mail.notice.version,
+            notice_sha256=mail.notice.sha256,
+            mail_template_sha256=mail.template.sha256,
+        )
         invitation.refresh_from_db()  # the database clock's values, not the expressions
     return invitation, superseded
 
@@ -79,13 +101,19 @@ def describe(application) -> str:
     """One line for the staff dossier: the mode, and this applicant's invitation if the mode needs one."""
     if not required():
         return "open intake: no invitation required"
-    invitations = Invitation.objects.annotate(unexpired=Q(expires_at__gt=Now()))  # database clock
+    invitations = Invitation.objects.annotate(
+        unexpired=Q(expires_at__gt=Now())
+    )  # database clock
     used = invitations.filter(application=application).order_by("-used_at").first()
     if used is not None:
-        return (f"invitation-only: invitation used at {used.used_at:%Y-%m-%d %H:%M:%S} UTC (issued by {used.issued_by};"
-                f" {_notice(used)})")
+        return (
+            f"invitation-only: invitation used at {used.used_at:%Y-%m-%d %H:%M:%S} UTC (issued by {used.issued_by};"
+            f" {_notice(used)})"
+        )
     live = invitations.filter(LIVE, email_key=application.email_key).first()
     if live is not None:
-        return (f"invitation-only: live invitation until {live.expires_at:%Y-%m-%d %H:%M:%S} UTC (issued by {live.issued_by};"
-                f" {_notice(live)}); it is spent when the applicant confirms")
+        return (
+            f"invitation-only: live invitation until {live.expires_at:%Y-%m-%d %H:%M:%S} UTC (issued by {live.issued_by};"
+            f" {_notice(live)}); it is spent when the applicant confirms"
+        )
     return "invitation-only: no live invitation for this address; a confirmation would be refused"

@@ -43,7 +43,7 @@ from tests.test_production_admission import activate, reported
     ids=["unattended", "manual-countersignature"],
 )
 def test_native_intake_to_delivered_mailbox(
-    otp, settings, monkeypatch, manual_company_signature
+    otp, settings, monkeypatch, manual_company_signature, reconciled_synthetic_sources
 ):
     ensure_notice_templates()
     approve_real(otp.committed)
@@ -150,6 +150,8 @@ def test_native_intake_to_delivered_mailbox(
     )
     snapshot = json.loads(out.getvalue())
     assert snapshot["origins"] == {"native": 1}
+    assert len(snapshot["stages"]) == 16
+    assert sum(snapshot["stages"].values()) == snapshot["stages"]["active"] == 1
     assert (
         snapshot["native_core_completed"] == snapshot["confirmed_intake_profiles"] == 1
     )
@@ -178,6 +180,14 @@ def test_native_intake_to_delivered_mailbox(
     )
     assert str(app.public_ref) not in out.getvalue()
     assert app.email not in out.getvalue()
+    # Another ordinary worker pass cannot create a second mailbox or deliver another credential.
+    run_worker()
+    assert [method for method, _ in otp.stub.calls].count("POST") == 1
+    assert otp.imap.logins == 1
+    assert (
+        len([message for message in mail.outbox if message.subject == "Your mailbox"])
+        == 1
+    )
     assert app.events.filter(kind="provisioning_welcome_password_sent").count() == 1
 
     # A later inventory migration adds a mandatory agreement. Past activation alone
@@ -208,3 +218,72 @@ def test_native_intake_to_delivered_mailbox(
         owner.execute(
             "DELETE FROM agreements_agreementtype WHERE key = %s", ["extra_synthetic"]
         )
+
+
+def test_independent_source_coverage_binds_the_first_credential_to_the_same_new_mailbox(
+    tmp_path, monkeypatch, capsys
+):
+    import os
+    import time
+    from workflow import onboarding_guard, onboarding_receipts as receipts
+
+    scope = {
+        "effect": "provision_welcome_password",
+        "input": "synthetic-new-mailbox-setup",
+    }
+    key = receipts.digest(scope)
+    observed = int(time.time())
+    for source, finding in receipts.required_findings(scope["effect"]).items():
+        (tmp_path / source).mkdir(mode=0o700)
+        (tmp_path / source / (key + ".json")).write_text(
+            json.dumps(
+                {
+                    "scope": key,
+                    "finding": finding,
+                    "receipt_sha256": receipts.digest(["synthetic", source]),
+                    "observed_at": observed,
+                    "expires_at": observed + 60,
+                }
+            )
+        )
+
+    args = [
+        "--scope",
+        key,
+        "--effect",
+        scope["effect"],
+        "--observations",
+        str(tmp_path),
+    ]
+    receipts.main(args)
+    ready = tmp_path / "ready"
+    ready.mkdir(mode=0o700)
+    bundle = ready / (key + ".json")
+    bundle.write_text(capsys.readouterr().out)
+    bundle.chmod(0o640)
+    monkeypatch.setattr(onboarding_guard, "DIRECTORY", ready)
+    monkeypatch.setattr(onboarding_guard, "TRUSTED_UID", os.getuid())
+    assert onboarding_guard.independent_disposition(scope) == ""
+    assert (
+        onboarding_guard.independent_disposition({**scope, "input": "other-setup"})
+        == onboarding_guard.HISTORY
+    )
+    data = json.loads(bundle.read_text())
+    for field, value in [
+        ("finding", "prior_account"),
+        ("unnecessary_private_note", "synthetic"),
+        ("scope", receipts.digest("other-subject")),
+        ("observed_at", observed + 300),
+        ("expires_at", observed - 1),
+    ]:
+        bundle.write_text(
+            json.dumps({**data, "mailbox": {**data["mailbox"], field: value}})
+        )
+        assert (
+            onboarding_guard.independent_disposition(scope) == onboarding_guard.INVALID
+        )
+    (tmp_path / "membership" / (key + ".json")).unlink()
+    with pytest.raises(SystemExit) as refused:
+        receipts.main(args)
+    assert refused.value.code == 1
+    assert capsys.readouterr().out == ""

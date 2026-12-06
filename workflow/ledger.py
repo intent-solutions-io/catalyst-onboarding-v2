@@ -73,6 +73,10 @@ class SubjectPaused(Exception):
     """A new external request was withheld after the subject was paused mid-attempt."""
 
 
+class AwaitingSourceEvidence(Exception):
+    """This attempt has not dispatched and is waiting for an independently supplied receipt."""
+
+
 class LeftForRecovery(Exception):
     """Raised by a handler whose external effect may have happened but whose result could not be recorded.
     The action stays `running`; lease expiry hands it to the next claim (D-20 for redeliverable kinds)."""
@@ -246,12 +250,19 @@ def fence_subject(claim, *, kind, subject_type, subject_id):
     fence(claim)
 
 
+def _failure_status(claim, handler):
+    if handler.redeliverable:
+        return Status.FAILED
+    # Some non-redeliverable handlers reserve every dispatch durably before network
+    # I/O. A claim lost before that boundary can exhaust without any external effect.
+    reserved = getattr(handler, "may_have_dispatched", None)
+    if reserved is not None and not reserved(claim):
+        return Status.FAILED
+    return Status.UNCERTAIN
+
+
 def fail_or_retry(claim: Claim, handler, error: str, write=None) -> bool:
-    status = Status.FAILED if claim.final else Status.QUEUED
-    if claim.final and not handler.redeliverable:
-        status = (
-            Status.UNCERTAIN
-        )  # an unknown external outcome is reconciled, not assumed (ADR-15)
+    status = _failure_status(claim, handler) if claim.final else Status.QUEUED
     return finish(claim, handler, status=status, error=error, write=write)
 
 
@@ -263,7 +274,7 @@ def run_one(registry=None) -> bool:
         return False
     handler = registry[claim.kind]
     if claim.exhausted:
-        status = Status.FAILED if handler.redeliverable else Status.UNCERTAIN
+        status = _failure_status(claim, handler)
         logger.warning(
             "action %s (%s): attempts exhausted at %s; not run again",
             claim.id,
@@ -284,6 +295,15 @@ def run_one(registry=None) -> bool:
         handler.run(claim)
     except OperationalError, InterfaceError:
         raise  # the database is unavailable: the loop reconnects, and lease expiry recovers the claim
+    except AwaitingSourceEvidence as waiting:
+        finish(
+            claim,
+            handler,
+            status=Status.QUEUED,
+            error=str(waiting),
+            refund_attempt=True,
+            due_in=timedelta(seconds=settings.CATALYST_RELEASE_RECHECK_SECONDS),
+        )
     except SubjectPaused:
         # The interrupted attempt may already have consumed provider capacity. Preserve
         # its number and reservations. The normal claim filter waits for authorized resume.

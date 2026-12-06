@@ -222,9 +222,6 @@ class Capture(logging.Handler):
 def test_s1_16_no_log_record_across_the_whole_flow_carries_a_token_address_or_name(
     flow, caplog, monkeypatch, settings
 ):
-    settings.CATALYST_WORKER_RETRY_SECONDS = (
-        0  # the failed first send is retried at once
-    )
     sends = []
     real_send = verification.EmailMessage.send
 
@@ -264,8 +261,21 @@ def test_s1_16_no_log_record_across_the_whole_flow_carries_a_token_address_or_na
         with connection.execute_wrapper(failing_on("workflow_pendingaction")):
             assert submit().status_code == 503  # a database failure: nothing committed
         assert submit().status_code == 302
-        run_worker()  # attempt 1 fails at the sink, attempt 2 sends
-        assert len(sends) == 2 and PendingAction.objects.get().status == "done"
+        run_worker()
+        failed = PendingAction.objects.get()
+        assert (len(sends), failed.status, failed.last_error) == (
+            1,
+            "uncertain",
+            "intake_mail_acceptance_unknown",
+        )
+        assert (
+            submit().status_code == 302
+        )  # new intake supersedes the unusable challenge
+        run_worker()
+        assert len(sends) == 2
+        assert PendingAction.objects.exclude(pk=failed.pk).get().status == "done"
+        failed.refresh_from_db()
+        assert failed.status == "uncertain"
         path, token = link_from_sink()
         assert Client().get(path[:-12] + "AAAAAAAAAAA/").status_code == 404  # tampered
         assert Client().put(path).status_code == 405
@@ -311,11 +321,13 @@ def test_s1_16_no_log_record_across_the_whole_flow_carries_a_token_address_or_na
     assert (
         len(records) >= 12
     )  # the flow did log: refusals, 4xx lines, the failed send, the 503
-    challenge = ContactChallenge.objects.get()
     secrets = [
         token,
         path,
-        str(challenge.public_id),
+        *(
+            str(ref)
+            for ref in ContactChallenge.objects.values_list("public_id", flat=True)
+        ),
         VALID["email"],
         VALID["name"],
         VALID["reason"],
@@ -1529,3 +1541,83 @@ def test_the_keys_name_the_function_and_the_instance():
         acceptance.instance_key(nodeid)
         == "test_intake::test_email_key[ada@example.test-ada@example.test]"
     )
+
+
+def test_member_or_unknown_history_stops_queued_intake_mail(
+    flow, settings, monkeypatch, reconciled_synthetic_sources
+):
+    from workflow import onboarding_guard
+    from tests.test_verification_wording import approve_real
+
+    approve_real(flow)
+    assert submit().status_code == 302
+    app = Application.objects.get()
+    job = PendingAction.objects.get(kind="send_verification")
+    settings.CATALYST_ENV = "production"
+    # Known positive receipt, but a late member-on-file record arrived after queuing.
+    with flow.connect("owner", autocommit=True) as owner:
+        owner.execute(
+            "INSERT INTO applications_memberagreementonfile (public_id, email_key, covers, completion_verified, recorded_by) VALUES (gen_random_uuid(), %s, %s::jsonb, true, %s)",
+            [app.email_key, '{"user_agreement":"synthetic"}', "synthetic"],
+        )
+    assert ledger.run_one()
+    job.refresh_from_db()
+    assert (job.status, job.last_error) == ("held", "onboarding_existing_member")
+    assert mail.outbox == []
+
+    # A different clean case with missing independent historical coverage also stops.
+    settings.CATALYST_ENV = "test"
+    assert submit(email="other@example.test").status_code == 302
+    settings.CATALYST_ENV = "production"
+    monkeypatch.setattr(onboarding_guard, "read_receipt", lambda key: None)
+    assert ledger.run_one()
+    assert (
+        PendingAction.objects.filter(
+            kind="send_verification",
+            status="queued",
+            last_error="onboarding_history_unverified",
+        ).count()
+        == 1
+    )
+    assert mail.outbox == []
+
+
+def test_missing_history_receipt_rechecks_same_undispatched_action(
+    flow, settings, monkeypatch, tmp_path, reconciled_synthetic_sources
+):
+    from django.utils import timezone
+    from tests.test_verification_wording import approve_real
+    from workflow import onboarding_guard
+
+    approve_real(flow)
+    assert submit().status_code == 302
+    action = PendingAction.objects.get(kind="send_verification")
+    initial_key = action.idempotency_key
+    settings.CATALYST_ENV = "production"
+    worker = {action.kind: ledger.handlers()[action.kind]}
+    waiting_directory = tmp_path / "awaiting-reconciliation"
+    waiting_directory.mkdir(mode=0o700)
+    with monkeypatch.context() as absent:
+        absent.setattr(onboarding_guard, "DIRECTORY", waiting_directory)
+        assert ledger.run_one(worker)
+        action.refresh_from_db()
+        assert (action.status, action.last_error, action.attempts) == (
+            "queued",
+            "onboarding_history_unverified",
+            0,
+        )
+        assert action.due_at > timezone.now()
+        assert not ledger.run_one(worker)
+        assert mail.outbox == []
+
+    # The independent source fixture now supplies evidence for the same case and action.
+    PendingAction.objects.filter(pk=action.pk).update(due_at=timezone.now())
+    assert ledger.run_one(worker)
+    action.refresh_from_db()
+    assert (action.idempotency_key, action.status, action.attempts) == (
+        initial_key,
+        "done",
+        1,
+    )
+    assert [message.to for message in mail.outbox] == [[VALID["email"]]]
+    assert not ledger.run_one(worker)

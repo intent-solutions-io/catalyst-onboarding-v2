@@ -332,12 +332,12 @@ REGISTRY = {
     # The contact-confirmation link: the review supersedes every unused challenge and opens an item for an applicant
     # left waiting.
     # bgl.8, registered at the parity integration: the service-sent signing link carries the applicant's own provider
-    # token. After a restore the envelope is read by id; a signed applicant gets no further link, and a repeated mail
-    # to an unsigned one carries the identical link (at least once, as the verification mail, D-20), disclosing nothing new.
+    # token. A fresh envelope read and the durable send reservation protect separate obligations.
+    # Uncertain dispatch requires reconciliation even if the signature is still outstanding.
     "agreements.signing_mail:SendSigningLink.run": {
         "django_mail": Site(
             PROVIDER_READ,
-            "the envelope is read by id after a restore; a repeat is the identical link",
+            "the envelope is read by id and uncertain or completed dispatch is reconciled before sending",
             by=READ_ENVELOPES,
         )
     },
@@ -349,7 +349,7 @@ REGISTRY = {
         )
     },
     # bgl.5: the receipt carries no link; a receipt action live at the restore point becomes uncertain with a staff item
-    # (send_receipt is an outward redeliverable kind), so a restored queue never sends a second receipt unseen.
+    # so a restored queue never sends a second receipt unseen.
     "correspondence.receipt:SendReceipt.run": {
         "django_mail": Site(
             COVERED_BY_REVIEW,

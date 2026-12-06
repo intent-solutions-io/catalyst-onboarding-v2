@@ -507,6 +507,20 @@ def test_d43_replacement_makes_a_new_generation_eligible_and_keeps_the_verified_
             old.recipients.count() == 1
         )  # the expected recipients never change to match the provider
         assert new.pk != old.pk and new.external_key != old.external_key
+        # The D-43 resolution names the new generation; the original verified
+        # agreement still suppresses a fresh send outside that exact obligation.
+        assert handlers.onboarding_problem(
+            app, handlers.CREATE, "nda", input_ref=str(old.public_id)
+        ) == ("onboarding_agreement_already_signed")
+        with pytest.raises(services.Refused, match="no_integrity_hold"):
+            services.resolve_integrity(
+                old.pk,
+                r.agreement_decider,
+                "replace",
+                "Another issue of the old agreement.",
+                services.integrity_state(old)["digest"],
+            )
+        assert instances(app, "nda").count() == 2
         run_worker()
         assert AgreementInstance.objects.get(pk=new.pk).issue_status == "issued"
         assert (

@@ -22,7 +22,7 @@ import pytest
 from assessments import respond
 from config import authority, guards
 from assessments import agent_reply
-from correspondence import knowledge, processing
+from correspondence import knowledge, processing, reply_review
 from correspondence.inbound import queue_processing
 from correspondence.models import (
     AgentReply,
@@ -236,11 +236,18 @@ def test_t1x7_a_covered_question_gets_a_checked_answer_signed_as_bob(b, monkeypa
         review.resolution.resolved_by,
     ) == (
         "resolved",
-        "answered_by_agent",
+        "agent_answer_queued",
         agent_reply.ACTOR,
     )
     message.refresh_from_db()
     assert message.status == "processed"
+    assert review.resolution.effects == {"send_ref": str(sent.send_ref)}
+    run_worker()
+    assert reply_review.response_evidence(message)["response"] in (
+        "smtp_accepted",
+        "smtp_accepted_filed",
+    )
+    assert reply_review.response_evidence(message)["review"] == "review_resolved"
     done = b.app.events.get(kind="agent_answer_queued")
     assert (done.actor_type, done.actor_ref) == ("agent", agent_reply.ACTOR)
 
@@ -261,6 +268,21 @@ def test_t1x7_a_legal_question_is_escalated_and_never_answered(b, monkeypatch):
     run_worker()
     assert seen["calls"] == 1
     handed_off(b.app, message, "legal_interpretation")
+    facts = reply_review.response_evidence(message)
+    assert facts["referral"] == "referral_awaiting_substantive_resolution"
+    assert facts["review"] == "staff_response_outstanding"
+    assert facts["response"] == "unknown_historical_handling"
+    # A person can acknowledge review without pretending the substantive referral is settled.
+    with pytest.raises(processing.Refused, match="substantive_referral_outstanding"):
+        processing.close_reply_without_outcome(
+            message.pk, b.operator, "informational_no_response"
+        )
+    processing.close_reply_without_outcome(message.pk, b.operator, "approved_referral")
+    message.refresh_from_db()
+    facts = reply_review.response_evidence(message)
+    assert facts["review"] == "review_resolved"
+    assert facts["referral_approved"]
+    assert facts["referral"] == "referral_awaiting_substantive_resolution"
 
 
 def test_t1x7_a_withdrawal_is_handed_to_a_person_until_slice_e(b, monkeypatch):
@@ -696,15 +718,23 @@ def test_grant_revoked_after_smtp_dispatch_still_allows_evidence_reconciliation(
     original = outbound.ReconcileSend.run
 
     def reconcile_after_revocation(handler, claim):
+        assert (
+            reply_review.response_evidence(message)["response"]
+            == "send_outcome_unknown"
+        )
         settings.CATALYST_AGENT_DISABLED_ACTIONS = ("answer_from_knowledge_base",)
         return original(handler, claim)
 
     monkeypatch.setattr(outbound.ReconcileSend, "run", reconcile_after_revocation)
-    email(b.app, FEES)
+    message = email(b.app, FEES)
     run_worker()
     approved = ApprovedMessage.objects.get(kind=ApprovedMessage.Kind.AGENT_ANSWER)
     assert settings.CATALYST_AGENT_DISABLED_ACTIONS == ("answer_from_knowledge_base",)
     assert approved.disposition == "accepted_by_evidence"
+    assert (
+        reply_review.response_evidence(message)["response"]
+        == "provider_acceptance_reconciled"
+    )
     assert attempts(approved) == [(1, 0, "unknown")]
     assert len(b.server.messages) == 1
 

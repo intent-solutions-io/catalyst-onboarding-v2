@@ -25,6 +25,7 @@ D-30, D-31). Synthetic only; no model call anywhere in P2.
 import hashlib
 import logging
 import re
+from uuid import UUID
 from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Protocol
@@ -49,7 +50,9 @@ from .inbound import (
     refresh_question_status,
 )
 from .models import (
+    AgentReply,
     InboundMessage,
+    OutboundMessage,
     Question,
     QuestionReplyLink,
     ReplyInterpretation,
@@ -1459,11 +1462,23 @@ def _apply_outcomes(
     answers_settled(application)  # P3 3B.3: may start reassessment (018 step 8)
 
 
-CLOSE_REASONS = ("no_question_outcome", "questions_withdrawn", "no_questions")
+CLOSE_REASONS = (
+    "no_question_outcome",
+    "questions_withdrawn",
+    "no_questions",
+    "informational_no_response",
+    "staff_response_accepted",
+    "approved_referral",
+)
 
 
 def close_reply_without_outcome(
-    message_id: int, user, reason: str = "no_question_outcome", note: str = ""
+    message_id: int,
+    user,
+    reason: str = "no_question_outcome",
+    note: str = "",
+    *,
+    send_ref: str = "",
 ) -> InboundMessage:
     """D4: a reply with no pending link left (for example, all its questions were withdrawn) or with no
     questions at all. No question changes."""
@@ -1471,29 +1486,96 @@ def close_reply_without_outcome(
     actor = actor_ref(user)
     if reason not in CLOSE_REASONS:
         raise Refused("unknown_close_reason")
-    message = InboundMessage.objects.get(pk=message_id)
-    _decidable(message)
+    application_id = InboundMessage.objects.values_list(
+        "application_id", flat=True
+    ).get(pk=message_id)
     with transaction.atomic():
-        if message.application_id is not None:
-            Application.objects.select_for_update(of=("self",)).get(
-                pk=message.application_id
-            )
+        if application_id is not None:
+            Application.objects.select_for_update(of=("self",)).get(pk=application_id)
+        message = InboundMessage.objects.select_for_update(of=("self",)).get(
+            pk=message_id
+        )
+        if message.application_id != application_id:
+            raise Refused("reply_association_changed")
+        _decidable(message)
         if QuestionReplyLink.objects.filter(
             inbound_message_id=message_id, state="pending"
         ).exists():
             raise Refused("pending_questions_need_outcomes")
+        effects = {"reason": reason}
+        if reason in ("approved_referral", "informational_no_response"):
+            # A verified referral links the actual immutable reading, this message version
+            # and its open specialist item. Closing the generic review never closes that item.
+            referral_items = StaffItem.objects.filter(
+                application_id=application_id,
+                dedupe_key=f"inbound:{message.public_id}",
+                status="open",
+            ).values_list("pk", "reason_code")
+            reasons = dict(referral_items)
+            referrals = [
+                item_id
+                for item_id, code in AgentReply.objects.filter(
+                    application_id=application_id,
+                    message=message,
+                    status="escalated",
+                    text_sha256=message.derived_text_sha256,
+                    staff_item_id__in=reasons,
+                ).values_list("staff_item_id", "code")
+                if reasons[item_id] == f"agent_{code}"
+            ]
+            if reason == "approved_referral":
+                if not referrals:
+                    raise Refused("linked_open_referral_required")
+                effects["referral_items"] = sorted(set(referrals))
+            elif referrals:
+                raise Refused("substantive_referral_outstanding")
+        if reason == "staff_response_accepted":
+            try:
+                ref = UUID(str(send_ref))
+            except ValueError:
+                raise Refused("accepted_staff_response_required") from None
+            # Staff attest that this specific response addressed this specific incoming
+            # message. Case membership and a later timestamp alone never imply that link.
+            if (
+                message.application_id is None
+                or not OutboundMessage.objects.filter(
+                    application_id=message.application_id,
+                    approved_message__application_id=message.application_id,
+                    approved_message__send_ref=ref,
+                    approved_message__kind="staff_message",
+                    approved_message__authorized_at__gte=message.received_at,
+                    approved_message__authority="staff",
+                    status="accepted_by_server",
+                    server_accepted_at__gte=message.received_at,
+                ).exists()
+            ):
+                raise Refused("accepted_staff_response_required")
+            effects["send_ref"] = str(ref)
+        elif send_ref:
+            raise Refused("unexpected_response_reference")
+        items = list(_review_items(message).filter(application_id=application_id))
+        if (
+            reason
+            in (
+                "staff_response_accepted",
+                "informational_no_response",
+                "approved_referral",
+            )
+            and not items
+        ):
+            raise Refused("open_reply_review_required")
         if not InboundMessage.objects.filter(
             pk=message_id, status=Inbound.AWAITING_PROCESSING
         ).update(status=Inbound.PROCESSED, processed_at=Now()):
             raise Refused("reply_already_decided")
         _cancel_interpretation(message)
-        for item in _review_items(message):
+        for item in items:
             resolve_item(
                 item,
                 code="closed_without_outcome",
                 actor_ref=actor,
                 note=note,
-                effects={"reason": reason},
+                effects=effects,
             )
     message.refresh_from_db()
     return message
