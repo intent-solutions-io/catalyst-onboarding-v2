@@ -1067,15 +1067,25 @@ def test_restored_file_copy_work_cannot_recreate_erased_correspondence(
     from erasure import service
     from provisioning.closure import close_application
 
-    # A real SMTP acceptance with failed Sent filing. No further SMTP operation
-    # is required to finish the synthetic subject's other obligations.
-    settings.CATALYST_MAIL_SENT_FOLDER = "Missing"
-    _, accepted = sent_question(mailbox)
+    settings.CATALYST_MAIL_SENT_FOLDER = "Sent"
+    draft = staff_actions.preview_staff_message(
+        mailbox.app.pk, mailbox.operator, "Synthetic inquiry", "A synthetic response."
+    )
+    accepted = staff_actions.confirm_staff_message(
+        draft.pk, draft.content_sha256, mailbox.operator
+    )
+    assert ledger.run_one({outbound.SEND_STAFF: ledger.handlers()[outbound.SEND_STAFF]})
     attempt = OutboundMessage.objects.get(approved_message=accepted)
     assert (attempt.status, attempt.filed_copy_state) == (
         "accepted_by_server",
-        "failed",
+        "pending",
     )
+    # Cancel only this unexecuted synthetic filing before erasure: fresh erasure
+    # refuses open jobs. Its independently accepted SMTP receipt still awaits filing.
+    filing = inbound.FileCopy()
+    claim = ledger.claim_next({inbound.FILE_COPY: filing})
+    assert claim.input_ref == str(accepted.send_ref)
+    assert ledger.finish(claim, filing, status="cancelled", error="synthetic_cancel")
     with mailbox.committed.connect("owner", autocommit=True) as owner:
         owner.execute(
             "INSERT INTO accounts_user_user_permissions (user_id, permission_id) "
@@ -1103,11 +1113,11 @@ def test_restored_file_copy_work_cannot_recreate_erased_correspondence(
     accepted.refresh_from_db()
     assert mailbox.app.email_key == f"erased:{mailbox.app.public_ref}"
     assert (
-        attempt.server_accepted_at
+        attempt.filed_copy_state == "pending"
+        and attempt.server_accepted_at
         and attempt.recipient == accepted.recipient == "[erased]"
     )
 
-    settings.CATALYST_MAIL_SENT_FOLDER = "Sent"
     work = PendingAction.objects.create(
         kind=inbound.FILE_COPY,
         subject_type="application",
