@@ -809,6 +809,29 @@ the next session starts. If branches or worktrees conflict, stop implementation,
 reconciliation plan. Research and planning can be recorded in Beads during a block. A disconnected machine
 may have unpushed changes that a remote preflight cannot see.
 
+### Resolving a conflict or requesting an exception
+
+Record the conflict on the active Bead and link any affected PRs. Identify the observed time, the
+initiatives, affected refs and revisions, dirty or unique work, and the concrete overlap in scope,
+migrations or verification. Record what remains unknown. Preserve competing work in place while the
+maintainer checks whether the authorized initiative can resume serially. A retained historical worktree
+can stay in place when its disposition and separation from the active initiative have been verified.
+
+If an emergency requires a departure, apply [the consequential decision record](#22-recording-consequential-decisions)
+before starting it. Give the owner the serial option, the need for the exception and its risks. Record
+the owner's attributable grant, its effective time, who may act on which initiatives, branches or PRs,
+the specific allowed overlap, exclusions, stop conditions, expiry or completion condition, and who
+will restore the single slot. Pending, denied, expired or revoked requests leave the normal rule in
+force. Recheck the grant before each exceptional operation. A material change to scope or inputs ends
+work under that grant until the owner decides again. Merge, deletion, release and production actions
+remain subject to their own authority and safeguards.
+
+At expiry, revocation or completion, stop exceptional operations. Record the actual refs, work and
+results alongside the decision. Account for unique changes and remaining obligations with their owners.
+Verify the integrated main and relevant dependencies, the disposition of each temporary branch, worktree
+and PR, and the one authorized slot before resuming ordinary implementation. When evidence is missing,
+record the unresolved conflict and keep the affected work paused. Do not infer consent from later integration.
+
 ### From selection through integration
 
 1. Select the authorized Bead. Confirm the previous initiative has finished and synchronize with main.
