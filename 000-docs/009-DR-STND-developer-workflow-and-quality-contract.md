@@ -649,12 +649,47 @@ set for every repository on the maintainer's machine through the user-level inst
 
 ### 8.2 Before creating a branch
 
+Run this inventory in the authorized checkout, including on session resume. Keep pathnames, lock reasons
+and private annotations in the restricted receipt. Record a UTC time, repository, observed refs and
+public-safe dispositions on the active Bead. These commands inspect local state and the live remote
+without fetching, changing refs or pruning a worktree.
+
 ```bash
-git fetch --prune origin
-git worktree list
-git branch -vv                  # local branches, upstream state ([gone] = remote deleted)
-gh pr list --state open         # open work you might continue instead
+git --no-optional-locks status --porcelain=v2 --branch --untracked-files=all
+git --no-optional-locks -c diff.autoRefreshIndex=false diff --cached --name-status
+git --no-optional-locks -c diff.autoRefreshIndex=false diff --name-status
+git ls-files --others --exclude-standard -z
+git worktree list --porcelain
+git for-each-ref --format='%(refname) %(objectname) %(upstream:track)' refs/heads refs/remotes
+git ls-remote --heads origin
+gh api --paginate 'repos/{owner}/{repo}/pulls?state=open&per_page=100' --jq '.[] | [.number,.base.sha,.head.sha]'
 ```
+
+Check staged, unstaged and ordinary untracked work in **each registered checkout**, including locked or
+detached worktrees. A missing or inaccessible checkout remains unresolved. Within authorized local
+roots, compare Git markers with the registered paths. For example, `find . -xdev -name .git -print -prune`
+locates nested working copies on this filesystem, including a linked worktree with a `.git` file.
+Verify the exact marker parent with `git -C <directory> rev-parse --show-toplevel`. An untracked
+directory summary may conceal another checkout. Preserve unknown repositories, ignored work, locks
+and unique changes. Record which roots, mounts or offline machines could not be checked.
+
+Compare live main and the exact live heads with the local objects. If a necessary object or current
+tracker revision is missing, keep the affected decision pending until the authorized sync or a
+read-only remote comparison verifies it. Match retained refs against **all** PR dispositions by
+repository, branch and commit. A matching name, closed PR, missing upstream or squash merge cannot
+establish that every local change landed. For a relevant PR, use `gh pr view <N> --json state,isDraft,baseRefOid,headRefOid,mergeCommit,reviewDecision,reviews`,
+`gh pr checks <N> --required` and the paginated GitHub review threads. Match check results and
+independent review receipts to the actual head and applicable base under §2.3.
+
+In the established synchronized tracker workspace use `bd --sandbox --readonly show <id> --json`
+and `bd --sandbox --readonly list --status in_progress --limit 0 --json` to verify the relevant
+scope, outstanding decisions, handoff and previous disposition. Follow the decision locator and verify
+owner authority against its primary record under §2.2. Identify passive exports or a divergent local database without replacing them. Resume an existing
+authorized initiative when its refs, tracker and review state agree. Preserve an accounted historical
+ref outside the active slot. If a competing effort, unknown checkout or changed input could affect
+the intended work, stop that operation and follow [conflict reconciliation](#resolving-a-conflict-or-requesting-an-exception).
+A new slot requires the [verified predecessor handoff](#from-selection-through-integration) and
+current scope. Record absent PRs, reviews or checks as absent at the observation time.
 
 ### 8.3 Retiring a branch or worktree after its PR merged
 
@@ -804,7 +839,7 @@ are evaluated against the rules then in force.
 
 Before modifying code, identify the authorized Bead and verify branch, worktree and uncommitted status,
 remote main and other remote heads, open PRs, related Beads, unresolved reviews, required CI and the relevant
-owner approval. Use live remote evidence. Preserve unique local work. An existing initiative resumes when
+owner approval. Use the [read-only inventory in §8.2](#82-before-creating-a-branch). Preserve unique local work. An existing initiative resumes when
 the next session starts. If branches or worktrees conflict, stop implementation, inventory them and present a
 reconciliation plan. Research and planning can be recorded in Beads during a block. A disconnected machine
 may have unpushed changes that a remote preflight cannot see.
