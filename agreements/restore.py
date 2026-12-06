@@ -79,6 +79,13 @@ def _direct_envelope(instance):
         return True, "incomplete:envelope_identity"
     if env.status not in provider.STATUSES:
         return True, "incomplete:envelope_status"
+    if (
+        not env.recipients
+        or not completion.facts(instance, env.status, env.recipients, identity=True)[
+            "recipients_match"
+        ]
+    ):
+        return True, "incomplete:envelope_recipients"
     moved = (
         env.status in MOVED
         and instance.signing_status not in MOVED[env.status]

@@ -526,12 +526,22 @@ def test_restore_holds_when_a_direct_envelope_read_cannot_attest_identity_or_sta
     envelope = r.fake.envelopes[instance.envelope_id]
     opener = EffectOpener(None)
     assert restore.read_envelopes(None, opener)["status"] == "ok"
+    [signer] = envelope["recipients"]
     for field, invalid, reason in (
         ("id", "sibling_envelope", "identity"),
         ("externalId", "different_key", "identity"),
         ("type", "TEMPLATE", "identity"),
         ("templateId", 999, "identity"),
         ("status", "UNRECOGNIZED", "status"),
+        ("recipients", [{**signer, "email": "other@example.test"}], "recipients"),
+        ("recipients", [{**signer, "role": "VIEWER"}], "recipients"),
+        ("recipients", [], "recipients"),
+        (
+            "recipients",
+            [signer, {**signer, "id": signer["id"] + 1, "email": "extra@example.test"}],
+            "recipients",
+        ),
+        ("recipients", [signer, dict(signer)], "recipients"),
     ):
         with monkeypatch.context() as patch:
             patch.setitem(envelope, field, invalid)
