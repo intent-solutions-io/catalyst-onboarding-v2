@@ -404,5 +404,162 @@ Directed-by: Author under the existing editorial remit.
                     check_message(self.message.replace(old, new), self.bead)
 
 
+class PullRequestHandoffChecks(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.bead = "catalyst-v2-abc.12"
+        self.report = "000-docs/000-aars/121-AA-AACR-synthetic.md"
+
+        def git(*args):
+            return subprocess.check_output(
+                ["git", *args], cwd=self.root, text=True, stderr=subprocess.DEVNULL
+            ).strip()
+
+        git("init", "-q")
+        git("config", "core.hooksPath", str(self.root / "empty-hooks"))
+        git("config", "user.name", "Handoff fixture")
+        git("config", "user.email", "handoff@example.test")
+        git("commit", "--allow-empty", "-qm", "Synthetic baseline")
+        self.base = git("rev-parse", "HEAD")
+        self.git = git
+        self.head = "1" * 40
+        self.tree = "2" * 40
+        self.body = f"""[Candidate report 121](https://github.com/intent-solutions-io/catalyst-onboarding-v2/blob/{self.head}/{self.report})
+
+Traceability: implementation `{self.bead}`, previous integrated main `{self.base}`.
+Reviewed candidate HEAD `{self.head}`, tree `{self.tree}`.
+Business acceptance: The corrected example names the existing command.
+Verification: Reviewed the editorial diff. Hosted checks are pending.
+Migration: Sentence-only edit, no database change.
+Privacy: Only a public command example changed.
+Release prerequisites: No deployed artifact is involved.
+Rollback and external effects: Restore the previous sentence; there is no external call.
+Merge route: owner-exact
+"""
+
+        self.body = self.pin_report(self.body)
+
+    def pin_report(self, body):
+        path = self.root / self.report
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lines = body.split("Business acceptance: ", 1)[1].split("Merge route: ", 1)[0]
+        path.write_text("# Candidate\n\n## PR handoff\n\nBusiness acceptance: " + lines)
+        self.git("add", "--", self.report)
+        self.git("commit", "-qm", "Add phase-specific synthetic evidence")
+        old_head, old_tree = self.head, self.tree
+        self.head = self.git("rev-parse", "HEAD")
+        self.tree = self.git("rev-parse", "HEAD^{tree}")
+        return body.replace(old_head, self.head).replace(old_tree, self.tree)
+
+    def check(self, body, route="owner-exact"):
+        file = self.root / "pr.md"
+        file.write_text(body)
+        return subprocess.run(
+            [
+                sys.executable,
+                str(CHECKER.with_name("check_pr_handoff.py")),
+                "--body",
+                str(file),
+                "--base",
+                self.base,
+                "--head",
+                self.head,
+                "--bead",
+                self.bead,
+                "--report",
+                self.report,
+                "--merge-route",
+                route,
+            ],
+            cwd=self.root,
+            text=True,
+            capture_output=True,
+        )
+
+    def test_compact_handoff_and_consequential_unknowns_can_reach_draft(self):
+        result = self.check(self.body)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        high = (
+            self.body.replace(
+                "The corrected example names the existing command.",
+                "Scope-bound hold verified; independent release acceptance outstanding.",
+            )
+            .replace(
+                "Reviewed the editorial diff.",
+                "A synthetic interrupt test passed; live effects remain unverified.",
+            )
+            .replace(
+                "Sentence-only edit, no database change.",
+                "Nullable column requires forward and reverse rehearsals.",
+            )
+            .replace(
+                "Only a public command example changed.",
+                "Unknown provider retention; privacy lead owns the hold.",
+            )
+            .replace(
+                "No deployed artifact is involved.",
+                "Release owner must verify restore and privacy prerequisites before deployment.",
+            )
+            .replace(
+                "Restore the previous sentence; there is no external call.",
+                "A rollback preserves accepted SMTP attempts. Reconcile unknown delivery before any fresh send.",
+            )
+            .replace("owner-exact", "reserved-stop")
+        )
+        high = self.pin_report(high)
+        result = self.check(high, "reserved-stop")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.check(high, "delegated-intermediate").returncode, 1)
+
+    def test_fields_and_refs_must_be_visible_and_bound_to_the_exact_candidate(self):
+        link = self.body.splitlines()[0]
+        cases = [
+            (link, "!" + link),
+            (link, "`" + link + "`"),
+            (
+                "Sentence-only edit, no database change.",
+                "Unrelated migration was approved.",
+            ),
+            (
+                "implementation `" + self.bead + "`",
+                "implementation `" + self.bead + "3`",
+            ),
+            (
+                "previous integrated main `" + self.base + "`",
+                "previous integrated main `" + self.head + "`",
+            ),
+            (
+                "Reviewed candidate HEAD `" + self.head + "`",
+                "Reviewed candidate HEAD `" + self.base + "`",
+            ),
+            ("tree `" + self.tree + "`", "tree `" + self.head + "`"),
+            ("/blob/" + self.head + "/", "/blob/main/"),
+            (
+                "Migration: Sentence-only edit, no database change.",
+                "<!-- Migration: checked -->",
+            ),
+            ("Privacy: Only a public command example changed.", "Privacy: unknown"),
+            (
+                "Release prerequisites: No deployed artifact is involved.",
+                "```text\nRelease prerequisites: example\n```",
+            ),
+            (
+                "Business acceptance: The corrected example names the existing command.",
+                "> Business acceptance: quoted example",
+            ),
+            (
+                "Merge route: owner-exact",
+                "Merge route: owner-exact\nMerge route: delegated-intermediate",
+            ),
+        ]
+        for before, after in cases:
+            with self.subTest(before=before):
+                result = self.check(self.body.replace(before, after))
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("PR handoff refused", result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
