@@ -108,13 +108,6 @@ REGISTRY = {
             PAUSE,
         )
     },
-    "agreements.completion:CancelAgreement.call": {
-        "documenso": Site(
-            PROVIDER_READ,
-            "a restored instance's envelope is read by id; a cancel shows",
-            by=READ_ENVELOPES,
-        )
-    },
     "agreements.handlers:CreateAgreement.call": {
         "documenso": Site(
             PROVIDER_READ,
@@ -150,10 +143,11 @@ REGISTRY = {
             ("agreement_countersign",),
         )
     },
-    "agreements.handlers:CancelEnvelope.call": {
+    "agreements.handlers:_CancellationStep.call": {
         "documenso": Site(
             PROVIDER_READ,
-            "a restored instance's envelope is read by id; a cancel shows",
+            "native and orphan cancellations read the bound envelope before and after the write; "
+            "restore inspects provider envelopes and unresolved attempts retain their own reconciliation",
             by=READ_ENVELOPES,
         )
     },

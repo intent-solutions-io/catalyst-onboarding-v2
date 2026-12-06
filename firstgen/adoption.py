@@ -234,13 +234,37 @@ def _mailbox_digests(ua_record):
     }
 
 
+def _missing_envelope_claims():
+    return ApplicationEvent.objects.filter(kind=EVENT).exclude(
+        data__has_keys=["ua_record", "ua_envelope_id", "nda_envelope_id"]
+    )
+
+
+def historical_envelope_conflict(envelope_id, application_ref):
+    """A native orphan referral cannot clear a historical claim or a tombstoned instrument of unknown identity."""
+    return (
+        _records(envelope_id).exists()
+        or ApplicationEvent.objects.filter(kind=EVENT)
+        .filter(
+            Q(data__ua_envelope_id=envelope_id) | Q(data__nda_envelope_id=envelope_id)
+        )
+        .exists()
+        or _missing_envelope_claims()
+        .filter(application__public_ref=application_ref)
+        .exists()
+        or ImportedRecord.objects.filter(
+            application__public_ref=application_ref,
+            v1_table__in=("agreement", "legacy_agreement_import"),
+            data={},
+        ).exists()
+    )
+
+
 def _check_independent_history(entry, input_digest, ua):
     """Local history can be tombstoned or restored from before a previous adoption."""
     from workflow import onboarding_guard
 
-    missing = ApplicationEvent.objects.filter(kind=EVENT).exclude(
-        data__has_keys=["ua_record", "ua_envelope_id", "nda_envelope_id"]
-    )
+    missing = _missing_envelope_claims()
     coverage = missing.aggregate(
         missing_claims=Count("pk"), last_missing_claim=Max("pk")
     )
