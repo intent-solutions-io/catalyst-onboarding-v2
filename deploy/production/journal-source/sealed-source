@@ -1,0 +1,21 @@
+#!/bin/sh
+# Run as the dedicated unprivileged sealer. All files and parent directories
+# referenced here are provisioned by the source administrator.
+set -eu
+[ "$#" -eq 1 ] || exit 64
+case "$1" in
+    export-sealed-v2|ack-verified-v2) ;;
+    *) exit 64 ;;
+esac
+umask 077
+# Linux source-host shells support the core-size limit. Refuse if it cannot be set.
+# shellcheck disable=SC3045
+ulimit -c 0
+cd /
+exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=/var/empty \
+    PYTHONNOUSERSITE=1 PYTHONSAFEPATH=1 SSH_ORIGINAL_COMMAND="$1" \
+    CATALYST_JOURNAL_SOURCE_HELPER=/usr/local/libexec/catalyst-journal/native-source \
+    CATALYST_JOURNAL_RECIPIENTS=/etc/catalyst-journal/recipients \
+    CATALYST_JOURNAL_SIGNING_KEY=/etc/catalyst-journal/source-signing-key \
+    CATALYST_JOURNAL_ALLOWED_SIGNERS=/etc/catalyst-journal/allowed-signers \
+    /usr/local/libexec/catalyst-journal/journal-cipher-command.sh source

@@ -1,0 +1,6 @@
+--- a/journal-source.py
++++ b/journal-source.py
+@@ -83,2 +83,3 @@
+         "run", "--rm", "-i", "--name", name, "--pull", "never", "--network", "none",
++        "--log-driver", "none",
+         "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",

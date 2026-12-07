@@ -383,6 +383,64 @@ this lane after candidate acceptance, using the estate custody and access contro
    restore against the verified copy, preserve the hold and reconcile destroyed
    keys, identities, erasures and external effects before assessing lift.
 
+#### Install the sealed source binding
+
+The source administrator installs the files from `journal-source/` only after
+guarded integration. Keep the receiver public-key list empty throughout staging.
+Use the existing journal-only SSH login and root-owned native gateway. Provision
+`catalyst-journal-seal` as a locked system identity without an interactive shell,
+supplementary groups, Docker access or administrative credentials.
+
+| Reviewed file | Source-host destination | Owner and mode |
+|---|---|---|
+| `journal-source/ssh-entry` | Existing Match ForceCommand at `/usr/local/libexec/catalyst-journal-ssh` | root, 0755 |
+| `journal-source/sealed-source`, `journal-source/native-source` | Same filenames in `/usr/local/libexec/catalyst-journal/` | root, 0755 |
+| `journal-cipher-command.sh`, `journal_ciphertext.py` | Same filenames in that directory | root, 0755 |
+| `journal-source/sudoers` | Replace the former journal-specific sudoers entry | root, 0440 |
+
+The native gateway streams readable journal records through an attached
+container. The daemon's default log driver may persist that stream. In a
+private staging directory, verify the estate `journal-source.py` against input
+SHA-256 `c0dc27ca6f1e70a75d866aeb5b131d7c7fbf4a4646ea26fe217a1003675fdefa`.
+Apply `journal-source/native-no-payload-log.patch` to the copy with
+`patch --fuzz=0 -p1` and verify resulting SHA-256
+`b0de8aeb484accd0c0932227fc7f27a14732cd16b7972bc16d0ed461a134188a`.
+Install the verified output at the existing native helper path. A different
+upstream revision needs review. Preserve the explicit container log driver
+`none` across estate reinstalls. Retain ordinary invocation and disposition
+audit. Verify that native sudo grants disable input/output recording and that
+no other session recorder or log collector spools the clear stream. Verify
+effective container logging on a synthetic operation before enrollment.
+
+Keep all executable parents root-owned and unwritable by either service account.
+Use `/etc/catalyst-journal/` for the pinned `allowed-signers`, approved age
+`recipients`, and restricted `source-signing-key`. The seal account needs read
+access. The SSH login must have no direct access to private signing material,
+native-helper privileges or writable configuration. The source needs no age
+decryption identity. Provision source signing and pin public identities only
+after the receiving and verifying custodians are identified. Read back installed
+hashes against the integrated tree. Validate the replacement with `visudo -cf`
+before adopting it, then validate the **whole** sudo policy. Check effective
+grants with `sudo -l -U` for each identity, including groups and other includes.
+The login may call only the two sealed operations as the sealer. Only the
+sealer may call the two exact native operations as root.
+
+Verify effective `sshd -T -C` for the actual login and client address. Require
+the fixed ForceCommand, pinned public-key-only authentication, disabled
+forwarding, PTY, user RC and user environment, and a root-controlled enrolled
+key list. Test the installed role with isolated synthetic inputs before any live
+enrollment. The local fixture `scripts/check-journal-source-binding.sh` exercises
+both installed paths and renders the sudoers policy on Linux with bubblewrap,
+visudo and cvtsudoers. The separate ciphertext drill exercises signing, age and
+the real native journal protocol.
+
+If a check fails before enrollment, keep transport closed and preserve the prior
+configuration and pending export. After commissioning, suspend the dedicated
+pull and key admission before changing any source binding. Retain the receiver
+objects, verifier checkpoint, proofs and source watermark. Reconcile any
+unacknowledged transfer through the verified channel before resumption. Never
+reinstate a receiver credential against a legacy clear-export gateway.
+
 ### Changes while the application-health check remains down
 
 Keep the host timer, dead-man alert and email transitions. On the already

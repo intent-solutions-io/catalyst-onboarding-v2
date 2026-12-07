@@ -1,0 +1,4 @@
+Defaults:catalyst-journal env_reset, !setenv
+Defaults:catalyst-journal-seal env_reset, !setenv
+catalyst-journal ALL=(catalyst-journal-seal) NOPASSWD:NOSETENV: /usr/local/libexec/catalyst-journal/sealed-source export-sealed-v2, /usr/local/libexec/catalyst-journal/sealed-source ack-verified-v2
+catalyst-journal-seal ALL=(root) NOPASSWD:NOSETENV:NOLOG_INPUT:NOLOG_OUTPUT: /usr/local/sbin/catalyst-journal-source export-v1, /usr/local/sbin/catalyst-journal-source ack-v1

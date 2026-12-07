@@ -1,0 +1,10 @@
+#!/bin/sh
+# Installed as the sshd Match ForceCommand. Never pass client command text to a shell.
+set -eu
+case "${SSH_ORIGINAL_COMMAND-}" in
+    export-sealed-v2|ack-verified-v2) ;;
+    *) exit 64 ;;
+esac
+[ "$#" -eq 0 ] || exit 64
+exec /usr/bin/sudo -n -u catalyst-journal-seal -- \
+    /usr/local/libexec/catalyst-journal/sealed-source "$SSH_ORIGINAL_COMMAND"
