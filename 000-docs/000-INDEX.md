@@ -98,7 +98,8 @@ Every document in this directory is **preliminary and subject to review** until 
 | [122-AA-AACR-g08-completion.md](000-aars/122-AA-AACR-g08-completion.md) | Feature completion evidence | Integrated, see register 090 |
 | [123-AA-AACR-g09-incomplete-handoff.md](000-aars/123-AA-AACR-g09-incomplete-handoff.md) | Incomplete initiative handoff | Integrated, see register 090 |
 | [124-AA-AACR-g10-integration-discipline.md](000-aars/124-AA-AACR-g10-integration-discipline.md) | December integration discipline | Integrated, see register 090 |
-| [125-AA-AACR-g11-merge-enforcement.md](000-aars/125-AA-AACR-g11-merge-enforcement.md) | Merge and branch enforcement | Candidate, see register 090 |
+| [125-AA-AACR-g11-merge-enforcement.md](000-aars/125-AA-AACR-g11-merge-enforcement.md) | Merge and branch enforcement | Integrated, see register 090 |
+| [126-AA-AACR-g12-governance-recovery.md](000-aars/126-AA-AACR-g12-governance-recovery.md) | Cross-session governance recovery | Candidate, see register 090 |
 
 Allocate the next global number after the highest filed or reserved document. Check the final numbered row above and the reservations in [register 090](090-RA-REFF-remediation-register.md) before assigning it. Numbers 040–086 belong to the historical audit, including restricted originals.
 

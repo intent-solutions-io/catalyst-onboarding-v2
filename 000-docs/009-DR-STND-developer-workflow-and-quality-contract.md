@@ -215,6 +215,20 @@ End the exception as soon as its work completes, the time limit is reached or th
   reasons. Material that cannot safely be public is not tracked here; escalate it to the owner for
   private tracking.
 
+### Opening the shared tracker in a fresh checkout
+
+Start from the canonical GitHub repository at the verified main revision. Record the UTC time, Git origin, HEAD/ref and the advertised `refs/heads/main` and `refs/dolt/data`. A plain Git clone can contain the exported issue files without a working Dolt database. For a **new, isolated checkout** with permission to initialize its local tracker, inspect the installed Beads bootstrap plan first:
+
+```sh
+git remote get-url origin
+git ls-remote --refs origin refs/heads/main refs/dolt/data
+bd --sandbox bootstrap --dry-run
+```
+
+Proceed with `bd --sandbox bootstrap --yes` only when the plan explicitly says **clone from remote**, selects database `catalyst_v2`, and its Git-backed remote resolves to the canonical `intent-solutions-io/catalyst-onboarding-v2` repository. Verify the source and refs independently. A local backup, JSONL import, empty initialization, wrong remote or existing database requires reconciliation. Preserve existing workspaces, local records and unique work. This bootstrap may write the isolated local database and refresh passive exports. It needs no push, claim or shared mutation.
+
+After bootstrap, use `bd --sandbox --readonly where`, `bd --sandbox --readonly dolt remote list`, `bd --sandbox --readonly recall catalyst-single-active-initiative` and `bd --sandbox --readonly show <selected-id> --json`. Confirm the workspace returned belongs to the intended isolated clone and its tracker remote matches the checked source. Identify the selected issue from the current directive and corroborate it against the synchronized records, register 090, actual remote main and any open implementation PR. Inspect linked outstanding obligations and exact review/CI receipts. Recheck the remote ref after reading. A moved ref, ambiguous selection, inaccessible evidence or expired primary grant keeps the affected action on hold. A tracker summary identifies the decision to retrieve. Read authority for a fresh session does not grant implementation, merge, production or provider authority.
+
 ### Reconstructing the current state of a numbered remediation
 
 Start with the numbered row in [register 090](090-RA-REFF-remediation-register.md). Read the original audit Bead, its related remediation Bead, the AAR and its exact-revision verification receipt. On an integrated initiative, fetch main, match the recorded merge SHA to the PR and check its ancestry with `git merge-base --is-ancestor MERGE origin/main`. Compare `git rev-parse MERGE^{tree}` with the reviewed integration tree. The commit on a squash-merged feature branch can differ from the integration SHA.
