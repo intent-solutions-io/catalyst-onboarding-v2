@@ -88,6 +88,33 @@ refuse env CATALYST_JOURNAL_RESERVE_BYTES=1000000000000000000 "$tool" store <"$t
 run receiver store <"$tmp/packet" >"$tmp/id"
 env CATALYST_JOURNAL_RESERVE_BYTES=1000000000000000000 "$tool" store <"$tmp/packet" | cmp - "$tmp/id"
 run receiver fetch <"$tmp/id" >"$tmp/readback"
+# Exercise the deployed no-argument helper with an isolated SSH stand-in. Its only
+# successful request returns the receiver's actual signed synthetic packet.
+mkdir "$tmp/fetch-fixture"
+cp "$repo/deploy/production/journal-verifier-fetch" "$tmp/id" "$tmp/readback" "$tmp/fetch-fixture/"
+cat >"$tmp/fetch-fixture/ssh" <<'SSH_FIXTURE'
+#!/bin/sh
+set -eu
+for expected in -F /fixture/fetch-ssh.conf -T \
+    -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none \
+    -o StrictHostKeyChecking=yes -o ClearAllForwardings=yes -o ForwardAgent=no \
+    -o RemoteCommand=fetch-stored-v2 journal-receiver; do
+    [ "${1:-}" = "$expected" ] || exit 65
+    shift
+done
+[ "$#" -eq 0 ] || exit 65
+cmp - /fixture/id || exit 66
+cat /fixture/readback
+SSH_FIXTURE
+chmod 700 "$tmp/fetch-fixture/ssh"
+fetch_fixture=(docker run --rm -i --pull never --network none --read-only --cap-drop ALL
+    --security-opt no-new-privileges --user "$(id -u):$(id -g)"
+    --mount "type=bind,src=$tmp/fetch-fixture,dst=/fixture,readonly"
+    --mount "type=bind,src=$tmp/fetch-fixture/ssh,dst=/usr/bin/ssh,readonly"
+    --entrypoint /fixture/journal-verifier-fetch "$JOURNAL_TEST_IMAGE")
+"${fetch_fixture[@]}" <"$tmp/id" | cmp - "$tmp/readback"
+if "${fetch_fixture[@]}" wrong-peer <"$tmp/id"; then exit 1; else [[ $? == 64 ]]; fi
+if "${fetch_fixture[@]}" <<<"unknown-packet"; then exit 1; else [[ $? == 66 ]]; fi
 refuse run source ack <"$tmp/id"
 [[ ! -e "$tmp/source/effects.shipped" ]]
 refuse run verifier verify < <(head -c 200 "$tmp/readback")

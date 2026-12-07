@@ -359,6 +359,14 @@ this lane after candidate acceptance, using the estate custody and access contro
    from the independently authenticated recovery set. A bootstrap has no
    earlier independent-custody date. If state disappears or conflicts, stop
    and reconcile the independently retained evidence.
+   Set `CATALYST_JOURNAL_FETCH_HELPER` to the absolute installed path of
+   `journal-verifier-fetch`. Install a root-owned `fetch-ssh.conf` beside
+   it with the `journal-receiver` host alias, the approved receiver address,
+   port and restricted login, the pinned host key file and the verifier's
+   dedicated transport identity. Restrict the verifier process to that
+   endpoint and credential. The helper takes the packet ID on standard input
+   and returns the signed ciphertext on standard output. Qualify this path
+   with a separately signed synthetic packet before enabling journal cycles.
 5. Schedule `journal-cipher-cycle.sh` on the receiver using the existing pull
    mechanism and pinned SSH aliases `journal-source` and `journal-verifier`
    in `CATALYST_JOURNAL_SSH_CONFIG`. Verify the mount, refusal boundaries,

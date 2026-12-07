@@ -90,7 +90,9 @@ Allowed status values are Not started, Authorized, In progress, Blocked, Awaitin
 
 OR01 engineering was accepted and integrated at `9849b950e2163b049677e7fa1b0d62fe4d533aa4` on the reviewed tree `d09d0efcb1fabae23e7a19b858abdfa642813ae9`. The numbered register remains 33 of 33 integrated. Operational qualification continues under `catalyst-v2-9kg.78.4` and journal shipping under `catalyst-v2-bgl.18.14`. [Report 127](000-aars/127-AA-AACR-or01-independent-recovery-commissioning.md) · [Guarded merge receipt](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/274#issuecomment-7473471212)
 
-OR02 installed the integrated source gateway. The serving key mirror shares the primary disk, and the installed source audit omitted command exit status. The recovery and journal obligations remain open. [Report 128](000-aars/128-AA-AACR-or02-independent-recovery-qualification.md)
+OR02 installed the integrated source gateway. The serving key mirror shares the primary disk, and the installed source audit omitted command exit status. The recovery and journal obligations remain open. [Report 128](000-aars/128-AA-AACR-or02-independent-recovery-qualification.md) OR02 engineering subsequently integrated at `55a268664363aa654af4e97a8adba9a93579b9a0` on the reviewed tree. [Guarded merge receipt](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/275#issuecomment-7492981205)
+
+OR02.1 installed the accepted outcome audit and qualified authenticated synthetic transport from the receiving host. The live document-key mirror remains on the source device. Recovery and release remain held. [Report 129](000-aars/129-AA-AACR-or02-1-independent-recovery-qualification.md)
 
 ## Consolidated historical records
 

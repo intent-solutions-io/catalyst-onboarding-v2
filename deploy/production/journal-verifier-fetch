@@ -1,0 +1,12 @@
+#!/bin/sh
+# The verifier supplies the packet ID on stdin and expects the signed packet on stdout.
+set -eu
+[ "$#" -eq 0 ] || exit 64
+case "$0" in
+    /*) ;;
+    *) exit 64 ;;
+esac
+exec /usr/bin/ssh -F "${0%/*}/fetch-ssh.conf" -T \
+    -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none \
+    -o StrictHostKeyChecking=yes -o ClearAllForwardings=yes -o ForwardAgent=no \
+    -o RemoteCommand=fetch-stored-v2 journal-receiver
