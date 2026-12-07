@@ -916,6 +916,24 @@ record the unresolved conflict and keep the affected work paused. Do not infer c
 6. Use the [exact-revision acceptance and merge procedure](#23-numbered-remediation-pre-merge-acceptance). After verifying the resulting main, record the acceptance and merge evidence, record the authorized Bead disposition, and synchronize the shared tracker. Close a completed initiative only when its criteria are met. Where the owner accepts an engineering milestone and explicitly carries operations on the same open Bead, record the remaining work, its owner and its limits. An unmet engineering acceptance criterion still blocks the handoff.
 7. Retire the integrated branch and its worktree under the applicable deletion authority, preserve unique work and resynchronize main. Before taking the next slot, verify the predecessor’s shared acceptance and closure or authorized carry-forward, branch and worktree disposition, current main and absence of a competing implementation PR. Record the actual sequence and any discrepancy. If production verification is an acceptance criterion, retain the initiative until that evidence is recorded.
 
+**Ordinary integration preflight.** Repeat the single-slot inventory immediately before marking the selected PR ready and invoking the existing merge guard. Another PR or a new base can appear after the branch-opening preflight. From the checked-out candidate run:
+
+```bash
+python3 scripts/check_integration_slot.py --pr "$pr" --bead "$active_bead" \
+  --base "$approved_base" --candidate "$reviewed_head"
+```
+
+The checker reads every page of open repository PRs, requires the sole ordinary candidate on the selected canonical branch, and compares its exact base/head to live main and the local commit. A second PR, changed base or unavailable inventory stops this ordinary route. Preserve both efforts. If an additional PR is unrelated or explicitly covered by a prior, current, scoped owner exception, establish that fact under the [conflict procedure](#resolving-a-conflict-or-requesting-an-exception) and verify the specific route and return conditions. There is no routine override. Include the decision and actual pre-merge observation in the existing PR receipt. The read cannot atomically lock GitHub against a later PR opening and does not see unpublished work; retain §8.2 preflight, the existing exact-head guard, full applicable checks and verified integration.
+
+Inspect newly shared migration numbers before independent review. The local form compares immutable trees and can run before PR publication:
+
+```bash
+python3 scripts/check_integration_slot.py --migration-review-only \
+  --base "$approved_base" --candidate "$candidate"
+```
+
+For Catalyst's conventional app migration directories, the tool identifies a numeric group only when the candidate introduces a new member and that group has multiple filenames in the same app. This is a review signal. An explicit Django merge can legitimately join siblings. Inspect the dependency edges, actual Django conflict/leaf results, migration order and any required PostgreSQL effects or recovery controls. Include the exact `[group: ...]` marker(s) printed by the tool in the candidate's normal Migration handoff, with `[Django graph PASS: receipt:<id>]` and `[PostgreSQL PASS: receipt:<id>]` pointing to the actual verification for these inputs. Independent reviewers must open the evidence and verify the resulting graph, real database scope, positive disposition and any remaining release limitations. The final check refuses a missing, inconsistent or differently scoped handoff. It compares the committed AAR with the pinned PR and checks for the evidence locators; the enclosing exact review and required hosted verification establish their applicability. An unresolved conflict or unavailable proof stays held. Preserve earlier accepted siblings and names in unrelated apps. The ordinary pre-merge invocation repeats the filename signal. Existing Django migration, application and database checks continue to decide their own invariants.
+
 Parallel feature branches, stacked or concurrent implementation PRs, hidden worktrees, unrelated changes,
 competing agent implementations, premature Bead closure, and direct-main or review/CI bypass are prohibited.
 A draft PR is a handoff for review. An independent reviewer may inspect the active branch and run isolated
