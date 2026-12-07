@@ -619,6 +619,20 @@ PYTEST_ARGS='tests/test_acceptance.py' scripts/test.sh
 
 **Efficiency scorecard.** Every AAR includes the SDLC and CI/CD efficiency section in its template. State the UTC observation window, population and sources. Use measured runner job-seconds, workflow wall time, local duration, tests and category, cache-hit denominator, cancelled/superseded spend, retained artifact bytes, and time to verified readiness where available. Record attributable usage, billed amounts, escaped defects, security findings and agent compute only where there is supporting evidence; distinguish missing telemetry, gross usage and billed net. Link the decision and future Bead when a metric suggests a change. See [096](000-aars/096-AA-AACR-remediation-a06-operator-authority-effects-and-engineering-efficiency.md) for the first December baseline.
 
+### 5.8 Observing merge enforcement and possible evidence reuse
+
+For the December 7 main ruleset, strict GitHub Actions checks cover documentation, runtime and image scanning. GitHub requires a PR and linear history and blocks force updates and deletion. The independent specialist decisions, owner grant, expiry, sole development slot, local worktree disposition and guarded integration still need the operator's separate evidence. Consult the current applicable rules and full ruleset, including expected check source and exemptions, before relying on this dated observation. A release-tag CI check has a separate purpose. [G11 inspection and proposed hosted control](000-aars/125-AA-AACR-g11-merge-enforcement.md)
+
+The shadow observer compares committed Git inputs for CI research only. Keep the present required checks for every outcome. In a protected operator checkout with independently obtained Git objects and trusted Git, GitHub CLI and interpreter binaries, obtain the current base and open PR head directly from the canonical repository. Extract the observer from that accepted base to a private temporary directory outside the candidate checkout. Verify the approved policy digest from an independent trusted record before executing. Never source a PR's code, runner environment, executable paths, merge-status comments or proposed classification as authority. For example, with trusted `PR`, `BASE`, `HEAD_SHA`, `OBSERVER_DIR` and `POLICY_SHA256` already established, the read-only observer invocation is:
+
+```sh
+git --no-replace-objects show "$BASE:scripts/ci_shadow.py" > "$OBSERVER_DIR/observer.py" &&
+  printf '%s  %s\n' "$POLICY_SHA256" "$OBSERVER_DIR/observer.py" | sha256sum --check --status &&
+  python3 -I -B "$OBSERVER_DIR/observer.py" --base "$BASE" --candidate "$HEAD_SHA" --pr "$PR"
+```
+
+Each observation is point-in-time. A missing protected policy, changed main/PR/test merge, fork, incomplete Git graph or uncertain scope means ordinary full verification. Offline historical comparisons use `--replay` in place of `--pr` and carry no live-source assurance. An apparent new narrative report plus index and register edits still consumes fresh document, disclosure, secret, role and applicable architecture/runtime checks. A structural match gives no permission to skip a check, republish an old register with a new SHA or promote a PR artifact as a main attestation. Re-evaluate new content and external advisory inputs. A hosted merge-control or reuse change requires separate owner authorization and validation of its full trust and recovery path. [Shadow observer](../scripts/ci_shadow.py)
+
 ## 6. Product jobs are not development hooks
 
 The application's inbox polling, reminders, signing checks and provisioning are durable service jobs

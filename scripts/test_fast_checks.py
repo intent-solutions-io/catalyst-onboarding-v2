@@ -1,6 +1,7 @@
 """Host-side integration checks for Git index handling and Beads hook chaining (no database)."""
 
 import json
+from contextlib import chdir
 import os
 from pathlib import Path
 import shlex
@@ -9,7 +10,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
+from scripts import ci_shadow
 from scripts.install_fast_checks import install_chain
 
 CHECKER = Path(__file__).with_name("check_staged.py")
@@ -1033,6 +1036,223 @@ class IntegrationSlotChecks(unittest.TestCase):
             (root / "live-base").write_text(base)
             git("switch", "-q", "--detach", head)
             self.assertEqual(check([[row]]).returncode, 1)
+
+
+class ShadowInputChecks(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.policy = Path(ci_shadow.__file__).resolve()
+        self.index = ci_shadow.INDEX.decode()
+        self.register = ci_shadow.REGISTER.decode()
+        self.new = "000-docs/000-aars/125-AA-AACR-g11.md"
+        self.old = "000-docs/000-aars/124-AA-AACR-g10.md"
+        self.git("init", "-q")
+        self.git("config", "core.hooksPath", ".git/hooks")
+        self.git("config", "user.name", "Synthetic shadow observer")
+        self.git("config", "user.email", "checks@example.test")
+        for path in (self.index, self.register, self.old):
+            self.write(path, "Prior " + path)
+        self.write(ci_shadow.POLICY, self.policy.read_text())
+        self.base = self.commit()
+        for path in (self.index, self.register, self.new):
+            self.write(path, "Changed " + path)
+        self.head = self.commit()
+
+    def git(self, *args):
+        return subprocess.check_output(
+            ["git", *args], cwd=self.root, stderr=subprocess.DEVNULL, text=True
+        ).strip()
+
+    def write(self, path, value):
+        dest = self.root / path
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(value)
+
+    def commit(self):
+        self.git("add", "-A")
+        self.git("commit", "-qm", "Synthetic immutable inputs")
+        return self.git("rev-parse", "HEAD")
+
+    def observe(self, base, head):
+        run = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                str(self.policy),
+                "--replay",
+                "--base",
+                base,
+                "--candidate",
+                head,
+            ],
+            cwd=self.root,
+            text=True,
+            capture_output=True,
+        )
+        result = json.loads(run.stdout)
+        self.assertFalse(result["reuse_authorized"])
+        self.assertTrue(result["new_main_attestation_required"])
+        self.assertEqual(result["existing_checks"], "all_required")
+        return run.returncode, result
+
+    def test_narrative_replay_uses_immutable_git_and_never_waives_fresh_evidence(self):
+        self.write(self.new, "uncommitted material")
+        code, result = self.observe(self.base, self.head)
+        self.assertEqual(code, 0)
+        self.assertEqual(result["input_shape"], "new_narrative_report")
+        self.assertEqual(result["changed_paths"], 3)
+        self.assertEqual(result["observation"], "offline_replay")
+        self.assertEqual(
+            result["candidate_tree"], self.git("rev-parse", self.head + "^{tree}")
+        )
+        for start, end in [
+            (self.head, self.base),
+            (self.base, "HEAD"),
+            ("0" * 40, self.head),
+            (self.head, self.head),
+        ]:
+            with self.subTest(start=start, end=end):
+                code, result = self.observe(start, end)
+                self.assertEqual(code, 1)
+                self.assertEqual(result["input_shape"], "full_or_unknown")
+
+    def test_code_policy_dependencies_migrations_security_fixtures_and_unknown_paths_take_full_lane(
+        self,
+    ):
+        for path, group in [
+            ("applications/models.py", "application"),
+            (".github/workflows/ci.yml", "governance_or_checks"),
+            (ci_shadow.POLICY, "governance_or_checks"),
+            (
+                "000-docs/009-DR-STND-developer-workflow-and-quality-contract.md",
+                "governance_or_checks",
+            ),
+            ("requirements/base.txt", "dependencies_or_toolchain"),
+            ("applications/migrations/0099_test.py", "migration"),
+            ("deploy/production/profile.yaml", "deployment_or_image"),
+            ("correspondence/proofs.py", "security_or_privacy"),
+            ("tests/conftest.py", "tests_or_fixtures"),
+            ("workflow/effects.py", "external_effects"),
+            ("unclassified.thing", "unknown"),
+        ]:
+            with self.subTest(path=path):
+                self.git("switch", "-q", "--detach", self.head)
+                self.write(path, "new content")
+                code, result = self.observe(self.base, self.commit())
+                self.assertEqual(code, 0)
+                self.assertIn(group, result["categories"])
+                self.assertEqual(result["input_shape"], "full_or_unknown")
+
+    def test_narrative_lookalikes_moves_modes_copies_or_reused_numbers_are_conservative(
+        self,
+    ):
+        for change in (
+            "rename",
+            "executable",
+            "symlink",
+            "delete",
+            "copy",
+            "reuse_number",
+            "two",
+            "missing_index",
+        ):
+            with self.subTest(change=change):
+                self.git("switch", "-q", "--detach", self.head)
+                new = self.root / self.new
+                if change == "rename":
+                    (self.root / self.old).replace(new)
+                elif change == "executable":
+                    new.chmod(0o755)
+                elif change == "symlink":
+                    new.unlink()
+                    new.symlink_to("elsewhere")
+                elif change == "delete":
+                    new.unlink()
+                elif change == "copy":
+                    new.write_bytes((self.root / self.old).read_bytes())
+                elif change == "reuse_number":
+                    new.rename(new.with_name("124-AA-AACR-new.md"))
+                elif change == "two":
+                    self.write("000-docs/000-aars/126-AA-AACR-extra.md", "additional")
+                else:
+                    self.git("restore", "--source", self.base, "--", self.index)
+                code, result = self.observe(self.base, self.commit())
+                self.assertEqual(code, 0)
+                self.assertEqual(result["input_shape"], "full_or_unknown")
+
+    def test_live_contract_requires_protected_source_and_stable_host_coordinates(self):
+        repo = {"full_name": ci_shadow.REPO}
+        row = {
+            "number": 7,
+            "state": "open",
+            "base": {"ref": "main", "repo": repo, "sha": self.base},
+            "head": {"repo": repo, "sha": self.head},
+        }
+        virtual = "1" * 40
+
+        def ref(sha):
+            return {"object": {"sha": sha}}
+
+        test = {
+            "sha": virtual,
+            "parents": [{"sha": self.base}, {"sha": self.head}],
+            "tree": {"sha": self.git("rev-parse", self.head + "^{tree}")},
+        }
+        base_ep, head_ep, merge_ep = (
+            "git/ref/heads/main",
+            "git/ref/pull/7/head",
+            "git/ref/pull/7/merge",
+        )
+        data = {
+            base_ep: ref(self.base),
+            "pulls/7": row,
+            head_ep: ref(self.head),
+            merge_ep: ref(virtual),
+            "git/commits/" + virtual: test,
+        }
+        other = self.root / "untrusted.py"
+        other.write_text("Different classifier")
+        with (
+            chdir(self.root),
+            patch.object(ci_shadow, "api", side_effect=data.__getitem__),
+        ):
+            self.assertEqual(
+                ci_shadow.verify_live(self.policy, 7, self.base, self.head), virtual
+            )
+            with self.assertRaises(ValueError):
+                ci_shadow.verify_live(other, 7, self.base, self.head)
+        for key, invalid in [
+            (base_ep, ref(self.head)),
+            ("pulls/7", {**row, "state": "closed"}),
+            (
+                "pulls/7",
+                {
+                    **row,
+                    "head": {
+                        "repo": {"full_name": "separate/repository"},
+                        "sha": self.head,
+                    },
+                },
+            ),
+            (head_ep, ref(self.base)),
+            (
+                "git/commits/" + virtual,
+                {**test, "parents": [{"sha": self.head}, {"sha": self.base}]},
+            ),
+            ("git/commits/" + virtual, {**test, "tree": {"sha": self.base}}),
+        ]:
+            with (
+                self.subTest(key=key),
+                chdir(self.root),
+                patch.object(
+                    ci_shadow, "api", side_effect={**data, key: invalid}.__getitem__
+                ),
+                self.assertRaises(ValueError),
+            ):
+                ci_shadow.verify_live(self.policy, 7, self.base, self.head)
 
 
 if __name__ == "__main__":
