@@ -747,5 +747,112 @@ class EngineeringClosureChecks(unittest.TestCase):
         self.assertEqual(self.run_gate(*args).returncode, 1)
 
 
+class InterruptedCheckoutChecks(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.bead = "catalyst-v2-example.2"
+        self.git("init", "-q", "-b", "docs/" + self.bead + "-work")
+        self.git("config", "core.hooksPath", str(self.root / "no-hooks"))
+        self.git("config", "user.name", "Synthetic operator")
+        self.git("config", "user.email", "test@example.test")
+        (self.root / "tracked").write_text("baseline\n")
+        self.git("add", "tracked")
+        self.git("commit", "-qm", "Baseline")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+
+    def git(self, *args):
+        return subprocess.check_output(
+            ["git", *args], cwd=self.root, text=True, stderr=subprocess.DEVNULL
+        ).strip()
+
+    def observe(self, directory=None):
+        out = subprocess.check_output(
+            [sys.executable, str(CHECKER.with_name("handoff_state.py")), self.bead],
+            cwd=directory or self.root,
+            text=True,
+        )
+        self.assertNotIn(str(self.root), out)
+        self.assertNotIn("sensitive-name", out)
+        return json.loads(out)
+
+    def test_dirty_index_working_content_and_untracked_paths_stay_separate(self):
+        initial = self.observe()
+        self.assertTrue(initial["branch_names_bead"])
+        self.assertEqual(initial["cached_origin_main"], initial["head"])
+        self.assertEqual(
+            (initial["staged"], initial["unstaged"], initial["ordinary_untracked"]),
+            (0, 0, 0),
+        )
+        (self.root / "tracked").write_text("staged\n")
+        self.git("add", "tracked")
+        (self.root / "tracked").write_text("unstaged A\n")
+        (self.root / "sensitive-name\nwith\ttab").write_text("uncaptured B\n")
+        index = self.root / ".git/index"
+        index_before = (index.stat().st_mtime_ns, index.read_bytes())
+        dirty = self.observe()
+        self.assertEqual(
+            (dirty["staged"], dirty["unstaged"], dirty["ordinary_untracked"]), (1, 1, 1)
+        )
+        self.assertNotEqual(
+            initial["index_entries_sha256"], dirty["index_entries_sha256"]
+        )
+        (self.root / "tracked").write_text("unstaged C\n")
+        self.assertEqual(
+            dirty, self.observe()
+        )  # An index identity cannot certify working bytes.
+        self.assertEqual((index.stat().st_mtime_ns, index.read_bytes()), index_before)
+        self.assertEqual(
+            (self.root / "sensitive-name\nwith\ttab").read_text(), "uncaptured B\n"
+        )
+
+    def test_detached_locked_worktree_and_missing_base_remain_visible(self):
+        self.git("update-ref", "-d", "refs/remotes/origin/main")
+        self.git("worktree", "add", "-q", "--detach", "linked", "HEAD")
+        self.git("worktree", "lock", "--reason", "sensitive-name", "linked")
+        self.git("init", "-q", "unregistered")
+        self.git(
+            "-C",
+            "unregistered",
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=nested@example.test",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "Unrelated repository",
+        )
+        outer = self.observe()
+        self.assertEqual(
+            (
+                outer["ordinary_untracked"],
+                outer["untracked_registered_worktrees"],
+                outer["untracked_opaque_directories"],
+            ),
+            (0, 1, 1),
+        )
+        sub = self.root / "empty-directory"
+        sub.mkdir()
+        self.assertEqual(self.observe(sub), outer)
+        self.git("-C", "linked", "update-index", "--assume-unchanged", "tracked")
+        state = self.observe(self.root / "linked")
+        self.assertEqual(
+            (
+                state["attached"],
+                state["branch_names_bead"],
+                state["linked_worktree"],
+                state["locked"],
+            ),
+            (False, False, True, True),
+        )
+        self.assertIsNone(state["cached_origin_main"])
+        self.assertEqual(state["limited_index_entries"], 1)
+        self.assertIn("locked", self.git("worktree", "list", "--porcelain"))
+
+
 if __name__ == "__main__":
     unittest.main()
