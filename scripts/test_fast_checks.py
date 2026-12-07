@@ -561,5 +561,191 @@ Merge route: owner-exact
                 self.assertIn("PR handoff refused", result.stderr)
 
 
+class EngineeringClosureChecks(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.data = self.root / "fixture.json"
+        self.bead = "catalyst-v2-sample"
+        self.owed = "catalyst-v2-9kg.78.4"
+        self.origin = "https://github.com/intent-solutions-io/catalyst-onboarding-v2"
+        self.report = "000-docs/000-aars/122-AA-AACR-fixture.md"
+        self.env = {
+            **os.environ,
+            "PATH": str(self.root) + os.pathsep + os.environ["PATH"],
+        }
+        realgit = shutil.which("git")
+        self.git = lambda *cmd: subprocess.check_output(
+            [realgit, *cmd], cwd=self.root, text=True, stderr=subprocess.DEVNULL
+        ).strip()
+        self.git("init", "-q")
+        self.git("config", "core.hooksPath", str(self.root / "unused-hooks"))
+        self.git("config", "user.name", "Closure fixture")
+        self.git("config", "user.email", "example@example.test")
+        self.git("remote", "add", "origin", self.origin)
+        self.git("commit", "--allow-empty", "-qm", "Synthetic base")
+        self.base = self.git("rev-parse", "HEAD")
+        for tool, script in {
+            "bd": "assert args[:2]==['--sandbox','--readonly'] and args[-1]=='--json'\nprint(json.dumps(data[' '.join(args[2:-1])]))",
+            "git": f"if 'ls-remote' in args:\n assert args[-3:]==['ls-remote','origin','refs/heads/main']; print(data['remote']+'\\trefs/heads/main')\nelse:\n os.execv({realgit!r}, [{realgit!r},*args])",
+            "gh": "assert args[:4]==['pr','view','42','--repo']; print(json.dumps(data['pr']))",
+        }.items():
+            executable = self.root / tool
+            executable.write_text(
+                f"#!{sys.executable}\nimport json, os, sys\nfrom pathlib import Path\nargs=sys.argv[1:]\ndata=json.loads(Path({str(self.data)!r}).read_text())\n"
+                + script
+                + "\n"
+            )
+            executable.chmod(0o755)
+        self.selected = {
+            "id": self.bead,
+            "title": "Correct governance evidence",
+            "status": "in_progress",
+            "description": "Verify the closure contract.",
+            "acceptance_criteria": "Publish the canonical corrective report, two exact-revision reviews and all applicable hosted checks. Record production HOLD.",
+        }
+        self.follow = {
+            "id": self.owed,
+            "title": "Restore",
+            "status": "in_progress",
+            "description": "Custodian and verifier own the independent restore.",
+            "acceptance_criteria": "Observe a protected restore.",
+            "assignee": "synthetic-recovery-operator",
+        }
+        self.rows = {
+            "where": {"prefix": "catalyst-v2", "path": str(self.root / ".beads")},
+            "dolt remote list": [
+                {"name": "origin", "url": "git+" + self.origin, "status": "ok"}
+            ],
+            "show " + self.bead: [self.selected],
+            "show " + self.owed: [self.follow],
+        }
+        original = self.run_gate("--snapshot")
+        self.assertEqual(original.returncode, 0, original.stderr)
+        path = self.root / self.report
+        path.parent.mkdir(parents=True)
+        path.write_text("# Synthetic report\n\n" + original.stdout)
+        self.git("add", "--", self.report)
+        self.git("commit", "-qm", "Synthetic candidate")
+        self.head = self.git("rev-parse", "HEAD")
+        self.integrated = self.git(
+            "commit-tree",
+            self.git("rev-parse", "HEAD^{tree}"),
+            "-p",
+            self.base,
+            "-m",
+            "Synthetic reviewed squash",
+        )
+        self.git("update-ref", "refs/remotes/origin/main", self.integrated)
+        self.rows["pr"] = {
+            "number": 42,
+            "state": "MERGED",
+            "baseRefName": "main",
+            "baseRefOid": self.base,
+            "headRefOid": self.head,
+            "headRefName": "docs/" + self.bead + "-closure",
+            "mergeCommit": {"oid": self.integrated},
+            "body": f"[Candidate report 122]({self.origin}/blob/{self.head}/{self.report})",
+        }
+        self.rows["remote"] = self.integrated
+        self.args = [
+            "--pr",
+            "42",
+            "--candidate",
+            self.head,
+            "--base",
+            self.base,
+            "--integrated",
+            self.integrated,
+            "--report",
+            self.report,
+        ]
+
+    def run_gate(self, *args):
+        self.data.write_text(json.dumps(self.rows))
+        return subprocess.run(
+            [
+                sys.executable,
+                str(CHECKER.with_name("check_engineering_closure.py")),
+                "--tracker-workspace",
+                str(self.root),
+                "--bead",
+                self.bead,
+                *args,
+            ],
+            cwd=self.root,
+            env=self.env,
+            text=True,
+            capture_output=True,
+        )
+
+    def test_integrated_engineering_scope_with_an_accountable_open_operation(self):
+        self.follow.update(status="blocked", notes="New operational observation")
+        result = self.run_gate(*self.args)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("remains open", result.stdout)
+        self.assertEqual(self.git("rev-parse", "HEAD"), self.head)
+
+    def test_missing_obligation_or_in_scope_operational_criteria_hold_closure(self):
+        for record, key, value in [
+            (
+                self.selected,
+                "acceptance_criteria",
+                self.selected["acceptance_criteria"]
+                + " Verify live recipient delivery.",
+            ),
+            (
+                self.selected,
+                "description",
+                "The initiative includes an applicant business outcome.",
+            ),
+            (self.follow, "status", "closed"),
+            (self.follow, "assignee", ""),
+            (self.follow, "assignee", "other"),
+            (
+                self.follow,
+                "acceptance_criteria",
+                "An unreviewed replacement obligation.",
+            ),
+        ]:
+            with self.subTest(key=key, value=value):
+                old = record[key]
+                record[key] = value
+                self.assertEqual(self.run_gate(*self.args).returncode, 1)
+                record[key] = old
+        self.rows["show " + self.owed] = []
+        self.assertEqual(self.run_gate(*self.args).returncode, 1)
+
+    def test_draft_different_tree_or_changed_main_cannot_settle_the_bead(self):
+        for key, value in [
+            ("state", "OPEN"),
+            ("baseRefOid", self.head),
+            ("headRefName", "docs/catalyst-v2-other-case"),
+            ("body", "different report"),
+        ]:
+            with self.subTest(key=key):
+                old = self.rows["pr"][key]
+                self.rows["pr"][key] = value
+                self.assertEqual(self.run_gate(*self.args).returncode, 1)
+                self.rows["pr"][key] = old
+        self.rows["remote"] = self.base
+        self.assertEqual(self.run_gate(*self.args).returncode, 1)
+        alternate = self.git(
+            "commit-tree",
+            self.git("rev-parse", self.base + "^{tree}"),
+            "-p",
+            self.base,
+            "-m",
+            "Different content",
+        )
+        self.rows["remote"] = alternate
+        self.rows["pr"]["mergeCommit"]["oid"] = alternate
+        self.git("update-ref", "refs/remotes/origin/main", alternate)
+        args = self.args.copy()
+        args[args.index(self.integrated)] = alternate
+        self.assertEqual(self.run_gate(*args).returncode, 1)
+
+
 if __name__ == "__main__":
     unittest.main()
