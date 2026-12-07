@@ -408,7 +408,10 @@ Apply `journal-source/native-no-payload-log.patch` to the copy with
 Install the verified output at the existing native helper path. A different
 upstream revision needs review. Preserve the explicit container log driver
 `none` across estate reinstalls. Retain ordinary invocation and disposition
-audit. Verify that native sudo grants disable input/output recording and that
+audit. The two journal roles use sudo's `log_exit_status`. Before enrollment,
+exercise success and refusal with isolated synthetic inputs and correlate each
+invocation with its exit status in the host audit log. Verify that native
+sudo grants disable input/output recording and that
 no other session recorder or log collector spools the clear stream. Verify
 effective container logging on a synthetic operation before enrollment.
 

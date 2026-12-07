@@ -72,7 +72,16 @@ python3 - "$tmp/rules.json" <<'PY'
 import json
 import sys
 
-rules = json.load(open(sys.argv[1]))["User_Specs"]
+policy = json.load(open(sys.argv[1]))
+roles = {"catalyst-journal", "catalyst-journal-seal"}
+defaults = policy["Defaults"]
+assert len(defaults) == len(roles)
+for entry in defaults:
+    (binding,) = entry["Binding"]
+    roles.remove(binding["username"])
+    assert {"log_exit_status": True} in entry["Options"]
+    assert {"env_reset": True} in entry["Options"] and {"setenv": False} in entry["Options"]
+rules = policy["User_Specs"]
 assert len(rules) == 2
 expected = [
     ("catalyst-journal", "catalyst-journal-seal", "/usr/local/libexec/catalyst-journal/sealed-source", {"export-sealed-v2", "ack-verified-v2"}),

@@ -100,7 +100,8 @@ Every document in this directory is **preliminary and subject to review** until 
 | [124-AA-AACR-g10-integration-discipline.md](000-aars/124-AA-AACR-g10-integration-discipline.md) | December integration discipline | Integrated, see register 090 |
 | [125-AA-AACR-g11-merge-enforcement.md](000-aars/125-AA-AACR-g11-merge-enforcement.md) | Merge and branch enforcement | Integrated, see register 090 |
 | [126-AA-AACR-g12-governance-recovery.md](000-aars/126-AA-AACR-g12-governance-recovery.md) | Cross-session governance recovery | Engineering accepted, see register 090 |
-| [127-AA-AACR-or01-independent-recovery-commissioning.md](000-aars/127-AA-AACR-or01-independent-recovery-commissioning.md) | Independent recovery commissioning | Candidate, production HOLD |
+| [127-AA-AACR-or01-independent-recovery-commissioning.md](000-aars/127-AA-AACR-or01-independent-recovery-commissioning.md) | Independent recovery commissioning | Engineering integrated, production HOLD |
+| [128-AA-AACR-or02-independent-recovery-qualification.md](000-aars/128-AA-AACR-or02-independent-recovery-qualification.md) | Independent journal, custody and recovery qualification | Candidate, production HOLD |
 
 Allocate the next global number after the highest filed or reserved document. Check the final numbered row above and the reservations in [register 090](090-RA-REFF-remediation-register.md) before assigning it. Numbers 040–086 belong to the historical audit, including restricted originals.
 
