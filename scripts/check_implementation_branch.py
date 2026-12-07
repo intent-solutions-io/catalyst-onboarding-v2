@@ -30,27 +30,7 @@ def read(*args, cwd=None):
     return result.stdout.strip()
 
 
-def check(bead, workspace):
-    ref = read("git", "symbolic-ref", "--quiet", "HEAD")
-    if not ref.startswith("refs/heads/"):
-        raise AssociationError("HEAD is outside the local branch namespace")
-    read("git", "rev-parse", "--verify", ref + "^{commit}")
-    branch = ref.removeprefix("refs/heads/")
-    kind, _, name = branch.partition("/")
-    if not bead.startswith("catalyst-v2-") or not name.startswith(bead + "-"):
-        raise AssociationError(
-            "current branch does not name the exact selected Catalyst Bead"
-        )
-    scope = name[len(bead) + 1 :]
-    if kind not in TYPES or "/" in scope or not any(char.isalnum() for char in scope):
-        raise AssociationError(
-            "expected an allowed branch type and a descriptive scope"
-        )
-    if not ORIGIN.fullmatch(read("git", "remote", "get-url", "origin")):
-        raise AssociationError(
-            "checkout origin is outside the canonical Catalyst repository"
-        )
-
+def verified_tracker(workspace):
     def tracker(*args):
         return json.loads(
             read("bd", "--sandbox", "--readonly", *args, "--json", cwd=workspace)
@@ -80,6 +60,31 @@ def check(bead, workspace):
         raise AssociationError(
             "tracker origin configuration is unavailable or inconsistent"
         )
+    return tracker
+
+
+def check(bead, workspace):
+    ref = read("git", "symbolic-ref", "--quiet", "HEAD")
+    if not ref.startswith("refs/heads/"):
+        raise AssociationError("HEAD is outside the local branch namespace")
+    read("git", "rev-parse", "--verify", ref + "^{commit}")
+    branch = ref.removeprefix("refs/heads/")
+    kind, _, name = branch.partition("/")
+    if not bead.startswith("catalyst-v2-") or not name.startswith(bead + "-"):
+        raise AssociationError(
+            "current branch does not name the exact selected Catalyst Bead"
+        )
+    scope = name[len(bead) + 1 :]
+    if kind not in TYPES or "/" in scope or not any(char.isalnum() for char in scope):
+        raise AssociationError(
+            "expected an allowed branch type and a descriptive scope"
+        )
+    if not ORIGIN.fullmatch(read("git", "remote", "get-url", "origin")):
+        raise AssociationError(
+            "checkout origin is outside the canonical Catalyst repository"
+        )
+
+    tracker = verified_tracker(workspace)
     records = tracker("show", bead)
     if (
         len(records) != 1

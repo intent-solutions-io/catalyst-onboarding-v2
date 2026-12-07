@@ -101,6 +101,25 @@ provisioning. To claim unattended onboarding, join the required milestones, acto
 the same route and window. Synthetic tests, merge metadata, image provenance, configuration and process
 health each support only the specific claims for which the evidence was collected.
 
+**Completion decisions.** Record the highest claim actually evidenced for the named capability, environment and observation window. A proposed change needs a dated proposal. Local verification names the exercised boundary and its environment. Independent review identifies a separate reviewer, revision and disposition. Hosted verification requires the applicable successful checks on the candidate. Approval names the authorized decision-maker, scope and revision. Integration requires a verified merge. Deployment and activation use separate running-artifact and effective-configuration receipts. A demonstrated business outcome also needs the required case- or obligation-bound milestones, beneficiary and external observations, with interventions and unknowns accounted for. Hosted tests of a synthetic applicant may demonstrate the synthetic outcome. An operational observation can establish one live control while the broader release or business objective remains on hold.
+
+For the bounded final numbered engineering window, retain the synchronized issue's original scope and the open recovery obligation at selection. Before independent review, run the following command on the feature checkout. Compare its fields with the original selection and follow-up, then include its output in the candidate AAR. The fingerprints bind the exact issue ID, title, description and acceptance criteria, plus the recovery assignment. Keep the primary tracker records restricted where appropriate.
+
+```bash
+python3 scripts/check_engineering_closure.py --snapshot --bead "$bead" \
+  --tracker-workspace "$tracker_workspace"
+```
+
+After the exact-revision reviews, authority decision, applicable hosted gates and guarded merge, fetch main. Immediately before recording engineering closure in the synchronized tracker, run the read-only check against the same candidate report.
+
+```bash
+python3 scripts/check_engineering_closure.py --pr "$pr" --bead "$bead" \
+  --candidate "$head" --base "$base" --integrated "$merge_sha" \
+  --report "$report" --tracker-workspace "$tracker_workspace"
+```
+
+Use the shared tracker synchronization procedure and compare the authoritative remote revision around this check. Stop on observed divergence and preserve unique work. A later concurrent write can invalidate the result because the Git, GitHub and Beads observations and closure are separate operations. This check compares the reviewed scopes to current tracker records and verifies the merged PR, its pinned report, parent, tree and fetched and remote main. Its automatic path recognizes only the final window's engineering criteria and assigned open recovery Bead. If the selected issue requires an operational or business result, preserve the open issue until authorized independent review validates that result in its required environment. A follow-up cannot absorb an unmet criterion. Missing, changed or conflicting evidence stops closure for review. Apply existing synchronization, independently verified acceptance and cleanup requirements in §2.3.
+
 **Owner authorization.** Record the dated owner instruction, attributable source, exact approved action
 and scope, limitations, and subsequent superseding decisions. Classify each decision as **Verified**
 (direct attributable instruction corroborated), **Recorded but independently unverified** (a secondary

@@ -1,0 +1,72 @@
+# Catalyst Remediation G08 — Feature Completion Evidence
+
+December 7, 2026 UTC. An engineering Bead may close when its own reviewed criteria are satisfied and the agreed operating obligation remains separately owned. If the original criteria require a live result, integration leaves that Bead open. Production release remains on HOLD.
+
+## Finding and correction
+
+[Original audit 068](068-AA-AACR-feature-completion-evidence.md) identified the distinction at the December 4 audited revision. Workflow contract 009 already requires independent evidence of in-scope production results, a verified integrated tree, an accountable engineering decision and a synchronized Bead disposition. A12.1–A12.3 correctly retained the same recovery Bead after successive accepted engineering milestones. The final-window operator checked review, CI and integration before closing engineering Beads, but the close step did not compare the current issue scope to the reviewed one or read back the separately owed recovery work. This exposed a prospective premature-closure path. The examined records establish no erroneous historical closure. [Evidence contract](../009-DR-STND-developer-workflow-and-quality-contract.md#21-evidence-for-material-claims) · [A12.3](105-AA-AACR-a12-3-independent-recovery-and-privacy-containment.md)
+
+The candidate records a fingerprint of each original scope in the report before review. Following guarded integration, the operator's read-only check compares the reviewed candidate with current GitHub, remote main, fetched Git objects and the synchronized tracker. A changed criterion, lost assignment or missing follow-up stops the engineering close. An open or blocked recovery obligation can coexist with engineering acceptance. Deployment, unresolved human duty, legal judgment and provider completion each require their own authority and evidence. The operator still verifies authority, the two independent approvals and required checks through the existing PR receipt. The checker cannot grant acceptance, change Beads or certify the truth of a human observation. [Closure check](../../scripts/check_engineering_closure.py)
+
+## What each status establishes
+
+| Status | Evidence and boundary |
+|---|---|
+| Proposed | Dated proposal, intended effect and decision still required. |
+| Implemented | Retrievable source revision/tree with the committing behavior. |
+| Locally verified | Exact input, local environment, exercised boundary and observed result. Record simulated dependencies. |
+| Independently reviewed | Attributable independent review of this exact revision and its findings. |
+| Hosted verification passed | Applicable successful hosted checks on the candidate and its tested integration inputs. |
+| Approved | Authorized decision naming the revision, action, exclusions and any expiry. |
+| Integrated | Guard receipt, PR, approved base, resulting main revision and reviewed tree match. |
+| Deployed | Dated effective running revision/image, migration state and applicable roles. |
+| Activated | Effective setting, feature, authority or handler readback on each relevant serving process. |
+| Operationally verified | Dated observation of the specified real control/effect, population, failures and recovery limits. |
+| Business outcome demonstrated | Linked milestones for the same case, beneficiary or operational obligation, with the environment, attributable interventions, boundary and remaining unknowns. |
+
+## Ten capability dispositions
+
+The following December 5–6 observations have different populations. An independently verified control, a single business outcome and a cohort-wide outcome each require evidence at that level.
+
+| Capability | Evidence the present record supports | Remaining evidence and responsible role |
+|---|---|---|
+| Autonomous onboarding | A02 verified one unattended native synthetic journey. At 06:52:59–06:53:09 UTC December 6, the read of all 81 active dossiers found 40 of 41 native-active cases with verified contact and adopted submission, bound admission/current assessment where required, independently observed signed agreements with custody, and evidence-backed mailbox activation. Of those 40, 25 had routine chains without recorded staff work, four recorded administrative recovery, and 11 had intervention or unresolved attribution. [A02](092-AA-AACR-remediation-a02-community-onboarding-outcomes.md) · [A13 census](106-AA-AACR-remediation-a13-applicant-backlog-accounting.md) | Core membership milestones are demonstrated for those 40. The fully unattended production count is unknown. No active case had verified external community access in that read. Applicant operations must corroborate actor history and separate community enablement. |
+| Existing-member protection | A13–A15 tested suppression of duplicate onboarding and a legitimate disjoint adoption. In a seven-source isolated exercise on each of two purposes, two valid inputs succeeded and 35 missing or contradictory inputs refused. [A15](108-AA-AACR-remediation-a15-first-generation-continuity.md) | Both serving roles lacked the required reconciliation mount at A15 readback. Source custodians and the release operator must establish current coverage, authority and individual scope before any live reuse. |
+| First credential delivery | Synthetic worker evidence covers one newly created, case-bound mailbox with a genuine first obligation, suppression of prior or uncertain sends and preservation of accepted SMTP through filing recovery. [A13](106-AA-AACR-remediation-a13-applicant-backlog-accounting.md) · [A14](107-AA-AACR-remediation-a14-independent-production-regressions.md) | Provisioning operations need matching mailbox creation, current owner, prior delivery reconciliation and the individual send receipt. SMTP acceptance leaves inbox receipt and credential use unproved. |
+| Correspondence | Of 21 aged associated replies, 14 linked to 11 accepted and filed staff sends, two had an informational disposition, and one had an accepted acknowledgment/referral. A subsequent reply lacked a verified substantive answer and three required human review. [A12.3 reconciliation](105-AA-AACR-a12-3-independent-recovery-and-privacy-containment.md) | Correspondence staff own the open reviews. Owner and counsel own the substantive referral. Primary and alternate operational coverage still require attributable acknowledgment. Avoid inferring delivered, read or resolved from an SMTP or filing receipt. |
+| Agreement custody | A December 5 database observation counted 113 verified instances and zero signed awaiting custody. Separately, all 34 aged issued envelopes examined on December 6 were awaiting applicants (19 NDAs, 15 User Agreements). These are different cohorts. [A11](101-AA-AACR-remediation-a11-agreement-custody-and-subject-bound-erasure.md) · [Provider readback](105-AA-AACR-a12-3-independent-recovery-and-privacy-containment.md) | Agreement operations retain provider-read, signer and document-custody duties. The recovery and custody operators need independently surviving keys before claiming readable custody after source loss. |
+| Model-purpose authorization | A14 exercised real PostgreSQL persistence, purpose checks and revocations in isolation. December 6 web and worker readbacks each refused six of seven purposes and permitted agent intent interpretation. [A14](107-AA-AACR-remediation-a14-independent-production-regressions.md) · [A12.3](105-AA-AACR-a12-3-independent-recovery-and-privacy-containment.md) | One approval proves only that scoped purpose. Privacy and contracting own provider assurances. Further suspension requires accountable correspondence coverage. New production terms need separate approval. |
+| Recovery | A12.1 retrieved a real independently held set and refused restoration before loading any application rows. On December 6 at 22:57 UTC the source authenticated backup anchor 1,192 of 1,213 entries. The independent acknowledged sequence was absent. [Actual drill](103-AA-AACR-a12-1-operational-recovery.md) | The receiving custodian and independent verifier must establish journal coverage, surviving document keys and a real isolated restore with suppression and effect reconciliation. Production recovery and release remain on HOLD. |
+| Monitoring | A13 commissioned the existing observer. Its scheduled 07:00 UTC source read reported the real warning with a 900-second interval and 2,700-second grace. Two tagged change notifications were accepted by the existing incident route. Separately, the owner acknowledged the synthetic DOWN and UP email messages at 10:58 p.m. Central December 5. The real 11:00 p.m. DOWN remained a live warning. [Commissioning](106-AA-AACR-remediation-a13-applicant-backlog-accounting.md) · [Notification exercise](105-AA-AACR-a12-3-independent-recovery-and-privacy-containment.md) | The monitoring operator owns continuity and actionable findings. A scheduled read or accepted alert cannot establish human response or a recovered application. |
+| Historical import continuity | A15's 09:21 UTC aggregate found 91 distinct legacy and 153 native envelope references. The 13 common references belonged to the same respective dossier. All 33 imported account dossiers had reservations. [A15 continuity](108-AA-AACR-remediation-a15-first-generation-continuity.md) | Source owners must resolve absent or conflicting alias, agreement, mailbox and correspondence history per obligation. These local joins establish neither external account control nor safe first delivery. |
+| Privacy lifecycle | For the audited historical request, a signed record accounted for local erasure and three external handoffs. Two had dated operator reports and the model-provider obligation remained outstanding. [A11 erasure evidence](101-AA-AACR-remediation-a11-agreement-custody-and-subject-bound-erasure.md) | Privacy operations must reconcile provider-specific scope and evidence, holds, retained records and the oldest restorable backup. The release owner retains enforcement activation. Neither a due date nor an operator report proves independently verified global deletion. |
+
+## Verification and limits
+
+The complete host-side governance module passed 18 tests in 22.222 seconds (22.35 seconds including process startup). Its three closure tests used real disposable Git commits, candidate and squash trees, synthetic merged-PR metadata and a read-only tracker adapter. A matched engineering scope with an assigned, blocked recovery Bead passed. A draft, a changed remote main or tree, a different PR-to-issue/report binding, an added live delivery criterion, changed issue scope, a closed or absent follow-up, and a removed or changed assignment refused. This retrospective scope check does not rerun CI or independently establish the content of a human approval. [Behavioral checks](../../scripts/test_fast_checks.py)
+
+A separate restricted reproduction compared 17 retained inputs, including the opening scopes, independent operational receipts and scope output. It verified all ten families in 0.005 seconds. Direct case histories and account data stay in restricted custody. The three required G07 checks and two independent approvals established its engineering acceptance at the reviewed tree. The G08 PR records its own independent review, successful or failed gates, elapsed time and runner utilization when available. No local PostgreSQL setup or provider requests were necessary. The first actual post-merge G08 closure readback belongs in the shared Bead and PR after approved integration; the synthetic pass cannot stand in for it.
+
+The operator must synchronize with the authorized shared tracker, compare its remote revision around the check and stop on detected divergence. GitHub, Git and the tracker do not participate in one atomic transaction. A subsequent concurrent update can invalidate the read. Recheck and reconcile any such change before advancing the slot, preserving unique tracker work. This bounded final-window checker applies no retention, release, applicant or provider action.
+
+## Engineering closure
+
+Reviewed engineering Bead: `catalyst-v2-9qf`
+Engineering scope SHA-256: `c3481e5c0aebb63a4488b5707472a22c92e441b2cf43153811aff7e439f31032`
+Open operational Bead: `catalyst-v2-9kg.78.4`
+Operational scope SHA-256: `6b757616977e22a29faed92665ef104f38fb86e2d8abb1f62857799bc6082d6d`
+
+## PR handoff
+
+Business acceptance: Preserve engineering-only closure with a separately accountable open operation and refuse an unmet criterion on the selected Bead.
+Verification: Eighteen host tests passed and ten historical capability dispositions were checked against restricted evidence. Exact hosted results follow in the PR.
+Migration: The checker reads existing Git, PR and tracker records. It introduces no schema or data migration.
+Privacy: Published aggregates and reviewed scope fingerprints exclude case histories, credentials and restricted tracker contents.
+Release prerequisites: The operator needs a synchronized authorized tracker, the independently reviewed scopes, the approved integration and fresh remote main readback. Production remains on HOLD.
+Rollback and external effects: Revert the tool and update the operator caller together through review. Preserve prior merge, closure and external-effect receipts and reconcile any disputed scope before further action.
+
+## Candidate verification and integration record
+
+This candidate starts at `206e54dc74d3036e5c705326ca32a73f6d40b4e3` on `docs/catalyst-v2-9qf-g08-completion-evidence`. Remediation Bead `catalyst-v2-9qf` links original audit `catalyst-v2-6dt.29`. The sole implementation PR carries the immutable candidate SHA, reviewed tree, independent findings, exact required check results, local elapsed time and measured hosted runner utilization. The scoped documentation checks include the canonical index, report links, register ancestry, disclosure, dependency and whitespace checks. GitHub runs its existing mandatory gates. Billing data is unavailable. [Implementation PR and receipts](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pulls?q=head%3Adocs/catalyst-v2-9qf-g08-completion-evidence)
+
+Engineering acceptance, integration and release have separate records. After a guarded integration, register 090 and the shared Bead record the merge SHA. The recovery Bead `catalyst-v2-9kg.78.4` retains the production HOLD. [Remediation register](../090-RA-REFF-remediation-register.md#remediation-status)
