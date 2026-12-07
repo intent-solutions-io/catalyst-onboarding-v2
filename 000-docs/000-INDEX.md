@@ -93,7 +93,8 @@ Every document in this directory is **preliminary and subject to review** until 
 | [117-AA-AACR-remediation-g03-conflicts-and-exceptions.md](000-aars/117-AA-AACR-remediation-g03-conflicts-and-exceptions.md) | Conflicting work and attributable exceptions | Integrated, see register 090 |
 | [118-AA-AACR-remediation-g04-session-preflight-and-reconciliation.md](000-aars/118-AA-AACR-remediation-g04-session-preflight-and-reconciliation.md) | Session preflight and reconciliation | Integrated, see register 090 |
 | [119-AA-AACR-remediation-g05-bead-linked-branch-names.md](000-aars/119-AA-AACR-remediation-g05-bead-linked-branch-names.md) | Bead-linked branch names | Integrated, see register 090 |
-| [120-AA-AACR-remediation-g06-commit-evidence-and-attribution.md](000-aars/120-AA-AACR-remediation-g06-commit-evidence-and-attribution.md) | Commit evidence and attribution | Candidate, see register 090 |
+| [120-AA-AACR-remediation-g06-commit-evidence-and-attribution.md](000-aars/120-AA-AACR-remediation-g06-commit-evidence-and-attribution.md) | Commit evidence and attribution | Integrated, see register 090 |
+| [121-AA-AACR-g07-pr-handoffs.md](000-aars/121-AA-AACR-g07-pr-handoffs.md) | PR engineering handoffs | Candidate, see register 090 |
 
 Allocate the next global number after the highest filed or reserved document. Check the final numbered row above and the reservations in [register 090](090-RA-REFF-remediation-register.md) before assigning it. Numbers 040–086 belong to the historical audit, including restricted originals.
 

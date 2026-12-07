@@ -1,48 +1,54 @@
-## Summary and business justification
+<!-- For a final numbered candidate, remove this note and start with a standalone Markdown link:
+[Candidate report NNN](https://github.com/intent-solutions-io/catalyst-onboarding-v2/blob/FULL_HEAD/REPORT_PATH)
+Use the six phase-specific dispositions from the committed AAR’s PR handoff section. -->
 
-Describe the problem, approved requirement, intended outcome, included scope and exclusions.
+## Purpose and traceability
 
-## Traceability
+<!-- Identify the business requirement, authorized Bead, scope and exclusions. Link applicable epic,
+decision, dependencies, report, index and register row. For a small change, a few sentences suffice.
+Explain any changed invariant, consequential alternative, authority or external boundary. -->
 
-Record the Bead, epic, requirement, ADR, relevant issues, dependencies and required owner approval.
+Business acceptance:
 
-## Implementation and architecture
+## Verification and independent review
 
-Explain the change and alternatives. Identify affected boundaries, persistence, state transitions,
-permissions, agent authority, provider effects, operations and infrastructure. Name changed invariants.
+Verification:
 
-## Tests and independent review
+<!-- State commands, outcomes, affected consumers, limits, failed broader runs, narrow reruns and
+checks still outstanding. Link independent findings and their disposition. Give the risk-based
+selection, evidence reused, elapsed time and measured resource use under 009 §5.7. Put the final
+exact-revision results in the existing PR receipt and synchronized Bead. -->
 
-List commands and actual results, regression and acceptance coverage, review findings, limitations and
-unrun checks with reasons. Link CI and distinguish local, synthetic and production evidence.
+## Operational impact and rollback
 
-## Security, privacy and production impact
+Migration:
 
-Explain data handling and access impact, migrations, configuration, activation, deployment prerequisites,
-external effects and applicant-facing changes.
+Privacy:
 
-## Rollback
+Release prerequisites:
 
-Give the rollback steps. Identify effects requiring reconciliation after code rollback.
+Rollback and external effects:
 
-## Acceptance and remaining work
+<!-- For a compact change, give the short reason each area is unaffected. For consequential changes
+cover data and access, migration safety, configuration, provider effects and recovery. For unknowns
+identify the missing evidence, owner and protective disposition. Distinguish engineering integration,
+deployment, effective activation and observed business outcomes. -->
 
-List Bead acceptance criteria with evidence for each and identify genuinely deferred work.
+## Acceptance and merge authority
 
-## Merge readiness
+<!-- Link evidence for the Bead's acceptance criteria and identify genuinely deferred work. For a
+numbered candidate, link the AAR at the exact candidate SHA and give the bindings in this form:
+implementation `<bead>`, previous integrated main `<base>`.
+Reviewed candidate HEAD `<head>`, tree `<tree>`.
+Choose the route under 009 §2.3. Record the applicable decision and outstanding approvals. -->
 
-- [ ] Authorized scope and acceptance complete
-- [ ] Required tests and CI pass with linked evidence
-- [ ] Independent review complete and blocking findings resolved
-- [ ] Documentation synchronized and required owner approval recorded
-- [ ] Branch contains only this initiative
+Merge route:
 
-For each material claim record its category and minimum evidence under [evidence requirements in document 009 §2.1](https://github.com/intent-solutions-io/catalyst-onboarding-v2/blob/main/000-docs/009-DR-STND-developer-workflow-and-quality-contract.md#21-evidence-for-material-claims). Record the exact head, acceptance authority and supporting private reference where authorized.
+Ordinary numbered candidates await explicit owner permission for the reviewed SHA. A later owner
+directive may delegate guarded integration of named intermediate candidates within a stated
+window and conditions. A reserved final candidate remains open for separate owner authority.
+The PR records the applicable route and evidence. Checkboxes, template text and green CI alone
+cannot establish authority. Keep the Bead open through the applicable pre-merge decision,
+guarded integration and verification of main.
 
-For an engineering report, link the repository AAR, index, register 090 and shared Bead under 009 §2.1. Record consequential decision scope under §2.2.
-
-Numbered remediations from A05 follow 009 §2.3. Publish the candidate AAR, PR URL, exact HEAD and verification results, then stop before merge. Keep the Bead open until independent pre-merge review and explicit owner authorization for that SHA, followed by guarded merge and verified main.
-
-## Engineering efficiency
-
-State the risk category, affected consumers, checks run locally and why, evidence reused or deliberately omitted, full-suite justification, CI run references and measured resource use. Record outstanding inefficiencies and any proposed gate change under document 009 §5.7.
+[Evidence and numbered acceptance](https://github.com/intent-solutions-io/catalyst-onboarding-v2/blob/main/000-docs/009-DR-STND-developer-workflow-and-quality-contract.md#23-numbered-remediation-pre-merge-acceptance)

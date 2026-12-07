@@ -943,6 +943,33 @@ implementation and architectural impact, alternatives, commands, review findings
 privacy, deployment/activation, irreversible effects, rollback, acceptance and remaining work. Check merge
 readiness against the approved Bead. A generated summary alone does not satisfy the handoff.
 
+For a small editorial handoff, use concise, reasoned dispositions. Changes to governing text,
+templates or tooling can affect controls and merit a consequential review even when only a few
+lines change. For consequential work, identify the business acceptance criteria, affected
+invariants, alternative considered, actual local evidence and any broader failure or unrun
+check. State migration and privacy implications, deployment and activation prerequisites, rollback
+and the owner of uncertain external effects. A missing receipt or unknown prerequisite retains
+the appropriate hold. Keep applicable open work visible without declaring delivery or completion.
+
+A client that supplies its own PR body bypasses GitHub's template. For a final numbered candidate,
+check the actual body that will be published, after the reviewer has the exact commit. Supply its
+expected base, head, Bead, repository-relative AAR path and merge route under §2.3:
+
+```bash
+python3 scripts/check_pr_handoff.py --body "$body_file" --base "$base_sha" --head "$candidate_sha" \
+  --bead "$active_bead" --report "$report_path" --merge-route "$merge_route"
+```
+
+Use the PR template's wording to bind the visible implementation Bead, previous integrated main,
+reviewed candidate HEAD and tree to their exact values. The first nonempty line must be the
+standalone candidate-report link shown in the template, pointing to the AAR at the full candidate SHA.
+Populate the six visible disposition fields from the committed AAR's `## PR handoff` section.
+Use one labeled line per field and retain the same wording in the PR body. Record one merge route, using
+`owner-exact`, `delegated-intermediate` or `reserved-stop` as applicable. A route describes the
+decision path. Independent review must check its primary authority, time and scope. Record pending
+hosted checks accurately at publication and add the actual results to the existing exact-revision
+PR receipt and shared Bead when complete. Preserve restricted evidence in its approved store.
+
 ### Handoff and reporting
 
 For interrupted work record the Bead, branch, PR URL or absence, SHA, completed and remaining work,
