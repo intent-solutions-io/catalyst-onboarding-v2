@@ -86,6 +86,12 @@ Each row above inherits every field of its referenced record. A new owner direct
 
 Allowed status values are Not started, Authorized, In progress, Blocked, Awaiting review, Merged, Awaiting operational verification, Awaiting independent acceptance and Accepted. After this candidate merges, the PR and shared Bead carry the dated merge and acceptance status. Use the stable PR merge record from the published AAR. Owner acceptance requires a separate dated decision.
 
+## Operational recovery integration
+
+OR01 engineering was accepted and integrated at `9849b950e2163b049677e7fa1b0d62fe4d533aa4` on the reviewed tree `d09d0efcb1fabae23e7a19b858abdfa642813ae9`. The numbered register remains 33 of 33 integrated. Operational qualification continues under `catalyst-v2-9kg.78.4` and journal shipping under `catalyst-v2-bgl.18.14`. [Report 127](000-aars/127-AA-AACR-or01-independent-recovery-commissioning.md) · [Guarded merge receipt](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/274#issuecomment-7473471212)
+
+OR02 installed the integrated source gateway. The serving key mirror shares the primary disk, and the installed source audit omitted command exit status. The recovery and journal obligations remain open. [Report 128](000-aars/128-AA-AACR-or02-independent-recovery-qualification.md)
+
 ## Consolidated historical records
 
 The private archive also holds these fourteen supporting documents. This catalog preserves their identities and the substance of their conclusions for an authorized reviewer without publishing sensitive operational details.
