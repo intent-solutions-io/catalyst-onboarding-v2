@@ -854,5 +854,186 @@ class InterruptedCheckoutChecks(unittest.TestCase):
         self.assertIn("locked", self.git("worktree", "list", "--porcelain"))
 
 
+class IntegrationSlotChecks(unittest.TestCase):
+    def test_last_slot_and_two_migration_branches_against_real_git_objects(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            git_path = shutil.which("git")
+
+            def git(*args):
+                return subprocess.check_output(
+                    [git_path, *args], cwd=root, text=True, stderr=subprocess.DEVNULL
+                ).strip()
+
+            def migration(app, name):
+                path = root / app / "migrations" / (name + ".py")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("# Synthetic migration slot\n")
+                git("add", "--", str(path))
+
+            git("init", "-q")
+            git("config", "user.name", "Slot fixture")
+            git("config", "user.email", "slot@example.test")
+            git("config", "core.hooksPath", str(root / "empty-hooks"))
+            repo = "intent-solutions-io/catalyst-onboarding-v2"
+            git("remote", "add", "origin", "https://github.com/" + repo)
+            for app, name in [
+                ("correspondence", "0029_agent_reply"),
+                ("other", "0001_existing_a"),
+                ("other", "0001_existing_b"),
+            ]:
+                migration(app, name)
+            git("commit", "-qm", "Accepted historical baseline")
+            base = git("rev-parse", "HEAD")
+            bead = "catalyst-v2-example.2"
+            branch = "fix/" + bead + "-address"
+            git("switch", "-qc", branch)
+            migration("correspondence", "0029_address_change")
+            migration("different", "0029_unrelated")
+            git("commit", "-qm", "Simulate the observed collision")
+            head = git("rev-parse", "HEAD")
+            data = root / "pages.jsonl"
+            gh = root / "gh"
+            gh.write_text(
+                f"#!{sys.executable}\nimport sys\nfrom pathlib import Path\nif sys.argv[1:4]==['pr','view','11']:\n print(Path('body.json').read_text())\nelse:\n assert sys.argv[1:4]==['api','--paginate','repos/{repo}/pulls?state=open&per_page=100'];print(Path({str(data)!r}).read_text(),end='')\n"
+            )
+            gh.chmod(0o755)
+            git_wrapper = root / "git"
+            git_wrapper.write_text(
+                f"#!{sys.executable}\nfrom pathlib import Path\nimport os,sys\nif 'ls-remote' in sys.argv:\n assert sys.argv[-3:]==['ls-remote','origin','refs/heads/main']; print(Path('live-base').read_text()+'\\trefs/heads/main')\nelse:\n os.execv({git_path!r},[{git_path!r},*sys.argv[1:]])\n"
+            )
+            git_wrapper.chmod(0o755)
+            (root / "live-base").write_text(base)
+            row = dict(
+                number=11,
+                state="open",
+                base="main",
+                base_sha=base,
+                branch=branch,
+                head=head,
+                source=repo,
+                target=repo,
+            )
+
+            def check(pages):
+                data.write_text("".join(json.dumps(page) + "\n" for page in pages))
+                return subprocess.run(
+                    [
+                        sys.executable,
+                        str(CHECKER.with_name("check_integration_slot.py")),
+                        "--pr",
+                        "11",
+                        "--bead",
+                        bead,
+                        "--base",
+                        base,
+                        "--candidate",
+                        head,
+                    ],
+                    cwd=root,
+                    env={
+                        **os.environ,
+                        "PATH": str(root) + os.pathsep + os.environ["PATH"],
+                    },
+                    text=True,
+                    capture_output=True,
+                )
+
+            inspection = subprocess.check_output(
+                [
+                    sys.executable,
+                    str(CHECKER.with_name("check_integration_slot.py")),
+                    "--migration-review-only",
+                    "--base",
+                    base,
+                    "--candidate",
+                    head,
+                ],
+                cwd=root,
+                text=True,
+            )
+            self.assertIn("0029_agent_reply", inspection)
+            self.assertIn("integration slot and graph validity unverified", inspection)
+            # The two leaves have no scoped disposition. The ordinary route must stop.
+            body_file = root / "body.json"
+            body_file.write_text(json.dumps({"body": "No migration disposition"}))
+            self.assertEqual(check([[row]]).returncode, 1)
+            migration("correspondence", "0030_merge")
+            merge_path = root / "correspondence/migrations/0030_merge.py"
+            merge_path.write_text(
+                "from django.db import migrations\nclass Migration(migrations.Migration):\n    dependencies = [('correspondence','0029_address_change'),('correspondence','0029_agent_reply')]\n    operations = []\n"
+            )
+            report = "000-docs/000-aars/124-AA-AACR-fixture.md"
+            marker = "[group: correspondence/migrations/0029_address_change.py, correspondence/migrations/0029_agent_reply.py]"
+            field = f"Migration: Deliberate join of both leaves. {marker} [Django graph PASS: receipt:fixture-graph] [PostgreSQL PASS: receipt:fixture-db]"
+            path = root / report
+            path.parent.mkdir(parents=True)
+            path.write_text("# Synthetic report\n\n## PR handoff\n\n" + field + "\n")
+            git("add", "--", report, str(merge_path))
+            git("commit", "-qm", "Record synthetic reviewed migration disposition")
+            head = git("rev-parse", "HEAD")
+            row["head"] = head
+            link = f"[Candidate report 124](https://github.com/{repo}/blob/{head}/{report})"
+            for bad in [
+                field.replace("0029_address_change", "unrelated"),
+                field.replace("[PostgreSQL PASS: receipt:fixture-db]", ""),
+                field.replace("Django graph PASS", "Django graph pending"),
+            ]:
+                with self.subTest(bad=bad):
+                    body_file.write_text(json.dumps({"body": link + "\n" + bad}))
+                    self.assertEqual(check([[row]]).returncode, 1)
+            # Both records can agree and still omit the actual sibling or positive DB evidence.
+            for bad in (
+                field.replace("0029_address_change", "unrelated"),
+                field.replace("[PostgreSQL PASS: receipt:fixture-db]", ""),
+            ):
+                with self.subTest(committed=bad):
+                    path.write_text(
+                        "# Synthetic report\n\n## PR handoff\n\n" + bad + "\n"
+                    )
+                    git("add", report)
+                    git("commit", "-qm", "Synthetic insufficient migration disposition")
+                    head = git("rev-parse", "HEAD")
+                    row["head"] = head
+                    body_file.write_text(
+                        json.dumps(
+                            {
+                                "body": f"[Candidate report 124](https://github.com/{repo}/blob/{head}/{report})\n"
+                                + bad
+                            }
+                        )
+                    )
+                    self.assertEqual(check([[row]]).returncode, 1)
+            path.write_text("# Synthetic report\n\n## PR handoff\n\n" + field + "\n")
+            git("add", report)
+            git("commit", "-qm", "Restore fully scoped positive disposition")
+            head = git("rev-parse", "HEAD")
+            row["head"] = head
+            link = f"[Candidate report 124](https://github.com/{repo}/blob/{head}/{report})"
+            body_file.write_text(json.dumps({"body": link + "\n" + field}))
+            allowed = check([[row]])
+            self.assertEqual(allowed.returncode, 0, allowed.stderr)
+            self.assertIn("0029_agent_reply", allowed.stdout)
+            self.assertIn("0029_address_change", allowed.stdout)
+            self.assertNotIn("0001_existing", allowed.stdout)
+            self.assertNotIn("0029_unrelated", allowed.stdout)
+            for pages in [
+                [],
+                [[]],
+                [[row], [{**row, "number": 12}]],
+                [[{**row, "head": base}]],
+                [[{**row, "source": "outside/fork"}]],
+                [[{**row, "base": "other"}]],
+                [[{**row, "branch": "fix/catalyst-v2-other-work"}]],
+            ]:
+                with self.subTest(pages=pages):
+                    self.assertEqual(check(pages).returncode, 1)
+            (root / "live-base").write_text(head)
+            self.assertEqual(check([[row]]).returncode, 1)
+            (root / "live-base").write_text(base)
+            git("switch", "-q", "--detach", head)
+            self.assertEqual(check([[row]]).returncode, 1)
+
+
 if __name__ == "__main__":
     unittest.main()
