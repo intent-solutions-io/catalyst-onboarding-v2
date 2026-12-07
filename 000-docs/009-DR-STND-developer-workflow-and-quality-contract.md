@@ -991,9 +991,28 @@ PR receipt and shared Bead when complete. Preserve restricted evidence in its ap
 
 ### Handoff and reporting
 
-For interrupted work record the Bead, branch, PR URL or absence, SHA, completed and remaining work,
-test outcomes, outstanding reviews, blocker, approvals and exact next action. The next session resumes
-the same initiative. Separately record production deployment and observed effects. Publish each engineering AAR under the repository-only rule in §2.1.
+When the active initiative is interrupted, append a dated, public-safe handoff to its existing synchronized Bead. Record the time and disposition of any attempted synchronization. A local-only record must remain identified as local until an authorized successor can retrieve it. Use the original task and decision locator, preserve earlier observations, and keep detailed paths, uncommitted source, applicant history and authority transcripts in their existing restricted locations. Publish engineering AARs under §2.1.
+
+| Handoff field | Evidence the next operator needs |
+|---|---|
+| Selection | Original objective, acceptance criteria, current Bead, related unresolved obligations and the one selected implementation branch. |
+| Location and inputs | Main or linked checkout and its restricted locator, worktree/lock disposition, exact HEAD, recorded base, live main and feature ref or verified absence at a stated time. Record whether unpublished commits are recoverable on this machine, on the authorized remote or from an approved protected source. |
+| Uncommitted changes | Separate staged, unstaged, ordinary untracked, unmerged, nested/locked and otherwise unique work. Record the authorized location and recoverability, including unknown or inaccessible material. Preserve the original checkout and index. Identify any uncommitted inputs actually covered by a test and how an authorized reviewer can establish the same bytes. |
+| Progress and outstanding work | What was implemented, which defects remain, failures or unknown external effects, responsible role and smallest next safe action. State whether that action is source inspection, implementation, independent review, waiting, reconciliation or a reserved decision. |
+| Review and verification | PR number/URL and exact head/base or dated absence, draft/open/merged state, reusable test commands and their input/environment/results, unrun checks, outstanding threads and exact-revision independent decisions. Distinguish local evidence from hosted results. |
+| Authority and restrictions | Attributable primary decision locator, permitted actions, actor, exclusions, expiry/revocation and required independent review. State any release HOLD, applicant/provider restrictions and required reconciliation before retry. Closing, merging or deployment each needs its own applicable authority. |
+
+At interruption and resume, run the existing §8.2 preflight in the relevant registered checkouts, including its remote PR and tracker checks. This local read supplements it with a path-free inventory for one checkout:
+
+```bash
+python3 scripts/handoff_state.py "$active_bead"
+```
+
+The output records HEAD, cached main, branch-to-Bead match, linked/locked status, staged/unstaged/ordinary untracked counts, unmerged entries, nested untracked worktree or opaque directory counts, limited-visibility index entries and a digest of index entries. Refresh or independently read the live main and exact PR before making an integration decision. Keep repository names or protected path details out of the published inventory. Use the private, per-path §8.2 inspection for unregistered checkouts, submodules, ignored material and inaccessible directories. None of these observations copies the working tree or grants permission to read private content.
+
+A changed index digest invalidates a claim that precisely the same staged input was tested. The same digest and counts cannot authenticate working or untracked bytes. Where necessary, compare the exact already-authorized input and independent verification receipt in protected custody or rerun the affected check. If the original machine or required evidence is unavailable, record its custodian and preserve the affected work pending retrieval. A clean clone or matching commit cannot replace the previous index, stash, untracked files or a separate worktree. Avoid reset, stash, cleanup, checkout replacement or publishing unreviewed material to make the states agree.
+
+Resume only the existing authorized initiative. If its head, base, active worktree, PR, approvals or scope changed, preserve the discrepancy and reconcile it before reusing verification or taking the affected action. If no PR existed, check for later publication before opening one. If a draft already exists, return to that PR. If approved work is already merged, verify the integrated parent, tree and tracker disposition before handling closure or branch retirement. Missing, expired or revoked authority leaves only independently permitted inspection and preservation. Do not replay an uncertain external effect. Confirm that the shared tracker and remote have not changed since inspection before acting.
 
 ### Operational dependencies during sequential remediation
 
