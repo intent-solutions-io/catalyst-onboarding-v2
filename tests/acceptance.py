@@ -420,6 +420,7 @@ P2_CASES = {
         "test_reminders::test_p2_50_withdrawal_effects",
     ],
     "TEST-P2-36": [
+        "test_question_dispatch::test_first_question_rechecks_its_obligation_before_dispatch",
         "test_outbound::test_p2_36_the_recipient_is_always_the_frozen_verified_address",
         "test_reminders::test_p2_54_36_a_staff_message_and_a_reply_to_address_change_no_identity_and_no_recipient",
     ],
@@ -1337,6 +1338,9 @@ P6_CASES = {
     ],
     "TEST-P6-10": [
         "test_release::test_6b10_release_facts_read_back_from_the_database",
+        "test_or04_rollout::test_production_rollout_holds_at_each_failure",
+        "test_or04_rollout::test_complete_rollout_releases_its_pending_record",
+        "test_or04_rollout::test_interrupted_release_requires_forward_reconciliation",
         "test_release::test_9kg_37_the_gate_allows_only_the_approved_image_with_its_backup_bound_and_the_recorded_revert",
         "test_release::test_9kg_37_the_operation_commands_are_the_tested_functions",
         "test_release::test_9kg_37_the_adapters_gate_on_the_operation_before_switching_and_the_smoke_decides_the_receipt",
@@ -2041,6 +2045,7 @@ P6_SUPPORTING = {
         "test_clarification::test_9kg99_the_policy_never_applies_a_staff_associated_reply_or_a_mixed_reading",
         "test_clarification::test_9kg99_the_activation_level_and_its_gate_are_fixed_in_code_and_checked_at_start_up",
         "test_clarification::test_9kg99_end_to_end_a_collected_reply_with_no_provider_result_is_read_and_applied_for_both_questions",
+        "test_decision::test_collected_material_answer_survives_invalid_advice_and_reaches_one_nda",
         "test_clarification::test_9kg99_an_answer_leads_to_reassessment_and_admission_with_no_person",
     ],
     "9kg.100 the owner-run re-check releases held replies that pass the rule in force through the collector's own step, and touches nothing else (037)": [
@@ -2637,6 +2642,11 @@ P6_SUPPORTING = {
         "test_parity_mxroute::test_bgl10_a_host_that_cannot_answer_the_collision_check_leaves_the_handoff_held",
         "test_onboarding_outcomes::test_independent_source_coverage_binds_the_first_credential_to_the_same_new_mailbox",
         "test_onboarding_outcomes::test_authenticated_publication_withdraws_invalid_or_substituted_sources",
+        "test_onboarding_sources::test_six_source_adapters_bind_complete_inputs_and_refuse_contradictions",
+        "test_onboarding_sources::test_cycle_assembly_requires_same_generation_and_withdraws",
+        "test_onboarding_sources::test_discovery_wraps_without_mutating_native_obligations",
+        "test_onboarding_outcomes::test_cycle_observes_only_initial_native_nda",
+        "test_onboarding_outcomes::test_cycle_observes_only_first_credential_for_its_verified_new_mailbox",
         "test_parity_mxroute::test_bgl10_the_one_time_password_welcome_sets_checks_by_imap_then_sends_to_the_personal_address_only",
         "test_parity_mxroute::test_bgl10_a_refused_imap_login_sends_no_welcome_and_each_new_round_sets_a_new_password",
         "test_parity_mxroute::test_bgl10_an_unknown_password_set_holds_further_credential_delivery",

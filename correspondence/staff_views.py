@@ -23,7 +23,7 @@ from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
-from django.db.models import Exists, OuterRef
+from django.db.models import Exists, F, OuterRef
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.views.decorators.cache import never_cache
@@ -399,12 +399,38 @@ def reply_detail(request, public_id):
             }
             for p in interpretation.proposals
         ]
+    sent_question = None
+    if (
+        mail_staff
+        and message.application_id
+        and message.approved_message_id
+        and message.application.stage not in TERMINAL_STAGES
+        and not message.application.email_key.startswith("erased:")
+        and message.trust_decision == "trusted"
+        and message.from_matches_verified_address
+    ):
+        sent_question = (
+            ApprovedMessage.objects.filter(
+                pk=message.approved_message_id,
+                application_id=message.application_id,
+                kind=ApprovedMessage.Kind.QUESTION,
+                template_version__secret_bearing=False,
+                disposition=ApprovedMessage.Disposition.ACCEPTED_BY_SERVER,
+                attempts__application_id=message.application_id,
+                attempts__status=OutboundMessage.Status.ACCEPTED_BY_SERVER,
+                attempts__recipient=F("recipient"),
+                attempts__rendered_sha256=F("content_sha256"),
+            )
+            .values_list("frozen_body", flat=True)
+            .first()
+        )
     return render(
         request,
         "correspondence/staff/reply.html",
         {
             "message": message,
             "pending": [link for link in links if link.state == "pending"],
+            "sent_question": sent_question,
             "links": links,
             "interpretation": interpretation,
             "advice": advice,

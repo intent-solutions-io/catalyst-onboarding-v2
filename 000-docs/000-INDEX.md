@@ -107,6 +107,7 @@ Every document in this directory is **preliminary and subject to review** until 
 | [131-AA-AACR-or02-3-controlled-live-storage-cutover.md](000-aars/131-AA-AACR-or02-3-controlled-live-storage-cutover.md) | Controlled mirror retirement and applicant recovery plan | Operating handoff, production HOLD |
 | [132-AA-AACR-or02-4-autonomous-recovery.md](000-aars/132-AA-AACR-or02-4-autonomous-recovery.md) | Autonomous recovery, private custody handoff and applicant backlog | Operational qualification |
 | [133-AA-AACR-or03-onboarding-readiness.md](000-aars/133-AA-AACR-or03-onboarding-readiness.md) | Historical-source publication and applicant progression | OR03 engineering candidate |
+| [134-AA-AACR-or03-1-correspondence-and-source-commissioning.md](000-aars/134-AA-AACR-or03-1-correspondence-and-source-commissioning.md) | Applicant reply recovery and source commissioning | OR03.1 engineering candidate |
 
 Allocate the next global number after the highest filed or reserved document. Check the final numbered row above and the reservations in [register 090](090-RA-REFF-remediation-register.md) before assigning it. Numbers 040–086 belong to the historical audit, including restricted originals.
 

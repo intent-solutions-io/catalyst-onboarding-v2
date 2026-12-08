@@ -1,0 +1,8 @@
+[Unit]
+Description=Refresh protected Catalyst onboarding obligations
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/catalyst/onboarding-source-cycle
+TimeoutStartSec=135s

@@ -1,0 +1,11 @@
+[Unit]
+Description=Schedule Catalyst source observation and reconciliation
+
+[Timer]
+OnBootSec=45s
+OnUnitInactiveSec=30s
+AccuracySec=1s
+Unit=catalyst-onboarding-source-cycle.service
+
+[Install]
+WantedBy=timers.target

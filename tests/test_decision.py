@@ -843,3 +843,82 @@ def test_recheck_an_open_sent_question_blocks_the_decision(d, monkeypatch):
     )
     with pytest.raises(Refused, match="^open_question_pending$"):
         decide(d, app, "hold")
+
+
+def test_collected_material_answer_survives_invalid_advice_and_reaches_one_nda(
+    d,
+    tls,
+    settings,
+    monkeypatch,
+):
+    from assessments.models import AssessmentRun
+    from correspondence import outbound, processing
+    from correspondence.health import reply_health
+    from correspondence.models import ApprovedMessage, InboundMessage, Question
+    from tests.test_clarification import (
+        ANSWER,
+        answer,
+        interpretation,
+        left_with_staff,
+        read_again_now,
+        readings,
+        script,
+    )
+    from tests.test_inbound import collect as collect_mail, collecting_mailbox, reply
+
+    from workflow.onboarding_question import question_evidence
+
+    app, _ = assessed_with(d, monkeypatch, valid(proposed_questions=[proposal()]))
+    question = Question.objects.get(application=app)
+    frozen = outbound.approve_question(question.pk, d.author)
+    action = PendingAction.objects.get(kind="send_message", input_ref=frozen.send_ref)
+    app.refresh_from_db()
+    assert question_evidence(action, app)["content"] == frozen.content_sha256
+    run_worker()
+    action.refresh_from_db()
+    with pytest.raises((ValueError, ApprovedMessage.DoesNotExist)):
+        question_evidence(action, app)
+    frozen.refresh_from_db()
+    assert frozen.disposition == "accepted_by_server"
+    settings.CATALYST_REPLY_INTERPRETATION_ACTIVATION = 1
+    bad = interpretation(answer(quotes=("A claim absent from the original reply",)))
+    script(monkeypatch, bad)
+    with collecting_mailbox(d, tls, settings):
+        d.imap.deliver(reply(frozen, sender=app.email, body=ANSWER, auth=None))
+        collect_mail()
+        read_again_now()
+        received = InboundMessage.objects.get(application=app, approved_message=frozen)
+        assert (received.trust_decision, received.from_matches_verified_address) == (
+            "trusted",
+            True,
+        )
+        assert [code for _, code, _ in readings(received)] == [
+            "invalid_output_after_repair",
+            "invalid_output_after_repair",
+        ]
+        assert left_with_staff(app, question, received)
+        assert reply_health()["material_replies_waiting_on_us"] == 1
+        assert not PendingAction.objects.filter(kind="issue_nda").exists()
+
+        script(monkeypatch, valid())
+        processing.confirm_question_outcome(
+            received.pk, {question.pk: "satisfied"}, d.author
+        )
+        run_worker()
+        collect_mail()
+    app.refresh_from_db()
+    assert app.stage == "awaiting_decision"
+    assert not PendingAction.objects.filter(kind="issue_nda").exists()
+    decide(d, app, "admit")
+    run_worker()
+    app.refresh_from_db()
+    assert app.stage == "admitted"
+    assert (
+        AssessmentRun.objects.filter(
+            application=app, trigger="answers_confirmed"
+        ).count()
+        == 1
+    )
+    assert PendingAction.objects.filter(kind="issue_nda").count() == 1
+    assert InboundMessage.objects.filter(application=app).count() == 1
+    assert reply_health()["material_replies_waiting_on_us"] == 0

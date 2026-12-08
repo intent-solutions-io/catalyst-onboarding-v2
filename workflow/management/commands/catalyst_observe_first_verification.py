@@ -1,6 +1,7 @@
 """Publish the Django-history observation for one new, unfulfilled contact challenge."""
 
 import os
+from datetime import timedelta
 from pathlib import Path
 from uuid import UUID
 
@@ -20,7 +21,7 @@ from workflow.models import AutomationPause, PendingAction
 from workflow.onboarding_guard import obligation_scope
 
 
-def _observe(action_id, expected):
+def _observe(action_id, expected, *, refunded_lookahead=0):
     """All reads use the same authoritative snapshot; no worker or provider is invoked."""
     with connection.cursor() as cursor:
         cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
@@ -29,12 +30,16 @@ def _observe(action_id, expected):
     action = PendingAction.objects.only(
         "kind", "subject_type", "subject_id", "input_ref", "idempotency_key"
     ).get(
+        Q(due_at__lte=now)
+        | Q(
+            last_error="onboarding_history_unverified",
+            due_at__lte=now + timedelta(seconds=refunded_lookahead),
+        ),
         pk=action_id,
         kind=SEND_VERIFICATION,
         subject_type="application",
         status=PendingAction.Status.QUEUED,
         attempts=0,
-        due_at__lte=now,
         last_error__in=("", "onboarding_history_unverified"),
     )
     app = Application.objects.only("public_ref", "stage", "email_key", "email").get(

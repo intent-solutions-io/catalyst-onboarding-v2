@@ -24,7 +24,15 @@ spec.loader.exec_module(select_tests)
 # code through a URL or a command name alone (which the import map cannot see).
 # Since PR #88, tests/support.py's resume_pauses imports applications and workflow, so every module that imports
 # tests.support reaches those two packages; the map over-selects them for a package change, the safe direction.
-REACHES_NO_PACKAGE = {"test_database", "test_health", "test_live_canary", "test_network_guard", "test_release_gate", "test_parity_activation"}
+REACHES_NO_PACKAGE = {
+    "test_database",
+    "test_health",
+    "test_live_canary",
+    "test_network_guard",
+    "test_release_gate",
+    "test_parity_activation",
+    "test_or04_rollout",
+}
 # test_parity_activation exercises config/ only, which always selects the full suite.
 # test_live_canary exercises scripts/live_canary.py alone (a change under scripts/ runs the whole suite).
 
@@ -37,7 +45,9 @@ def test_every_test_module_is_covered_by_the_map():
     for module in modules:
         assert module in rows[f"tests/{module}.py"], module
     assert set().union(*rows.values()) == set(modules)
-    by_package = set().union(*(rows[f"{package}/"] for package in select_tests.PACKAGES))
+    by_package = set().union(
+        *(rows[f"{package}/"] for package in select_tests.PACKAGES)
+    )
     assert set(modules) - by_package == REACHES_NO_PACKAGE
 
 
@@ -45,9 +55,16 @@ def test_a_package_change_selects_every_module_that_imports_the_package():
     rows = select_tests.table()
     for package in select_tests.PACKAGES:
         direct = re.compile(rf"^\s*(?:from|import) {package}(?:[.\s]|$)", flags=re.M)
-        importers = {path.stem for path in (ROOT / "tests").glob("test_*.py") if direct.search(path.read_text())}
+        importers = {
+            path.stem
+            for path in (ROOT / "tests").glob("test_*.py")
+            if direct.search(path.read_text())
+        }
         assert importers, package
-        assert importers <= set(rows[f"{package}/"]), (package, importers - set(rows[f"{package}/"]))
+        assert importers <= set(rows[f"{package}/"]), (
+            package,
+            importers - set(rows[f"{package}/"]),
+        )
 
 
 def test_the_fixture_chains_are_followed():
@@ -60,13 +77,19 @@ def test_the_fixture_chains_are_followed():
             assert path.stem in rows[f"tests/{source}.py"], (path.stem, source)
             for package in select_tests.PACKAGES:
                 if source in rows[f"{package}/"]:
-                    assert path.stem in rows[f"{package}/"], (path.stem, source, package)
+                    assert path.stem in rows[f"{package}/"], (
+                        path.stem,
+                        source,
+                        package,
+                    )
             followed += 1
     assert followed > 10
 
 
 def test_a_small_change_selects_its_modules_and_nothing_else():
-    args, reason = select_tests.select(["provisioning/handlers.py", "./provisioning/templates/x.html"])
+    args, reason = select_tests.select(
+        ["provisioning/handlers.py", "./provisioning/templates/x.html"]
+    )
     assert args == [f"tests/{m}.py" for m in select_tests.table()["provisioning/"]]
     assert "tests/test_provisioning.py" in args and "tests/test_image.py" not in args
     assert reason.endswith("test modules selected")
@@ -74,10 +97,20 @@ def test_a_small_change_selects_its_modules_and_nothing_else():
 
 
 def test_anything_the_map_cannot_place_runs_the_whole_suite():
-    for paths in ([], ["Dockerfile"], ["config/settings.py"], ["applications/migrations/0001_initial.py"],
-                  ["tests/conftest.py"], ["tests/worker_child.py"], ["requirements/base.txt"], ["compose.yaml"],
-                  [".github/workflows/ci.yml"], ["scripts/test.sh"], ["deploy/staging/compose.yaml"],
-                  ["provisioning/handlers.py", "README.md"]):
+    for paths in (
+        [],
+        ["Dockerfile"],
+        ["config/settings.py"],
+        ["applications/migrations/0001_initial.py"],
+        ["tests/conftest.py"],
+        ["tests/worker_child.py"],
+        ["requirements/base.txt"],
+        ["compose.yaml"],
+        [".github/workflows/ci.yml"],
+        ["scripts/test.sh"],
+        ["deploy/staging/compose.yaml"],
+        ["provisioning/handlers.py", "README.md"],
+    ):
         args, reason = select_tests.select(paths)
         assert args == ["tests"], (paths, args)
         assert "whole suite" in reason
@@ -94,11 +127,18 @@ def test_a_selection_above_half_the_modules_runs_the_whole_suite():
 
 def test_the_command_prints_pytest_arguments_and_its_reason_apart():
     def run(*argv):
-        return subprocess.run([sys.executable, str(SCRIPT), *argv], capture_output=True, text=True, timeout=30)
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), *argv],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
 
     small = run("accounts/models.py")
     assert small.returncode == 0
-    assert small.stdout.split() == [f"tests/{m}.py" for m in select_tests.table()["accounts/"]]
+    assert small.stdout.split() == [
+        f"tests/{m}.py" for m in select_tests.table()["accounts/"]
+    ]
     assert small.stderr.startswith("select_tests: ")
     assert run("Dockerfile").stdout.split() == ["tests"]
     table = run("--table")

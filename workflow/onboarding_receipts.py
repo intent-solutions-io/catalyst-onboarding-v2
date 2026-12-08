@@ -11,6 +11,7 @@ import os
 import re
 import secrets
 import stat
+import time
 from contextlib import ExitStack, contextmanager
 
 
@@ -140,7 +141,9 @@ def _unique_fields(pairs):
     return fields
 
 
-def _read_observations(directory, scope, publisher_uids=None, effect=None, locks=None):
+def _read_observations(
+    directory, scope, publisher_uids=None, effect=None, locks=None, cycle=None
+):
     """Read each bounded export from its designated source directory."""
     with open_directory(
         directory, uid=os.geteuid() if publisher_uids is not None else None
@@ -176,6 +179,7 @@ def _read_observations(directory, scope, publisher_uids=None, effect=None, locks
                         not isinstance(manifest, dict)
                         or manifest.get("source") != source
                         or manifest.get("effect") != effect
+                        or (cycle is not None and manifest.get("cycle") != cycle)
                         or any(
                             manifest.get(k) != fact.get(k)
                             for k in ("scope", "finding", "observed_at", "expires_at")
@@ -228,11 +232,31 @@ def publication(directory, scope):
             raise
 
 
+def publish(directory, sources, uids, scope, effect, *, cycle=None):
+    """Assemble one obligation while holding all independent source locks."""
+    if os.geteuid() != RUNTIME_OWNER:
+        raise ValueError("assembler cannot supply the runtime's trusted owner")
+    with publication(directory, scope) as fd, ExitStack() as locks:
+        if isinstance(uids, str):
+            uids = json.loads(uids, object_pairs_hook=_unique_fields)
+        if (
+            not isinstance(uids, dict)
+            or set(uids) != SOURCES
+            or any(type(uid) is not int or uid < 0 for uid in uids.values())
+            or len(set(uids.values())) != len(SOURCES)
+            or os.geteuid() in uids.values()
+        ):
+            raise ValueError("invalid publisher bindings")
+        observations = _read_observations(sources, scope, uids, effect, locks, cycle)
+        if not verified(observations, scope, effect, time.time()):
+            raise ValueError("invalid source observations")
+        replace_json(fd, scope + ".json", observations)
+
+
 def main(argv=None):
     """Compose existing source exports for the estate's read-only dispatch mount."""
     import argparse
     import sys
-    import time
     from pathlib import Path
 
     parser = argparse.ArgumentParser(description=__doc__)
@@ -258,24 +282,13 @@ def main(argv=None):
         parser.error("--publish-to and --publisher-uids must be supplied together")
     try:
         if args.publish_to is not None:
-            if os.geteuid() != RUNTIME_OWNER:
-                raise ValueError("assembler cannot supply the runtime's trusted owner")
-            with publication(args.publish_to, args.scope) as fd, ExitStack() as locks:
-                uids = json.loads(args.publisher_uids, object_pairs_hook=_unique_fields)
-                if (
-                    not isinstance(uids, dict)
-                    or set(uids) != SOURCES
-                    or any(type(uid) is not int or uid < 0 for uid in uids.values())
-                    or len(set(uids.values())) != len(SOURCES)
-                    or os.geteuid() in uids.values()
-                ):
-                    raise ValueError("invalid publisher bindings")
-                observations = _read_observations(
-                    args.observations, args.scope, uids, args.effect, locks
-                )
-                if not verified(observations, args.scope, args.effect, time.time()):
-                    raise ValueError("invalid source observations")
-                replace_json(fd, args.scope + ".json", observations)
+            publish(
+                args.publish_to,
+                args.observations,
+                args.publisher_uids,
+                args.scope,
+                args.effect,
+            )
             return
         observations = _read_observations(args.observations, args.scope)
     except OSError, ValueError, RecursionError:

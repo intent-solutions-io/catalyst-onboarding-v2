@@ -659,6 +659,28 @@ class SendMessage:
                 )  # 030 Q8: a member recorded on file after the freeze is never declined
             if any(q.status == Question.Status.WITHDRAWN for q in questions):
                 return skip("question_withdrawn")
+            if (
+                message.kind == ApprovedMessage.Kind.QUESTION
+                and message.supersedes_id is None
+                and series == 0
+                and questions
+            ):
+                # Publication precedes the worker's transaction. An intervening
+                # answer can resolve a question without changing applicant stage.
+                # Protect the frozen question set under the locks held above.
+                if all(q.status == Question.Status.SATISFIED for q in questions):
+                    return skip("question_satisfied")
+                if (
+                    any(
+                        q.status != Question.Status.OPEN
+                        or q.approval_state != Question.Approval.APPROVED
+                        for q in questions
+                    )
+                    or message.question_links.filter(
+                        question__reply_links__isnull=False
+                    ).exists()
+                ):
+                    return Stop(Status.HELD, "initial_question_needs_review")
             if message.kind == ApprovedMessage.Kind.REMINDER and questions:
                 # A frozen reminder still waiting to be sent follows its question (2B.4 review): an answered
                 # question cancels it, and a pending reply defers it until staff decide.
