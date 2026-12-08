@@ -1,0 +1,14 @@
+# Apply only after the host publication directory and its provenance qualify.
+services:
+  web:
+    volumes:
+      - &onboarding-history
+        type: bind
+        source: ${CATALYST_ONBOARDING_PUBLICATION_DIR:?absolute path to commissioned publication directory}
+        target: /run/catalyst/onboarding-reconciliation
+        read_only: true
+        bind:
+          create_host_path: false
+  worker:
+    volumes:
+      - *onboarding-history

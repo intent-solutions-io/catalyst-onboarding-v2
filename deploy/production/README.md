@@ -469,3 +469,81 @@ alert from the existing job-failure route; never reset a cursor automatically.
 A crash between notification and checkpoint can repeat the numbered alert.
 Verify tagged additions and resolutions against the operator destination before
 accepting this observer in production.
+
+### Historical onboarding receipts
+
+The optional `onboarding-history.compose.yaml` overlay mounts the approved publication directory
+read-only in web and worker at `/run/catalyst/onboarding-reconciliation`. Set
+`CATALYST_ONBOARDING_PUBLICATION_DIR` to the absolute path to the existing custodian-controlled
+directory. Use the same base configuration and active overlays in a private
+`docker compose ... config` preflight. Verify both mounts have the expected source and target,
+`read_only: true` and `bind.create_host_path: false`. Validate root ownership, parent permissions,
+filesystem identity, independent publisher provenance and the application's ability to read a
+synthetic scoped receipt before requesting live activation. Keep signing or publishing identities
+outside the application containers. Missing, incomplete, stale or conflicting evidence keeps
+the onboarding action held. Deployment and applicant dispatch require separate authority.
+
+#### Publish one independently observed obligation
+
+Use the exact scope from `workflow.onboarding_guard.obligation_scope` and
+`workflow.onboarding_receipts.digest`. For the service-reply route include the frozen content
+digest. The scope binds one case, effect, input, identities, stage, action and relevant history.
+Keep the case and underlying evidence in restricted custody.
+
+The Django-history adapter derives a finding for a **first native contact-verification send**.
+Run it as the designated Django-history publisher with a restricted read-only PostgreSQL role
+against the authoritative database. It accepts one due, queued, unattempted ledger action.
+It checks the original submission and challenge, matching identity and scope, prior effects,
+imports, provisioning, pauses and the restore hold in a repeatable, read-only transaction.
+
+```sh
+python manage.py catalyst_observe_first_verification \
+  --action-id "$ACTION_ID" --scope "$SCOPE" --source-directory "$SOURCE_ROOT/django_history"
+```
+
+Pre-create each source's private directory and its `evidence/` subdirectory, owned by its
+approved publisher. Only the Django-history adapter derives this first-send finding from
+underlying records here. The archive, identity, membership, provisioning, agreements and
+correspondence custodians must independently qualify their own inputs and issue their own
+observations. The [source commissioning table](../../000-docs/035-AT-DSGN-first-generation-import-mapping.md#18-commissioning-historical-evidence-for-a-single-outbound-obligation)
+defines their positive and refusal evidence. Each issuer must retain what substantiates its finding.
+
+For each source, `<source>/<scope>.json` contains exactly `scope`, `finding`, `observed_at`,
+`expires_at` and `receipt_sha256`. The referenced `<source>/evidence/<receipt_sha256>.json`
+is a regular file whose SHA-256 covers its exact bytes. Its JSON object identifies `source`
+and `effect`, repeats the same scope, finding and two UTC epoch-second timestamps, and records
+the source-specific evidence. Keep manifests within 8 KiB and observations within 2 KiB.
+Retain restricted evidence under the corporate retention and hold rules. The native adapter
+issues at most five minutes of validity, ending earlier if the challenge expires.
+
+The independently controlled assembler uses the approved deployment UID mapping. Provide
+seven distinct numeric source UIDs, each different from the assembler. The assembler owns
+the trusted source root and runtime bundle directory. It must run as UID 0, and both
+serving containers must see the mounted directory and its bundles as UID 0. Explicitly
+check the mapping when an estate uses user namespaces. Keep the UID map in the assembler's
+protected deployment configuration. Record which custodian approved each principal and which
+authoritative source it can read. Source UIDs own their respective
+directories, exports and evidence. Use 0700 directories for private evidence or 0750 for an
+approved reader group, and 0640 regular files. Protect all ancestor paths and pin the
+underlying mounts at commissioning. Only the assembler writes the runtime bundle directory.
+Its group must permit the two service roles to traverse and read the finished 0640 bundles.
+
+```sh
+python -m workflow.onboarding_receipts --scope "$SCOPE" --effect "$EFFECT" \
+  --observations "$SOURCE_ROOT" --publisher-uids "$(cat "$APPROVED_UID_MAP")" \
+  --publish-to "$PUBLICATION_DIR"
+```
+
+Every source publisher must take the exclusive lock on its existing source directory
+through publication or withdrawal, as the native adapter does. The assembler holds shared
+locks on all seven source directories through commit. The protected mode checks kernel ownership, permissions, file types, links, receipt digests,
+timestamps and semantic agreement before atomically replacing the scoped bundle and syncing
+its directory. A failed recomputation withdraws an older positive for the same scope from the
+writable target. Schedule refresh inside the shortest input validity, monitor producer failures,
+and leave clearance withheld when a source is stale, ambiguous or unavailable. After a
+successful source withdrawal, a previously assembled positive can still pass until the
+next successful removal or its earliest original expiry. A stalled updater has the same
+expiry bound. An already-dispatched effect cannot be recalled. If a purpose requires
+immediate withdrawal, keep it inactive until its dispatch boundary can enforce that requirement.
+The runtime checks freshness at dispatch, with a fifteen-minute ceiling. Clear stale output
+under the restore hold and qualify the protected mount again before resuming authorized work.
