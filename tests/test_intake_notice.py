@@ -104,6 +104,7 @@ def real_version(privileged_reset, key, version, body, owner=None):
         subject=old.subject,
         body_text=body,
         variables=list(old.variables),
+        secret_bearing=old.secret_bearing,
         content_sha256=canonical_digest(old.subject, body),
         synthetic=False,
     )

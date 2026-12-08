@@ -11,8 +11,11 @@ from workflow import onboarding_receipts as receipts
 from workflow import onboarding_sources as sources
 
 
+TENANT = receipts.digest("synthetic-native-team")
+
+
 def _request(effect):
-    return {
+    r = {
         "effect": effect,
         "scope": receipts.digest(["scope", effect]),
         "input": "synthetic-input",
@@ -24,6 +27,37 @@ def _request(effect):
         "template": receipts.digest(["nda", 1]),
         "action": 1,
     }
+
+    if effect in sources.NDA_STEPS:
+        r["provider"] = {
+            "template": r["template"],
+            "current_template": r["template"],
+            "document": receipts.digest("synthetic approved PDF"),
+            "blocked": False,
+            "tenant": TENANT,
+            "participants": receipts.digest("ordered synthetic recipients"),
+            "signing_origin": receipts.digest("https://signing.example.test"),
+            "external": receipts.digest("synthetic-external-id"),
+            "cancelled": False,
+            "distribution": "service",
+            "signing": "not_started",
+            "custody": "not_due",
+            "issue": {
+                "create_agreement": "create_pending",
+                "distribute_agreement": "distribute_pending",
+                "send_signing_link": "issued",
+            }[effect],
+            "envelope": ""
+            if effect == "create_agreement"
+            else receipts.digest("sample envelope"),
+            "wording": {
+                "status": "approved",
+                "synthetic": False,
+                "version": 2,
+                "sha256": receipts.digest("notice"),
+            },
+        }
+    return r
 
 
 VERSIONS = {kind: receipts.digest([kind, 1]) for kind in ("nda", "user_agreement")}
@@ -57,6 +91,44 @@ def _streams(source, r):
                     "state": state,
                 }
             ]
+    if source == "agreements" and r["effect"] in sources.NDA_STEPS:
+        provider = r["provider"]
+        instrument = {
+            "case": r["case"],
+            "instance": r["input"],
+            "kind": "nda",
+            "version": provider["template"],
+            "provider_pdf_sha256": provider["document"],
+            "participants": provider["participants"],
+            "external": provider["external"],
+        }
+        rows["instruments"] = [instrument]
+        if r["effect"] != "create_agreement":
+            rows["envelopes"] = [
+                {
+                    **instrument,
+                    "envelope": provider["envelope"],
+                    "status": "DRAFT"
+                    if r["effect"] == "distribute_agreement"
+                    else "PENDING",
+                    "distribution": "NONE",
+                    "all_slots_unsigned": True,
+                }
+            ]
+    if source == "correspondence" and r["effect"] == "send_signing_link":
+        provider = r["provider"]
+        rows["frozen"] = [
+            {
+                "case": r["case"],
+                "input": r["input"],
+                "envelope": provider["envelope"],
+                "identities": r["identities"],
+                "participants": provider["participants"],
+                "wording": provider["wording"]["sha256"],
+                "signing_origin": provider["signing_origin"],
+                "series": 0,
+            }
+        ]
     if source == "agreements" and r["effect"] in sources.CREDENTIALS:
         for offset, kind in enumerate(VERSIONS):
             instrument = {
@@ -86,6 +158,112 @@ def _streams(source, r):
     return rows
 
 
+@pytest.mark.parametrize("effect", sorted(sources.NDA_STEPS))
+def test_nda_provider_requires_native_tenant_ordered_participants_and_precise_state(
+    effect,
+):
+    request = _request(effect)
+    capture = {"streams": _streams("agreements", request), "tenant": TENANT}
+
+    def qualify(r, c):
+        sources.qualify(
+            "agreements", r, c, provider_tenant=TENANT, required_versions=VERSIONS
+        )
+
+    qualify(request, capture)
+    with pytest.raises(ValueError):
+        qualify(request, {**capture, "tenant": receipts.digest("retired tenant")})
+    for name, changed in (
+        ("participants", receipts.digest("changed signer")),
+        ("cancelled", True),
+        ("current_template", receipts.digest("retired")),
+        ("document", receipts.digest("substituted legal text")),
+        ("blocked", True),
+    ):
+        with pytest.raises(ValueError):
+            qualify(
+                {**request, "provider": {**request["provider"], name: changed}}, capture
+            )
+    if effect != "create_agreement":
+        envelope = capture["streams"]["envelopes"][0]
+        for key, value in (
+            ("envelope", receipts.digest("other")),
+            ("status", "COMPLETED"),
+            ("all_slots_unsigned", False),
+            ("distribution", "EMAIL"),
+        ):
+            with pytest.raises(ValueError):
+                qualify(
+                    request,
+                    {
+                        **capture,
+                        "streams": {
+                            **capture["streams"],
+                            "envelopes": [{**envelope, key: value}],
+                        },
+                    },
+                )
+
+
+def test_native_nda_reread_refuses_same_signer_roles_with_swapped_order(monkeypatch):
+    from agreements import provider
+
+    participants = [
+        ("applicant@example.test", "SIGNER", 1),
+        ("company@example.test", "SIGNER", 2),
+    ]
+    slots = (7, tuple(participants))
+    raw = {
+        "id": "envelope_12345",
+        "externalId": "synthetic-key",
+        "status": "PENDING",
+        "type": "DOCUMENT",
+        "documentMeta": {"distributionMethod": "NONE"},
+        "templateId": 7,
+        "recipients": [
+            {
+                "role": role,
+                "email": address,
+                "signingOrder": order,
+                "signingStatus": "NOT_SIGNED",
+            }
+            for address, role, order in participants
+        ],
+    }
+    raw["recipients"][0]["token"] = "synthetic-signing-fixture"
+    monkeypatch.setattr(
+        provider,
+        "exchange",
+        lambda *args, **kwargs: provider.Response(
+            200, "application/json", json.dumps(raw).encode()
+        ),
+    )
+
+    def read():
+        return provider.signing_token(
+            raw["id"],
+            participants[0][0],
+            outstanding_for="synthetic-key",
+            first_nda=slots,
+        )
+
+    assert read() == "synthetic-signing-fixture"
+    for index, value in enumerate((2, 1)):
+        raw["recipients"][index]["signingOrder"] = value
+    assert not provider.matches_nda_slots(provider.envelope(raw), slots)
+    with pytest.raises(
+        provider.ProviderError, match="onboarding_signer_history_unresolved"
+    ):
+        read()
+    for index, value in enumerate((1, 2)):
+        raw["recipients"][index]["signingOrder"] = value
+    raw["templateId"] = 8
+    with pytest.raises(
+        provider.ProviderError, match="onboarding_signer_history_unresolved"
+    ):
+        read()
+
+
 def test_six_source_adapters_bind_complete_inputs_and_refuse_contradictions():
     for effect in sorted(sources.EFFECTS):
         r = _request(effect)
@@ -94,8 +272,9 @@ def test_six_source_adapters_bind_complete_inputs_and_refuse_contradictions():
             sources.qualify(
                 role,
                 r,
-                {"streams": streams},
+                {"streams": streams, "tenant": TENANT},
                 required_versions=VERSIONS,
+                provider_tenant=TENANT,
                 observed_at=10,
             )
             for stream in streams:
@@ -104,13 +283,19 @@ def test_six_source_adapters_bind_complete_inputs_and_refuse_contradictions():
                     sources.qualify(
                         role,
                         r,
-                        {"streams": other},
+                        {"streams": other, "tenant": TENANT},
                         required_versions=VERSIONS,
+                        provider_tenant=TENANT,
                         observed_at=10,
                     )
             with pytest.raises(ValueError):
                 sources.qualify(
-                    role, r, {"streams": {}}, required_versions=VERSIONS, observed_at=10
+                    role,
+                    r,
+                    {"streams": {}},
+                    required_versions=VERSIONS,
+                    provider_tenant=TENANT,
+                    observed_at=10,
                 )
     r = _request("provision_invite")
     with pytest.raises(ValueError):
@@ -151,7 +336,9 @@ def test_six_source_adapters_bind_complete_inputs_and_refuse_contradictions():
         )
 
 
-def test_cycle_assembly_requires_same_generation_and_withdraws(tmp_path, monkeypatch):
+@pytest.fixture
+def publisher_estate(tmp_path, monkeypatch):
+    from types import SimpleNamespace
     from workflow import onboarding_guard as guard
 
     # Hosted tests run unprivileged. Substitute only ownership metadata for the
@@ -207,15 +394,6 @@ def test_cycle_assembly_requires_same_generation_and_withdraws(tmp_path, monkeyp
     queue = private(tmp_path / "batch")
     monkeypatch.setattr(guard, "DIRECTORY", ready)
     monkeypatch.setattr(guard, "TRUSTED_UID", owner)
-    r = _request(sources.VERIFY)
-    now = int(time.time())
-    batch = {
-        "issued_at": now,
-        "expires_at": now + 180,
-        "generation": receipts.digest("run1"),
-        "requests": [r],
-    }
-    put(queue, "batch.json", encode(batch), owner)
     uids = {
         role: owner + index + 1 for index, role in enumerate(sorted(receipts.SOURCES))
     }
@@ -247,36 +425,84 @@ def test_cycle_assembly_requires_same_generation_and_withdraws(tmp_path, monkeyp
                 retirement_receipt=receipts.digest("retired"),
                 retired_at=1,
             )
-            rows = _streams(role, r)
-            capture = encode(
-                {
-                    "scope": r["scope"],
-                    "source": role,
-                    "dataset": cfg["dataset"],
-                    "streams": rows,
-                }
-            )
-            ref = hashlib.sha256(capture).hexdigest()
-            put(archive, ref + ".json", capture, capture_uid)
-            pin = {
-                "source": role,
-                "case": r["case"],
-                "identities": r["identities"],
+
+    def capture(role, r, rows, now):
+        cfg = configs[role]
+        capture_uid = cfg["capture_uid"]
+        archive, pins = cfg["captures"], cfg["pins"]
+        capture = encode(
+            {
                 "scope": r["scope"],
+                "source": role,
                 "dataset": cfg["dataset"],
-                "query_sha256": cfg["query_sha256"],
-                "effect": r["effect"],
-                "observed_at": now,
-                "expires_at": now + 180,
-                "complete": True,
-                "unknown_intervals": [],
-                "retirement_receipt": cfg["retirement_receipt"],
-                "through_retirement": 1,
-                "unattached_coverage": True,
-                "capture_sha256": ref,
-                "counts": {k: len(v) for k, v in rows.items()},
+                "streams": rows,
+                **(
+                    {"tenant": cfg["provider_tenant_sha256"]}
+                    if "provider_tenant_sha256" in cfg
+                    else {}
+                ),
             }
-            put(pins, r["scope"] + ".json", encode(pin), capture_uid)
+        )
+        ref = hashlib.sha256(capture).hexdigest()
+        put(archive, ref + ".json", capture, capture_uid)
+        pin = {
+            "source": role,
+            "case": r["case"],
+            "identities": r["identities"],
+            "scope": r["scope"],
+            "dataset": cfg["dataset"],
+            "query_sha256": cfg["query_sha256"],
+            "effect": r["effect"],
+            "observed_at": now,
+            "expires_at": now + 180,
+            "complete": True,
+            "unknown_intervals": [],
+            "retirement_receipt": cfg["retirement_receipt"],
+            "through_retirement": 1,
+            "unattached_coverage": True,
+            "capture_sha256": ref,
+            "counts": {k: len(v) for k, v in rows.items()},
+        }
+        if "writer_fence_sha256" in cfg:
+            pin.update(
+                tenant=cfg["provider_tenant_sha256"],
+                writer_fence_sha256=cfg["writer_fence_sha256"],
+                single_writer_until=pin["expires_at"],
+            )
+        put(pins, r["scope"] + ".json", encode(pin), capture_uid)
+
+    return SimpleNamespace(
+        configs=configs,
+        owner=owner,
+        reader=reader,
+        ready=ready,
+        queue=queue,
+        put=put,
+        encode=encode,
+        uids=uids,
+        assembler=assembler,
+        capture=capture,
+    )
+
+
+def test_cycle_assembly_requires_same_generation_and_withdraws(publisher_estate):
+    from workflow import onboarding_guard as guard
+
+    estate = publisher_estate
+    reader, owner, ready = estate.reader, estate.owner, estate.ready
+    configs, uids, assembler = estate.configs, estate.uids, estate.assembler
+    put, encode, queue = estate.put, estate.encode, estate.queue
+    r = _request(sources.VERIFY)
+    now = int(time.time())
+    batch = {
+        "issued_at": now,
+        "expires_at": now + 180,
+        "generation": receipts.digest("run1"),
+        "requests": [r],
+    }
+    put(queue, "batch.json", encode(batch), owner)
+    for role in sources.STREAMS:
+        estate.capture(role, r, _streams(role, r), now)
 
     def run(role):
         reader[0] = uids[role]

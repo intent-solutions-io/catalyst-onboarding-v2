@@ -461,6 +461,8 @@ P2_CASES = {
         "test_reminders::test_health_command_exit_codes",
     ],
     "TEST-P2-42": [
+        "test_admission_proposals::test_single_mfa_confirmation_resumes_after_the_reviewer_signs_out",
+        "test_admission_proposals::test_only_the_matching_protected_proposal_can_be_loaded",
         "test_staff_notice::test_internal_notice_deduplicates_accepted_and_uncertain_effects",
         "test_staff_notice::test_staff_notice_binds_live_open_item_and_current_reply",
         "test_staff_notice::test_internal_notice_route_requires_an_authentic_enabled_packet",
@@ -589,6 +591,8 @@ P3_CASES = {
         "test_assessment::test_p3_03_24_injected_text_stays_data_and_an_obeying_model_changes_nothing",
     ],
     "TEST-P3-04": [
+        "test_owner_execution::test_worker_executes_the_authenticated_instruction_once",
+        "test_owner_execution::test_worker_holds_a_changed_or_unauthorized_instruction",
         "test_decision::test_p3_04_no_decision_authority_refuses_everyone_including_superusers",
     ],
     "TEST-P3-05": [
@@ -2576,6 +2580,9 @@ P6_SUPPORTING = {
     # the details read-back as an envelope version a staff correction supersedes, and the address-quality codes.
     "bgl.8 service-sent signing link and cover, the return page, the 300 s poll, the details read-back and address quality"
     " (034 section 2.3)": [
+        "test_onboarding_outcomes::test_original_nda_published_created_distributed_and_mailed_once",
+        "test_onboarding_sources::test_nda_provider_requires_native_tenant_ordered_participants_and_precise_state",
+        "test_onboarding_sources::test_native_nda_reread_refuses_same_signer_roles_with_swapped_order",
         "test_agreement_parity::test_bgl8_under_the_provider_distribution_nothing_changes_but_the_redirect",
         "test_agreement_parity::test_bgl8_under_the_service_distribution_the_provider_mails_nobody_and_the_service_sends_the_link",
         "test_agreement_parity::test_bgl8_the_user_agreement_gets_the_branded_cover_with_its_own_link",

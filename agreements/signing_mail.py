@@ -150,6 +150,7 @@ class Proceed:
     series: int
     reference: str = ""
     external_key: str = ""
+    first_nda: tuple | None = None
 
 
 @dataclass(frozen=True)
@@ -238,6 +239,7 @@ class SendSigningLink:
                 decision.envelope_id,
                 decision.recipient,
                 outstanding_for=decision.external_key,
+                **({"first_nda": decision.first_nda} if decision.first_nda else {}),
             )
         except provider.ProviderError as exc:  # a read: nothing was sent; retry within the attempt bound, then staff
             if exc.code == "onboarding_signer_already_signed":
@@ -481,6 +483,8 @@ class SendSigningLink:
             )
             if reason:
                 return Stop(Status.HELD, reason)
+            from workflow.onboarding_nda import envelope_expectation
+
             return Proceed(
                 application.pk,
                 instance.pk,
@@ -491,6 +495,7 @@ class SendSigningLink:
                 series,
                 application.reference,
                 instance.external_key,
+                envelope_expectation(instance, self.kind, claim.id),
             )
 
     def _stop(self, claim, decision: Stop, *, refund: bool = True) -> None:

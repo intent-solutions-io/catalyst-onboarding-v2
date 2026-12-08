@@ -20,6 +20,7 @@ from assessments.models import QualificationDecision
 from tests.test_agreements import a, c, d, ev, g, p2, tls  # noqa: F401
 from tests.test_agreement_completion import h  # noqa: F401
 from tests.test_agreement_custody import k  # noqa: F401
+from tests.test_onboarding_sources import publisher_estate  # noqa: F401
 from tests.test_assessment import scripted
 from tests.test_countersign_release import (
     COMPANY,
@@ -571,11 +572,16 @@ def test_django_first_verification_source_requires_an_unfulfilled_native_intent(
     assert not file.exists() and (source / "evidence").is_dir()
 
 
-def test_cycle_observes_only_initial_native_nda(otp, monkeypatch):
+def test_cycle_observes_only_initial_native_nda(otp, monkeypatch, settings):
     from tests.test_agreements import admitted, activate as activate_nda, approve, nda
     from workflow import ledger
     from workflow.management.commands import catalyst_onboarding_cycle as cycle
 
+    settings.CATALYST_AGREEMENT_DISTRIBUTION = "service"
+    settings.CATALYST_AGREEMENT_TENANT_SHA256 = "1" * 64
+    from workflow.onboarding_nda import writer_tag
+
+    settings.CATALYST_AGREEMENT_WRITER_SHA256 = writer_tag("1" * 64)
     app = admitted(otp, monkeypatch)
     approve(otp)
     activate_nda()
@@ -589,6 +595,66 @@ def test_cycle_observes_only_initial_native_nda(otp, monkeypatch):
     assert nda(app).application_id == app.pk
     with pytest.raises(ValueError):
         cycle.native(req)
+
+    instance = nda(app)
+    for effect in ("create_agreement", "distribute_agreement"):
+        action = PendingAction.objects.get(kind=effect, subject_id=app.public_ref)
+        req = cycle._request(action)
+        assert cycle.native(req)["provider"] == req["provider"]
+        settings.CATALYST_AGREEMENT_TENANT_SHA256 = "2" * 64
+        with pytest.raises(ValueError):
+            cycle.native(req)
+        settings.CATALYST_AGREEMENT_TENANT_SHA256 = "1" * 64
+        assert ledger.run_one({effect: ledger.handlers()[effect]})
+        assert PendingAction.objects.get(pk=action.pk).status == "done"
+        with pytest.raises(ValueError):
+            cycle.native(req)
+    action = PendingAction.objects.get(
+        kind="send_signing_link", subject_id=app.public_ref
+    )
+    req = cycle._request(action)
+    # Draft/missing wording cannot publish a positive for real signing-link delivery.
+    if (
+        req["provider"]["wording"]["status"] != "approved"
+        or req["provider"]["wording"]["synthetic"]
+    ):
+        with pytest.raises(ValueError):
+            cycle.native(req)
+    instance.refresh_from_db()
+    assert instance.issue_status == "issued"
+    assert instance.attempts.count() == 2
+    with monkeypatch.context() as guarded:
+        from workflow import onboarding_guard as guard
+        from provisioning.models import WithdrawalConfirmation
+
+        guarded.setattr(guard, "_isolated_recipient", lambda aliases: False)
+        guarded.setattr(guard, "independent_disposition", lambda *args, **kwargs: "")
+
+        def reason():
+            return guard.problem(
+                app, action.kind, input_ref=action.input_ref, claim=action
+            )
+
+        assert reason() == ""
+        # Retain the old protected contract for other modes and signing reminders.
+        settings.CATALYST_AGREEMENT_DISTRIBUTION = "provider"
+        assert "provider" not in guard.obligation_scope(
+            app,
+            action.kind,
+            input_ref=action.input_ref,
+            aliases={app.email_key},
+            action_id=action.pk,
+        )
+        settings.CATALYST_AGREEMENT_DISTRIBUTION = "service"
+        original_token = settings.CATALYST_AGREEMENT_PROVIDER_TOKEN
+        settings.CATALYST_AGREEMENT_PROVIDER_TOKEN = "synthetic-other-team-credential"
+        assert reason() == guard.HISTORY
+        settings.CATALYST_AGREEMENT_PROVIDER_TOKEN = original_token
+        WithdrawalConfirmation.objects.create(
+            application=app, recipient=app.email, requested_by="fixture"
+        )
+        assert reason() == guard.HISTORY
+        assert cycle._request(action)["provider"]["blocked"]
 
 
 @pytest.mark.parametrize("mode", ["one_time_password", "set_your_own"])
@@ -623,3 +689,144 @@ def test_cycle_observes_only_first_credential_for_its_verified_new_mailbox(
     assert ledger.run_one({action.kind: ledger.handlers()[action.kind]})
     with pytest.raises(ValueError):
         cycle.native(expected)
+
+
+def test_original_nda_published_created_distributed_and_mailed_once(
+    otp, settings, monkeypatch, publisher_estate
+):
+    import hashlib
+    from tests.test_countersign_release import PDF
+    from agreements import services, signing_mail
+    from correspondence.models import (
+        MessageTemplate,
+        MessageTemplateVersion,
+        OutboundMessage,
+    )
+    from tests.test_agreements import activate as activate_nda, admitted, nda
+    from tests.test_onboarding_sources import TENANT, _streams
+    from workflow import ledger, onboarding_guard as guard, onboarding_nda
+    from workflow import onboarding_receipts as receipts, onboarding_sources as sources
+    from workflow.management.commands import catalyst_onboarding_cycle as cycle
+
+    settings.CATALYST_AGREEMENT_DISTRIBUTION = "service"
+    settings.CATALYST_AGREEMENT_SIGNING_BASE_URL = "https://sign.example.test"
+    settings.CATALYST_AGREEMENT_COMPANY_EMAIL = COMPANY
+    settings.CATALYST_AGREEMENT_COMPANY_NAME = "Synthetic Company"
+    settings.CATALYST_AGREEMENT_COMPANY_ROLE = "SIGNER"
+    settings.CATALYST_AGREEMENT_TENANT_SHA256 = TENANT
+    settings.CATALYST_AGREEMENT_WRITER_SHA256 = onboarding_nda.writer_tag(TENANT)
+    company_templates(otp, "SIGNER")
+    otp.fake.download = (200, "application/pdf", PDF)
+    signing_mail.SEED.create_templates(MessageTemplate, MessageTemplateVersion)
+    real_version(
+        otp.committed,
+        "agreement_link_nda",
+        2,
+        "Hello $display_name, please sign at $link.",
+    )
+    app = admitted(otp, monkeypatch)
+    activate_nda()
+    # Exercise exactly the deployed history boundary while preserving the loopback-only transports.
+    monkeypatch.setattr(guard, "_isolated_recipient", lambda aliases: False)
+    estate = publisher_estate
+    estate.configs["agreements"].update(
+        provider_tenant_sha256=TENANT,
+        writer_fence_sha256=receipts.digest("exclusive fake tenant"),
+        required_versions={"nda": services.template_digest(otp.template)},
+    )
+    discovery = {"batch_directory": estate.queue, "limit": 25}
+    steps = (
+        "issue_nda",
+        "create_agreement",
+        "distribute_agreement",
+        "send_signing_link",
+    )
+    for kind in steps:
+        estate.reader[0] = estate.owner
+        assert cycle.discover(discovery)["requested"] == 1
+        (request,) = sources.load_batch(discovery)["requests"]
+        assert request["effect"] == kind
+        app.refresh_from_db()
+        action = PendingAction.objects.get(pk=request["action"])
+        with pytest.raises(ledger.AwaitingSourceEvidence):
+            guard.before_dispatch(app, kind, input_ref=action.input_ref, claim=action)
+        for role in sources.STREAMS:
+            rows = _streams(role, request)
+            if role == "agreements" and kind in sources.NDA_STEPS:
+                instance = nda(app)
+                (instrument,) = rows["instruments"]
+                instrument["provider_pdf_sha256"] = hashlib.sha256(
+                    otp.fake.download[2]
+                ).hexdigest()
+                assert instrument["instance"] == str(instance.public_id)
+                assert instrument["external"] == receipts.digest(instance.external_key)
+                slots = list(
+                    instance.recipients.order_by("signing_order").values(
+                        "who", "role", "signing_order", "required", "email", "name"
+                    )
+                )
+                assert instrument["participants"] == receipts.digest(slots)
+                rows["envelopes"] = []
+                for env in otp.fake.envelopes.values():
+                    assert env["externalId"] == instance.external_key
+                    assert env["templateId"] == otp.template.provider_template_number
+                    assert [s["email"] for s in slots] == [
+                        r["email"] for r in env["recipients"]
+                    ]
+                    rows["envelopes"].append(
+                        {
+                            **instrument,
+                            "envelope": receipts.digest(env["id"]),
+                            "status": env["status"],
+                            "distribution": env["documentMeta"]["distributionMethod"],
+                            "all_slots_unsigned": all(
+                                r["signingStatus"] == "NOT_SIGNED"
+                                for r in env["recipients"]
+                            ),
+                        }
+                    )
+            if role == "correspondence" and kind == "send_signing_link":
+                instance = nda(app)
+                (frozen,) = rows["frozen"]
+                approved_wording = MessageTemplateVersion.objects.get(
+                    template__key="agreement_link_nda", status="approved"
+                )
+                assert frozen["wording"] == approved_wording.content_sha256
+                assert frozen["envelope"] == receipts.digest(instance.envelope_id)
+                assert frozen["identities"] == receipts.digest([app.email_key])
+                assert not OutboundMessage.objects.filter(
+                    application=app, template_key="agreement_link_nda"
+                ).exists()
+            estate.capture(role, request, rows, int(time.time()))
+        for role, uid in estate.uids.items():
+            estate.reader[0] = uid
+            assert (
+                sources.run_role(role, estate.configs[role], cycle.native)["held"] == 0
+            ), role
+        estate.reader[0] = estate.owner
+        assert sources.run_role("assemble", estate.assembler)["held"] == 0
+        assert (
+            guard.before_dispatch(app, kind, input_ref=action.input_ref, claim=action)
+            == ""
+        )
+        assert ledger.run_one({kind: ledger.handlers()[kind]})
+        action.refresh_from_db()
+        assert (action.status, action.attempts) == ("done", 1), action.last_error
+    assert cycle.discover(discovery)["requested"] == 0
+    assert not ledger.run_one({kind: ledger.handlers()[kind] for kind in steps})
+    assert len(otp.fake.calls("POST", "/envelope/use")) == 1
+    assert len(otp.fake.calls("POST", "/envelope/distribute")) == 1
+    instance = nda(app)
+    assert otp.fake.envelopes[instance.envelope_id]["status"] == "PENDING"
+    assert otp.fake.emails == []
+    outbound = OutboundMessage.objects.get(
+        application=app, template_key="agreement_link_nda"
+    )
+    assert outbound.status == "accepted" and outbound.recipient == app.email
+    assert (
+        sum(
+            message.to == [app.email] and "/sign/" in message.body
+            for message in mail.outbox
+        )
+        == 1
+    )

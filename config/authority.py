@@ -54,6 +54,7 @@ ACTIONS = {
     "close_inactive": (Tier.ADMINISTRATIVE, "E"),
     "challenge_new_address": (Tier.ADMINISTRATIVE, "G"),
     "resume_interrupted_workflow": (Tier.ADMINISTRATIVE, "H"),
+    "execute_recorded_admission": (Tier.ADMINISTRATIVE, "H"),
     # 9kg.105 and 9kg.106 (slice J): an application with no claim fields goes to assessment with no evidence items, so the
     # routine policy asks for a work example instead of the case parking; unmatched mail is filed by rule.
     "proceed_without_claims": (Tier.ADMINISTRATIVE, "J"),

@@ -158,6 +158,7 @@ class Envelope:
     recipients: tuple
     created_at: str = ""
     items: tuple = ()  # the envelope's item ids (validated), for custody
+    distribution: str = ""
 
 
 @dataclass(frozen=True)
@@ -500,6 +501,11 @@ def envelope(raw) -> Envelope:
         type=_enum(raw.get("type"), ("DOCUMENT", "TEMPLATE")),
         recipients=tuple(_recipient(r) for r in raw.get("recipients", [])),
         created_at=_text(raw.get("createdAt"), 40),
+        distribution=_enum(
+            raw["documentMeta"].get("distributionMethod"), ("NONE", "EMAIL")
+        )
+        if isinstance(raw.get("documentMeta"), dict)
+        else "",
         items=tuple(
             _envelope_id(i.get("id"))
             for i in raw.get("envelopeItems", [])
@@ -599,8 +605,25 @@ def read_fields(envelope_id: str) -> tuple:
     )
 
 
+def matches_nda_slots(observed: Envelope, expected) -> bool:
+    template_number, slots = expected
+    return (
+        observed.type == "DOCUMENT"
+        and observed.distribution == "NONE"
+        and observed.template_number == template_number
+        and all(type(r.signing_order) is int for r in observed.recipients)
+        and tuple(
+            sorted(
+                (r.email.casefold(), r.role, r.signing_order)
+                for r in observed.recipients
+            )
+        )
+        == slots
+    )
+
+
 def signing_token(
-    envelope_id: str, email: str, *, outstanding_for: str | None = None
+    envelope_id: str, email: str, *, outstanding_for: str | None = None, first_nda=None
 ) -> str | None:
     """The signing token of the recipient with this address and the SIGNER role, from a fresh envelope read (bgl.8;
     034 row 27: the service-sent link). The one place a token crosses the allowlist: it goes straight into the mail
@@ -640,6 +663,12 @@ def signing_token(
             raw.get("status") != "PENDING"
             or signer.get("signingStatus") != "NOT_SIGNED"
             or signer.get("expired")
+        ):
+            raise ProviderError("onboarding_signer_history_unresolved", sent=False)
+    if first_nda is not None:
+        observed = envelope(raw)
+        if not matches_nda_slots(observed, first_nda) or any(
+            r.expired or r.signing_status != "NOT_SIGNED" for r in observed.recipients
         ):
             raise ProviderError("onboarding_signer_history_unresolved", sent=False)
     token = signer.get("token")

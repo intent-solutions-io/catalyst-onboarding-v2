@@ -1,0 +1,18 @@
+{% extends "correspondence/staff/base.html" %}{% load correspondence_display %}
+{% block title %}Record an approved admission{% endblock %}
+{% block content %}
+{% if unavailable %}<h1>Decision unavailable</h1><p>The prepared instruction could not be matched to the current case. Operations must reconcile it before execution.</p>
+{% else %}<h1>Record the approved admission for <bdi>{{ message.application.display_name|visible }}</bdi></h1>
+<p>Verified recipient <bdi>{{ message.application.email_key|visible }}</bdi></p>
+<p>Catalyst will record these outcomes and request the existing NDA when all agreement requirements pass.</p>
+<dl>{% for question, outcome in questions %}<dt><bdi>{{ question|visible }}</bdi></dt><dd>{{ outcome|visible }}</dd>{% endfor %}</dl>
+{% if proposal.owner_reported_referral %}<p>Referral confirmed by the owner.</p>{% endif %}
+<p>Admission reason<br><bdi>{{ proposal.reason_text|visible }}</bdi></p>
+{% if proposal.human_only_reason %}<p>Assessment basis<br><bdi>{{ proposal.human_only_reason|visible }}</bdi></p>{% endif %}
+<h2>Selection rationale to record</h2>
+<dl>{% for criterion, entry in proposal.rationale.items %}<dt>{{ criterion|visible }}</dt><dd>{{ entry.capability|visible }} · {{ entry.evidence_strength|visible }} · <bdi>{{ entry.note|visible }}</bdi></dd>{% endfor %}</dl>
+<p>Recording this decision adopts the rationale shown above for this applicant.</p>
+<details><summary>Original reply and instruction reference</summary>
+<pre class="untrusted">{{ message.derived_text|visible }}</pre><p>Written instruction SHA-256 <code>{{ proposal.source_sha256 }}</code></p></details>
+<form method="post">{% csrf_token %}<input type="hidden" name="token" value="{{ token }}"><button>Record approved decision and request NDA</button></form>
+{% endif %}{% endblock %}

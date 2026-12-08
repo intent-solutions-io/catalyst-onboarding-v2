@@ -43,6 +43,11 @@ NON_ONBOARDING = {
 TRUSTED_UID = 0
 
 
+def has_post_admission_history(application):
+    """The workflow owns cross-domain checks for work already started after admission."""
+    return application.agreements.exists() or application.provisioning_requests.exists()
+
+
 def read_receipt(key):
     """Read one exact decision from the deployment custodian's immutable-to-runtime mount.
 
@@ -385,6 +390,18 @@ def problem(application, effect, *, input_ref="", claim=None, service_digest="")
         aliases=aliases,
         action_id=claim.id if claim else None,
     )
+    if "provider" in scope:
+        from hmac import compare_digest
+        from workflow.onboarding_nda import writer_tag
+
+        binding = scope["provider"]
+        expected = writer_tag(binding["tenant"])
+        if (
+            binding["blocked"]
+            or not expected
+            or not compare_digest(expected, settings.CATALYST_AGREEMENT_WRITER_SHA256)
+        ):
+            return HISTORY
     if service_reply:
         scope["content"] = service_digest
     return independent_disposition(scope, service_reply=service_reply)
@@ -394,9 +411,21 @@ def obligation_scope(application, effect, *, input_ref, aliases, action_id):
     """Stable through retries of one unfulfilled intent. Identity, effect and history remain bound."""
     extra = {}
     if effect == "issue_nda":
-        from workflow.onboarding_nda import nda_template
+        from workflow.onboarding_nda import nda_template, protected
 
         extra["template"] = nda_template()
+        if protected(application):
+            extra["blocked"] = True
+    elif effect in ("create_agreement", "distribute_agreement", "send_signing_link"):
+        from django.core.exceptions import ObjectDoesNotExist, ValidationError
+        from workflow.onboarding_nda import provider_binding
+
+        try:
+            binding = provider_binding(application, effect, input_ref, action_id)
+        except ObjectDoesNotExist, ValidationError, ValueError:
+            binding = None
+        if binding is not None:
+            extra["provider"] = binding
     return {
         **extra,
         "version": 1,

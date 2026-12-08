@@ -102,6 +102,8 @@ PR #279 integrated at `f5e341c0056af10d334eb26c7960a99bb46e3b00`. OR02.4 install
 
 The OR03 candidate qualifies one native first-verification publisher and protected assembly. Live seven-source clearance, staff coverage and independent production recovery remain outstanding. [Report 133](000-aars/133-AA-AACR-or03-onboarding-readiness.md)
 
+PR #282 integrated at `aaf5bdd3472bc36ac0bd60f4879cbb37c37034a7`. Fetched main matched the approved tree `02e7846fec36dad46c5e8dde8d7e373a2b770449` and parent `d765ddd68d5bcc2390341fec82ccb6fd5630b09b`. The owner accepted OR03.2 engineering. Operational acceptance remains open under `catalyst-v2-9kg.78.5`. [Report 136](000-aars/136-AA-AACR-or03-3-approved-decision-execution.md) [Verification receipt](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/282#issuecomment-7531972678)
+
 PR #281 integrated at `d765ddd68d5bcc2390341fec82ccb6fd5630b09b` with the reviewed tree. Accountable staff intervention and operational commissioning remain open. [Report 135](000-aars/135-AA-AACR-or03-2-accountable-intervention.md)
 
 PR #280 integrated at `9b96389e34c9bd28bc07b3c7613756e8c91b1581` under subsequent exact-candidate owner authority. OR03.1 continues functional publication and reply recovery. Production release and applicant activation remain on HOLD. [Report 134](000-aars/134-AA-AACR-or03-1-correspondence-and-source-commissioning.md)

@@ -21,7 +21,8 @@ VERIFY = "send_verification"
 CREDENTIALS = {"provision_invite", "provision_welcome_password"}
 QUESTION = "question"
 NDA = "issue_nda"
-EFFECTS = {VERIFY, QUESTION, NDA, *CREDENTIALS}
+NDA_STEPS = {"create_agreement", "distribute_agreement", "send_signing_link"}
+EFFECTS = {VERIFY, QUESTION, NDA, *CREDENTIALS, *NDA_STEPS}
 STREAMS = {
     "flask_history": {
         "cases",
@@ -68,7 +69,15 @@ def _single(rows, expected):
     return len(rows) == 1 and rows[0] == expected
 
 
-def qualify(source, request, captured, *, required_versions=None, observed_at=None):
+def qualify(
+    source,
+    request,
+    captured,
+    *,
+    required_versions=None,
+    observed_at=None,
+    provider_tenant=None,
+):
     """Each stream covers all matches for this exact subject/aliases or obligation."""
     effect = request["effect"]
     require(effect in EFFECTS and source in STREAMS)
@@ -131,6 +140,92 @@ def qualify(source, request, captured, *, required_versions=None, observed_at=No
             )
         )
         require(not any(rows[s] for s in STREAMS[source] - {"frozen"}))
+    elif source == "agreements" and effect in NDA_STEPS:
+        native = request["provider"]
+        require(
+            isinstance(required_versions, dict)
+            and required_versions.get("nda") == native["template"]
+        )
+        require(
+            all(
+                hex_digest(native[key])
+                for key in ("template", "participants", "external", "document")
+            )
+        )
+        require(
+            hex_digest(provider_tenant)
+            and native["tenant"] == provider_tenant
+            and captured["tenant"] == provider_tenant
+            and native["current_template"] == native["template"]
+            and native["blocked"] is False
+        )
+        require(
+            native["distribution"] == "service"
+            and native["cancelled"] is False
+            and native["signing"] == "not_started"
+            and native["custody"] == "not_due"
+        )
+        instrument = {
+            "kind": "nda",
+            "case": request["case"],
+            "instance": request["input"],
+            "version": native["template"],
+            "provider_pdf_sha256": native["document"],
+            "participants": native["participants"],
+            "external": native["external"],
+        }
+        require(_single(rows["instruments"], instrument))
+        require(not any(rows[key] for key in ("signatures", "custody", "exceptions")))
+        if effect == "create_agreement":
+            require(
+                native["issue"] == "create_pending"
+                and native["envelope"] == ""
+                and not rows["envelopes"]
+            )
+        else:
+            draft = effect == "distribute_agreement"
+            require(
+                hex_digest(native["envelope"])
+                and native["issue"] == ("distribute_pending" if draft else "issued")
+            )
+            require(
+                _single(
+                    rows["envelopes"],
+                    {
+                        **instrument,
+                        "envelope": native["envelope"],
+                        "status": "DRAFT" if draft else "PENDING",
+                        "distribution": "NONE",
+                        "all_slots_unsigned": True,
+                    },
+                )
+            )
+    elif source == "correspondence" and effect == "send_signing_link":
+        native = request["provider"]
+        wording = native["wording"]
+        require(
+            isinstance(wording, dict)
+            and wording.get("status") == "approved"
+            and wording.get("synthetic") is False
+            and hex_digest(wording.get("sha256"))
+            and hex_digest(native.get("signing_origin"))
+        )
+        require(
+            _single(
+                rows["frozen"],
+                {
+                    "case": request["case"],
+                    "input": request["input"],
+                    "envelope": native["envelope"],
+                    "identities": request["identities"],
+                    "participants": native["participants"],
+                    "wording": wording["sha256"],
+                    "signing_origin": native["signing_origin"],
+                    "series": 0,
+                },
+            )
+        )
+        require(not any(rows[key] for key in STREAMS[source] - {"frozen"}))
     elif source == "agreements" and effect == NDA:
         require(isinstance(required_versions, dict) and hex_digest(request["template"]))
         require(
@@ -250,6 +345,22 @@ def observe(source, request, batch, config):
                 pin["through_retirement"] == config["retired_at"]
                 and pin["unattached_coverage"] is True
             )
+        if source == "agreements" and request["effect"] in NDA_STEPS:
+            # This nonsecret tenant is separately enrolled against the serving writer. A
+            # retired tenant at the same URL can return a perfectly valid empty search.
+            tenant = config.get("provider_tenant_sha256")
+            require(
+                hex_digest(tenant)
+                and pin["tenant"] == tenant == request["provider"]["tenant"]
+            )
+            warrant = pin["writer_fence_sha256"]
+            require(
+                hex_digest(warrant) and warrant == config.get("writer_fence_sha256")
+            )
+            require(
+                type(pin["single_writer_until"]) is int
+                and pin["single_writer_until"] >= pin["expires_at"]
+            )
         ref = pin["capture_sha256"]
         require(hex_digest(ref))
         raw = read_protected(config["captures"], ref + ".json", 262144, authority)
@@ -266,6 +377,7 @@ def observe(source, request, batch, config):
             capture,
             required_versions=config.get("required_versions"),
             observed_at=pin["observed_at"],
+            provider_tenant=config.get("provider_tenant_sha256"),
         )
         require(
             isinstance(pin["counts"], dict)
