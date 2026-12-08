@@ -94,7 +94,9 @@ OR02 installed the integrated source gateway. The serving key mirror shares the 
 
 OR02.1 installed the accepted outcome audit and qualified authenticated synthetic transport from the receiving host. The live document-key mirror remains on the source device. Recovery and release remain held. [Report 129](000-aars/129-AA-AACR-or02-1-independent-recovery-qualification.md) Engineering integrated at `f4d31447c22388f1e73ef45e631b99531ee6bfda`. [Guarded merge receipt](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/276#issuecomment-7496179787)
 
-OR02.2 qualified the new recovery infrastructure within its recorded scope. The serving mirror and outstanding independent-holder receipts keep actual recovery and deployment held. [Report 130](000-aars/130-AA-AACR-or02-2-live-custody-and-protected-recovery.md)
+OR02.2 qualified the new recovery infrastructure within its recorded scope. The serving mirror and outstanding independent-holder receipts keep actual recovery and deployment held. [Report 130](000-aars/130-AA-AACR-or02-2-live-custody-and-protected-recovery.md) Engineering integrated at `c41f98d9709decd3e40e38af916d31a5ea550426`. [Guarded merge receipt](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/277#issuecomment-7503056802)
+
+OR02.3 qualified the redundant-copy retirement procedure on synthetic inputs. Provider restore-copy evidence and custody prerequisites still hold the live transfer and protected real restore. OR05 operational acceptance now requires per-case disposition of the December 4 carry-in and subsequent intake, with current member, prior-effect and recipient protections. [Report 131](000-aars/131-AA-AACR-or02-3-controlled-live-storage-cutover.md)
 
 ## Consolidated historical records
 
