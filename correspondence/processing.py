@@ -1297,6 +1297,8 @@ def confirm_question_outcome(
     user,
     note: str = "",
     expected_digest: str | None = None,
+    *,
+    legacy_staff_form: bool = False,
 ) -> InboundMessage:
     """D3: `outcomes` maps each pending question's id to `satisfied`, `partial` or `not_addressed`. A staff screen
     passes the digest of the derivative it showed, so a reply re-derived meanwhile is refused (2B.4)."""
@@ -1312,6 +1314,12 @@ def confirm_question_outcome(
         application = Application.objects.select_for_update(of=("self",)).get(
             pk=message.application_id
         )
+        if legacy_staff_form:
+            from .staff_intervention import scoped_item
+
+            message.refresh_from_db()
+            if message.application_id != application.pk or scoped_item(message):
+                raise Refused("use_current_clarification_review")
         links = list(
             QuestionReplyLink.objects.select_related("question")
             .filter(inbound_message_id=message_id, state="pending")

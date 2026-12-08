@@ -461,6 +461,12 @@ P2_CASES = {
         "test_reminders::test_health_command_exit_codes",
     ],
     "TEST-P2-42": [
+        "test_staff_notice::test_internal_notice_deduplicates_accepted_and_uncertain_effects",
+        "test_staff_notice::test_staff_notice_binds_live_open_item_and_current_reply",
+        "test_staff_notice::test_internal_notice_route_requires_an_authentic_enabled_packet",
+        "test_staff_screens::test_clarification_review_acknowledges_current_evidence_once_and_records_outcomes",
+        "test_staff_screens::test_review_preserves_an_attributable_staff_association",
+        "test_staff_screens::test_review_preserves_withdrawn_questions_and_the_remaining_obligation",
         "test_staff::test_every_registered_admin_is_read_only_and_the_registry_is_exactly_the_slice_views",
         "test_staff_screens::test_operator_journey_through_the_normal_screens",
         "test_staff_screens::test_p2_42_52_each_remaining_screen_action_needs_its_own_permission",

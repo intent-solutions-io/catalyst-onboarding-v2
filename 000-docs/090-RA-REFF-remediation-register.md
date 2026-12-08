@@ -102,6 +102,8 @@ PR #279 integrated at `f5e341c0056af10d334eb26c7960a99bb46e3b00`. OR02.4 install
 
 The OR03 candidate qualifies one native first-verification publisher and protected assembly. Live seven-source clearance, staff coverage and independent production recovery remain outstanding. [Report 133](000-aars/133-AA-AACR-or03-onboarding-readiness.md)
 
+PR #281 integrated at `d765ddd68d5bcc2390341fec82ccb6fd5630b09b` with the reviewed tree. Accountable staff intervention and operational commissioning remain open. [Report 135](000-aars/135-AA-AACR-or03-2-accountable-intervention.md)
+
 PR #280 integrated at `9b96389e34c9bd28bc07b3c7613756e8c91b1581` under subsequent exact-candidate owner authority. OR03.1 continues functional publication and reply recovery. Production release and applicant activation remain on HOLD. [Report 134](000-aars/134-AA-AACR-or03-1-correspondence-and-source-commissioning.md)
 
 ## Consolidated historical records

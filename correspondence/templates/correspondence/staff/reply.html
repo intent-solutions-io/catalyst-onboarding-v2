@@ -14,10 +14,15 @@ Review: {{ response_evidence.review }}. Referral: {{ response_evidence.referral 
 {% if interpretation.flags %}<p>Flags: {% for f in interpretation.flags %}{{ f }}{% if not forloop.last %}, {% endif %}{% endfor %}.</p>{% endif %}{% endif %}
 {% if sent_question %}<h2>Question message accepted by the mail server</h2>
 <pre class="untrusted">{{ sent_question|visible }}</pre>{% endif %}
+{% if review_token %}{% if acknowledged %}<p>You acknowledged this review.</p>{% else %}
+<form method="post" action="{% url 'correspondence_staff:review_intervention' message.public_id %}">{% csrf_token %}
+<input type="hidden" name="review_token" value="{{ review_token }}"><button name="operation" value="acknowledge">Acknowledge review</button></form>
+{% endif %}{% endif %}
 <h2>Questions</h2>
 {% if can_decide and pending %}
-<form method="post" action="{% url 'correspondence_staff:confirm_outcome' message.public_id %}">{% csrf_token %}
+<form method="post" action="{% if review_token %}{% url 'correspondence_staff:review_intervention' message.public_id %}{% else %}{% url 'correspondence_staff:confirm_outcome' message.public_id %}{% endif %}">{% csrf_token %}
 <input type="hidden" name="digest" value="{{ message.derived_text_sha256 }}">
+{% if review_token %}<input type="hidden" name="review_token" value="{{ review_token }}"><input type="hidden" name="operation" value="confirm">{% endif %}
 {% for link in pending %}
 <fieldset><legend>Question</legend><p><bdi>{{ link.question.text|visible }}</bdi></p>
 <select name="q-{{ link.question.public_id }}" required><option value="">choose an outcome</option>{% for o in outcomes %}<option value="{{ o }}">{{ o }}</option>{% endfor %}</select></fieldset>

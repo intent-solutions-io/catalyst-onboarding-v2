@@ -22,8 +22,9 @@ from functools import wraps
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
+from django.core import signing
 from django.core.exceptions import PermissionDenied
-from django.db.models import Exists, F, OuterRef
+from django.db.models import Exists, OuterRef
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.views.decorators.cache import never_cache
@@ -33,7 +34,7 @@ from applications.models import TERMINAL_STAGES, Application
 from applications.staff import REASONS as REASON_TEXT
 from workflow.models import AutomationPause
 
-from . import outbound, processing, staff_actions
+from . import outbound, processing, staff_actions, staff_intervention
 from .common import DECIDABLE, Refused, can
 from .models import (
     ApprovedMessage,
@@ -399,38 +400,39 @@ def reply_detail(request, public_id):
             }
             for p in interpretation.proposals
         ]
-    sent_question = None
+    frozen = None
     if (
         mail_staff
         and message.application_id
-        and message.approved_message_id
         and message.application.stage not in TERMINAL_STAGES
         and not message.application.email_key.startswith("erased:")
         and message.trust_decision == "trusted"
         and message.from_matches_verified_address
     ):
-        sent_question = (
-            ApprovedMessage.objects.filter(
-                pk=message.approved_message_id,
-                application_id=message.application_id,
-                kind=ApprovedMessage.Kind.QUESTION,
-                template_version__secret_bearing=False,
-                disposition=ApprovedMessage.Disposition.ACCEPTED_BY_SERVER,
-                attempts__application_id=message.application_id,
-                attempts__status=OutboundMessage.Status.ACCEPTED_BY_SERVER,
-                attempts__recipient=F("recipient"),
-                attempts__rendered_sha256=F("content_sha256"),
-            )
-            .values_list("frozen_body", flat=True)
-            .first()
-        )
+        frozen = staff_intervention.accepted_question(message)
+    links = list(links)
+    pending = [link for link in links if link.state == "pending"]
+    binding = (
+        staff_intervention.review_binding(message, links, frozen, request.user)
+        if frozen and can(request.user, "confirm_question_outcome")
+        else None
+    )
     return render(
         request,
         "correspondence/staff/reply.html",
         {
             "message": message,
-            "pending": [link for link in links if link.state == "pending"],
-            "sent_question": sent_question,
+            "pending": pending,
+            "sent_question": frozen.frozen_body if frozen else None,
+            "review_token": signing.dumps(binding, salt=staff_intervention.SALT)
+            if binding
+            else "",
+            "acknowledged": bool(
+                binding
+                and message.application.events.filter(
+                    kind=staff_intervention.ACK, data=binding
+                ).exists()
+            ),
             "links": links,
             "interpretation": interpretation,
             "advice": advice,
@@ -439,7 +441,12 @@ def reply_detail(request, public_id):
             "response_evidence": response_evidence(message) if mail_staff else None,
             "outcomes": OUTCOME_CHOICES,
             "close_reasons": processing.CLOSE_REASONS,
-            "can_decide": can(request.user, "confirm_question_outcome")
+            "can_decide": (
+                binding is not None
+                or not staff_intervention.scoped_item(message)
+                or not pending
+            )
+            and can(request.user, "confirm_question_outcome")
             and message.status == "awaiting_processing"
             and message.classification == "human",
         },
@@ -641,6 +648,35 @@ def restart(request, public_id):
 
 
 @require_POST
+@staff_page("confirm_question_outcome")
+def review_intervention(request, public_id):
+    message = get_object_or_404(InboundMessage, public_id=public_id)
+    operation = request.POST.get("operation")
+    if operation not in ("acknowledge", "confirm"):
+        raise PermissionDenied
+    outcomes = None
+    if operation == "confirm":
+        outcomes = {
+            link.question_id: request.POST.get(f"q-{link.question.public_id}", "")
+            for link in message.question_links.filter(state="pending").select_related(
+                "question"
+            )
+        }
+    return act(
+        request,
+        reverse("correspondence_staff:reply", args=[public_id]),
+        lambda: staff_intervention.record_review(
+            message.pk,
+            request.user,
+            request.POST.get("review_token", ""),
+            outcomes,
+            request.POST.get("note", ""),
+        ),
+        "Review acknowledged." if operation == "acknowledge" else "Outcomes recorded.",
+    )
+
+
+@require_POST
 @staff_page(*REPLY)
 def confirm_outcome(request, public_id):
     message = get_object_or_404(InboundMessage, public_id=public_id)
@@ -660,6 +696,7 @@ def confirm_outcome(request, public_id):
             request.user,
             note=request.POST.get("note", ""),
             expected_digest=request.POST.get("digest", ""),
+            legacy_staff_form=True,
         ),
         "Outcome confirmed.",
     )

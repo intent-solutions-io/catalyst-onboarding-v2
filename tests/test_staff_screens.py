@@ -141,8 +141,12 @@ def test_p2_42_reply_confirmation_shows_the_derivative_escaped_and_checks_its_di
         assert raw not in page and marker in page
     c = client(mailbox.operator)
     stale = c.post(
-        url("confirm_outcome", received.public_id),
-        {f"q-{question.public_id}": "satisfied", "digest": "0" * 64},
+        url("review_intervention", received.public_id),
+        {
+            f"q-{question.public_id}": "satisfied",
+            "review_token": "invalid_digest",
+            "operation": "confirm",
+        },
     )
     assert stale.status_code == 302
     received.refresh_from_db()
@@ -150,8 +154,12 @@ def test_p2_42_reply_confirmation_shows_the_derivative_escaped_and_checks_its_di
         received.status == "awaiting_processing"
     )  # a reply re-derived since it was shown is refused
     c.post(
-        url("confirm_outcome", received.public_id),
+        url("review_intervention", received.public_id),
         {
+            "review_token": c.get(url("reply", received.public_id)).context[
+                "review_token"
+            ],
+            "operation": "confirm",
             f"q-{question.public_id}": "satisfied",
             "digest": received.derived_text_sha256,
         },
@@ -608,8 +616,12 @@ def test_operator_journey_through_the_normal_screens(mailbox):
     step(
         "operator: confirm partial",
         operator.post(
-            url("confirm_outcome", received.public_id),
+            url("review_intervention", received.public_id),
             {
+                "review_token": operator.get(url("reply", received.public_id)).context[
+                    "review_token"
+                ],
+                "operation": "confirm",
                 f"q-{question.public_id}": "partial",
                 "digest": received.derived_text_sha256,
             },
@@ -715,3 +727,179 @@ def test_9kg_67_every_resolution_and_decision_button_shows_a_plain_label_and_sub
     assert (
         shown == raw
     )  # every code was offered on some page, so every label was rendered and checked
+
+
+def test_clarification_review_acknowledges_current_evidence_once_and_records_outcomes(
+    mailbox,
+):
+    from correspondence.staff_intervention import ACK
+
+    from django.core import signing
+    from unittest.mock import patch
+    import time
+
+    question, frozen = sent_question(mailbox)
+    mailbox.imap.deliver(
+        reply(frozen, body="My synthetic implementation is available for review.")
+    )
+    collect()
+    message = InboundMessage.objects.get()
+    viewer = client(mailbox.operator)
+    page = url("reply", message.public_id)
+    endpoint = url("review_intervention", message.public_id)
+    token = viewer.get(page).context["review_token"]
+    assert token
+    ack = {"operation": "acknowledge", "review_token": token}
+    assert client(mailbox.owner).post(endpoint, ack).status_code == 403
+    alternate = staff(mailbox, "other-operator", "Correspondence operator")
+    assert client(alternate).post(endpoint, ack).status_code == 302
+    assert not mailbox.app.events.filter(kind=ACK).exists()
+    assert viewer.post(endpoint, {**ack, "review_token": "invalid"}).status_code == 302
+    assert not mailbox.app.events.filter(kind=ACK).exists()
+    with patch.object(signing.time, "time", return_value=time.time() - 1000):
+        expired = viewer.get(page).context["review_token"]
+    assert viewer.post(endpoint, {**ack, "review_token": expired}).status_code == 302
+    assert not mailbox.app.events.filter(kind=ACK).exists()
+    hold = StaffItem.objects.create(
+        application=mailbox.app,
+        reason_code="identity_conflict",
+        dedupe_key="synthetic-identity",
+    )
+    assert not viewer.get(page).context["can_decide"]
+    legacy_form = {
+        f"q-{question.public_id}": "satisfied",
+        "digest": message.derived_text_sha256,
+    }
+    viewer.post(url("confirm_outcome", message.public_id), legacy_form)
+    viewer.post(endpoint, ack)
+    assert (
+        question.reply_links.get().state == "pending"
+        and not mailbox.app.events.filter(kind=ACK).exists()
+    )
+    from correspondence.staff_items import resolve_item
+
+    resolve_item(hold, code="synthetic_fixture_resolved", actor_ref="synthetic-fixture")
+    for _ in range(2):
+        assert viewer.post(endpoint, ack).status_code == 302
+    receipts = mailbox.app.events.filter(kind=ACK)
+    assert (
+        receipts.count() == 1
+        and receipts.get().actor_ref == f"user:{mailbox.operator.pk}"
+    )
+    assert question.reply_links.get().state == "pending"
+    message.refresh_from_db()
+    InboundMessage.objects.filter(pk=message.pk).update(
+        derivation_version=message.derivation_version + 1
+    )
+    confirm = {
+        "operation": "confirm",
+        "review_token": token,
+        f"q-{question.public_id}": "satisfied",
+    }
+    assert viewer.post(endpoint, confirm).status_code == 302
+    assert question.reply_links.get().state == "pending"
+    confirm["review_token"] = viewer.get(page).context["review_token"]
+    for _ in range(2):
+        assert viewer.post(endpoint, confirm).status_code == 302
+    assert question.reply_links.get().outcome == "satisfied"
+    assert mailbox.app.events.filter(kind="question_outcomes_confirmed").count() == 1
+    assert not StaffItem.objects.filter(
+        application=mailbox.app, reason_code="reply_needs_review", status="open"
+    ).exists()
+
+
+def test_review_preserves_an_attributable_staff_association(mailbox, settings):
+    from correspondence import processing
+
+    settings.CATALYST_REPLY_TRUST = "provider_dmarc"
+    question, frozen = sent_question(mailbox)
+    mailbox.imap.deliver(reply(frozen, auth=None))
+    collect()
+    item = StaffItem.objects.get(reason_code="reply_unverified")
+    processing.resolve_exception(item.pk, "associate", mailbox.decider)
+    run_worker()
+    message = InboundMessage.objects.get()
+    viewer = client(mailbox.operator)
+    page = viewer.get(url("reply", message.public_id))
+    assert message.trust_decision == "staff_associated"
+    assert page.context["can_decide"] and not page.context["review_token"]
+    viewer.post(
+        url("confirm_outcome", message.public_id),
+        {f"q-{question.public_id}": "partial", "digest": message.derived_text_sha256},
+    )
+    assert question.reply_links.get().outcome == "partial"
+
+
+@pytest.mark.parametrize(
+    ("withdraw_before_receipt", "withdraw_remaining"),
+    [(False, False), (False, True), (True, False)],
+)
+def test_review_preserves_withdrawn_questions_and_the_remaining_obligation(
+    mailbox, withdraw_before_receipt, withdraw_remaining
+):
+    from django.db import transaction
+    from correspondence import outbound
+
+    mailbox.committed.connect("owner", autocommit=True).execute(
+        "UPDATE applications_application SET stage = 'awaiting_decision' WHERE id = %s",
+        [mailbox.app.pk],
+    )
+    first, second = [
+        Question.objects.create(application=mailbox.app, text=text)
+        for text in ("Which project?", "Which role?")
+    ]
+    with transaction.atomic():
+        frozen = outbound.approve_questions_by_policy(
+            mailbox.app.pk,
+            [first.pk, second.pk],
+            body=f"{first.text}\n{second.text}",
+            actor="policy:synthetic",
+        )
+    run_worker()
+    if withdraw_before_receipt:
+        staff_actions.withdraw_question(first.pk, mailbox.operator, "no_longer_needed")
+    mailbox.imap.deliver(reply(frozen))
+    collect()
+    message = InboundMessage.objects.get()
+    viewer = client(mailbox.operator)
+    page = url("reply", message.public_id)
+    endpoint = url("review_intervention", message.public_id)
+    previous = viewer.get(page).context["review_token"]
+    assert previous
+    submission = {
+        "operation": "confirm",
+        "review_token": previous,
+        f"q-{second.public_id}": "partial",
+    }
+    if not withdraw_before_receipt:
+        staff_actions.withdraw_question(first.pk, mailbox.operator, "no_longer_needed")
+        viewer.post(endpoint, submission)
+    assert second.reply_links.get().state == "pending"
+    fresh = viewer.get(page)
+    assert fresh.context["review_token"] and len(fresh.context["pending"]) == 1
+    submission["review_token"] = fresh.context["review_token"]
+    if withdraw_remaining:
+        staff_actions.withdraw_question(second.pk, mailbox.operator, "no_longer_needed")
+        viewer.post(endpoint, submission)
+        no_pending = viewer.get(page)
+        assert (
+            not no_pending.context["review_token"] and no_pending.context["can_decide"]
+        )
+        viewer.post(
+            url("close_reply", message.public_id), {"reason": "questions_withdrawn"}
+        )
+        message.refresh_from_db()
+        assert (
+            message.status == "processed"
+            and second.reply_links.get().state == "void_withdrawn"
+        )
+    else:
+        viewer.post(endpoint, submission)
+        assert second.reply_links.get().outcome == "partial"
+    if withdraw_before_receipt:
+        assert not first.reply_links.exists()
+    else:
+        assert (
+            first.reply_links.get().state == "void_withdrawn"
+            and not first.reply_links.get().outcome
+        )
