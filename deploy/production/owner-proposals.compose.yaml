@@ -1,0 +1,14 @@
+# Optional. Mount only an approved operations-owned directory on the qualified release.
+services:
+  web:
+    volumes:
+      - &owner-proposals
+        type: bind
+        source: ${CATALYST_OWNER_PROPOSAL_DIR:?approved absolute proposal directory required}
+        target: /run/catalyst-owner-proposals
+        read_only: true
+        bind:
+          create_host_path: false
+  worker:
+    volumes:
+      - *owner-proposals

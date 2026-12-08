@@ -55,7 +55,7 @@ def delegated(action):
         is_superuser=False,
         password__startswith="!",
     )
-    if action == "routine_admit":
+    if action in {"routine_admit", "execute_recorded_admission"}:
         if settings.CATALYST_QUALIFICATION_AUTHORITY != "explicit_permission":
             return False
         return agents.filter(

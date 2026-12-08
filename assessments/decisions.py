@@ -387,11 +387,57 @@ def record_decision(
     decline_notice: str = declines.SEND,
     withhold_reason: str = "",
 ) -> QualificationDecision:
+    return _record_authorized(
+        application_id,
+        reviewer=user,
+        outcome=outcome,
+        reason_code=reason_code,
+        reason_text=reason_text,
+        expected_digest=expected_digest,
+        rationale=rationale,
+        human_only_reason=human_only_reason,
+        decline_notice=decline_notice,
+        withhold_reason=withhold_reason,
+    )
+
+
+def _record_authorized(
+    application_id,
+    *,
+    reviewer,
+    outcome,
+    reason_code,
+    reason_text,
+    expected_digest,
+    rationale,
+    human_only_reason,
+    decline_notice=declines.SEND,
+    withhold_reason="",
+    execution=None,
+):
+    """Record one decision under its authenticated authority, rechecked under the case lock."""
+
+    def authorized():
+        if execution is None:
+            return can_decide(reviewer)
+        from .owner_execution import authorized_execution
+
+        return reviewer is None and authorized_execution(
+            execution,
+            application_id,
+            outcome,
+            expected_digest,
+            rationale,
+            reason_code,
+            reason_text,
+            human_only_reason,
+        )
+
     if settings.CATALYST_QUALIFICATION_AUTHORITY is None:
         raise Refused(
             "no_decision_authority_configured"
         )  # POL-05: everyone, superusers included
-    if not can_decide(user):
+    if not authorized():
         raise PermissionDenied("record_qualification_decision")
     if outcome not in STAGE_FOR:
         raise Refused("unknown_outcome")
@@ -410,12 +456,12 @@ def record_decision(
     human_only = bool(human_only_reason.strip())
     human_only_reason = clean_note(human_only_reason) if human_only else ""
     notice = _notice_choice(outcome, decline_notice, withhold_reason)
-    actor = f"user:{user.pk}"
+    actor = f"user:{reviewer.pk}" if execution is None else execution.receipt.actor_ref
     with transaction.atomic():
         application = Application.objects.select_for_update(of=("self",)).get(
             pk=application_id
         )
-        if not can_decide(user):
+        if not authorized():
             raise PermissionDenied("record_qualification_decision")
         state = decision_state(application)
         if state["pack"] is None or state["manifest"] is None:
@@ -503,6 +549,8 @@ def record_decision(
             "human_only_code": code,
             "suspension_ref": state["suspension_ref"] if human_only else "",
         }
+        if execution is not None:
+            inputs["authenticated_execution"] = execution.provenance()
         if state["geographic_review"]:
             inputs["geographic_review"] = state["geographic_review"]
         if notice is not None:
