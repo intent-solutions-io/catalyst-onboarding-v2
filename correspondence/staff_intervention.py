@@ -68,6 +68,42 @@ def accepted_question(message):
     ).first()
 
 
+def _question_snapshot(app, frozen, links):
+    by_question = {link.question_id: link for link in links}
+    if not any(link.state == "pending" for link in links):
+        return None
+    snapshot = []
+    for question in Question.objects.filter(
+        message_links__approved_message=frozen
+    ).order_by("pk"):
+        link = by_question.pop(question.pk, None)
+        if (
+            question.application_id != app.pk
+            or question.approval_state != Question.Approval.APPROVED
+            or (link.state if link else None, question.status)
+            not in (
+                ("pending", Question.Status.REPLY_PENDING),
+                ("void_withdrawn", Question.Status.WITHDRAWN),
+                # Collection only attaches questions that were answerable at receipt.
+                (None, Question.Status.WITHDRAWN),
+                (None, Question.Status.SATISFIED),
+            )
+        ):
+            return None
+        snapshot.append(
+            [
+                str(question.public_id),
+                question.text,
+                question.status,
+                link.state if link else None,
+                link.outcome if link else None,
+            ]
+        )
+    if by_question:  # A reply link was outside the frozen set.
+        return None
+    return snapshot
+
+
 def review_binding(message, links, frozen, user):
     app = message.application
     if (
@@ -85,22 +121,10 @@ def review_binding(message, links, frozen, user):
         or email_key(frozen.recipient) != app.email_key
         or canonical_digest(frozen.frozen_subject, frozen.frozen_body)
         != frozen.content_sha256
-        or not any(link.state == "pending" for link in links)
-        or any(
-            link.question.approval_state != Question.Approval.APPROVED
-            or link.question.application_id != app.pk
-            or (link.state, link.question.status)
-            not in (
-                ("pending", Question.Status.REPLY_PENDING),
-                ("void_withdrawn", Question.Status.WITHDRAWN),
-            )
-            for link in links
-        )
     ):
         return None
-    if {link.question_id for link in links} != set(
-        frozen.question_links.values_list("question_id", flat=True)
-    ):
+    questions = _question_snapshot(app, frozen, links)
+    if not questions:
         return None
     item = scoped_item(message)
     if (
@@ -127,16 +151,7 @@ def review_binding(message, links, frozen, user):
                 message.derivation_version,
                 message.redaction_version,
                 frozen.content_sha256,
-                [
-                    [
-                        str(link.question.public_id),
-                        link.question.text,
-                        link.question.status,
-                        link.state,
-                        link.outcome,
-                    ]
-                    for link in links
-                ],
+                questions,
             ]
         ),
     }

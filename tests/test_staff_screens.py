@@ -830,9 +830,12 @@ def test_review_preserves_an_attributable_staff_association(mailbox, settings):
     assert question.reply_links.get().outcome == "partial"
 
 
-@pytest.mark.parametrize("withdraw_remaining", [False, True])
+@pytest.mark.parametrize(
+    ("withdraw_before_receipt", "withdraw_remaining"),
+    [(False, False), (False, True), (True, False)],
+)
 def test_review_preserves_withdrawn_questions_and_the_remaining_obligation(
-    mailbox, withdraw_remaining
+    mailbox, withdraw_before_receipt, withdraw_remaining
 ):
     from django.db import transaction
     from correspondence import outbound
@@ -853,6 +856,8 @@ def test_review_preserves_withdrawn_questions_and_the_remaining_obligation(
             actor="policy:synthetic",
         )
     run_worker()
+    if withdraw_before_receipt:
+        staff_actions.withdraw_question(first.pk, mailbox.operator, "no_longer_needed")
     mailbox.imap.deliver(reply(frozen))
     collect()
     message = InboundMessage.objects.get()
@@ -861,13 +866,14 @@ def test_review_preserves_withdrawn_questions_and_the_remaining_obligation(
     endpoint = url("review_intervention", message.public_id)
     previous = viewer.get(page).context["review_token"]
     assert previous
-    staff_actions.withdraw_question(first.pk, mailbox.operator, "no_longer_needed")
     submission = {
         "operation": "confirm",
         "review_token": previous,
         f"q-{second.public_id}": "partial",
     }
-    viewer.post(endpoint, submission)
+    if not withdraw_before_receipt:
+        staff_actions.withdraw_question(first.pk, mailbox.operator, "no_longer_needed")
+        viewer.post(endpoint, submission)
     assert second.reply_links.get().state == "pending"
     fresh = viewer.get(page)
     assert fresh.context["review_token"] and len(fresh.context["pending"]) == 1
@@ -890,7 +896,10 @@ def test_review_preserves_withdrawn_questions_and_the_remaining_obligation(
     else:
         viewer.post(endpoint, submission)
         assert second.reply_links.get().outcome == "partial"
-    assert (
-        first.reply_links.get().state == "void_withdrawn"
-        and not first.reply_links.get().outcome
-    )
+    if withdraw_before_receipt:
+        assert not first.reply_links.exists()
+    else:
+        assert (
+            first.reply_links.get().state == "void_withdrawn"
+            and not first.reply_links.get().outcome
+        )
