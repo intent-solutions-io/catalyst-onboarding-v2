@@ -91,15 +91,27 @@ def test_six_source_adapters_bind_complete_inputs_and_refuse_contradictions():
         r = _request(effect)
         for role in sources.STREAMS:
             streams = _streams(role, r)
-            sources.qualify(role, r, {"streams": streams}, required_versions=VERSIONS)
+            sources.qualify(
+                role,
+                r,
+                {"streams": streams},
+                required_versions=VERSIONS,
+                observed_at=10,
+            )
             for stream in streams:
                 other = {**streams, stream: [*streams[stream], {"unknown": "record"}]}
                 with pytest.raises(ValueError):
                     sources.qualify(
-                        role, r, {"streams": other}, required_versions=VERSIONS
+                        role,
+                        r,
+                        {"streams": other},
+                        required_versions=VERSIONS,
+                        observed_at=10,
                     )
             with pytest.raises(ValueError):
-                sources.qualify(role, r, {"streams": {}}, required_versions=VERSIONS)
+                sources.qualify(
+                    role, r, {"streams": {}}, required_versions=VERSIONS, observed_at=10
+                )
     r = _request("provision_invite")
     with pytest.raises(ValueError):
         sources.qualify(
@@ -107,6 +119,16 @@ def test_six_source_adapters_bind_complete_inputs_and_refuse_contradictions():
             r,
             {"streams": _streams("agreements", r)},
             required_versions={**VERSIONS, "nda": receipts.digest("superseded")},
+            observed_at=10,
+        )
+    with pytest.raises(ValueError):
+        # UA completion is at epoch 3; a custodian observing at epoch 2 cannot attest it.
+        sources.qualify(
+            "agreements",
+            r,
+            {"streams": _streams("agreements", r)},
+            required_versions=VERSIONS,
+            observed_at=2,
         )
     with pytest.raises(ValueError):
         sources.qualify(

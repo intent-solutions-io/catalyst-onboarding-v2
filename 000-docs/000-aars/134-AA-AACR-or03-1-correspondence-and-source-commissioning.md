@@ -42,6 +42,10 @@ The protected owner package and receiver qualification retain their prior eviden
 
 OR05 requires a current verified contact, one eligible obligation, current independent evidence, all applicable human decisions and positive release authority. Resume the original action only. Stop on uncertainty, mismatched identity or scope, a lost hold, an unexpected privilege or any duplicate effect. A clarification reply needs an attributable material outcome before progression. Future firm representation, employer sponsorship and Alliance admission remain distinct reserved decisions.
 
+## Engineering efficiency
+
+The existing main verification for PR 280 was reused only for its own tree. During development the native source and journey lane ran nine tests in 120.07 seconds. The subsequent six-case source lane took 89.52 seconds. The five clarification dispatch and restart cases took 65.13 seconds. The selector retest passed seven checks in 15.26 seconds after its deployment-only inventory was corrected. The complete application suite remains the mandatory hosted gate. Candidate execution time and runner utilization belong to the exact PR verification receipt. Restricted operating evidence stays with its custodian.
+
 ## PR handoff
 
 Business acceptance: Trace collected material replies through an attributable review to one NDA obligation. Qualify bounded independent source publication and forward-recovery controls. Retain the original intake and all existing applicant holds until the seven independent source authorities and the exact obligation qualify.

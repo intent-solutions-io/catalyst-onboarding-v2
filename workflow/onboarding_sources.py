@@ -68,7 +68,7 @@ def _single(rows, expected):
     return len(rows) == 1 and rows[0] == expected
 
 
-def qualify(source, request, captured, *, required_versions=None):
+def qualify(source, request, captured, *, required_versions=None, observed_at=None):
     """Each stream covers all matches for this exact subject/aliases or obligation."""
     effect = request["effect"]
     require(effect in EFFECTS and source in STREAMS)
@@ -162,7 +162,13 @@ def qualify(source, request, captured, *, required_versions=None):
                 type(instrument["issued_at"]) is int
                 and type(instrument["completed_at"]) is int
             )
-            require(0 < instrument["issued_at"] <= instrument["completed_at"])
+            require(
+                type(observed_at) is int
+                and 0
+                < instrument["issued_at"]
+                <= instrument["completed_at"]
+                <= observed_at
+            )
             by_kind[kind] = instrument
         require(by_kind["nda"]["envelope"] != by_kind["user_agreement"]["envelope"])
         require(
@@ -255,7 +261,11 @@ def observe(source, request, batch, config):
             and capture["dataset"] == pin["dataset"]
         )
         qualify(
-            source, request, capture, required_versions=config.get("required_versions")
+            source,
+            request,
+            capture,
+            required_versions=config.get("required_versions"),
+            observed_at=pin["observed_at"],
         )
         require(
             isinstance(pin["counts"], dict)
