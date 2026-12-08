@@ -2580,6 +2580,9 @@ P6_SUPPORTING = {
     # the details read-back as an envelope version a staff correction supersedes, and the address-quality codes.
     "bgl.8 service-sent signing link and cover, the return page, the 300 s poll, the details read-back and address quality"
     " (034 section 2.3)": [
+        "test_onboarding_outcomes::test_original_nda_published_created_distributed_and_mailed_once",
+        "test_onboarding_sources::test_nda_provider_requires_native_tenant_ordered_participants_and_precise_state",
+        "test_onboarding_sources::test_native_nda_reread_refuses_same_signer_roles_with_swapped_order",
         "test_agreement_parity::test_bgl8_under_the_provider_distribution_nothing_changes_but_the_redirect",
         "test_agreement_parity::test_bgl8_under_the_service_distribution_the_provider_mails_nobody_and_the_service_sends_the_link",
         "test_agreement_parity::test_bgl8_the_user_agreement_gets_the_branded_cover_with_its_own_link",

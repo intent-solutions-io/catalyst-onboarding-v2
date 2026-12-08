@@ -585,6 +585,7 @@ class Plan:
     template_ref: str = ""
     external_key: str = ""
     recipients: tuple = ()
+    first_nda: tuple | None = None
 
 
 class _ProviderStep(_AgreementAction):
@@ -1157,12 +1158,15 @@ class DistributeAgreement(_ProviderStep):
         ours = tuple(
             sorted((r.email.lower(), r.role) for r in instance.recipients.all())
         )
+        from workflow.onboarding_nda import envelope_expectation
+
         return None, Plan(
             attempt.pk,
             instance.pk,
             envelope_id=instance.envelope_id,
             external_key=instance.external_key,
             recipients=ours,
+            first_nda=envelope_expectation(instance, self.kind, claim.id),
         )
 
     def call(self, plan: Plan, claim):
@@ -1180,6 +1184,17 @@ class DistributeAgreement(_ProviderStep):
             != plan.recipients
         ):
             return "recipients_mismatch"  # Documenso would email someone Catalyst did not verify (4B.1 review)
+        if plan.first_nda and (
+            not provider.matches_nda_slots(current, plan.first_nda)
+            or (
+                current.status == "DRAFT"
+                and any(
+                    r.expired or r.signing_status != "NOT_SIGNED"
+                    for r in current.recipients
+                )
+            )
+        ):
+            return "recipients_mismatch"
         if current.status == "PENDING":
             return "already_distributed"
         if current.status == "COMPLETED":

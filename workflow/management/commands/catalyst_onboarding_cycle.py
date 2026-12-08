@@ -13,7 +13,7 @@ from django.core.exceptions import (
 )
 from django.core.management.base import BaseCommand, CommandError
 from django.db import DatabaseError, connection, transaction
-from django.db.models import Q
+from django.db.models import F, Q
 
 from applications.identity import email_key
 from applications.models import Application, MemberAgreementOnFile, Stage
@@ -28,7 +28,7 @@ from workflow import (
     onboarding_sources as sources,
 )
 from workflow.models import AutomationPause, PendingAction
-from workflow.onboarding_nda import nda_evidence
+from workflow.onboarding_nda import nda_evidence, provider_evidence
 from workflow.onboarding_question import question_evidence
 from .catalyst_observe_first_verification import _observe
 
@@ -55,11 +55,17 @@ def _due(now):
     return PendingAction.objects.filter(
         Q(due_at__lte=now)
         | Q(last_error=guard.HISTORY, due_at__lte=now + timedelta(seconds=LOOKAHEAD)),
-        kind__in=(sources.VERIFY, sources.NDA, "send_message", *sources.CREDENTIALS),
+        Q(attempts=0, last_error__in=("", guard.HISTORY))
+        | Q(kind__in=sources.NDA_STEPS, attempts__lt=F("max_attempts")),
+        kind__in=(
+            sources.VERIFY,
+            sources.NDA,
+            *sources.NDA_STEPS,
+            "send_message",
+            *sources.CREDENTIALS,
+        ),
         status="queued",
-        attempts=0,
         subject_type="application",
-        last_error__in=("", guard.HISTORY),
     )
 
 
@@ -88,6 +94,9 @@ def _request(action):
     scope = guard.obligation_scope(
         app, effect, input_ref=ref, aliases={app.email_key}, action_id=action.pk
     )
+    if effect in sources.NDA_STEPS:
+        sources.require("provider" in scope)
+        extra["provider"] = scope["provider"]
     if effect == sources.NDA:
         sources.require(sources.hex_digest(scope["template"]))
         extra["template"] = scope["template"]
@@ -181,6 +190,8 @@ def native(request):
                 detail = question_evidence(action, app)
             elif request["effect"] == sources.NDA:
                 detail = nda_evidence(action, app)
+            elif request["effect"] in sources.NDA_STEPS:
+                detail = provider_evidence(action, app)
             else:
                 setup = CredentialSetup.objects.select_related(
                     "request__reservation"

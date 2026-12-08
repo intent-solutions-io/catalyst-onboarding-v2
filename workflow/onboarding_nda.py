@@ -1,16 +1,34 @@
-"""Native evidence for the initial, provider-free NDA handoff on an already admitted case."""
+"""Native evidence for first NDA handoff, service-mode envelope and initial signing notice."""
 
+import hashlib
+import hmac
+import re
+
+from django.conf import settings
 from django.db.models import Q
 
-from agreements.completion import details_confirmed, latest_details_ref, referenced
+from agreements.completion import (
+    details_confirmed,
+    latest_details_ref,
+    referenced,
+    stopped,
+)
 from agreements.services import template_digest
 from agreements.template_versions import approved_version
+from applications import notices
 from applications.identity import email_key
 from applications.models import Application, MemberAgreementOnFile, Stage
 from config.backup import RESTORE_HOLD
-from correspondence.models import AddressChange, StaffItem
+from correspondence.models import (
+    AddressChange,
+    InboundMessage,
+    OutboundMessage,
+    StaffItem,
+)
 from firstgen.agreements import unadopted
-from workflow.models import AutomationPause
+from workflow.models import AutomationPause, PendingAction
+from workflow.onboarding_receipts import digest
+from workflow.onboarding_sources import NDA_STEPS
 
 
 def nda_template():
@@ -18,19 +36,35 @@ def nda_template():
     return template_digest(version) if version else None
 
 
-def nda_evidence(action, app):
+def protected(app):
+    pending_mail = InboundMessage.objects.filter(
+        Q(application=app)
+        | Q(approved_message__application=app)
+        | Q(from_normalized=app.email_key),
+        status__in=("received", "awaiting_processing", "exception"),
+    ).exclude(classification__in=("own_copy", "automatic"))
+    return (
+        pending_mail.exists()
+        or app.withdrawals.filter(
+            state__in=("pending", "sent", "used", "uncertain")
+        ).exists()
+        or StaffItem.objects.filter(application=app, status="open").exists()
+        or AddressChange.objects.filter(
+            Q(application=app) | Q(new_address__iexact=app.email_key)
+        ).exists()
+        or AutomationPause.objects.filter(
+            Q(subject_type="application", subject_id=app.public_ref)
+            | Q(subject_type=RESTORE_HOLD[0], subject_id=RESTORE_HOLD[1])
+        ).exists()
+        or stopped(app)
+    )
+
+
+def _admission(app):
     decision = app.qualification_decisions.get(outcome="admit")
     version = approved_version("nda")
     if (
-        action.kind != "issue_nda"
-        or action.subject_type != "application"
-        or action.subject_id != app.public_ref
-        or action.status != "queued"
-        or action.attempts != 0
-        or action.idempotency_key != f"issue_nda:{app.public_ref}"
-        or action.input_ref != str(decision.public_id)
-        or app.stage != Stage.ADMITTED
-        or not app.contact_verified_at
+        not app.contact_verified_at
         or email_key(app.email) != app.email_key
         or not decision.actor_ref
         or app.qualification_decisions.exclude(pk=decision.pk).exists()
@@ -44,26 +78,17 @@ def nda_evidence(action, app):
             kind__in=(
                 "adopted_existing_member",
                 "repeat_submission",
-                "agreements_started",
                 "agreement_issue_refused",
             )
         ).exists()
         or Application.objects.filter(email_key=app.email_key)
         .exclude(pk=app.pk)
         .exists()
-        or AddressChange.objects.filter(
-            Q(application=app) | Q(new_address__iexact=app.email_key)
-        ).exists()
+        or protected(app)
         or MemberAgreementOnFile.objects.filter(email_key=app.email_key).exists()
         or referenced(app)
         or unadopted(app, "nda")
-        or app.agreements.exists()
         or app.provisioning_requests.exists()
-        or StaffItem.objects.filter(application=app, status="open").exists()
-        or AutomationPause.objects.filter(
-            Q(subject_type="application", subject_id=app.public_ref)
-            | Q(subject_type=RESTORE_HOLD[0], subject_id=RESTORE_HOLD[1])
-        ).exists()
         or version is None
         or not version.approved_by
         or not version.approved_at
@@ -88,10 +113,307 @@ def nda_evidence(action, app):
     )
     if not auth.get("approval_ref") or not (owner_activation or bound_decision):
         raise ValueError("NDA handoff activation missing")
-    return {
-        "decision": str(decision.public_id),
-        "decision_digest": decision.decision_digest,
-        "activation": activation.pk,
+    return (
+        decision,
+        version,
+        {
+            "decision": str(decision.public_id),
+            "decision_digest": decision.decision_digest,
+            "activation": activation.pk,
+            "template": template_digest(version),
+            "details": latest_details_ref(app, version.agreement_type),
+        },
+    )
+
+
+def nda_evidence(action, app):
+    decision, _, evidence = _admission(app)
+    if (
+        action.kind != "issue_nda"
+        or action.subject_type != "application"
+        or action.subject_id != app.public_ref
+        or action.status != "queued"
+        or action.attempts != 0
+        or action.idempotency_key != f"issue_nda:{app.public_ref}"
+        or action.input_ref != str(decision.public_id)
+        or app.stage != Stage.ADMITTED
+        or app.events.filter(kind="agreements_started").exists()
+        or app.agreements.exists()
+    ):
+        raise ValueError("initial NDA handoff unresolved")
+    return evidence
+
+
+def writer_tag(tenant):
+    """Worker-only check of the credential/route enrolled for this tenant. Publishers receive no secret."""
+    token = settings.CATALYST_AGREEMENT_PROVIDER_TOKEN
+    if not token or not re.fullmatch("[0-9a-f]{64}", tenant):
+        return ""
+    audience = digest(
+        [
+            "documenso-native-writer-v1",
+            tenant,
+            settings.CATALYST_AGREEMENT_PROVIDER_URL.rstrip("/"),
+            settings.CATALYST_AGREEMENT_PROVIDER_ADDRESS,
+            settings.CATALYST_AGREEMENT_PROVIDER_CA_FILE,
+        ]
+    )
+    return hmac.new(
+        token.encode(), audience.encode("ascii"), hashlib.sha256
+    ).hexdigest()
+
+
+def first_provider_action(instance, effect, action_id):
+    """Only the original native issue_nda child uses the new scope. Preserve separately reconciled paths."""
+    if (
+        settings.CATALYST_AGREEMENT_DISTRIBUTION != "service"
+        or instance.agreement_type.key != "nda"
+        or not action_id
+    ):
+        return False
+    case = instance.application
+    ref = str(instance.public_id)
+    key = (
+        f"{effect}:{ref}:{instance.external_key if effect == 'create_agreement' else 0}"
+    )
+    if not PendingAction.objects.filter(
+        pk=action_id,
+        kind=effect,
+        input_ref=ref,
+        subject_type="application",
+        subject_id=case.public_ref,
+        idempotency_key=key,
+    ).exists():
+        return False
+    issue = PendingAction.objects.filter(
+        kind="issue_nda",
+        subject_type="application",
+        subject_id=case.public_ref,
+        idempotency_key=f"issue_nda:{case.public_ref}",
+        status="done",
+    ).first()
+    if not issue:
+        return False
+    origin = f"pending_action:{issue.pk}"
+    return case.events.filter(
+        kind="agreement_instance_created", actor_ref=origin, data__instance=ref
+    ).exists()
+
+
+def envelope_expectation(instance, effect, action_id):
+    if not first_provider_action(instance, effect, action_id):
+        return None
+    participants = tuple(
+        sorted(
+            (r.email.casefold(), r.role, r.signing_order)
+            for r in instance.recipients.all()
+        )
+    )
+    return instance.template_version.provider_template_number, participants
+
+
+def provider_binding(app, effect, ref, action_id):
+    """Publications bind immutable participant slots and actual native agreement state; no signing URLs."""
+    instance = app.agreements.select_related("agreement_type", "template_version").get(
+        public_id=ref
+    )
+    if not first_provider_action(instance, effect, action_id):
+        return None
+    version = instance.template_version
+    rows = list(
+        instance.recipients.order_by("signing_order").values(
+            "who", "role", "signing_order", "required", "email", "name"
+        )
+    )
+    attempts = instance.attempts.exclude(
+        pending_action_id=action_id, step="distribute", outcome="sending"
+    )
+    conflicting_observations = instance.observations.filter(
+        Q(all_required_signed=True)
+        | Q(envelope_status__in=("COMPLETED", "REJECTED", "CANCELLED"))
+        | Q(recipients__contains=[{"signing_status": "SIGNED"}])
+        | Q(recipients__contains=[{"signing_status": "REJECTED"}])
+        | Q(recipients__contains=[{"expired": True}])
+    )
+    binding = {
+        "attempt_history": digest(
+            list(
+                attempts.order_by("pk").values_list(
+                    "pk",
+                    "step",
+                    "outcome",
+                    "outcome_code",
+                    "envelope_id",
+                    "external_key",
+                    "pending_action_id",
+                )
+            )
+        ),
+        "provider_observation": instance.observations.order_by("-pk")
+        .values_list("pk", flat=True)
+        .first(),
+        "sent_signing_notice": OutboundMessage.objects.filter(
+            application=app, template_key="agreement_link_nda"
+        ).exists(),
+        "legacy_route": bool(
+            instance.envelope_id
+            and instance.envelope_id in settings.CATALYST_AGREEMENT_LEGACY_ENVELOPES
+        ),
         "template": template_digest(version),
-        "details": latest_details_ref(app, version.agreement_type),
+        "participants": digest(rows),
+        "document": version.pdf_sha256,
+        "external": digest(instance.external_key),
+        "envelope": digest(instance.envelope_id) if instance.envelope_id else "",
+        "issue": instance.issue_status,
+        "signing": instance.signing_status,
+        "custody": instance.custody_status,
+        "distribution": settings.CATALYST_AGREEMENT_DISTRIBUTION,
+        "tenant": settings.CATALYST_AGREEMENT_TENANT_SHA256,
+        "writer": digest(settings.CATALYST_AGREEMENT_WRITER_SHA256)
+        if re.fullmatch("[0-9a-f]{64}", settings.CATALYST_AGREEMENT_WRITER_SHA256)
+        else "",
+        "current_template": nda_template(),
+        "blocked": protected(app) or conflicting_observations.exists(),
+        "company_recipient": digest(
+            [
+                settings.CATALYST_AGREEMENT_COMPANY_EMAIL,
+                settings.CATALYST_AGREEMENT_COMPANY_NAME,
+            ]
+        ),
+        "cancelled": bool(instance.cancel_requested_at or instance.replaced_at),
     }
+    if effect == "send_signing_link":
+        binding["wording"] = notices.status("agreement_link_nda")
+        binding["signing_origin"] = digest(
+            settings.CATALYST_AGREEMENT_SIGNING_BASE_URL.rstrip("/")
+        )
+    return binding
+
+
+def provider_evidence(action, app):
+    decision, version, evidence = _admission(app)
+    instance = app.agreements.get()
+    effect = action.kind
+    binding = provider_binding(app, effect, action.input_ref, action.pk)
+    states = {
+        "create_agreement": "create_pending",
+        "distribute_agreement": "distribute_pending",
+        "send_signing_link": "issued",
+    }
+    create = effect == "create_agreement"
+    signing = effect == "send_signing_link"
+    original = PendingAction.objects.get(
+        kind="issue_nda",
+        subject_type="application",
+        subject_id=app.public_ref,
+        input_ref=str(decision.public_id),
+        idempotency_key=f"issue_nda:{app.public_ref}",
+        status="done",
+    )
+    origin = f"pending_action:{original.pk}"
+    if (
+        effect not in NDA_STEPS
+        or app.stage != Stage.AGREEMENTS
+        or binding is None
+        or action.input_ref != str(instance.public_id)
+        or action.idempotency_key
+        != f"{effect}:{instance.public_id}:{instance.external_key if create else 0}"
+        or instance.template_version_id != version.pk
+        or not re.fullmatch(r"[0-9a-f]{64}", binding["tenant"])
+        or not re.fullmatch(r"[0-9a-f]{64}", binding["writer"])
+        or binding["legacy_route"]
+        or binding["sent_signing_notice"]
+        or binding["blocked"]
+        or binding["current_template"] != binding["template"]
+        or binding["distribution"] != "service"
+        or binding["issue"] != states[effect]
+        or binding["signing"] != "not_started"
+        or binding["custody"] != "not_due"
+        or binding["cancelled"]
+        or bool(instance.envelope_id) == create
+        or not re.fullmatch(r"ag_[0-9a-f]{32}", instance.external_key)
+        or app.events.get(kind="agreements_started").actor_ref != origin
+        or not app.events.filter(
+            kind="agreement_instance_created",
+            actor_ref=origin,
+            data__instance=str(instance.public_id),
+        ).exists()
+    ):
+        raise ValueError("native provider obligation unresolved")
+    recipients = list(instance.recipients.order_by("signing_order"))
+    slots = version.recipient_slots or {}
+    if (
+        not recipients
+        or len(recipients) > 2
+        or len(recipients) != len(slots)
+        or any(type(n) is not int or n < 1 for n in slots.values())
+        or len(set(slots.values())) != len(slots)
+    ):
+        raise ValueError("NDA recipient slots unresolved")
+    for order, recipient in enumerate(recipients, 1):
+        expected = (
+            app.email if order == 1 else settings.CATALYST_AGREEMENT_COMPANY_EMAIL
+        )
+        if (
+            recipient.signing_order != order
+            or not recipient.required
+            or recipient.who != ("applicant" if order == 1 else "staff")
+            or recipient.role
+            not in (("SIGNER",) if order == 1 else ("APPROVER", "SIGNER"))
+            or f"{recipient.role}:{order}" not in slots
+            or not expected
+            or email_key(expected) != email_key(recipient.email)
+            or (order == 2 and email_key(expected) == app.email_key)
+        ):
+            raise ValueError("NDA participant ownership unresolved")
+    expected_steps = [] if create else [("create_agreement", "create", "created")]
+    if signing:
+        expected_steps.append(("distribute_agreement", "distribute", "distributed"))
+        wording = binding["wording"]
+        if (
+            wording["status"] != "approved"
+            or wording["synthetic"]
+            or not wording["sha256"]
+        ):
+            raise ValueError("NDA signing wording unresolved")
+    # Retain exact first-action attempts which the fenced service recorded as never
+    # sent (including expiry during the distribution reread). Unknown exchanges stay held.
+    attempts = instance.attempts.all()
+    for step, key in (("create", instance.external_key), ("distribute", "0")):
+        kind = f"{step}_agreement"
+        action_ids = PendingAction.objects.filter(
+            kind=kind,
+            subject_type="application",
+            subject_id=app.public_ref,
+            input_ref=action.input_ref,
+            idempotency_key=f"{kind}:{instance.public_id}:{key}",
+        ).values("pk")
+        attempts = attempts.exclude(
+            step=step,
+            pending_action_id__in=action_ids,
+            external_key=instance.external_key,
+            envelope_id="" if step == "create" else instance.envelope_id,
+            outcome="not_sent",
+            finished_at__isnull=False,
+        )
+    if attempts.count() != len(expected_steps):
+        raise ValueError("NDA attempt history unresolved")
+    for kind, step, code in expected_steps:
+        prior = PendingAction.objects.get(
+            kind=kind,
+            subject_type="application",
+            subject_id=app.public_ref,
+            input_ref=action.input_ref,
+            status="done",
+            idempotency_key=f"{kind}:{instance.public_id}:{instance.external_key if step == 'create' else 0}",
+        )
+        instance.attempts.get(
+            step=step,
+            external_key=instance.external_key,
+            envelope_id=instance.envelope_id,
+            outcome="succeeded",
+            outcome_code=code,
+            pending_action_id=prior.pk,
+            finished_at__isnull=False,
+        )
+    return {**evidence, "provider": binding}

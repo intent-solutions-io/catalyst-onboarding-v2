@@ -933,6 +933,9 @@ CATALYST_AGREEMENT_PROVIDER_ADDRESS = (
 )
 CATALYST_AGREEMENT_PROVIDER_CA_FILE = ""
 CATALYST_AGREEMENT_PROVIDER_TOKEN = ""
+# Optional, commissioned through the digest-bound parity profile for native first NDA dispatch.
+CATALYST_AGREEMENT_TENANT_SHA256 = ""
+CATALYST_AGREEMENT_WRITER_SHA256 = ""
 CATALYST_AGREEMENT_LEGACY_TOKEN = ""
 CATALYST_AGREEMENT_LEGACY_ENVELOPES = {}
 # Documenso webhook secrets (021 section 6; P4-D-17): the installed version sends a plain shared secret in
