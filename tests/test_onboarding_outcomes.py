@@ -349,3 +349,223 @@ def test_erasure_reconciliation_evidence_is_specific_to_one_historical_adoption(
         assert (
             onboarding_guard.independent_disposition(scope) == onboarding_guard.INVALID
         )
+
+
+def test_authenticated_publication_withdraws_invalid_or_substituted_sources(
+    tmp_path, monkeypatch
+):
+    import fcntl
+    import hashlib
+    import os
+    from workflow import onboarding_guard, onboarding_receipts as receipts
+
+    now = int(time.time())
+    effect = "provision_welcome_password"
+    scope = {"effect": effect, "input": "synthetic-new-mailbox"}
+    key = receipts.digest(scope)
+    sources = tmp_path / "sources"
+    ready = tmp_path / "ready"
+    sources.mkdir(mode=0o700)
+    ready.mkdir(mode=0o700)
+    monkeypatch.setattr(onboarding_guard, "DIRECTORY", ready)
+    monkeypatch.setattr(onboarding_guard, "TRUSTED_UID", os.geteuid())
+    monkeypatch.setattr(receipts, "RUNTIME_OWNER", os.geteuid())
+    uids = {}
+    # The hosted runner is a single unprivileged UID. Model only the other
+    # publishers' UID metadata; file operations/permissions are real.
+    synthetic_owners = {}
+    get_stat = os.fstat
+
+    class TestOwner:
+        def __init__(self, stat_result, uid):
+            self.stat_result = stat_result
+            self.st_uid = uid
+
+        def __getattr__(self, attr):
+            return getattr(self.stat_result, attr)
+
+    def fstat(fd):
+        actual = get_stat(fd)
+        owner = synthetic_owners.get((actual.st_dev, actual.st_ino))
+        return actual if owner is None else TestOwner(actual, owner)
+
+    for index, (source, finding) in enumerate(
+        receipts.required_findings(effect).items()
+    ):
+        directory = sources / source
+        directory.mkdir(mode=0o700)
+        (directory / "evidence").mkdir(mode=0o700)
+        uid = uids[source] = os.geteuid() + index + 1
+        fact = {
+            "scope": key,
+            "finding": finding,
+            "observed_at": now,
+            "expires_at": now + 60,
+        }
+        raw = json.dumps({"source": source, "effect": effect, **fact}).encode()
+        ref = hashlib.sha256(raw).hexdigest()
+        manifest = directory / "evidence" / (ref + ".json")
+        manifest.write_bytes(raw)
+        export = directory / (key + ".json")
+        export.write_text(json.dumps({**fact, "receipt_sha256": ref}))
+        for path in (manifest, export):
+            path.chmod(0o640)
+        for path in (directory, directory / "evidence", manifest, export):
+            st = path.stat()
+            synthetic_owners[(st.st_dev, st.st_ino)] = uid
+    monkeypatch.setattr(receipts.os, "fstat", fstat)
+    args = [
+        "--scope",
+        key,
+        "--effect",
+        effect,
+        "--observations",
+        str(sources),
+        "--publish-to",
+        str(ready),
+        "--publisher-uids",
+    ]
+    owner_map = json.dumps(uids)
+    receipts.main([*args, owner_map])
+    dest = ready / (key + ".json")
+    assert dest.stat().st_mode & 0o777 == 0o640
+    assert onboarding_guard.independent_disposition(scope) == ""
+    assert (
+        onboarding_guard.independent_disposition({**scope, "input": "old-mailbox"})
+        == onboarding_guard.HISTORY
+    )
+
+    def refuses(bindings=owner_map):
+        with pytest.raises(SystemExit) as refused:
+            receipts.main([*args, bindings])
+        assert refused.value.code == 1
+        assert (
+            onboarding_guard.independent_disposition(scope) == onboarding_guard.HISTORY
+        )
+
+    for bindings in (
+        {**uids, "mailbox": uids["agreements"]},
+        {**uids, "mailbox": os.geteuid()},
+        {**uids, "mailbox": max(uids.values()) + 1},
+    ):
+        refuses(json.dumps(bindings))
+        receipts.main([*args, owner_map])
+    with receipts.open_directory(directory) as locked:
+        fcntl.flock(locked, fcntl.LOCK_EX)
+        refuses()
+    receipts.main([*args, owner_map])
+    # A successful source withdrawal does not reach a cached compiled receipt
+    # until the next composition. Its original expiration still applies.
+    saved = export.read_bytes()
+    export.unlink()
+    assert onboarding_guard.independent_disposition(scope) == ""
+    refuses()
+    export.write_bytes(saved)
+    export.chmod(0o640)
+    st = export.stat()
+    synthetic_owners[(st.st_dev, st.st_ino)] = uid
+    receipts.main([*args, owner_map])
+    export.write_bytes(b'{"finding":"contradictory",' + saved[1:])
+    refuses()
+    export.write_bytes(saved)
+    receipts.main([*args, owner_map])
+    original = manifest.read_bytes()
+    manifest.write_bytes(original + b" ")
+    refuses()
+    manifest.write_bytes(original)
+    receipts.main([*args, owner_map])
+    alias = directory / "alias"
+    alias.hardlink_to(export)
+    refuses()
+    alias.unlink()
+    receipts.main([*args, owner_map])
+    assert not receipts.verified(json.loads(dest.read_bytes()), key, effect, now + 60)
+    monkeypatch.setattr(time, "time", lambda: now + 60)
+    refuses()
+
+
+def test_django_first_verification_source_requires_an_unfulfilled_native_intent(
+    tmp_path, client, monkeypatch, privileged_reset
+):
+    import hashlib
+    import os
+    from django.core.management.base import CommandError
+    from applications.models import Application
+    from tests.test_intake import post
+    from workflow import onboarding_guard, onboarding_receipts as receipts
+
+    assert post(client).status_code == 302
+    app = Application.objects.get()
+    action = PendingAction.objects.get(kind="send_verification")
+    scope = onboarding_guard.obligation_scope(
+        app,
+        action.kind,
+        input_ref=action.input_ref,
+        aliases={app.email_key},
+        action_id=action.pk,
+    )
+    key = receipts.digest(scope)
+    source = tmp_path / "django_history"
+    source.mkdir(mode=0o700)
+    (source / "evidence").mkdir(mode=0o700)
+    args = [
+        "catalyst_observe_first_verification",
+        "--action-id",
+        str(action.pk),
+        "--scope",
+        key,
+        "--source-directory",
+        str(source),
+    ]
+    call_command(*args)
+    file = source / (key + ".json")
+    native = json.loads(file.read_bytes())
+    manifest = (source / "evidence" / (native["receipt_sha256"] + ".json")).read_bytes()
+    assert hashlib.sha256(manifest).hexdigest() == native["receipt_sha256"]
+    assert (
+        app.email.encode() not in manifest and app.display_name.encode() not in manifest
+    )
+    assert json.loads(manifest)["action"] == action.pk
+    # Pass the author's real DB observation through the accepted runtime reader.
+    # The six other authorities are synthetic; none of them is attested by this adapter.
+    ready = tmp_path / "ready"
+    ready.mkdir(mode=0o700)
+    facts = {
+        role: {
+            **native,
+            "finding": expected,
+            "receipt_sha256": receipts.digest([key, role]),
+        }
+        for role, expected in receipts.required_findings(action.kind).items()
+    }
+    facts["django_history"] = native
+    bundle = ready / (key + ".json")
+    bundle.write_text(json.dumps(facts))
+    bundle.chmod(0o640)
+    monkeypatch.setattr(onboarding_guard, "DIRECTORY", ready)
+    monkeypatch.setattr(onboarding_guard, "TRUSTED_UID", os.geteuid())
+    with override_settings(CATALYST_ENV="production"):
+        assert (
+            onboarding_guard.before_dispatch(
+                app, action.kind, input_ref=action.input_ref, claim=action
+            )
+            == ""
+        )
+    for state in ({"attempts": 1}, {"status": "uncertain"}):
+        PendingAction.objects.filter(pk=action.pk).update(**state)
+        with pytest.raises(CommandError):
+            call_command(*args)
+        assert not file.exists()
+        PendingAction.objects.filter(pk=action.pk).update(attempts=0, status="queued")
+        call_command(*args)
+    # First-generation provenance is written only by the migration owner.
+    owner = privileged_reset.connect("owner", autocommit=True)
+    owner.execute(
+        """INSERT INTO firstgen_importedrecord
+        (v1_table, v1_id, kind, message_id, target, data, run_ref, application_id)
+        VALUES ('case', 'fixture', 'synthetic', '', '', '{}', %s, %s)""",
+        (app.public_ref, app.pk),
+    )
+    with pytest.raises(CommandError):
+        call_command(*args)
+    assert not file.exists() and (source / "evidence").is_dir()

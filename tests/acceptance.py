@@ -22,6 +22,7 @@ import time
 CASES = {
     "TEST-S1-01": [
         "test_intake::test_s1_01_valid_submission_records_everything_once",
+        "test_onboarding_outcomes::test_django_first_verification_source_requires_an_unfulfilled_native_intent",
         "test_intake::test_s1_01_challenge_lifetime_comes_from_the_setting",
         "test_intake::test_s1_01_the_received_page_carries_no_reference",
         "test_intake::test_s1_01_the_service_runs_as_the_application_role",
@@ -2635,6 +2636,7 @@ P6_SUPPORTING = {
         "test_parity_mxroute::test_bgl10_the_default_policy_without_the_host_check_proposes_as_before_and_reads_nothing",
         "test_parity_mxroute::test_bgl10_a_host_that_cannot_answer_the_collision_check_leaves_the_handoff_held",
         "test_onboarding_outcomes::test_independent_source_coverage_binds_the_first_credential_to_the_same_new_mailbox",
+        "test_onboarding_outcomes::test_authenticated_publication_withdraws_invalid_or_substituted_sources",
         "test_parity_mxroute::test_bgl10_the_one_time_password_welcome_sets_checks_by_imap_then_sends_to_the_personal_address_only",
         "test_parity_mxroute::test_bgl10_a_refused_imap_login_sends_no_welcome_and_each_new_round_sets_a_new_password",
         "test_parity_mxroute::test_bgl10_an_unknown_password_set_holds_further_credential_delivery",

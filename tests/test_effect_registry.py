@@ -127,6 +127,7 @@ OUTWARD = {
     "crm/twenty.py": "the Twenty client (its writes are the twenty family; bgl.14)",
     "workflow/heartbeat.py": "the worker's heartbeat file",
     "workflow/journal.py": "the effect journal",
+    "workflow/onboarding_receipts.py": "atomic protected source manifest and scoped receipt publication, including withdrawal",
     "workflow/journal_segments.py": "closed journal segments and retained archives; no deletion of journal history",
     "workflow/journal_usage.py": "derived per-day request-count cache and checkpoint; never a quota",
     "workflow/journal_pull.py": "the journal transfer lock, staged exports and receiver receipts; no provider or network access",
