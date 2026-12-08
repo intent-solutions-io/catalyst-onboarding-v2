@@ -35,6 +35,15 @@ def scoped_item(message):
         or message.approved_message.kind != ApprovedMessage.Kind.QUESTION
     ):
         return None
+    if (
+        message.trust_decision == "staff_associated"
+        and message.application.events.filter(
+            kind="inbound_associated_by_staff",
+            actor_type=ApplicationEvent.ActorType.STAFF,
+            data__message=str(message.public_id),
+        ).exists()
+    ):
+        return None  # The decision-maker already admitted this exact reply under D3.
     return StaffItem.objects.filter(
         application_id=message.application_id,
         reason_code="reply_needs_review",
@@ -76,12 +85,15 @@ def review_binding(message, links, frozen, user):
         or email_key(frozen.recipient) != app.email_key
         or canonical_digest(frozen.frozen_subject, frozen.frozen_body)
         != frozen.content_sha256
-        or not links
+        or not any(link.state == "pending" for link in links)
         or any(
-            link.state != "pending"
-            or link.question.status != Question.Status.REPLY_PENDING
-            or link.question.approval_state != Question.Approval.APPROVED
+            link.question.approval_state != Question.Approval.APPROVED
             or link.question.application_id != app.pk
+            or (link.state, link.question.status)
+            not in (
+                ("pending", Question.Status.REPLY_PENDING),
+                ("void_withdrawn", Question.Status.WITHDRAWN),
+            )
             for link in links
         )
     ):
@@ -115,7 +127,16 @@ def review_binding(message, links, frozen, user):
                 message.derivation_version,
                 message.redaction_version,
                 frozen.content_sha256,
-                [[str(link.question.public_id), link.question.text] for link in links],
+                [
+                    [
+                        str(link.question.public_id),
+                        link.question.text,
+                        link.question.status,
+                        link.state,
+                        link.outcome,
+                    ]
+                    for link in links
+                ],
             ]
         ),
     }

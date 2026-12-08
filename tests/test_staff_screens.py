@@ -806,3 +806,91 @@ def test_clarification_review_acknowledges_current_evidence_once_and_records_out
     assert not StaffItem.objects.filter(
         application=mailbox.app, reason_code="reply_needs_review", status="open"
     ).exists()
+
+
+def test_review_preserves_an_attributable_staff_association(mailbox, settings):
+    from correspondence import processing
+
+    settings.CATALYST_REPLY_TRUST = "provider_dmarc"
+    question, frozen = sent_question(mailbox)
+    mailbox.imap.deliver(reply(frozen, auth=None))
+    collect()
+    item = StaffItem.objects.get(reason_code="reply_unverified")
+    processing.resolve_exception(item.pk, "associate", mailbox.decider)
+    run_worker()
+    message = InboundMessage.objects.get()
+    viewer = client(mailbox.operator)
+    page = viewer.get(url("reply", message.public_id))
+    assert message.trust_decision == "staff_associated"
+    assert page.context["can_decide"] and not page.context["review_token"]
+    viewer.post(
+        url("confirm_outcome", message.public_id),
+        {f"q-{question.public_id}": "partial", "digest": message.derived_text_sha256},
+    )
+    assert question.reply_links.get().outcome == "partial"
+
+
+@pytest.mark.parametrize("withdraw_remaining", [False, True])
+def test_review_preserves_withdrawn_questions_and_the_remaining_obligation(
+    mailbox, withdraw_remaining
+):
+    from django.db import transaction
+    from correspondence import outbound
+
+    mailbox.committed.connect("owner", autocommit=True).execute(
+        "UPDATE applications_application SET stage = 'awaiting_decision' WHERE id = %s",
+        [mailbox.app.pk],
+    )
+    first, second = [
+        Question.objects.create(application=mailbox.app, text=text)
+        for text in ("Which project?", "Which role?")
+    ]
+    with transaction.atomic():
+        frozen = outbound.approve_questions_by_policy(
+            mailbox.app.pk,
+            [first.pk, second.pk],
+            body=f"{first.text}\n{second.text}",
+            actor="policy:synthetic",
+        )
+    run_worker()
+    mailbox.imap.deliver(reply(frozen))
+    collect()
+    message = InboundMessage.objects.get()
+    viewer = client(mailbox.operator)
+    page = url("reply", message.public_id)
+    endpoint = url("review_intervention", message.public_id)
+    previous = viewer.get(page).context["review_token"]
+    assert previous
+    staff_actions.withdraw_question(first.pk, mailbox.operator, "no_longer_needed")
+    submission = {
+        "operation": "confirm",
+        "review_token": previous,
+        f"q-{second.public_id}": "partial",
+    }
+    viewer.post(endpoint, submission)
+    assert second.reply_links.get().state == "pending"
+    fresh = viewer.get(page)
+    assert fresh.context["review_token"] and len(fresh.context["pending"]) == 1
+    submission["review_token"] = fresh.context["review_token"]
+    if withdraw_remaining:
+        staff_actions.withdraw_question(second.pk, mailbox.operator, "no_longer_needed")
+        viewer.post(endpoint, submission)
+        no_pending = viewer.get(page)
+        assert (
+            not no_pending.context["review_token"] and no_pending.context["can_decide"]
+        )
+        viewer.post(
+            url("close_reply", message.public_id), {"reason": "questions_withdrawn"}
+        )
+        message.refresh_from_db()
+        assert (
+            message.status == "processed"
+            and second.reply_links.get().state == "void_withdrawn"
+        )
+    else:
+        viewer.post(endpoint, submission)
+        assert second.reply_links.get().outcome == "partial"
+    assert (
+        first.reply_links.get().state == "void_withdrawn"
+        and not first.reply_links.get().outcome
+    )

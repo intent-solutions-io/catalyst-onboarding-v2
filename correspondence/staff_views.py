@@ -411,6 +411,7 @@ def reply_detail(request, public_id):
     ):
         frozen = staff_intervention.accepted_question(message)
     links = list(links)
+    pending = [link for link in links if link.state == "pending"]
     binding = (
         staff_intervention.review_binding(message, links, frozen, request.user)
         if frozen and can(request.user, "confirm_question_outcome")
@@ -421,7 +422,7 @@ def reply_detail(request, public_id):
         "correspondence/staff/reply.html",
         {
             "message": message,
-            "pending": [link for link in links if link.state == "pending"],
+            "pending": pending,
             "sent_question": frozen.frozen_body if frozen else None,
             "review_token": signing.dumps(binding, salt=staff_intervention.SALT)
             if binding
@@ -443,7 +444,7 @@ def reply_detail(request, public_id):
             "can_decide": (
                 binding is not None
                 or not staff_intervention.scoped_item(message)
-                or not links
+                or not pending
             )
             and can(request.user, "confirm_question_outcome")
             and message.status == "awaiting_processing"
