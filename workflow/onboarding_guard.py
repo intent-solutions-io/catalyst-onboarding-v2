@@ -43,6 +43,11 @@ NON_ONBOARDING = {
 TRUSTED_UID = 0
 
 
+def has_post_admission_history(application):
+    """The workflow owns cross-domain checks for work already started after admission."""
+    return application.agreements.exists() or application.provisioning_requests.exists()
+
+
 def read_receipt(key):
     """Read one exact decision from the deployment custodian's immutable-to-runtime mount.
 

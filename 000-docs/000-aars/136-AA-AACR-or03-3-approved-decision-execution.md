@@ -8,6 +8,8 @@ The owner accepted PR 282 at head `11d38ebaaf1895b8093f7dfda7ddf26d32f4ee28`. Th
 
 A bounded read through 21:40 UTC on December 8 found one new inbound message and no new applicant, stage transition, assessment run, staff-item change, signing change or outbound effect in the comparison. Its exact Message-ID and parent matched a retained internal decision. It created no applicant obligation. The original applicant reply remains associated with its dossier. The operating snapshot still has 169 dossiers and 65 ranked obligations, including three urgent cases, six waiting for staff, 24 requiring technical reconciliation, three new intakes and 29 awaiting applicant action. The eight assessment-refused cases retain their individual qualification packets. Fourteen historical SMTP acceptances with failed Sent filing remain suppressed from resend.
 
+A second bounded read through 22:16 UTC found one newly verified applicant who reached assessment. Two processing refusals belonged to that single dossier. The existing human qualification route now has a ninth restricted review packet. The population reached 170 dossiers and 66 ranked obligations, including 25 technical cases. The two ordinary outbound effects concerned the new verification and an existing reminder. The named priority dossier had no qualification decision or agreement action.
+
 The operator confirmed the prior written decision and preserved the original private records. The named staff principal holds the necessary human decision grants. A read of the serving system found an unusable password and no enrolled second factor. The existing role-grant and MFA enrollment commands administer identity and access. Neither the operator’s SSH access nor receipt of email provides an authenticated decision session for that principal.
 
 ## Authenticated execution
@@ -17,6 +19,8 @@ The optional private staff route reads one protected proposal pinned to the orig
 The existing worker leases the job and checks the current human and runtime grants, exact instruction, evidence, expiry, native reassessment, protective holds and prior consumption before recording the admission. The native qualification record retains the human decision attribution and the separate executor and action references. The worker leaves provider operations to the native NDA workflow. Application and worker mount the proposal read-only. The optional Compose overlay refused a missing directory argument and preserved every other rendered service setting.
 
 Isolated PostgreSQL verification exercised actual password and TOTP login, CSRF refusal, single confirmation, session logout, subsequent worker execution and exactly one NDA obligation. The browser and effect-registry run passed 25 tests in 66.64 seconds. Seven focused service and authority regressions passed in 95.87 seconds, including a new case-linked reply received while the job was pending. The final service and browser scenarios passed in 53.54 seconds. Fourteen existing authority and qualification cases passed in 96.84 seconds. Exact-revision hosted verification and independent reviews are recorded in the candidate receipt.
+
+The first hosted candidate exposed an assessment module directly querying two later-stage relations. The workflow guard now owns the same read-only checks for existing agreement or mailbox work. The assessment service retains the refusal on either finding. The architectural regression and its acceptance criterion remain in force.
 
 ## Release and operational qualification
 

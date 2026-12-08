@@ -27,6 +27,7 @@ from correspondence.rendering import canonical_digest
 from correspondence.staff_items import blocking_items, open_item
 from workflow import ledger
 from workflow.models import AutomationPause, PendingAction
+from workflow.onboarding_guard import has_post_admission_history
 from workflow.onboarding_receipts import digest
 
 from . import approval, decisions, snapshot
@@ -120,8 +121,7 @@ def _inputs(message, proposal, *, run_ref=""):
         or message.trust_decision != "trusted"
         or message.derived_text_sha256 != text_sha256(message.derived_text)
         or members.on_file(app)
-        or app.agreements.exists()
-        or app.provisioning_requests.exists()
+        or has_post_admission_history(app)
         or app.qualification_decisions.exists()
         or app.withdrawals.filter(state__in=("pending", "sent", "uncertain")).exists()
         or app.address_changes.filter(state__in=("pending", "conflict")).exists()
