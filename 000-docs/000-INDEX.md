@@ -102,7 +102,8 @@ Every document in this directory is **preliminary and subject to review** until 
 | [126-AA-AACR-g12-governance-recovery.md](000-aars/126-AA-AACR-g12-governance-recovery.md) | Cross-session governance recovery | Engineering accepted, see register 090 |
 | [127-AA-AACR-or01-independent-recovery-commissioning.md](000-aars/127-AA-AACR-or01-independent-recovery-commissioning.md) | Independent recovery commissioning | Engineering integrated, production HOLD |
 | [128-AA-AACR-or02-independent-recovery-qualification.md](000-aars/128-AA-AACR-or02-independent-recovery-qualification.md) | Independent journal, custody and recovery qualification | Engineering integrated, production HOLD |
-| [129-AA-AACR-or02-1-independent-recovery-qualification.md](000-aars/129-AA-AACR-or02-1-independent-recovery-qualification.md) | Recovery blocker resolution and independent custody | Candidate, production HOLD |
+| [129-AA-AACR-or02-1-independent-recovery-qualification.md](000-aars/129-AA-AACR-or02-1-independent-recovery-qualification.md) | Recovery blocker resolution and independent custody | Engineering integrated, production HOLD |
+| [130-AA-AACR-or02-2-live-custody-and-protected-recovery.md](000-aars/130-AA-AACR-or02-2-live-custody-and-protected-recovery.md) | Live custody commissioning and protected restore | Operating handoff, production HOLD |
 
 Allocate the next global number after the highest filed or reserved document. Check the final numbered row above and the reservations in [register 090](090-RA-REFF-remediation-register.md) before assigning it. Numbers 040–086 belong to the historical audit, including restricted originals.
 

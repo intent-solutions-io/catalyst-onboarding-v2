@@ -92,7 +92,9 @@ OR01 engineering was accepted and integrated at `9849b950e2163b049677e7fa1b0d62f
 
 OR02 installed the integrated source gateway. The serving key mirror shares the primary disk, and the installed source audit omitted command exit status. The recovery and journal obligations remain open. [Report 128](000-aars/128-AA-AACR-or02-independent-recovery-qualification.md) OR02 engineering subsequently integrated at `55a268664363aa654af4e97a8adba9a93579b9a0` on the reviewed tree. [Guarded merge receipt](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/275#issuecomment-7492981205)
 
-OR02.1 installed the accepted outcome audit and qualified authenticated synthetic transport from the receiving host. The live document-key mirror remains on the source device. Recovery and release remain held. [Report 129](000-aars/129-AA-AACR-or02-1-independent-recovery-qualification.md)
+OR02.1 installed the accepted outcome audit and qualified authenticated synthetic transport from the receiving host. The live document-key mirror remains on the source device. Recovery and release remain held. [Report 129](000-aars/129-AA-AACR-or02-1-independent-recovery-qualification.md) Engineering integrated at `f4d31447c22388f1e73ef45e631b99531ee6bfda`. [Guarded merge receipt](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/276#issuecomment-7496179787)
+
+OR02.2 qualified the new recovery infrastructure within its recorded scope. The serving mirror and outstanding independent-holder receipts keep actual recovery and deployment held. [Report 130](000-aars/130-AA-AACR-or02-2-live-custody-and-protected-recovery.md)
 
 ## Consolidated historical records
 
