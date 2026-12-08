@@ -405,7 +405,7 @@ CATALYST_ACTION_HANDLERS = {
     "fetch_evidence": "assessments.collection.FetchEvidence",
     "complete_evidence_collection": "assessments.collection.CompleteEvidenceCollection",  # 9kg.24: run by the worker
     "run_assessment": "assessments.runs.RunAssessment",  # 018 4 step 4 (P3 3B.2); test models only
-    "execute_recorded_admission": "assessments.owner_execution.ExecuteRecordedAdmission",
+    "execute_recorded_admission": "workflow.owner_execution.ExecuteRecordedAdmission",
     "routine_advance": "assessments.routine.RoutineAdvance",  # bgl.12: queued only under CATALYST_ROUTINE_ADVANCE_ACTIVATION
     "interpret_message": "correspondence.processing.InterpretMessage",  # 018 5.4 (P3 3B.3); test models only
     "agent_reply": "assessments.agent_reply.AgentReplyAction",  # 039 slice F: only under its activation

@@ -7,7 +7,8 @@ import time
 import pytest
 from django.core.exceptions import PermissionDenied
 
-from assessments import owner_execution as execute, owner_proposals
+from assessments import owner_proposals
+from workflow import owner_execution as execute
 from assessments.services import Refused
 from correspondence import outbound
 from correspondence.models import InboundMessage, Question
@@ -35,7 +36,7 @@ def approved_case(d, tls, settings, monkeypatch, tmp_path, runtime_agent):
     settings.CATALYST_ASSESSMENT_MODEL = "none"
     settings.CATALYST_ACTION_HANDLERS = {
         **settings.CATALYST_ACTION_HANDLERS,
-        execute.KIND: "assessments.owner_execution.ExecuteRecordedAdmission",
+        execute.KIND: "workflow.owner_execution.ExecuteRecordedAdmission",
     }
     data = {
         "case": str(app.public_ref),

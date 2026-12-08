@@ -17,11 +17,6 @@ urlpatterns = [
     path("cursors/<uuid:public_id>/restart/", v.restart, name="restart"),
     path("replies/<uuid:public_id>/", v.reply_detail, name="reply"),
     path(
-        "replies/<uuid:public_id>/approved-admission/",
-        v.approved_admission,
-        name="approved_admission",
-    ),
-    path(
         "replies/<uuid:public_id>/review/",
         v.review_intervention,
         name="review_intervention",

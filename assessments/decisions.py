@@ -420,7 +420,7 @@ def _record_authorized(
     def authorized():
         if execution is None:
             return can_decide(reviewer)
-        from .owner_execution import authorized_execution
+        from workflow.owner_execution import authorized_execution
 
         return reviewer is None and authorized_execution(
             execution,

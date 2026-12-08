@@ -20,7 +20,7 @@ The existing worker leases the job and checks the current human and runtime gran
 
 Isolated PostgreSQL verification exercised actual password and TOTP login, CSRF refusal, single confirmation, session logout, subsequent worker execution and exactly one NDA obligation. The browser and effect-registry run passed 25 tests in 66.64 seconds. Seven focused service and authority regressions passed in 95.87 seconds, including a new case-linked reply received while the job was pending. The final service and browser scenarios passed in 53.54 seconds. Fourteen existing authority and qualification cases passed in 96.84 seconds. Exact-revision hosted verification and independent reviews are recorded in the candidate receipt.
 
-The first hosted candidate exposed an assessment module directly querying two later-stage relations. The workflow guard now owns the same read-only checks for existing agreement or mailbox work. The assessment service retains the refusal on either finding. The architectural regression and its acceptance criterion remain in force.
+The first hosted candidate exposed an assessment module directly querying two later-stage relations. The workflow guard now owns the same read-only checks for existing agreement or mailbox work. The assessment service retains the refusal on either finding. The same hosted run identified a later-layer import in the correspondence view and direct use of transaction metadata in the cross-domain service. The project URL configuration now mounts the unchanged private route on a workflow-owned view. The workflow coordinator verifies atomic capture through the event model’s existing comparison method. The three original architecture assertions remain in force.
 
 ## Release and operational qualification
 

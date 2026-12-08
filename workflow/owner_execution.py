@@ -30,8 +30,8 @@ from workflow.models import AutomationPause, PendingAction
 from workflow.onboarding_guard import has_post_admission_history
 from workflow.onboarding_receipts import digest
 
-from . import approval, decisions, snapshot
-from .services import Refused
+from assessments import approval, decisions, snapshot
+from assessments.services import Refused
 
 KIND = "execute_recorded_admission"
 CAPTURE = "owner_admission_authenticated"
@@ -76,7 +76,7 @@ def _require_reviewer(user, proposal):
 
 
 def _inputs(message, proposal, *, run_ref=""):
-    from .owner_proposals import load
+    from assessments.owner_proposals import load
 
     app = message.application
     if (
@@ -392,29 +392,35 @@ def _eligible(execution):
         or receipt.actor_type != "staff"
         or receipt.actor_ref != f"user:{proposal['signer']}"
         or receipt.data["proposal"] != digest(proposal)
-        or not ApplicationEvent.objects.filter(
-            pk=receipt.pk,
-            application=app,
-            kind=CAPTURE,
-            actor_type="staff",
-            actor_ref=receipt.actor_ref,
-            created_txid=receipt.created_txid,
-            data=receipt.data,
-        ).exists()
         or not PendingAction.objects.filter(
             pk=claim.id,
             input_ref=str(receipt.pk),
             idempotency_key=f"{KIND}:{app.public_ref}:{receipt.pk}",
         ).exists()
         or app.events.filter(kind=CONSUME, data__capture=receipt.pk).exists()
-        or not app.events.filter(
-            kind="question_outcomes_confirmed",
-            actor_type="staff",
-            actor_ref=receipt.actor_ref,
-            created_txid=receipt.created_txid,
-            data__message=receipt.data["message"],
-            data__outcomes=proposal["outcomes"],
-        ).exists()
+    ):
+        raise Refused("admission_instruction_invalid")
+    persisted = app.events.filter(
+        pk=receipt.pk,
+        kind=CAPTURE,
+        actor_type="staff",
+        actor_ref=receipt.actor_ref,
+        data=receipt.data,
+    ).first()
+    confirmations = app.events.filter(
+        kind="question_outcomes_confirmed",
+        actor_type="staff",
+        actor_ref=receipt.actor_ref,
+        data__message=receipt.data["message"],
+        data__outcomes=proposal["outcomes"],
+    )
+    if (
+        persisted is None
+        or not persisted.recorded_atomically_with(receipt)
+        or not any(
+            persisted.recorded_atomically_with(event)
+            for event in confirmations.iterator()
+        )
     ):
         raise Refused("admission_instruction_invalid")
     signer = get_user_model().objects.filter(pk=proposal["signer"]).first()
@@ -497,7 +503,7 @@ class ExecuteRecordedAdmission:
 
     @transaction.atomic
     def run(self, claim):
-        from .owner_proposals import load
+        from assessments.owner_proposals import load
 
         self.lock_subject(claim)
         ledger.fence_subject(

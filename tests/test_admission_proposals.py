@@ -50,16 +50,14 @@ def test_single_mfa_confirmation_resumes_after_the_reviewer_signs_out(
     from django.urls import reverse
     from django_otp.plugins.otp_totp.models import TOTPDevice
 
-    from assessments import owner_execution
+    from workflow import owner_execution
     from tests.test_outbound import run_worker
     from tests.test_staff_two_factor import PASSWORD, current_token, enrol
     from workflow.models import PendingAction
 
     message, reviewer, proposal = approved_case
     settings.CATALYST_STAFF_TWO_FACTOR = True
-    endpoint = reverse(
-        "correspondence_staff:approved_admission", args=[message.public_id]
-    )
+    endpoint = reverse("approved_admission", args=[message.public_id])
     browser = Client(enforce_csrf_checks=True)
     assert browser.login(username=reviewer.username, password=PASSWORD)
     assert browser.get(endpoint).status_code == 302

@@ -8,6 +8,7 @@ from agreements.views import signing_return
 from correspondence.proofs import confirm as confirm_mail_action
 from config import health
 from config.staff_admin import configure_site
+from workflow.staff_admission import approved_admission
 
 configure_site()
 
@@ -19,6 +20,11 @@ urlpatterns = [
         "healthz", health.healthz, name="healthz"
     ),  # 6B.3: through the proxy's local socket only (HostGuard)
     path("readyz", health.readyz, name="readyz"),
+    path(
+        "staff/p2/replies/<uuid:public_id>/approved-admission/",
+        approved_admission,
+        name="approved_admission",
+    ),
     path("staff/p2/", include("correspondence.staff_urls")),
     path("staff/p3/", include("assessments.staff_urls")),
     path("staff/p4/", include("agreements.staff_urls")),
