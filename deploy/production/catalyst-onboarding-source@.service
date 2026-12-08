@@ -1,0 +1,18 @@
+[Unit]
+Description=Catalyst independent onboarding source role %i
+
+[Service]
+Type=oneshot
+User=catalyst-source-%i
+WorkingDirectory=/opt/catalyst/onboarding-source
+ExecStart=/usr/local/libexec/catalyst/onboarding-source-role %i
+Environment=PYTHONDONTWRITEBYTECODE=1
+UMask=0027
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+TimeoutStartSec=12s
+# Enrollment supplies a per-instance ReadWritePaths and approved reader groups.
+# Discover and assemble must map to namespace root; only the native roles need
+# the approved read-only DB connection. Keep source/capture authority separate.

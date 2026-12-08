@@ -1,0 +1,10 @@
+#!/bin/sh
+# Fixed service roles only. All paths and source pins are operator-provisioned.
+set -eu
+case "$1" in
+    discover|django_history)
+        exec /opt/catalyst/onboarding-python/bin/python /opt/catalyst/onboarding-source/manage.py catalyst_onboarding_cycle "$1" --config "/etc/catalyst/onboarding-source/$1.json" ;;
+    flask_history|identity|membership|mailbox|agreements|correspondence|assemble)
+        exec /opt/catalyst/onboarding-python/bin/python -m workflow.onboarding_sources "$1" --config "/etc/catalyst/onboarding-source/$1.json" ;;
+    *) exit 2 ;;
+esac

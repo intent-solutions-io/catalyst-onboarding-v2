@@ -12,6 +12,7 @@ import logging
 import signal
 import socket
 import uuid
+from contextlib import contextmanager
 from datetime import timedelta
 
 import pytest
@@ -62,6 +63,12 @@ def tls(tmp_path_factory):
 def mailbox(ready, tls, settings):
     """`ready` (a verified applicant, an approved template, staff) plus a TLS IMAP server, a bootstrapped
     cursor (from now) and trusted Authentication-Results from the synthetic MTA."""
+    with collecting_mailbox(ready, tls, settings):
+        yield ready
+
+
+@contextmanager
+def collecting_mailbox(ready, tls, settings):
     imap = ScriptedIMAP(tls=tls.good).start()
     settings.CATALYST_MAIL_CA_FILE = tls.ca
     settings.CATALYST_MAIL_IMAP_PORT = imap.port
@@ -79,8 +86,10 @@ def mailbox(ready, tls, settings):
     )
     ready.imap = imap
     ready.cursor = inbound.bootstrap_mailbox("from_now")
-    yield ready
-    imap.stop()
+    try:
+        yield ready
+    finally:
+        imap.stop()
 
 
 def collect():

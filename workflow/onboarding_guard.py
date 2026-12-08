@@ -55,6 +55,14 @@ def read_receipt(key):
             ds = os.fstat(directory)
             if ds.st_uid != TRUSTED_UID or ds.st_mode & 0o027:
                 return INVALID
+            # A protected operator hold fences future lookups immediately, including
+            # previously assembled observations still within their normal lifetime.
+            try:
+                os.stat("IMMEDIATE_HOLD", dir_fd=directory, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
+                return INVALID
             fd = os.open(
                 key + ".json",
                 os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
@@ -384,7 +392,13 @@ def problem(application, effect, *, input_ref="", claim=None, service_digest="")
 
 def obligation_scope(application, effect, *, input_ref, aliases, action_id):
     """Stable through retries of one unfulfilled intent. Identity, effect and history remain bound."""
+    extra = {}
+    if effect == "issue_nda":
+        from workflow.onboarding_nda import nda_template
+
+        extra["template"] = nda_template()
     return {
+        **extra,
         "version": 1,
         "case": str(application.public_ref),
         "effect": effect,

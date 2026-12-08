@@ -1,0 +1,295 @@
+"""Discover unsent native obligations and observe Django history in read-only snapshots."""
+
+import fcntl
+import json
+import secrets
+from datetime import timedelta
+from pathlib import Path
+
+from django.core.exceptions import (
+    MultipleObjectsReturned,
+    ObjectDoesNotExist,
+    ValidationError,
+)
+from django.core.management.base import BaseCommand, CommandError
+from django.db import DatabaseError, connection, transaction
+from django.db.models import Q
+
+from applications.identity import email_key
+from applications.models import Application, MemberAgreementOnFile, Stage
+from config.backup import RESTORE_HOLD
+from correspondence.models import AddressChange, ApprovedMessage
+from provisioning import core
+from provisioning.credentials import recipient_problem
+from provisioning.models import CredentialSetup
+from workflow import (
+    onboarding_guard as guard,
+    onboarding_receipts as receipts,
+    onboarding_sources as sources,
+)
+from workflow.models import AutomationPause, PendingAction
+from workflow.onboarding_nda import nda_evidence
+from workflow.onboarding_question import question_evidence
+from .catalyst_observe_first_verification import _observe
+
+# Look ahead only after a known no-effect source-evidence refund. All other due
+# dates retain their existing meaning. Positive observations expire in 3 minutes.
+LOOKAHEAD = 90
+REFUSALS = (
+    DatabaseError,
+    ObjectDoesNotExist,
+    MultipleObjectsReturned,
+    ValidationError,
+    ValueError,
+)
+
+
+def _snapshot():
+    with connection.cursor() as cursor:
+        cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        cursor.execute("SELECT transaction_timestamp()")
+        return cursor.fetchone()[0]
+
+
+def _due(now):
+    return PendingAction.objects.filter(
+        Q(due_at__lte=now)
+        | Q(last_error=guard.HISTORY, due_at__lte=now + timedelta(seconds=LOOKAHEAD)),
+        kind__in=(sources.VERIFY, sources.NDA, "send_message", *sources.CREDENTIALS),
+        status="queued",
+        attempts=0,
+        subject_type="application",
+        last_error__in=("", guard.HISTORY),
+    )
+
+
+def _request(action):
+    app = Application.objects.get(public_ref=action.subject_id)
+    effect, ref = action.kind, action.input_ref
+    extra = {}
+    if action.kind == "send_message":
+        message = ApprovedMessage.objects.get(
+            application=app, send_ref=ref, kind=ApprovedMessage.Kind.QUESTION
+        )
+        effect = sources.QUESTION
+        extra["content"] = message.content_sha256
+    elif effect in sources.CREDENTIALS:
+        setup = CredentialSetup.objects.select_related("request__reservation").get(
+            request__public_id=ref,
+            request__application=app,
+            series=0,
+            state="invitation_pending",
+        )
+        ref = str(setup.public_id)
+        extra = {
+            "provisioning": str(setup.request.public_id),
+            "mailbox": receipts.digest(email_key(setup.request.reservation.address)),
+        }
+    scope = guard.obligation_scope(
+        app, effect, input_ref=ref, aliases={app.email_key}, action_id=action.pk
+    )
+    if effect == sources.NDA:
+        sources.require(sources.hex_digest(scope["template"]))
+        extra["template"] = scope["template"]
+    return {
+        "scope": receipts.digest(scope),
+        "effect": effect,
+        "case": str(app.public_ref),
+        "input": str(ref),
+        "action": action.pk,
+        "identities": scope["identities"],
+        **extra,
+    }
+
+
+def discover(config):
+    limit = config["limit"]
+    sources.require(type(limit) is int and 1 <= limit <= 128)
+    with receipts.open_directory(
+        config["batch_directory"], uid=receipts.RUNTIME_OWNER
+    ) as fd:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            old = json.loads(
+                receipts._read_file(fd, "batch.json", 262144, receipts.RUNTIME_OWNER)
+            )
+            cursor = old["cursor"]
+            high_water = old["high_water"]
+            sources.require(
+                type(cursor) is int
+                and type(high_water) is int
+                and 0 <= cursor <= high_water
+            )
+        except FileNotFoundError:
+            cursor = high_water = 0
+        with transaction.atomic():
+            now = _snapshot()
+            actions = _due(now).order_by("pk")
+            page = list(actions.filter(pk__gt=cursor, pk__lte=high_water)[:limit])
+            if not page:
+                # Freeze this pass's ceiling. A continuous arrival of new rows cannot
+                # indefinitely postpone reconsideration of an earlier waiting scope.
+                high_water = (
+                    actions.order_by("-pk").values_list("pk", flat=True).first() or 0
+                )
+                page = list(actions.filter(pk__lte=high_water)[:limit])
+            requests = []
+            for action in page:
+                try:
+                    requests.append(_request(action))
+                except (
+                    ObjectDoesNotExist,
+                    MultipleObjectsReturned,
+                    ValidationError,
+                    ValueError,
+                ):
+                    continue
+        start = int(now.timestamp())
+        batch = {
+            "generation": secrets.token_hex(32),
+            "issued_at": start,
+            "expires_at": start + 180,
+            "cursor": page[-1].pk if page else 0,
+            "high_water": high_water,
+            "requests": requests,
+        }
+        receipts.replace_json(fd, "batch.json", batch)
+    return {
+        "role": "discover",
+        "generation": batch["generation"],
+        "examined": len(page),
+        "requested": len(requests),
+    }
+
+
+def native(request):
+    try:
+        with transaction.atomic():
+            if request["effect"] == sources.VERIFY:
+                manifest = _observe(
+                    request["action"], request["scope"], refunded_lookahead=LOOKAHEAD
+                )
+                sources.require(
+                    request == _request(PendingAction.objects.get(pk=request["action"]))
+                )
+                return manifest
+            now = _snapshot()
+            action = _due(now).get(pk=request["action"])
+            sources.require(request == _request(action))
+            app = Application.objects.get(public_ref=action.subject_id)
+            if request["effect"] == sources.QUESTION:
+                detail = question_evidence(action, app)
+            elif request["effect"] == sources.NDA:
+                detail = nda_evidence(action, app)
+            else:
+                setup = CredentialSetup.objects.select_related(
+                    "request__reservation"
+                ).get(public_id=request["input"])
+                provisioning = setup.request
+                otp = setup.mode == CredentialSetup.Mode.ONE_TIME_PASSWORD
+                expected_effect = (
+                    "provision_welcome_password" if otp else "provision_invite"
+                )
+                prefix = "otp_welcome" if otp else "setup_invite"
+                sources.require(
+                    action.kind == expected_effect
+                    and action.idempotency_key == f"{prefix}:{setup.public_id}:0"
+                )
+                sources.require(
+                    app.stage == Stage.PROVISIONING
+                    and app.contact_verified_at
+                    and app.email_key == email_key(app.email)
+                )
+                sources.require(
+                    provisioning.status == "setup_pending"
+                    and provisioning.method == "api"
+                    and provisioning.setups.count() == 1
+                )
+                sources.require(
+                    not app.first_generation_records.exists()
+                    and not app.events.filter(
+                        kind__in=("adopted_existing_member", "repeat_submission")
+                    ).exists()
+                )
+                sources.require(
+                    not Application.objects.filter(email_key=app.email_key)
+                    .exclude(pk=app.pk)
+                    .exists()
+                )
+                sources.require(
+                    not AddressChange.objects.filter(
+                        Q(application=app) | Q(new_address__iexact=app.email_key)
+                    ).exists()
+                )
+                sources.require(
+                    not MemberAgreementOnFile.objects.filter(
+                        email_key=app.email_key
+                    ).exists()
+                )
+                sources.require(
+                    not AutomationPause.objects.filter(
+                        Q(subject_type="application", subject_id=app.public_ref)
+                        | Q(subject_type=RESTORE_HOLD[0], subject_id=RESTORE_HOLD[1])
+                    ).exists()
+                )
+                sources.require(
+                    not app.outbound_messages.filter(
+                        pending_action__kind__in=sources.CREDENTIALS
+                    ).exists()
+                )
+                sources.require(
+                    not PendingAction.objects.filter(
+                        subject_id=app.public_ref,
+                        subject_type="application",
+                        kind__in=sources.CREDENTIALS,
+                    )
+                    .exclude(pk=action.pk)
+                    .exists()
+                )
+                sources.require(
+                    not core.database_problem(app, provisioning)
+                    and not recipient_problem(app, setup)
+                )
+                sources.require(guard._new_mailbox(app, action.kind, setup.public_id))
+                detail = {
+                    "provisioning": request["provisioning"],
+                    "mailbox": request["mailbox"],
+                    "setup": str(setup.public_id),
+                }
+            observed = int(now.timestamp())
+            return {
+                "source": "django_history",
+                "effect": request["effect"],
+                "scope": request["scope"],
+                "action": action.pk,
+                "finding": receipts.required_findings(request["effect"])[
+                    "django_history"
+                ],
+                "observed_at": observed,
+                "expires_at": observed + 180,
+                **detail,
+            }
+    except REFUSALS:
+        raise ValueError("native history refused") from None
+
+
+class Command(BaseCommand):
+    help = __doc__
+
+    def add_arguments(self, parser):
+        parser.add_argument("role", choices=("discover", "django_history"))
+        parser.add_argument("--config", type=Path, required=True)
+
+    def handle(self, role, config, **options):
+        try:
+            conf = sources.read_config(config)
+            result = (
+                discover(conf)
+                if role == "discover"
+                else sources.run_role(role, conf, native)
+            )
+        except (OSError, KeyError, TypeError, RecursionError, *REFUSALS):
+            raise CommandError("source configuration or batch unavailable") from None
+        self.stdout.write(json.dumps(result, sort_keys=True))
+        if result.get("held"):
+            raise CommandError("one or more scopes remain held")

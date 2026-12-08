@@ -569,3 +569,57 @@ def test_django_first_verification_source_requires_an_unfulfilled_native_intent(
     with pytest.raises(CommandError):
         call_command(*args)
     assert not file.exists() and (source / "evidence").is_dir()
+
+
+def test_cycle_observes_only_initial_native_nda(otp, monkeypatch):
+    from tests.test_agreements import admitted, activate as activate_nda, approve, nda
+    from workflow import ledger
+    from workflow.management.commands import catalyst_onboarding_cycle as cycle
+
+    app = admitted(otp, monkeypatch)
+    approve(otp)
+    activate_nda()
+    handoff = PendingAction.objects.get(kind="issue_nda", subject_id=app.public_ref)
+    req = cycle._request(handoff)
+    assert req["input"] == handoff.input_ref
+    assert cycle.native(req)["template"] == req["template"]
+    with pytest.raises(ValueError):
+        cycle.native({**req, "template": "0" * 64})
+    assert ledger.run_one({handoff.kind: ledger.handlers()[handoff.kind]})
+    assert nda(app).application_id == app.pk
+    with pytest.raises(ValueError):
+        cycle.native(req)
+
+
+@pytest.mark.parametrize("mode", ["one_time_password", "set_your_own"])
+def test_cycle_observes_only_first_credential_for_its_verified_new_mailbox(
+    otp, monkeypatch, settings, mode
+):
+    from tests.test_provisioning import approved
+    from workflow import ledger
+    from workflow.management.commands import catalyst_onboarding_cycle as cycle
+
+    settings.CATALYST_PROVISIONING_CREDENTIAL_MODE = mode
+    password_template(otp)
+    app, provisioning = approved(otp, monkeypatch)
+    registry = {
+        k: v for k, v in ledger.handlers().items() if k not in cycle.sources.CREDENTIALS
+    }
+    for _ in range(30):
+        if not ledger.run_one(registry):
+            break
+    action = PendingAction.objects.get(
+        kind__in=cycle.sources.CREDENTIALS, subject_id=app.public_ref
+    )
+    expected = cycle._request(action)
+    assert expected["input"] == str(provisioning.setups.get().public_id)
+    assert (
+        expected["input"] != action.input_ref
+        and expected["provisioning"] == action.input_ref
+    )
+    assert cycle.native(expected)["mailbox"] == expected["mailbox"]
+    with pytest.raises(ValueError):
+        cycle.native({**expected, "mailbox": "0" * 64})
+    assert ledger.run_one({action.kind: ledger.handlers()[action.kind]})
+    with pytest.raises(ValueError):
+        cycle.native(expected)

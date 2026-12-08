@@ -129,6 +129,8 @@ def test_p2_42_reply_confirmation_shows_the_derivative_escaped_and_checks_its_di
     page = (
         client(mailbox.operator).get(url("reply", received.public_id)).content.decode()
     )
+    assert "Question message accepted by the mail server" in page
+    assert question.text in page.split("<h2>Questions</h2>")[0]
     assert "<script>" not in page and "<img" not in page and "&lt;script&gt;" in page
     for raw, marker in (
         ("‮", "[U+202E]"),

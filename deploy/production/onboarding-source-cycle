@@ -1,0 +1,11 @@
+#!/bin/sh
+# Operator-installed oneshot; discover, independently observe, then assemble even on refusal.
+set -eu
+systemctl start catalyst-onboarding-source@discover.service
+status=0
+for role in flask_history django_history identity membership mailbox agreements correspondence
+do
+    systemctl start "catalyst-onboarding-source@${role}.service" || status=1
+done
+systemctl start catalyst-onboarding-source@assemble.service || status=1
+exit "$status"

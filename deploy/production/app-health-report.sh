@@ -36,6 +36,28 @@ for unit in catalyst-v2-backup catalyst-v2-offhost-stage; do
   if [[ "$result" != success ]]; then extra+=(backup.producer_failed); fi
 done
 
+# Enable only after the protected source timer is commissioned on this host.
+case "${CATALYST_MONITOR_ONBOARDING_SOURCES:-0}" in
+  0) ;;
+  1)
+    timer=catalyst-onboarding-source-cycle.timer
+    if ! systemctl is-active --quiet "$timer"; then extra+=(onboarding.timer_stopped); fi
+    for role in discover flask_history django_history identity membership mailbox agreements correspondence assemble; do
+      unit="catalyst-onboarding-source@${role}.service"
+      loaded=$(systemctl show "$unit" --property LoadState --value) || exit 2
+      result=$(systemctl show "$unit" --property Result --value) || exit 2
+      ended=$(systemctl show "$unit" --property ExecMainExitTimestampMonotonic --value) || exit 2
+      uptime=$(cut -d. -f1 /proc/uptime) || exit 2
+      if [[ $loaded != loaded || $result != success || ! $ended =~ ^[0-9]+$ ]]; then
+        extra+=("onboarding.${role}_failed")
+      elif (( ended == 0 || uptime - ended / 1000000 > 180 )); then
+        extra+=("onboarding.${role}_stale")
+      fi
+    done
+    ;;
+  *) exit 2 ;;
+esac
+
 python3 - "$rc" "$message" "${extra[@]}" <<'PYTHON'
 import json
 import re

@@ -12,6 +12,8 @@ Review: {{ response_evidence.review }}. Referral: {{ response_evidence.referral 
 <ul>{% for a in advice %}<li><bdi>{{ a.question|visible }}</bdi>: {{ a.outcome }}{% if a.note %}; <bdi>{{ a.note|visible }}</bdi>{% endif %}
 {% for q in a.quotes %}<pre class="untrusted">{{ q|visible }}</pre>{% endfor %}</li>{% endfor %}</ul>
 {% if interpretation.flags %}<p>Flags: {% for f in interpretation.flags %}{{ f }}{% if not forloop.last %}, {% endif %}{% endfor %}.</p>{% endif %}{% endif %}
+{% if sent_question %}<h2>Question message accepted by the mail server</h2>
+<pre class="untrusted">{{ sent_question|visible }}</pre>{% endif %}
 <h2>Questions</h2>
 {% if can_decide and pending %}
 <form method="post" action="{% url 'correspondence_staff:confirm_outcome' message.public_id %}">{% csrf_token %}

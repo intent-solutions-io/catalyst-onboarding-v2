@@ -502,10 +502,9 @@ python manage.py catalyst_observe_first_verification \
 ```
 
 Pre-create each source's private directory and its `evidence/` subdirectory, owned by its
-approved publisher. Only the Django-history adapter derives this first-send finding from
-underlying records here. The archive, identity, membership, provisioning, agreements and
-correspondence custodians must independently qualify their own inputs and issue their own
-observations. The [source commissioning table](../../000-docs/035-AT-DSGN-first-generation-import-mapping.md#18-commissioning-historical-evidence-for-a-single-outbound-obligation)
+approved publisher. This single-obligation command derives only the native Django observation.
+The other six custodians must independently qualify their inputs. The bounded cycle below
+includes adapters that derive their observations from protected, complete source captures. The [source commissioning table](../../000-docs/035-AT-DSGN-first-generation-import-mapping.md#18-commissioning-historical-evidence-for-a-single-outbound-obligation)
 defines their positive and refusal evidence. Each issuer must retain what substantiates its finding.
 
 For each source, `<source>/<scope>.json` contains exactly `scope`, `finding`, `observed_at`,
@@ -547,3 +546,79 @@ expiry bound. An already-dispatched effect cannot be recalled. If a purpose requ
 immediate withdrawal, keep it inactive until its dispatch boundary can enforce that requirement.
 The runtime checks freshness at dispatch, with a fifteen-minute ceiling. Clear stale output
 under the restore hold and qualify the protected mount again before resuming authorized work.
+
+#### Run the bounded source observation cycle
+
+The optional `catalyst-onboarding-source-cycle.timer` scans the existing ledger. It covers
+first contact verification, the initial frozen clarification question, the first provider-free
+NDA handoff and the first invitation or password welcome for its verified new mailbox.
+The NDA handoff creates local work. Envelope creation, distribution, later agreement steps,
+assessment/model use, resends, adoption and ambiguous cases retain their separate gates.
+
+Install the two `onboarding-source-*` executables under `/usr/local/libexec/catalyst/` and
+the three matching `catalyst-onboarding-source*` unit files in the approved systemd unit
+directory. Pin the reviewed checkout and locked Python environment at the paths used by
+`onboarding-source-role`. Install the following root-owned JSON configurations under
+`/etc/catalyst/onboarding-source/`. Protect all ancestor paths, verify actual backing mounts
+and use group-read access only for approved readers. Use dedicated service credentials.
+
+| Role file | Required settings and access |
+|---|---|
+| `discover.json` | `batch_directory` and integer `limit` from 1 to 128. Namespace-root writer, dedicated read-only PostgreSQL role, approved scope-discovery relations. |
+| `django_history.json` | `batch_directory`, its own `source_directory`, `revocation` set to `bounded`. Read-only PostgreSQL account for native evidence and no provider credentials. |
+| Each remaining source | Same three settings plus integer `capture_uid`, `pins`, `captures`, `dataset` and `query_sha256`. Independent custodian produces the protected projection and pin from the authoritative source. The publisher reads both and can write only its own source directory. |
+| `flask_history.json` | Also pin `retirement_receipt` and integer UTC `retired_at` for the reconciled archived writer. |
+| `agreements.json` | Also supply `required_versions` with approved `nda` and `user_agreement` template-tuple digests. |
+| `assemble.json` | `batch_directory`, common `source_directory`, `publication_directory` and `publisher_uids`. Register the seven independent issuer UIDs. The assembler supplies UID 0 in both consumer namespaces. |
+
+For each role install its restricted group memberships and its systemd instance drop-in.
+Use `User=root` for discover and assemble; keep the seven publisher UIDs distinct and
+unprivileged. Set `ReadWritePaths` only for its designated output. Give only discover and
+django_history the approved read-only database settings. Set compiler output to the
+existing read-only web/worker bind. Keep capture roots outside both runtime containers.
+Record effective Unix and database identities plus test reads and refused writes before
+requesting activation. On the isolated host, run one cycle and inspect each role:
+
+```sh
+systemctl start catalyst-onboarding-source-cycle.service
+systemctl show catalyst-onboarding-source@identity.service -p Result -p ExecMainStatus
+journalctl -u catalyst-onboarding-source@identity.service --since today
+systemctl list-timers catalyst-onboarding-source-cycle.timer
+```
+
+The discovery command uses a bounded primary-key cursor, wraps and publishes a new generation
+in a repeatable read-only transaction. Only unattempted queued obligations qualify. A retry
+refunded for missing source evidence may be observed up to 90 seconds before its due time.
+Queued work retains its original dispatch time. For each role, the current batch identifies
+the case, effect, input, action and scoped identity digest. The upstream approved query must
+resolve the case through the custodian’s approved identity source, verify the complete normalized
+alias set hashes to the requested identity digest, then search the exact obligation and earlier
+equivalent sends. A digest alone cannot establish identity or authorize a negative result. Each external role reads `pins/<scope>.json` and `captures/<capture_sha256>.json`
+from independently protected read-only access. Its capture includes `source`, `dataset`,
+`scope` and the complete named `streams` object below. The pin repeats the source, dataset,
+scope, case, effect and identity digest. It supplies `complete`, `unknown_intervals`, per-stream
+`counts`, `query_sha256`, `capture_sha256`, `observed_at` and `expires_at`. The Flask
+pin additionally supplies `retirement_receipt`, `through_retirement` and `unattached_coverage`.
+
+| Custodian projection | Required streams |
+|---|---|
+| Archived Flask | Cases, unattached records, intakes, releases, mailboxes, agreements and correspondence through writer retirement. |
+| Identity | Current verified binding or initial challenge, aliases, conflicts and revocations. |
+| Membership | Authoritative roster, adoptions, community status and exceptions. |
+| Mailbox | Accounts, aliases, reservations, creation, provider verification and prior credentials. |
+| Agreements | Instruments, envelopes, signatures, protected custody and exceptions. Both completed instruments must be version-bound and correctly sequenced before first credentials. |
+| Correspondence | Frozen requests, outbound attempts, SMTP, Sent copies, filing, uncertainty and suppression. Earlier accepted or uncertain equivalents inhibit replay. |
+
+These adapters qualify independently acquired captures. Production enrollment still needs
+each custodian's authoritative extraction, coverage, access and scheduled refresh. Monitor
+output capacity, available inodes and retained evidence under the approved retention schedule. Keep
+unavailable sources held. Inspect role, generation, requested count, held count and the
+service exit status through the existing monitoring route; verify the cycle timer and data
+freshness independently. A failed source still permits a subsequent assembly attempt to
+withdraw the old decision. A stalled cycle leaves a maximum three-minute batch validity,
+shortened by the earliest source expiry. For any purpose needing synchronous upstream
+revocation, keep it inactive. Before changing an active bounded policy, install the
+root-controlled `IMMEDIATE_HOLD` marker in the protected publication directory and verify
+both runtime readers refuse. Its presence blocks every new protected receipt lookup.
+Removal requires authorized reconciliation. A provider request already underway retains
+its existing uncertainty and receipt.
