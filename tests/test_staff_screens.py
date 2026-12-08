@@ -141,8 +141,12 @@ def test_p2_42_reply_confirmation_shows_the_derivative_escaped_and_checks_its_di
         assert raw not in page and marker in page
     c = client(mailbox.operator)
     stale = c.post(
-        url("confirm_outcome", received.public_id),
-        {f"q-{question.public_id}": "satisfied", "digest": "0" * 64},
+        url("review_intervention", received.public_id),
+        {
+            f"q-{question.public_id}": "satisfied",
+            "review_token": "invalid_digest",
+            "operation": "confirm",
+        },
     )
     assert stale.status_code == 302
     received.refresh_from_db()
@@ -150,8 +154,12 @@ def test_p2_42_reply_confirmation_shows_the_derivative_escaped_and_checks_its_di
         received.status == "awaiting_processing"
     )  # a reply re-derived since it was shown is refused
     c.post(
-        url("confirm_outcome", received.public_id),
+        url("review_intervention", received.public_id),
         {
+            "review_token": c.get(url("reply", received.public_id)).context[
+                "review_token"
+            ],
+            "operation": "confirm",
             f"q-{question.public_id}": "satisfied",
             "digest": received.derived_text_sha256,
         },
@@ -608,8 +616,12 @@ def test_operator_journey_through_the_normal_screens(mailbox):
     step(
         "operator: confirm partial",
         operator.post(
-            url("confirm_outcome", received.public_id),
+            url("review_intervention", received.public_id),
             {
+                "review_token": operator.get(url("reply", received.public_id)).context[
+                    "review_token"
+                ],
+                "operation": "confirm",
                 f"q-{question.public_id}": "partial",
                 "digest": received.derived_text_sha256,
             },
@@ -748,6 +760,25 @@ def test_clarification_review_acknowledges_current_evidence_once_and_records_out
         expired = viewer.get(page).context["review_token"]
     assert viewer.post(endpoint, {**ack, "review_token": expired}).status_code == 302
     assert not mailbox.app.events.filter(kind=ACK).exists()
+    hold = StaffItem.objects.create(
+        application=mailbox.app,
+        reason_code="identity_conflict",
+        dedupe_key="synthetic-identity",
+    )
+    assert not viewer.get(page).context["can_decide"]
+    legacy_form = {
+        f"q-{question.public_id}": "satisfied",
+        "digest": message.derived_text_sha256,
+    }
+    viewer.post(url("confirm_outcome", message.public_id), legacy_form)
+    viewer.post(endpoint, ack)
+    assert (
+        question.reply_links.get().state == "pending"
+        and not mailbox.app.events.filter(kind=ACK).exists()
+    )
+    from correspondence.staff_items import resolve_item
+
+    resolve_item(hold, code="synthetic_fixture_resolved", actor_ref="synthetic-fixture")
     for _ in range(2):
         assert viewer.post(endpoint, ack).status_code == 302
     receipts = mailbox.app.events.filter(kind=ACK)

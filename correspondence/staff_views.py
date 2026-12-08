@@ -440,7 +440,12 @@ def reply_detail(request, public_id):
             "response_evidence": response_evidence(message) if mail_staff else None,
             "outcomes": OUTCOME_CHOICES,
             "close_reasons": processing.CLOSE_REASONS,
-            "can_decide": can(request.user, "confirm_question_outcome")
+            "can_decide": (
+                binding is not None
+                or not staff_intervention.scoped_item(message)
+                or not links
+            )
+            and can(request.user, "confirm_question_outcome")
             and message.status == "awaiting_processing"
             and message.classification == "human",
         },
@@ -690,6 +695,7 @@ def confirm_outcome(request, public_id):
             request.user,
             note=request.POST.get("note", ""),
             expected_digest=request.POST.get("digest", ""),
+            legacy_staff_form=True,
         ),
         "Outcome confirmed.",
     )

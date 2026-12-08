@@ -27,6 +27,22 @@ SALT = "correspondence.clarification-review.v1"
 ACK = "staff_clarification_acknowledged"
 
 
+def scoped_item(message):
+    """Select the protected form independently of whether its current evidence qualifies."""
+    if (
+        not message.application_id
+        or not message.approved_message_id
+        or message.approved_message.kind != ApprovedMessage.Kind.QUESTION
+    ):
+        return None
+    return StaffItem.objects.filter(
+        application_id=message.application_id,
+        reason_code="reply_needs_review",
+        status="open",
+        dedupe_key=f"inbound:{message.public_id}",
+    ).first()
+
+
 def accepted_question(message):
     if not message.approved_message_id:
         return None
@@ -74,11 +90,7 @@ def review_binding(message, links, frozen, user):
         frozen.question_links.values_list("question_id", flat=True)
     ):
         return None
-    item = app.staff_items.filter(
-        reason_code="reply_needs_review",
-        status="open",
-        dedupe_key=f"inbound:{message.public_id}",
-    ).first()
+    item = scoped_item(message)
     if (
         not item
         or app.staff_items.filter(
