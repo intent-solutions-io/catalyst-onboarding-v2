@@ -715,3 +715,63 @@ def test_9kg_67_every_resolution_and_decision_button_shows_a_plain_label_and_sub
     assert (
         shown == raw
     )  # every code was offered on some page, so every label was rendered and checked
+
+
+def test_clarification_review_acknowledges_current_evidence_once_and_records_outcomes(
+    mailbox,
+):
+    from correspondence.staff_intervention import ACK
+
+    from django.core import signing
+    from unittest.mock import patch
+    import time
+
+    question, frozen = sent_question(mailbox)
+    mailbox.imap.deliver(
+        reply(frozen, body="My synthetic implementation is available for review.")
+    )
+    collect()
+    message = InboundMessage.objects.get()
+    viewer = client(mailbox.operator)
+    page = url("reply", message.public_id)
+    endpoint = url("review_intervention", message.public_id)
+    token = viewer.get(page).context["review_token"]
+    assert token
+    ack = {"operation": "acknowledge", "review_token": token}
+    assert client(mailbox.owner).post(endpoint, ack).status_code == 403
+    alternate = staff(mailbox, "other-operator", "Correspondence operator")
+    assert client(alternate).post(endpoint, ack).status_code == 302
+    assert not mailbox.app.events.filter(kind=ACK).exists()
+    assert viewer.post(endpoint, {**ack, "review_token": "invalid"}).status_code == 302
+    assert not mailbox.app.events.filter(kind=ACK).exists()
+    with patch.object(signing.time, "time", return_value=time.time() - 1000):
+        expired = viewer.get(page).context["review_token"]
+    assert viewer.post(endpoint, {**ack, "review_token": expired}).status_code == 302
+    assert not mailbox.app.events.filter(kind=ACK).exists()
+    for _ in range(2):
+        assert viewer.post(endpoint, ack).status_code == 302
+    receipts = mailbox.app.events.filter(kind=ACK)
+    assert (
+        receipts.count() == 1
+        and receipts.get().actor_ref == f"user:{mailbox.operator.pk}"
+    )
+    assert question.reply_links.get().state == "pending"
+    message.refresh_from_db()
+    InboundMessage.objects.filter(pk=message.pk).update(
+        derivation_version=message.derivation_version + 1
+    )
+    confirm = {
+        "operation": "confirm",
+        "review_token": token,
+        f"q-{question.public_id}": "satisfied",
+    }
+    assert viewer.post(endpoint, confirm).status_code == 302
+    assert question.reply_links.get().state == "pending"
+    confirm["review_token"] = viewer.get(page).context["review_token"]
+    for _ in range(2):
+        assert viewer.post(endpoint, confirm).status_code == 302
+    assert question.reply_links.get().outcome == "satisfied"
+    assert mailbox.app.events.filter(kind="question_outcomes_confirmed").count() == 1
+    assert not StaffItem.objects.filter(
+        application=mailbox.app, reason_code="reply_needs_review", status="open"
+    ).exists()

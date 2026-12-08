@@ -845,14 +845,18 @@ def test_recheck_an_open_sent_question_blocks_the_decision(d, monkeypatch):
         decide(d, app, "hold")
 
 
+@pytest.mark.parametrize("suspended", (False, True))
 def test_collected_material_answer_survives_invalid_advice_and_reaches_one_nda(
     d,
     tls,
     settings,
     monkeypatch,
+    suspended,
 ):
     from assessments.models import AssessmentRun
-    from correspondence import outbound, processing
+    from correspondence import outbound
+    from django.test import Client
+    from django.urls import reverse
     from correspondence.health import reply_health
     from correspondence.models import ApprovedMessage, InboundMessage, Question
     from tests.test_clarification import (
@@ -900,16 +904,41 @@ def test_collected_material_answer_survives_invalid_advice_and_reaches_one_nda(
         assert reply_health()["material_replies_waiting_on_us"] == 1
         assert not PendingAction.objects.filter(kind="issue_nda").exists()
 
-        script(monkeypatch, valid())
-        processing.confirm_question_outcome(
-            received.pk, {question.pk: "satisfied"}, d.author
+        subsequent = script(monkeypatch, valid())
+        if suspended:
+            settings.CATALYST_ASSESSMENT_MODEL = "none"
+        reviewer = Client()
+        reviewer.force_login(d.author)
+        page = reviewer.get(
+            reverse("correspondence_staff:reply", args=[received.public_id])
         )
+        form = {
+            "operation": "confirm",
+            "review_token": page.context["review_token"],
+            f"q-{question.public_id}": "satisfied",
+        }
+        assert form["review_token"]
+        endpoint = reverse(
+            "correspondence_staff:review_intervention", args=[received.public_id]
+        )
+        for _ in range(2):
+            assert reviewer.post(endpoint, form).status_code == 302
         run_worker()
         collect_mail()
     app.refresh_from_db()
-    assert app.stage == "awaiting_decision"
     assert not PendingAction.objects.filter(kind="issue_nda").exists()
-    decide(d, app, "admit")
+    if suspended:
+        assert subsequent["calls"] == 0
+        assert decisions.decision_state(app)["human_only_code"] == "advice_suspended"
+        decide(
+            d,
+            app,
+            "admit",
+            human_only_reason="I reviewed the current evidence and confirmed answers.",
+        )
+    else:
+        assert app.stage == "awaiting_decision"
+        decide(d, app, "admit")
     run_worker()
     app.refresh_from_db()
     assert app.stage == "admitted"
