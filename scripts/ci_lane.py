@@ -4,16 +4,19 @@ Owner authorization 2026-12-09. Three lanes, all reported under the unchanged re
 
 * ``full``: the complete four-shard suite and acceptance aggregate (``scripts/ci_shards.py``). The default, and the
   answer to every doubt: unknown event, missing or moved base, API or Git error, unexpected entry or mode.
-* ``docs``: every changed path is Markdown on the allow-list below, the parent commit's own runtime check is green,
-  and the four shards run the modules in ``DOCS_TESTS`` (the tests that read project documents) instead of the suite.
-  The parent-green condition makes the chain sound: a green runtime check on any commit means either a full run of
-  that tree, a full run reused for that exact tree, or a docs-only change on top of a commit whose check was green.
-* ``reuse`` (push to main only): the pushed commit's tree is byte-identical to the tree a merged pull request's
-  latest CI run tested, that run and every required job in its latest attempt succeeded, and its receipt says it
-  ran the full lane. The runtime job verifies all of this again and records a reuse receipt.
+* ``docs`` (pull requests into main only): every changed path is Markdown on the allow-list below, no unreviewed
+  document reader exists in the tree, the base commit's runtime check from its own main-push CI run is green, and
+  the four shards run the modules in ``DOCS_TESTS`` instead of the suite. A docs-lane result never reaches main:
+  main is reuse or full.
+* ``reuse`` (push to main only): the pushed tree is byte-identical to the tree a merged same-repository pull
+  request's latest CI run tested, and every claim of that run's receipt is cross-checked with GitHub's own records
+  (the run's pull request and base, the tested commit's tree and parents, the jobs' steps). The runtime job verifies
+  all of it again and records a reuse receipt.
 
 The classifier runs from the protected base on pull requests (``git show <base>:scripts/ci_lane.py``), so a
-candidate cannot rewrite the rule that picks its own lane; a base without this file chooses ``full``.
+candidate cannot rewrite the rule that picks its own lane; a base without this file chooses ``full``. It cannot
+judge a change to ``.github/workflows/``: such a change is never docs-only, and the workflow that runs it is the
+candidate's own, so its safety rests on human review.
 Standard library only; it must run as ``python3 -I -B`` from outside the checkout.
 """
 
@@ -34,10 +37,23 @@ PLAN = "Choose the CI lane"
 SHARDS = tuple(f"Test shard {i}/4" for i in range(4))
 # Every job of a full-lane source run that must have succeeded in its latest attempt before main reuses it.
 SOURCE_JOBS = (PLAN, *SHARDS, RUNTIME, DOCS)
+# Step names in ci.yml. The lane a source run actually took is read from these, never from its receipt.
+FULL_STEP = "Test suite (PostgreSQL)"
+DOCS_STEP = "Documentation-reading tests (PostgreSQL; docs lane)"
+AGGREGATE_STEP = "Verify complete coverage and every acceptance gate"
 OID = re.compile(r"[0-9a-f]{40}")
 FULL_SUMMARY = re.compile(
     r"PASS: all [1-9][0-9]* tests executed exactly once across 4 shards; "
     r"all [1-9][0-9]* acceptance groups passed; wrote register\.json; lane: full"
+)
+FAILURE = (
+    ValueError,
+    OSError,
+    KeyError,
+    TypeError,
+    IndexError,
+    AttributeError,
+    UnicodeError,
 )
 
 # The allow-list. Only Markdown prose: filed documents under 000-docs and three root files no code, image or
@@ -46,14 +62,41 @@ FULL_SUMMARY = re.compile(
 DOCS_ROOT_FILES = frozenset({"README.md", "CHANGELOG.md", "CONTRIBUTING.md"})
 
 # The tests that read project documents, run in the docs lane in place of the suite (one module per shard).
-# tests/test_ci_lane.py fails when a test module starts reading documents without being listed here or in its
-# reviewed exclusions.
 DOCS_TESTS = (
     "tests/test_acceptance.py",  # specifications 005, 016, 018, 021, 023, 026 and AAR 028
     "tests/test_custody_rotation.py",  # runbook 027
     "tests/test_personal_data_scan.py",  # every filed evidence-class document (config/personal_data_scan.py)
     "tests/test_staff_roles.py",  # the staff-role guard reads every Markdown file below 000-docs
 )
+
+# Every tracked Python or shell file that names a document path, checked by hand: either a docs-lane module above
+# or a reviewed non-reader (or a reader whose consumer always runs). A file with the marker outside both sets
+# makes the planner choose the full lane, and tests/test_ci_lane.py fails, until someone classifies it.
+READER_MARKER = re.compile(
+    rb"000-docs|\.md\b|README|CHANGELOG|CONTRIBUTING|personal_data_scan"
+)
+REVIEWED_READERS = {
+    "config/personal_data_scan.py": "the evidence scan; exercised by tests/test_personal_data_scan.py (docs lane)",
+    "tests/acceptance.py": "names tests/test_personal_data_scan.py cases only",
+    "tests/test_ci_lane.py": "names document paths as classifier data",
+    "tests/test_db_roles.py": "walks the repository for code suffixes and skips 000-docs",
+    "tests/test_image.py": "asserts the image build context excludes 000-docs",
+    "tests/test_release_gate.py": "writes and reads a temporary CHANGELOG.md only",
+    "tests/test_select_tests.py": "passes README.md as a path string to the selector",
+    "scripts/ci_lane.py": "this classifier",
+    "scripts/ci_shadow.py": "read-only research observer; no test or workflow runs it on the tree",
+    "scripts/check_engineering_closure.py": "operator tool; tested by scripts/test_fast_checks.py in the docs job",
+    "scripts/check_integration_slot.py": "operator tool; tested by scripts/test_fast_checks.py in the docs job",
+    "scripts/check_pr_handoff.py": "operator tool; tested by scripts/test_fast_checks.py in the docs job",
+    "scripts/test_fast_checks.py": "runs in the documentation job, which runs in every lane",
+    "scripts/check-docs.sh": "Markdown lint and index; runs in the documentation job in every lane",
+    "scripts/prepare_release.py": "release tooling; its tests use temporary trees",
+    "scripts/release_check.py": "release tooling; its tests use temporary trees",
+    "scripts/host-preflight-read.sh": "writes its report outside the repository",
+    "deploy/production/guarded-rollout.sh": "a comment naming its runbook",
+    "deploy/staging/adapters/receipt.sh": "scans host receipts (not documents); tests/test_personal_data_scan.py "
+    "checks the step (docs lane)",
+}
 
 
 def docs_path(path):
@@ -107,6 +150,16 @@ def classify(entries):
     return True, f"{len(entries)} documentation path(s) changed"
 
 
+def unclassified_readers(files):
+    """Paths whose content names a document but are neither docs-lane modules nor reviewed. ``files``: path, bytes."""
+    known = set(DOCS_TESTS) | set(REVIEWED_READERS)
+    return sorted(
+        path
+        for path, content in files
+        if READER_MARKER.search(content) and path not in known
+    )
+
+
 def latest_green(check_runs, name=RUNTIME):
     """The release gate's rule for one name: GitHub Actions' own latest run decides, and it must be success."""
     matching = [
@@ -121,8 +174,45 @@ def latest_green(check_runs, name=RUNTIME):
     return latest.get("status") == "completed" and latest.get("conclusion") == "success"
 
 
+def main_push_run(runs, sha):
+    """The latest ci.yml run for a push of ``sha`` to main in this repository, or None. Pull-request runs never count."""
+    own = [
+        r
+        for r in runs
+        if r.get("head_sha") == sha
+        and r.get("event") == "push"
+        and r.get("head_branch") == "main"
+        and r.get("path") == WORKFLOW
+        and (r.get("repository") or {}).get("full_name") == REPO
+        and (r.get("head_repository") or {}).get("full_name") == REPO
+    ]
+    return (
+        max(own, key=lambda r: (r.get("created_at") or "", r.get("id") or 0))
+        if own
+        else None
+    )
+
+
+def parent_green(run, check_runs):
+    """Whether the runtime check of the parent's own main-push CI run is green (only that run's check suite counts)."""
+    if not run or not run.get("check_suite_id"):
+        return False
+    suite = run["check_suite_id"]
+    return latest_green(
+        [c for c in check_runs if (c.get("check_suite") or {}).get("id") == suite]
+    )
+
+
+def step(job, name):
+    named = [s for s in job.get("steps") or [] if s.get("name") == name]
+    return named[0].get("conclusion") if len(named) == 1 else None
+
+
 def reuse_decision(facts):
-    """(source run ID or "", reason) from facts gathered for a push to main. Pure, so every refusal is testable."""
+    """(source run ID or "", reason) from facts gathered for a push to main. Pure, so every refusal is testable.
+
+    Receipt fields are claims. Tree, lane and pull request are accepted only when GitHub's own records agree.
+    """
     after, tree = facts["after"], facts["tree"]
     pulls = [
         p
@@ -134,15 +224,25 @@ def reuse_decision(facts):
     ]
     if len(pulls) != 1:
         return "", "no single merged pull request produced this commit"
-    head = (pulls[0].get("head") or {}).get("sha", "")
-    if not OID.fullmatch(head) or facts["head_tree"] != tree:
+    pr = pulls[0]
+    head = (pr.get("head") or {}).get("sha", "")
+    base_sha = (pr.get("base") or {}).get("sha", "")
+    if (
+        not OID.fullmatch(head)
+        or not OID.fullmatch(base_sha)
+        or facts["head_tree"] != tree
+    ):
         return "", "the pull request head tree differs from the pushed tree"
+    # Fork heads are refused (fail closed): GitHub omits pull_requests[] for them, so the binding below is unprovable.
+    if ((pr.get("head") or {}).get("repo") or {}).get("full_name") != REPO:
+        return "", "the pull request head is not in this repository"
     runs = [
         r
         for r in facts["runs"]
-        if r.get("head_sha") == head and r.get("path") == WORKFLOW
+        if r.get("head_sha") == head
+        and r.get("path") == WORKFLOW
+        and r.get("event") == "pull_request"
     ]
-    runs = [r for r in runs if r.get("event") == "pull_request"]
     if not runs:
         return "", "no CI run for the pull request head"
     run = max(runs, key=lambda r: (r.get("created_at") or "", r.get("id") or 0))
@@ -151,8 +251,20 @@ def reuse_decision(facts):
             "",
             f"the latest CI run for the head is {run.get('status')}/{run.get('conclusion')}",
         )
-    if (run.get("repository") or {}).get("full_name") != REPO:
-        return "", "the CI run belongs to another repository"
+    if (run.get("repository") or {}).get("full_name") != REPO or (
+        run.get("head_repository") or {}
+    ).get("full_name") != REPO:
+        return "", "the CI run or its head belongs to another repository"
+    bound = [
+        p
+        for p in run.get("pull_requests") or []
+        if p.get("number") == pr.get("number")
+        and (p.get("base") or {}).get("ref") == "main"
+        and (p.get("base") or {}).get("sha") == base_sha
+        and (p.get("head") or {}).get("sha") == head
+    ]
+    if len(bound) != 1:
+        return "", "the CI run is not bound to this pull request against its main base"
     attempt = run.get("run_attempt")
     jobs = facts["jobs"]
     for name in SOURCE_JOBS:
@@ -163,6 +275,13 @@ def reuse_decision(facts):
             or named[0].get("run_attempt") != attempt
         ):
             return "", f"job '{name}' did not succeed exactly once in attempt {attempt}"
+        job = named[0]
+        if name in SHARDS and (
+            step(job, FULL_STEP) != "success" or step(job, DOCS_STEP) != "skipped"
+        ):
+            return "", f"job '{name}' did not run the full suite"
+        if name == RUNTIME and step(job, AGGREGATE_STEP) != "success":
+            return "", "the runtime job did not aggregate the full suite"
     receipt = facts["receipt"] or {}
     if not (
         receipt.get("schema") == 1
@@ -173,10 +292,22 @@ def reuse_decision(facts):
         and FULL_SUMMARY.fullmatch(receipt.get("summary") or "")
     ):
         return "", "the source receipt is not a full-lane proof of this exact tree"
-    return (
-        str(run["id"]),
-        f"reusing run {run['id']} attempt {attempt} of pull request #{pulls[0].get('number')}",
-    )
+    tested = facts["receipt_commit"] or {}
+    parents = [p.get("sha") for p in tested.get("parents") or []]
+    if (
+        tested.get("sha") != receipt.get("commit")
+        or (tested.get("tree") or {}).get("sha") != tree
+        or len(parents) != 2
+        or parents[1] != head
+        or facts["base_status"] not in ("ahead", "identical")
+    ):
+        return (
+            "",
+            "the tested commit's recorded tree or parents do not bind it to this main commit",
+        )
+    return str(
+        run["id"]
+    ), f"reusing run {run['id']} attempt {attempt} of pull request #{pr.get('number')}"
 
 
 # Input and output. Every failure surfaces as ValueError so the callers can fall back to the full lane.
@@ -199,14 +330,32 @@ def api(endpoint):
     return json.loads(proc.stdout)
 
 
-def check_runs(sha):
-    return api(
-        f"commits/{sha}/check-runs?per_page=100&check_name={urllib.parse.quote(RUNTIME, safe='')}"
+def main_green(sha):
+    """The parent rule for the docs lane: its own main-push run's runtime check, never a PR-posted check."""
+    runs = api(
+        f"actions/workflows/ci.yml/runs?head_sha={sha}&event=push&branch=main&per_page=100"
+    )["workflow_runs"]
+    run = main_push_run(runs, sha)
+    if not run:
+        return False
+    name = urllib.parse.quote(RUNTIME, safe="")
+    checks = api(
+        f"check-suites/{run['check_suite_id']}/check-runs?per_page=100&check_name={name}"
     )["check_runs"]
+    return parent_green(run, checks)
 
 
 def tree_of(sha):
     return git("rev-parse", "--verify", sha + "^{tree}").strip().decode("ascii")
+
+
+def tracked_sources():
+    names = git("ls-files", "-z", "--", "*.py", "*.sh").split(b"\0")
+    files = []
+    for name in filter(None, names):
+        with open(name.decode("utf-8"), "rb") as handle:
+            files.append((name.decode("utf-8"), handle.read()))
+    return files
 
 
 def docs_change(parent, commit):
@@ -243,6 +392,8 @@ def gather_reuse(after):
         "runs": [],
         "jobs": [],
         "receipt": None,
+        "receipt_commit": None,
+        "base_status": None,
     }
     if not OID.fullmatch(head):
         return facts
@@ -259,7 +410,7 @@ def gather_reuse(after):
     run = max(candidates, key=lambda r: (r.get("created_at") or "", r.get("id") or 0))
     attempt = run.get("run_attempt")
     facts["jobs"] = api(
-        f"actions/runs/{run['id']}/attempts/{attempt}/jobs?filter=latest&per_page=100"
+        f"actions/runs/{run['id']}/attempts/{attempt}/jobs?per_page=100"
     )["jobs"]
     with tempfile.TemporaryDirectory() as directory:
         proc = subprocess.run(
@@ -282,37 +433,39 @@ def gather_reuse(after):
                 os.path.join(directory, "ci-receipt.json"), encoding="utf-8"
             ) as handle:
                 facts["receipt"] = json.load(handle)
+    tested = (facts["receipt"] or {}).get("commit", "")
+    if not OID.fullmatch(str(tested)):
+        return facts
+    facts["receipt_commit"] = api(f"git/commits/{tested}")
+    first = [p.get("sha") for p in facts["receipt_commit"].get("parents") or []][:1]
+    if first and OID.fullmatch(first[0] or ""):
+        # The tested merge's base must be main history: an ancestor of, or equal to, the pushed main commit.
+        facts["base_status"] = api(f"compare/{first[0]}...{after}").get("status")
     return facts
 
 
 def plan(event, sha, parent, ref):
-    """(lane, reason, source). Never raises: any doubt is the full lane."""
+    """(lane, reason, source). Never raises: any doubt is the full lane. Main is reuse or full, never docs."""
     try:
         if event == "push" and ref == "refs/heads/main":
             source, reason = reuse_decision(gather_reuse(sha))
-            if source:
-                return "reuse", reason, source
-        elif event != "pull_request":
+            return ("reuse", reason, source) if source else ("full", reason, "")
+        if event != "pull_request":
             return "full", f"event {event} always runs the full suite", ""
         docs_only, reason = docs_change(parent, sha)
         if not docs_only:
             return "full", reason, ""
-        if not latest_green(check_runs(parent)):
+        unknown = unclassified_readers(tracked_sources())
+        if unknown:
+            return "full", f"unclassified document readers: {', '.join(unknown)}", ""
+        if not main_green(parent):
             return (
                 "full",
-                "documentation-only, but the parent's runtime check is not green",
+                "documentation-only, but the base's main-push runtime check is not green",
                 "",
             )
         return "docs", reason, ""
-    except (
-        ValueError,
-        OSError,
-        KeyError,
-        TypeError,
-        IndexError,
-        AttributeError,
-        UnicodeError,
-    ) as exc:
+    except FAILURE as exc:
         return (
             "full",
             f"classifier refused: {exc if isinstance(exc, ValueError) else type(exc).__name__}",

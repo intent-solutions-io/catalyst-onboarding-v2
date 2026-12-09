@@ -7,7 +7,6 @@ Host-side only: temporary Git repositories and recorded provider responses; no d
 import copy
 import importlib.util
 import json
-import re
 import subprocess
 from pathlib import Path
 
@@ -143,7 +142,40 @@ def test_the_real_git_delta_classifies_docs_renames_and_unknown_bases(
         ci_lane.docs_change("0" * 40, docs)  # a new branch's before SHA
 
 
+BASE = "9" * 40
+MERGE = "d" * 40
+
+
+def shard_job(name, full="success", docs="skipped"):
+    return {
+        "name": name,
+        "conclusion": "success",
+        "run_attempt": 2,
+        "steps": [
+            {"name": ci_lane.FULL_STEP, "conclusion": full},
+            {"name": ci_lane.DOCS_STEP, "conclusion": docs},
+        ],
+    }
+
+
 def facts(**changes):
+    jobs = []
+    for name in ci_lane.SOURCE_JOBS:
+        if name in ci_lane.SHARDS:
+            jobs.append(shard_job(name))
+        elif name == ci_lane.RUNTIME:
+            jobs.append(
+                {
+                    "name": name,
+                    "conclusion": "success",
+                    "run_attempt": 2,
+                    "steps": [
+                        {"name": ci_lane.AGGREGATE_STEP, "conclusion": "success"}
+                    ],
+                }
+            )
+        else:
+            jobs.append({"name": name, "conclusion": "success", "run_attempt": 2})
     data = {
         "after": SHA,
         "tree": TREE,
@@ -153,8 +185,12 @@ def facts(**changes):
                 "number": 7,
                 "merge_commit_sha": SHA,
                 "merged_at": "2026-12-09T00:00:00Z",
-                "head": {"sha": HEAD},
-                "base": {"ref": "main", "repo": {"full_name": ci_lane.REPO}},
+                "head": {"sha": HEAD, "repo": {"full_name": ci_lane.REPO}},
+                "base": {
+                    "ref": "main",
+                    "sha": BASE,
+                    "repo": {"full_name": ci_lane.REPO},
+                },
             }
         ],
         "runs": [
@@ -168,21 +204,32 @@ def facts(**changes):
                 "run_attempt": 2,
                 "created_at": "2026-12-09T00:00:00Z",
                 "repository": {"full_name": ci_lane.REPO},
+                "head_repository": {"full_name": ci_lane.REPO},
+                "pull_requests": [
+                    {
+                        "number": 7,
+                        "head": {"sha": HEAD},
+                        "base": {"ref": "main", "sha": BASE},
+                    }
+                ],
             }
         ],
-        "jobs": [
-            {"name": name, "conclusion": "success", "run_attempt": 2}
-            for name in ci_lane.SOURCE_JOBS
-        ],
+        "jobs": jobs,
         "receipt": {
             "schema": 1,
             "lane": "full",
             "run_id": "41",
             "attempt": "2",
             "tree": TREE,
-            "commit": "d" * 40,
+            "commit": MERGE,
             "summary": SUMMARY,
         },
+        "receipt_commit": {
+            "sha": MERGE,
+            "tree": {"sha": TREE},
+            "parents": [{"sha": BASE}, {"sha": HEAD}],
+        },
+        "base_status": "ahead",
     }
     data.update(changes)
     return data
@@ -191,6 +238,7 @@ def facts(**changes):
 def test_an_identical_tree_with_a_green_full_run_is_reused():
     source, reason = ci_lane.reuse_decision(facts())
     assert source == "41" and "pull request #7" in reason
+    assert ci_lane.reuse_decision(facts(base_status="identical"))[0] == "41"
 
 
 def mutate(path, value):
@@ -199,6 +247,12 @@ def mutate(path, value):
     for key in path[:-1]:
         target = target[key]
     target[path[-1]] = value
+    return data
+
+
+def with_job(index, job):
+    data = facts()
+    data["jobs"][index] = job
     return data
 
 
@@ -212,12 +266,21 @@ def mutate(path, value):
         mutate(("pulls", 0, "merged_at"), None),
         mutate(("pulls", 0, "merge_commit_sha"), "f" * 40),
         mutate(("pulls", 0, "base", "ref"), "develop"),
+        # H1: a fork head is refused (GitHub gives fork runs no pull request binding)
+        mutate(("pulls", 0, "head", "repo", "full_name"), "someone/fork"),
+        mutate(("runs", 0, "head_repository", "full_name"), "someone/fork"),
         facts(runs=[]),  # missing run
         mutate(("runs", 0, "conclusion"), "failure"),
         mutate(("runs", 0, "status"), "in_progress"),
         mutate(("runs", 0, "event"), "push"),
         mutate(("runs", 0, "path"), ".github/workflows/targeted.yml"),
         mutate(("runs", 0, "repository", "full_name"), "someone/fork"),
+        # H1: the run belongs to another pull request with the same head SHA
+        mutate(("runs", 0, "pull_requests", 0, "number"), 8),
+        mutate(("runs", 0, "pull_requests"), []),
+        # H1: the run's pull request targets another base branch or another base commit
+        mutate(("runs", 0, "pull_requests", 0, "base", "ref"), "release"),
+        mutate(("runs", 0, "pull_requests", 0, "base", "sha"), "8" * 40),
         # A later run for the same head failed: the latest decides even when an earlier one was green.
         facts(
             runs=facts()["runs"]
@@ -234,8 +297,14 @@ def mutate(path, value):
         facts(jobs=facts()["jobs"] + [facts()["jobs"][0]]),  # duplicated
         mutate(("jobs", 3, "conclusion"), "skipped"),
         mutate(("jobs", 3, "run_attempt"), 1),  # evidence from an earlier attempt
+        # H1: the lane is read from the jobs' steps; a docs-lane run is refused whatever its receipt says
+        with_job(1, shard_job(ci_lane.SHARDS[0], full="skipped", docs="success")),
+        with_job(2, dict(shard_job(ci_lane.SHARDS[1]), steps=[])),
+        mutate(
+            ("jobs", 5, "steps", 0, "conclusion"), "skipped"
+        ),  # the runtime aggregate did not run
         facts(receipt=None),  # receipt unavailable
-        mutate(("receipt", "lane"), "docs"),  # never reuse a docs-lane run
+        mutate(("receipt", "lane"), "docs"),
         mutate(("receipt", "lane"), "reuse"),
         mutate(("receipt", "run_id"), "40"),
         mutate(("receipt", "attempt"), "1"),
@@ -245,6 +314,15 @@ def mutate(path, value):
             "PASS: all 0 tests executed exactly once across 4 shards; all 340 "
             "acceptance groups passed; wrote register.json; lane: full",
         ),
+        # H1: the receipt's tested commit is checked against GitHub's own commit record
+        mutate(("receipt_commit", "tree", "sha"), "e" * 40),
+        mutate(("receipt_commit", "sha"), "e" * 40),
+        mutate(("receipt_commit", "parents"), [{"sha": BASE}]),
+        mutate(("receipt_commit", "parents", 1, "sha"), "e" * 40),
+        facts(receipt_commit=None),
+        facts(base_status="diverged"),  # the tested base is not main history
+        facts(base_status="behind"),
+        facts(base_status=None),
     ],
 )
 def test_any_mismatch_or_failure_refuses_reuse(data):
@@ -267,29 +345,81 @@ def test_provider_errors_fall_back_to_the_full_lane(monkeypatch):
         assert ci_lane.plan(event, SHA, HEAD, "refs/heads/main")[0] == "full"
 
 
-def test_the_docs_lane_needs_a_green_parent(monkeypatch):
-    monkeypatch.setattr(
-        ci_lane,
-        "docs_change",
-        lambda parent, sha: (True, "1 documentation path(s) changed"),
+def test_main_is_reuse_or_full_never_docs(monkeypatch):
+    """L2: a documentation-only push to main runs the full suite unless it can reuse a full run."""
+    monkeypatch.setattr(ci_lane, "docs_change", lambda parent, sha: (True, "docs"))
+    monkeypatch.setattr(ci_lane, "tracked_sources", lambda: [])
+    monkeypatch.setattr(ci_lane, "main_green", lambda sha: True)
+    monkeypatch.setattr(ci_lane, "gather_reuse", lambda sha: facts(pulls=[]))
+    assert ci_lane.plan("push", SHA, HEAD, "refs/heads/main")[0] == "full"
+    monkeypatch.setattr(ci_lane, "gather_reuse", lambda sha: facts())
+    assert ci_lane.plan("push", SHA, HEAD, "refs/heads/main") == (
+        "reuse",
+        ci_lane.reuse_decision(facts())[1],
+        "41",
     )
-    green = {
-        "name": ci_lane.RUNTIME,
-        "app": {"slug": "github-actions"},
-        "status": "completed",
-        "conclusion": "success",
-        "completed_at": "2026-12-09T00:00:00Z",
-    }
-    monkeypatch.setattr(ci_lane, "check_runs", lambda sha: [green])
-    assert ci_lane.plan("pull_request", SHA, HEAD, "")[0] == "docs"
+    assert ci_lane.plan("pull_request", SHA, HEAD, "refs/pull/7/merge")[0] == "docs"
+
+
+GREEN = {
+    "name": ci_lane.RUNTIME,
+    "app": {"slug": "github-actions"},
+    "status": "completed",
+    "conclusion": "success",
+    "completed_at": "2026-12-09T00:00:00Z",
+    "check_suite": {"id": 77},
+}
+MAIN_RUN = {
+    "id": 50,
+    "head_sha": BASE,
+    "event": "push",
+    "head_branch": "main",
+    "path": ci_lane.WORKFLOW,
+    "check_suite_id": 77,
+    "created_at": "2026-12-09T00:00:00Z",
+    "repository": {"full_name": ci_lane.REPO},
+    "head_repository": {"full_name": ci_lane.REPO},
+}
+
+
+def test_the_docs_lane_needs_a_green_parent_from_its_own_main_push_run():
+    run = ci_lane.main_push_run([MAIN_RUN], BASE)
+    assert ci_lane.parent_green(run, [GREEN])
+    # M2: only the parent's own main-push CI run counts; a pull-request run or a check posted on the same commit by
+    # another run's suite is ignored.
     for runs in (
         [],
-        [dict(green, conclusion="failure")],
-        [dict(green, app={"slug": "other"})],
-        [green, dict(green, status="in_progress", conclusion=None, completed_at=None)],
+        [dict(MAIN_RUN, event="pull_request")],
+        [dict(MAIN_RUN, head_branch="feature")],
+        [dict(MAIN_RUN, path=".github/workflows/targeted.yml")],
+        [dict(MAIN_RUN, head_sha=HEAD)],
+        [dict(MAIN_RUN, head_repository={"full_name": "someone/fork"})],
     ):
-        monkeypatch.setattr(ci_lane, "check_runs", lambda sha, runs=runs: runs)
-        assert ci_lane.plan("pull_request", SHA, HEAD, "")[0] == "full"
+        assert not ci_lane.parent_green(ci_lane.main_push_run(runs, BASE), [GREEN])
+    for checks in (
+        [],
+        [dict(GREEN, check_suite={"id": 78})],  # a PR-posted check on the same commit
+        [dict(GREEN, conclusion="failure")],
+        [dict(GREEN, app={"slug": "other"})],
+        [GREEN, dict(GREEN, status="in_progress", conclusion=None, completed_at=None)],
+    ):
+        assert not ci_lane.parent_green(run, checks)
+
+
+def test_the_docs_lane_is_chosen_only_with_a_green_parent_and_known_readers(
+    monkeypatch,
+):
+    monkeypatch.setattr(ci_lane, "docs_change", lambda parent, sha: (True, "docs"))
+    monkeypatch.setattr(ci_lane, "tracked_sources", lambda: [])
+    monkeypatch.setattr(ci_lane, "main_green", lambda sha: True)
+    assert ci_lane.plan("pull_request", SHA, BASE, "")[0] == "docs"
+    monkeypatch.setattr(ci_lane, "main_green", lambda sha: False)
+    assert ci_lane.plan("pull_request", SHA, BASE, "")[0] == "full"
+    monkeypatch.setattr(ci_lane, "main_green", lambda sha: True)
+    reader = [("config/new_reader.py", b'open(ROOT / "000-docs" / name)')]
+    monkeypatch.setattr(ci_lane, "tracked_sources", lambda: reader)
+    lane, reason, _ = ci_lane.plan("pull_request", SHA, BASE, "")
+    assert lane == "full" and "config/new_reader.py" in reason
 
 
 def test_the_green_rule_matches_the_release_gate():
@@ -315,26 +445,43 @@ def test_the_green_rule_matches_the_release_gate():
         assert ci_lane.latest_green(runs) is not refused
 
 
-# The modules that mention project documents but do not read them, each checked by hand.
-NOT_DOCUMENT_READERS = {
-    "tests/test_db_roles.py": "walks the repository for code suffixes and skips 000-docs",
-    "tests/test_image.py": "asserts the image build context excludes 000-docs",
-    "tests/test_release_gate.py": "writes and reads a temporary CHANGELOG.md only",
-    "tests/test_select_tests.py": "passes README.md as a path string to the selector",
-}
-
-
-def test_every_test_module_that_reads_documents_runs_in_the_docs_lane():
-    marker = re.compile(
-        r"000-docs|\.md\b|README|CHANGELOG|CONTRIBUTING|personal_data_scan"
-    )
-    readers = {
-        f"tests/{path.name}"
-        for path in (ROOT / "tests").glob("test_*.py")
-        if path.name != "test_ci_lane.py" and marker.search(path.read_text())
-    }
-    assert readers == set(ci_lane.DOCS_TESTS) | set(NOT_DOCUMENT_READERS)
-    assert not set(ci_lane.DOCS_TESTS) & set(NOT_DOCUMENT_READERS)
+def test_every_document_reader_in_the_tree_is_classified():
+    """M1: every tracked Python or shell file naming a document path (tests, helpers, conftest, config, scripts,
+    application packages, deployment) is a docs-lane module or a reviewed entry; the planner refuses otherwise."""
+    # A filesystem walk rather than `git ls-files`: a worktree's Git directory may be absent inside the test container.
+    skipped = {".git", ".beads", ".venv", "node_modules", "__pycache__", ".cache"}
+    files = [
+        (path.relative_to(ROOT).as_posix(), path.read_bytes())
+        for suffix in ("*.py", "*.sh")
+        for path in ROOT.rglob(suffix)
+        if path.is_file() and not set(path.relative_to(ROOT).parts) & skipped
+    ]
+    names = {path for path, _ in files}
+    assert {"tests/conftest.py", "tests/support.py", "config/settings.py"} <= names
+    assert ci_lane.unclassified_readers(files) == []
+    readers = {path for path, content in files if ci_lane.READER_MARKER.search(content)}
+    assert readers == set(ci_lane.DOCS_TESTS) | set(
+        ci_lane.REVIEWED_READERS
+    )  # no stale reviewed entry
+    assert not set(ci_lane.DOCS_TESTS) & set(ci_lane.REVIEWED_READERS)
+    for content in (
+        b'Path("000-docs")',
+        b'glob("*.md")',
+        b"README",
+        b"personal_data_scan --class evidence",
+    ):
+        assert ci_lane.unclassified_readers([("tests/support.py", content)]) == [
+            "tests/support.py"
+        ]
+    # The step names the reuse check reads are the workflow's own.
+    workflow = (ROOT / ci_lane.WORKFLOW).read_text()
+    for name in (
+        ci_lane.FULL_STEP,
+        ci_lane.DOCS_STEP,
+        ci_lane.AGGREGATE_STEP,
+        ci_lane.PLAN,
+    ):
+        assert f"name: {name}\n" in workflow, name
     # One module per shard at least, so no docs-lane shard can pass with nothing run.
     assert len(ci_lane.DOCS_TESTS) >= 4 and all(
         (ROOT / m).is_file() for m in ci_lane.DOCS_TESTS
@@ -476,7 +623,16 @@ def test_receipts_bind_the_lane_tree_and_pass_line(tmp_path, monkeypatch):
         "attempt": "2",
         "summary": SUMMARY,
     }
-    assert ci_lane.reuse_decision(facts(receipt=receipt))[0] == "41"
+    recorded = dict(
+        facts()["receipt_commit"], sha=SHA
+    )  # GitHub's record of the receipt's tested commit
+    assert (
+        ci_lane.reuse_decision(facts(receipt=receipt, receipt_commit=recorded))[0]
+        == "41"
+    )
+    assert (
+        ci_lane.reuse_decision(facts(receipt=receipt))[0] == ""
+    )  # a commit GitHub does not confirm
     out.unlink()
     assert (
         ci_lane.main([*base, "--lane", "docs"]) == 1 and not out.exists()

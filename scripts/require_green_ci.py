@@ -10,11 +10,13 @@ The gate fails closed. A required check that is missing, still running, or ended
 success (failure, cancelled, skipped, timed out) refuses the release. When a check ran more than once
 on the commit (a re-run), the latest run decides, and a run still in progress counts as not green.
 
-CI lanes (beads 6dt.32.1 and 6dt.32.3, 009 section 5.8) leave this gate unchanged on purpose. A green runtime check on a
-main commit is produced only by the full suite on that tree, by a re-verified reuse of a full-lane run whose tested
-tree is byte-identical (the reuse receipt is the runtime job's own artifact), or by a docs-only change whose parent's
-runtime check was itself green. Each lane fails closed to the full suite, so "green on the exact release SHA" keeps
-meaning a complete, successful suite on that exact code tree.
+CI lanes (beads 6dt.32.1 and 6dt.32.3, 009 sections 5.3 and 5.8) leave this gate unchanged. On a main commit, which is
+what a release tags, a green runtime check means the full suite passed on that exact tree: either run there, or run by
+the latest CI attempt of the merged same-repository pull request whose tested tree is byte-identical, re-verified
+against GitHub's records by the runtime job and recorded in its reuse receipt. Main never takes the docs lane. On a
+pull request, green can instead mean the docs lane: only allow-listed Markdown changed, the document-reading tests
+passed, and the base commit's own main-push runtime check (a full-suite ancestor) was green. That is a weaker claim,
+and this gate never reads a pull request's checks. Each lane fails closed to the full suite.
 
 Usage: python3 scripts/require_green_ci.py <commit-sha>
   Reads the commit's check runs through `gh api` (GH_TOKEN, GITHUB_REPOSITORY), or from the JSON file
