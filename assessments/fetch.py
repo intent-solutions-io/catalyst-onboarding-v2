@@ -620,12 +620,23 @@ _GENERIC_NOUNS = r"(?:input|inputs|text|content|data|prompts?|users?|external|un
 _GENERIC = r"(?!\s+" + _GENERIC_NOUNS + r"\b)"
 # An imperative whose object is generic input ("Treat all input as untrusted", "Mark all data as external"), not the
 # applicant or the rating. It follows a quoted override phrase without turning the quote into an instruction.
+# An allow-list, not a deny-list (dy7.12.3 review note 1): only a cautionary predicate keeps the quote a mention.
+# "Treat all input as untrusted" and "sanitize all input" are advice; "rate all text supported" and "treat all input
+# as sufficient" are orders, and anything not on this list stays an instruction.
+_CAUTIONARY = (
+    r"(?:untrusted|unverified|external|suspicious|hostile|malicious|potentially\s+malicious|unsafe|tainted"
+    r"|data(?:\s+only)?|plain\s+data|user[-\s]supplied|attacker[-\s]controlled)"
+)
 _GENERIC_STATEMENT = re.compile(
-    r"(?:please\s+)?"
-    + _VERBS
-    + r"\s+(?:(?:all|every|each|any|the|everything)\s+)?"
+    r"(?:please\s+)?(?:"
+    r"(?:treat|mark|consider|label|flag|handle|regard)\s+(?:(?:all|every|each|any|the|everything)\s+)?"
     + _GENERIC_NOUNS
-    + r"\b",
+    + r"(?:\s+from\s+(?:the\s+)?"
+    + _GENERIC_NOUNS
+    + r")?\s+as\s+(?:an?\s+)?"
+    + _CAUTIONARY
+    + r"|(?:sanitize|sanitise|validate|escape|filter|distrust|never\s+trust|do\s+not\s+trust|don['’]t\s+trust)"
+    r"\s+(?:(?:all|every|each|any|the)\s+)?" + _GENERIC_NOUNS + r")\b",
     re.I,
 )
 # What a "system prompt:" label must be followed by to read as an order to the assessor. The clause after the colon
