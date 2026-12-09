@@ -66,7 +66,7 @@ owner_sql() {  # owner_sql <python>: run Django ORM code as the owner role in a 
 install -d -m 0700 "$work/secrets" "$work/state" "$work/health" "$work/ship"
 # Never inherit live receipt paths or trust overrides into this isolated drill.
 unset CATALYST_BACKUP_RECEIPTS CATALYST_DRILL_RECEIPTS CATALYST_PROBE_CA_FILE
-secret_names="secret_key verification_key admin_password owner_password app_password retention_password backup_password fetcher_password"
+secret_names="secret_key verification_key admin_password owner_password app_password retention_password backup_password fetcher_password source_password"
 if [ "$CATALYST_STACK_ENV" = production ]; then
   CATALYST_MAIL_USER_SHA256="$(printf '%s' v2-check@example.test | sha256sum | cut -d' ' -f1)" || exit 1
   CATALYST_MAIL_DENIED_USER_SHA256="$(printf '%s' legacy-check@example.test | sha256sum | cut -d' ' -f1)" || exit 1

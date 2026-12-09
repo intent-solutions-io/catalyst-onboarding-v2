@@ -27,6 +27,12 @@ WAITING = "legacy_envelope_requires_adoption"
 
 def unadopted(application, type_key):
     """Even an unknown historical status blocks a fresh create until explicitly reconciled."""
+    # dy7.9.2: a case with no imported agreement at all never reads the imported payload, so the django_history
+    # source observer (which may not read it) can attest native cases; the result is the same either way.
+    if not ImportedRecord.objects.filter(
+        application=application, v1_table="agreement"
+    ).exists():
+        return []
     records = list(
         ImportedRecord.objects.filter(
             application=application, v1_table="agreement", data__document_type=type_key

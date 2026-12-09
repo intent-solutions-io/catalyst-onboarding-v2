@@ -30,6 +30,7 @@ PASSWORDS = {
     "retention": os.environ["CATALYST_DB_RETENTION_PASSWORD"],
     "backup": os.environ["CATALYST_DB_BACKUP_PASSWORD"],
     "fetcher": os.environ["CATALYST_DB_FETCHER_PASSWORD"],
+    "source": os.environ["CATALYST_DB_SOURCE_PASSWORD"],
 }
 SECRETS = [*PASSWORDS.values(), superuser_login()[1]]
 # Trigger inventory (003 ADR-14): append-only on versions and events (2), no-truncate on versions, events,
@@ -502,7 +503,7 @@ def test_mail_scope_capture_and_destructive_authorization_use_separate_database_
     scope = "public.correspondence_mailerasurescope"
     decision = "public.correspondence_mailerasuredecision"
     with connection.cursor() as cursor:
-        for role in ("app", "retention", "backup", "fetcher"):
+        for role in ("app", "retention", "backup", "fetcher", "source"):
             for table in (scope, decision):
                 cursor.execute(
                     "SELECT privilege FROM unnest(%s::text[]) AS privilege "
@@ -514,7 +515,7 @@ def test_mail_scope_capture_and_destructive_authorization_use_separate_database_
                     ],
                 )
                 granted = {privilege for (privilege,) in cursor.fetchall()}
-                expected = set() if role == "fetcher" else {"SELECT"}
+                expected = set() if role in ("fetcher", "source") else {"SELECT"}
                 if role == "retention" and table == scope:
                     expected.add("INSERT")
                 assert granted == expected, (role, table)
@@ -639,14 +640,14 @@ def test_history_protection_migrations_reverse_and_reapply_and_keep_data(connect
         # firstgen 0002 depends on erasure protections, which bring the workflow pause guards back too.
         manage_as_owner(
             "migrate", "workflow", "--verbosity", "0"
-        )  # the pause guard (9kg.6)
-        assert (
-            count() == TRIGGER_COUNT - 3
-        )  # already present through applications 0011 -> firstgen 0002
+        )  # the pause guard (9kg.6), already present through applications 0011 -> firstgen 0002
+        # dy7.9.2: workflow 0009 (the source role's grants) depends on every granted app's newest migration, so it also
+        # brings provisioning's community protection (0010) back.
+        assert count() == TRIGGER_COUNT
         manage_as_owner(
             "migrate", "erasure", "--verbosity", "0"
         )  # the erasure audit and the trigger branches (9kg.32); erasure 0005 brings firstgen
-        assert count() == TRIGGER_COUNT - 3
+        assert count() == TRIGGER_COUNT
         manage_as_owner("migrate", "provisioning", "--verbosity", "0")
         assert count() == TRIGGER_COUNT
         assert {state for _, _, state in trigger_states(owner)} == {"O"}
@@ -1263,14 +1264,14 @@ def test_6b6_the_backup_role_can_read_but_never_change_history(connect):
 
 NO_PASSWORDS = {
     f"CATALYST_DB_{k}_PASSWORD": None
-    for k in ("OWNER", "APP", "RETENTION", "BACKUP", "FETCHER", "ADMIN")
+    for k in ("OWNER", "APP", "RETENTION", "BACKUP", "FETCHER", "SOURCE", "ADMIN")
 }
 
 
 def staging_secret_files(tmp_path):
     directory = tmp_path / "secrets"
     directory.mkdir()
-    for key in ("owner", "app", "retention", "backup", "fetcher"):
+    for key in ("owner", "app", "retention", "backup", "fetcher", "source"):
         (directory / f"{key}_password").write_text(
             os.environ[f"CATALYST_DB_{key.upper()}_PASSWORD"] + "\n"
         )
@@ -1346,7 +1347,7 @@ def test_6b6_staging_provisioning_succeeds_from_files_and_stores_only_password_h
             **admin,
         )
         assert result.returncode == 0, result.stderr
-        assert "5 roles ready" in result.stdout
+        assert "6 roles ready" in result.stdout
         with psycopg.connect(
             host=connection.settings_dict["HOST"],
             port=connection.settings_dict["PORT"],
@@ -1359,7 +1360,7 @@ def test_6b6_staging_provisioning_succeeds_from_files_and_stores_only_password_h
                 "SELECT rolname, rolpassword, rolcreatedb FROM pg_authid WHERE rolname = ANY(%s)",
                 [list(ROLES.values())],
             ).fetchall()
-        assert len(stored) == 5 and all(
+        assert len(stored) == 6 and all(
             p.startswith("SCRAM-SHA-256$") for _, p, _ in stored
         )  # never the clear text
         assert not any(

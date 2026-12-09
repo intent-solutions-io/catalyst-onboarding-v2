@@ -2,21 +2,26 @@
 
 import fcntl
 import json
+import logging
+import os
 import secrets
 from datetime import timedelta
 from pathlib import Path
 
+from django.conf import settings
 from django.core.exceptions import (
+    ImproperlyConfigured,
     MultipleObjectsReturned,
     ObjectDoesNotExist,
     ValidationError,
 )
 from django.core.management.base import BaseCommand, CommandError
-from django.db import DatabaseError, connection, transaction
+from django.db import DatabaseError, connection, connections, transaction
 from django.db.models import F, Q
 
 from applications.identity import email_key
 from applications.models import Application, MemberAgreementOnFile, Stage
+from config import guards, runtime
 from config.backup import RESTORE_HOLD
 from correspondence.models import AddressChange, ApprovedMessage
 from provisioning import core
@@ -32,6 +37,16 @@ from workflow.models import AutomationPause, PendingAction
 from workflow.onboarding_nda import nda_evidence, provider_evidence
 from workflow.onboarding_question import question_evidence
 from .catalyst_observe_first_verification import _observe
+
+logger = logging.getLogger(__name__)
+# dy7.9.2: the application columns the observer reads; never the name, reference or other personal columns.
+APPLICATION_FIELDS = (
+    "public_ref",
+    "stage",
+    "email",
+    "email_key",
+    "contact_verified_at",
+)
 
 # Look ahead only after a known no-effect source-evidence refund. All other due
 # dates retain their existing meaning. Positive observations expire in 3 minutes.
@@ -75,7 +90,9 @@ def _due(now):
 
 
 def _request(action):
-    app = Application.objects.get(public_ref=action.subject_id)
+    app = Application.objects.only(*APPLICATION_FIELDS).get(
+        public_ref=action.subject_id
+    )
     effect, ref = action.kind, action.input_ref
     scope_action = action.pk
     extra = {}
@@ -208,7 +225,9 @@ def native(request):
             now = _snapshot()
             action = _due(now).get(pk=request["action"])
             sources.require(request == _request(action))
-            app = Application.objects.get(public_ref=action.subject_id)
+            app = Application.objects.only(*APPLICATION_FIELDS).get(
+                public_ref=action.subject_id
+            )
             if request["effect"] == sources.QUESTION:
                 detail = question_evidence(action, app)
             elif request["effect"] == sources.NDA:
@@ -305,8 +324,45 @@ def native(request):
                 "expires_at": observed + 180,
                 **detail,
             }
-    except (*REFUSALS, KeyError, AttributeError, TypeError):
+    except (*REFUSALS, KeyError, AttributeError, TypeError) as exc:
+        # The refusal stays generic; the log names only its class, never the case (dy7.9.2), so a missing source
+        # grant is told apart from a genuinely unqualified obligation.
+        logger.info("native history refused: %s", refusal_code(exc))
         raise ValueError("native history refused") from None
+
+
+def refusal_code(exc):
+    """A fixed diagnostic code for a refusal: `insufficient_privilege` when the database denied the source role a
+    read, otherwise the exception's class name. Never a value, a query or a person."""
+    current, seen = exc, set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if getattr(current, "sqlstate", None) == "42501":
+            return "insufficient_privilege"
+        current = current.__cause__ or current.__context__
+    return type(exc).__name__
+
+
+def declare_source():
+    """dy7.9.2: the django_history observer is independent of the runtime principal. It runs only with
+    CATALYST_PROCESS_ROLE=source, declares the `source` kind before any query, re-runs the start-up guards for that
+    kind (they ran at start-up as `management`, so a held secret is refused here), and opens its first connection
+    at once: config.runtime refuses it unless it is exactly the SELECT-only source role (catalyst.E002 contract)."""
+    if settings.CATALYST_PROCESS_ROLE != "source":
+        raise CommandError(
+            "the django_history observer runs only as CATALYST_PROCESS_ROLE=source"
+        )
+    runtime.declare_process("source")
+    connections.close_all()  # nothing opened before the declaration is reused unchecked
+    problems = guards.all_problems(settings, os.environ)
+    if problems:
+        raise CommandError(
+            "the source observer refuses to start: " + "; ".join(problems)
+        )
+    try:
+        connection.ensure_connection()
+    except ImproperlyConfigured as exc:
+        raise CommandError(str(exc)) from None
 
 
 class Command(BaseCommand):
@@ -317,6 +373,8 @@ class Command(BaseCommand):
         parser.add_argument("--config", type=Path, required=True)
 
     def handle(self, role, config, **options):
+        if role == "django_history":
+            declare_source()
         try:
             conf = sources.read_config(config)
             result = (

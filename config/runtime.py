@@ -3,7 +3,8 @@ connection-time guard.
 
 Each entry point declares what kind of process it is: config/wsgi.py declares "web" unconditionally,
 before Django loads, so no environment value can exempt the web path; the worker (S1-T5) will declare
-"worker"; anything undeclared (management commands, tests) is "management". For "web" and "worker",
+"worker"; the django_history source observer declares "source" (dy7.9.2); anything undeclared (management
+commands, tests) is "management". For "web", "worker" and "source",
 CatalystConfig.ready() connects a receiver to connection_created, so every new database connection is
 checked before any application query runs on it. ready() itself runs no query (Django advises against
 it). A refused connection, or one whose check itself fails, is closed before the error propagates;
@@ -11,7 +12,9 @@ ImproperlyConfigured names roles only, never passwords. Every new entry point (a
 worker command) must call declare_process: an undeclared process is "management" and is not enforced.
 """
 
-ENFORCED_KINDS = frozenset({"web", "worker"})
+# `source` (dy7.9.2): the django_history observer of the onboarding cycle, a SELECT-only login independent of the
+# runtime principal; enforced like web and worker, so it runs as exactly the source role or not at all.
+ENFORCED_KINDS = frozenset({"web", "worker", "source"})
 # `reconcile` (9kg.49, RD-1): the owner-run post-restore step, declared in code by its command; it may read the
 # mailbox's Sent folder and nothing else of the mail host, and is never role-enforced (it connects as the owner).
 KINDS = ENFORCED_KINDS | {"management", "reconcile"}
@@ -31,13 +34,17 @@ def process_kind() -> str:
 
 def role_problems(cursor, kind: str, roles) -> list[str]:
     """No process may connect as a superuser; a web or worker process must connect as exactly the
-    application role, and the fetcher (a worker with CATALYST_PROCESS_ROLE=fetcher, 9kg.24) as exactly the fetcher
-    role; neither may be a member of the owner or retention role, nor the fetcher of the application role. `cursor`
-    is any DB-API cursor with %s parameters (Django's or psycopg's)."""
+    application role, the fetcher (a worker with CATALYST_PROCESS_ROLE=fetcher, 9kg.24) as exactly the fetcher
+    role, and the source observer (kind `source`, dy7.9.2) as exactly the source role; none may be a member of the
+    owner or retention role, nor the fetcher or the source observer of the application role. `cursor` is any DB-API
+    cursor with %s parameters (Django's or psycopg's)."""
     from django.conf import settings
 
-    fetcher = kind == "worker" and getattr(settings, "CATALYST_PROCESS_ROLE", "") == "fetcher"
-    expected_key = "fetcher" if fetcher else "app"
+    fetcher = (
+        kind == "worker" and getattr(settings, "CATALYST_PROCESS_ROLE", "") == "fetcher"
+    )
+    expected_key = "source" if kind == "source" else "fetcher" if fetcher else "app"
+    narrow = expected_key != "app"
     cursor.execute(
         "SELECT current_user, rolsuper, pg_has_role(current_user, %s, 'MEMBER'), pg_has_role(current_user, %s, 'MEMBER'),"
         " pg_has_role(current_user, %s, 'MEMBER') FROM pg_catalog.pg_roles WHERE rolname = current_user",
@@ -48,11 +55,25 @@ def role_problems(cursor, kind: str, roles) -> list[str]:
     if is_superuser:
         problems.append(f"connects as superuser {user!r}")
     if kind in ENFORCED_KINDS:
-        name = "the fetcher role" if fetcher else "the application role"
+        name = {
+            "source": "the source role",
+            "fetcher": "the fetcher role",
+            "app": "the application role",
+        }[expected_key]
         if user != roles[expected_key]:
-            problems.append(f"{kind} process connects as {user!r}, not {name} {roles[expected_key]!r}")
-        elif owner_member or retention_member or (fetcher and app_member):
+            problems.append(
+                f"{kind} process connects as {user!r}, not {name} {roles[expected_key]!r}"
+            )
+        elif owner_member or retention_member or (narrow and app_member):
             problems.append(f"{name} {user!r} is a member of a broader role")
+        elif kind == "source":
+            # dy7.9.2: the source login inherits nothing at all, so no grant can reach it through any membership.
+            cursor.execute(
+                "SELECT count(*) FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles r ON r.oid = m.member"
+                " WHERE r.rolname = current_user"
+            )
+            if cursor.fetchone()[0]:
+                problems.append(f"{name} {user!r} is a member of another role")
     return problems
 
 
@@ -72,4 +93,7 @@ def enforce_on_connect(sender, connection, **kwargs):
         raise
     if problems:
         connection.close()
-        raise ImproperlyConfigured(f"Catalyst refuses the database connection {connection.alias!r}: " + "; ".join(problems))
+        raise ImproperlyConfigured(
+            f"Catalyst refuses the database connection {connection.alias!r}: "
+            + "; ".join(problems)
+        )

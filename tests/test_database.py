@@ -201,6 +201,10 @@ APPROVED_MIGRATIONS = {
         "workflow",
         "0008_provider_retry_attempt_bound",
     ),  # t1x.4: provider retries may raise the attempt bound
+    (
+        "workflow",
+        "0009_source_role_grants",
+    ),  # dy7.9.2: the django_history observer's SELECT-only role
     ("correspondence", "0029_agent_reply"),
     ("correspondence", "0030_address_change"),
     ("correspondence", "0031_mail_erasure_scope"),
