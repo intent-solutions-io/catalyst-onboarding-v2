@@ -43,8 +43,8 @@ KEY_PHRASES = {
     "exam-deadline": ("no deadline on our side", "provider"),
     "sharing-certification-badge": (
         "Credly certificate on LinkedIn",
-        "does not mention Intent Solutions",
-        "ask us first",
+        "welcome to mention Intent Solutions",
+        "accurately",
     ),
 }
 
@@ -147,8 +147,8 @@ def test_dy7_12_4_the_key_wording_of_each_entry_is_pinned():
     )  # no invented date or period
     badge = knowledge.by_id("sharing-certification-badge").answer
     assert (
-        "endorse" not in badge and "anywhere" not in badge
-    )  # scoped as decided, not broadened
+        "endorse" not in badge and "ask us first" not in badge
+    )  # mentioning the company is welcome (owner, 2026-12-09); no approval step
 
 
 def test_dy7_12_4_an_ai_tool_question_goes_to_a_person_and_exam_questions_still_select():
