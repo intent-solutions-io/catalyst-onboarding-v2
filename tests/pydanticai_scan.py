@@ -22,8 +22,30 @@ SKIPPED_PARTS = {"venv", "node_modules", "site-packages", "__pycache__"}
 # (`tool_timeout`, `builtin_tools`, `mcp_servers`, `capabilities`, `instrument`).
 BANNED_KEYWORD = re.compile(r"tool|capabilit|mcp|instrument|plugin|hook", re.IGNORECASE)
 
-# Methods that register a tool, a toolset or instrumentation on an agent object after it is built.
-BANNED_AGENT_METHODS = frozenset({"tool", "tool_plain", "toolset", "instrument"})
+# Methods that register a tool, a toolset or instrumentation on, or override them for, an agent object after it is built.
+BANNED_AGENT_METHODS = frozenset(
+    {"tool", "tool_plain", "toolset", "instrument", "override"}
+)
+
+# A run call can carry the same things for one run: `agent.run_sync(p, toolsets=[...])`, `agent.iter(p, tools=[...])`.
+RUN_METHODS = frozenset(
+    {
+        "run",
+        "run_sync",
+        "run_stream",
+        "run_stream_sync",
+        "run_stream_events",
+        "iter",
+    }
+)
+BANNED_RUN_KEYWORDS = frozenset(
+    {"toolsets", "tools", "instrument", "capabilities", "builtin_tools", "native_tools"}
+)
+
+# Every agent class the library exports (and the durable wrappers). Matched by name, not by what it resolves to, so a
+# re-export (`from assessments.agent import Agent`), a subscript (`Agent[Deps, str]`), `getattr(module, "Agent")` and
+# `partial(Agent, ...)` cannot hide one.
+AGENT_NAME = re.compile(r"^(Abstract|Wrapper|Temporal|DBOS|Prefect)?Agent$")
 
 # Modules (and everything beneath them) that the specialist packages must not import.
 BANNED_MODULES = (
@@ -78,11 +100,12 @@ def source_files(root: Path, packages=None, exclude_tests=True):
 
 
 def _is_agent_path(dotted):
-    """True for `pydantic_ai.Agent`, `pydantic_ai.agent.Agent`, `...AbstractAgent`, a durable `TemporalAgent`, ..."""
+    """True for `pydantic_ai.Agent`, `pydantic_ai.agent.Agent`, a durable `TemporalAgent`, and the same class reached
+    through a first-party re-export (`assessments.agent.Agent`, `from .agent import Agent`)."""
     return bool(
         dotted
-        and (dotted == "pydantic_ai" or dotted.startswith("pydantic_ai."))
-        and dotted.rsplit(".", 1)[-1].endswith("Agent")
+        and dotted.startswith(("pydantic_ai", "assessments", "."))
+        and AGENT_NAME.match(dotted.rsplit(".", 1)[-1])
     )
 
 
@@ -100,14 +123,13 @@ class _Names:
                         self.map[alias.asname] = alias.name
                     else:  # `import a.b` binds `a`, and `a.b` resolves through the attribute chain
                         self.map[alias.name.split(".")[0]] = alias.name.split(".")[0]
-            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            elif isinstance(node, ast.ImportFrom) and (node.module or node.level):
+                module = "." * node.level + (node.module or "")
                 for alias in node.names:
                     if alias.name == "*":
-                        self.star.append((node.module, node.lineno))
+                        self.star.append((module, node.lineno))
                     else:
-                        self.map[alias.asname or alias.name] = (
-                            f"{node.module}.{alias.name}"
-                        )
+                        self.map[alias.asname or alias.name] = f"{module}.{alias.name}"
         for _ in range(2):  # `A = Agent`, then `B = A`
             for node in nodes:
                 if (
@@ -120,16 +142,44 @@ class _Names:
                         self.map[node.targets[0].id] = dotted
 
     def resolve(self, node):
+        """The dotted path an expression stands for, through aliases, `X[...]`, `getattr(X, "Name")` and
+        `importlib.import_module("m")`; None when it stands for nothing this module imported."""
         parts = []
-        while isinstance(node, ast.Attribute):
-            parts.append(node.attr)
-            node = node.value
-        if not isinstance(node, ast.Name):
+        while True:
+            if isinstance(node, ast.Attribute):
+                parts.append(node.attr)
+                node = node.value
+            elif isinstance(node, ast.Subscript):  # Agent[Deps, str]
+                node = node.value
+            else:
+                break
+        if isinstance(node, ast.Call):
+            head = self._call_target(node)
+        elif isinstance(node, ast.Name):
+            head = self.map.get(node.id)
+        else:
             return None
-        head = self.map.get(node.id)
         if head is None:
             return None
         return ".".join([head, *reversed(parts)])
+
+    def _call_target(self, call):
+        func = call.func
+        first = call.args[0] if call.args else None
+        if isinstance(func, ast.Name) and func.id == "getattr" and len(call.args) >= 2:
+            base, name = self.resolve(call.args[0]), call.args[1]
+            if base and isinstance(name, ast.Constant) and isinstance(name.value, str):
+                return f"{base}.{name.value}"
+        is_import = (isinstance(func, ast.Name) and func.id == "__import__") or (
+            self.resolve(func) in {"importlib.import_module", "importlib.__import__"}
+        )
+        if (
+            is_import
+            and isinstance(first, ast.Constant)
+            and isinstance(first.value, str)
+        ):
+            return first.value
+        return None
 
 
 def agent_sites(source, path="<source>"):
@@ -139,7 +189,7 @@ def agent_sites(source, path="<source>"):
     sites = [
         Site("star_import", path, line, ())
         for module, line in names.star
-        if module == "pydantic_ai" or module.startswith("pydantic_ai.")
+        if module.startswith(("pydantic_ai", "assessments", "."))
     ]
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and _is_agent_path(names.resolve(node.func)):
@@ -179,6 +229,17 @@ def agent_violations(source, path="<source>"):
                 )
             elif BANNED_KEYWORD.search(keyword):
                 found.append(f"{path}:{site.line}: Agent(...) passes {keyword}=")
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in RUN_METHODS
+        ):
+            for keyword in node.keywords:
+                if keyword.arg in BANNED_RUN_KEYWORDS:
+                    found.append(
+                        f"{path}:{node.lineno}: .{node.func.attr}(...) passes {keyword.arg}="
+                    )
     built = set()
     for node in ast.walk(tree):
         if (
@@ -211,7 +272,7 @@ def _banned_name(name):
 
 def banned_references(source, path="<source>"):
     """Findings for one module: an import of a banned module or name, a banned name or attribute, or a string that
-    names a banned module exactly (the argument of `importlib.import_module` or `__import__`)."""
+    names a banned module or name exactly (the argument of `importlib.import_module`, `__import__` or `getattr`)."""
     found = []
     for node in ast.walk(ast.parse(source)):
         line = getattr(node, "lineno", 0)
@@ -236,9 +297,11 @@ def banned_references(source, path="<source>"):
         elif (
             isinstance(node, ast.Constant)
             and isinstance(node.value, str)
-            and _banned_module(node.value)
+            and (_banned_module(node.value) or _banned_name(node.value))
         ):
-            found.append(f"{path}:{line}: string {node.value!r} names a banned module")
+            found.append(
+                f"{path}:{line}: string {node.value!r} names a banned module or name"
+            )
     return found
 
 
@@ -251,4 +314,85 @@ def repo_sites(root, exclude_tests=True):
         kinds = [s.kind for s in agent_sites(path.read_text(), rel)]
         if kinds:
             found[rel] = kinds
+    return found
+
+
+def agent_references(source, path="<source>"):
+    """Findings for one module: any import, name, attribute or exact string that names a PydanticAI agent class
+    (`Agent`, `AbstractAgent`, `WrapperAgent`, a durable `TemporalAgent`...), and any star import that could bring one.
+    A reference is a way to build or wrap an agent out of sight of the construction scan: `partial(Agent, ...)`,
+    `getattr(pydantic_ai, "Agent")`, `from assessments.agent import Agent`, `agent.Agent[Deps, str](...)`."""
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        line = getattr(node, "lineno", 0)
+        if isinstance(node, ast.ImportFrom):
+            module = "." * node.level + (node.module or "")
+            for alias in node.names:
+                if alias.name == "*" and module.startswith(
+                    ("pydantic_ai", "assessments", ".")
+                ):
+                    found.append(f"{path}:{line}: from {module} import *")
+                elif AGENT_NAME.match(alias.name):
+                    found.append(f"{path}:{line}: from {module} import {alias.name}")
+        elif isinstance(node, ast.Attribute) and AGENT_NAME.match(node.attr):
+            found.append(f"{path}:{line}: attribute .{node.attr}")
+        elif isinstance(node, ast.Name) and AGENT_NAME.match(node.id):
+            found.append(f"{path}:{line}: name {node.id}")
+        elif isinstance(node, ast.Call):
+            # an agent class named by a string a lookup resolves: getattr(module, "Agent"), attrgetter("Agent")
+            if _is_lookup(node.func):
+                for arg in (
+                    node.args[1:2] if _takes_object(node.func) else node.args[:1]
+                ):
+                    if _agent_string(arg):
+                        found.append(
+                            f"{path}:{line}: string {arg.value!r} looked up as an agent class"
+                        )
+        elif isinstance(node, ast.Subscript) and _is_namespace(node.value):
+            if _agent_string(node.slice):
+                found.append(f"{path}:{line}: namespace lookup of {node.slice.value!r}")
+    return found
+
+
+# A bare string "Agent" is ordinary text (a choice label in a migration); it names the class only where a lookup reads it.
+_OBJECT_LOOKUPS = frozenset({"getattr", "setattr", "hasattr", "delattr"})
+
+
+def _is_lookup(func):
+    name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
+    return name in _OBJECT_LOOKUPS or name == "attrgetter"
+
+
+def _takes_object(func):
+    name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
+    return name in _OBJECT_LOOKUPS
+
+
+def _is_namespace(node):
+    """`globals()[...]`, `vars(x)[...]` and `x.__dict__[...]`."""
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+        return node.func.id in {"globals", "vars", "locals"}
+    return isinstance(node, ast.Attribute) and node.attr == "__dict__"
+
+
+def _agent_string(node):
+    return (
+        isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and bool(AGENT_NAME.match(node.value))
+    )
+
+
+def repo_references(root, scan, exclude_tests=True, allowed=()):
+    """Run a per-module scanner (`agent_references`, `banned_references`, `agent_violations`) over every project
+    `.py` file under `root` except the `allowed` relative paths: {relative path: findings}."""
+    root = Path(root)
+    found = {}
+    for path in source_files(root, exclude_tests=exclude_tests):
+        rel = path.relative_to(root).as_posix()
+        if rel in allowed:
+            continue
+        hits = scan(path.read_text(), rel)
+        if hits:
+            found[rel] = hits
     return found

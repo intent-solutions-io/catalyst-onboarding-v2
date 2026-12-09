@@ -2994,7 +2994,6 @@ P6_SUPPORTING = {
     "nyf.3 the PydanticAI boundary: tool-less, uninstrumented specialists built at one site, on pydantic-ai-slim 2.77.0": [
         "test_live_safety::test_oc4_9_only_the_agent_module_builds_a_pydantic_ai_agent",
         "test_pydanticai_boundary::test_nyf3_no_agent_outside_tests_passes_tools_toolsets_mcp_capabilities_or_instrumentation",
-        "test_pydanticai_boundary::test_nyf3_the_specialist_packages_never_import_or_use_instrumentation_logfire_or_mcp",
         "test_pydanticai_boundary::test_nyf3_the_scanners_read_every_python_file_outside_tests",
         "test_pydanticai_boundary::test_nyf3_guard_1_fails_on_each_way_to_give_an_agent_tools_or_instrumentation",
         "test_pydanticai_boundary::test_nyf3_guard_1_passes_the_production_shape_and_ignores_unrelated_classes",
@@ -3013,6 +3012,12 @@ P6_SUPPORTING = {
         "test_pydanticai_boundary::test_nyf3_guard_4_fails_for_an_instrumented_agent",
         "test_pydanticai_boundary::test_nyf3_guard_4_fails_when_instrument_all_is_on",
         "test_pydanticai_boundary::test_nyf3_guard_4_fails_for_a_stand_in_with_a_foreign_toolset",
+        "test_pydanticai_boundary::test_nyf3_no_first_party_module_imports_or_uses_instrumentation_logfire_or_mcp",
+        "test_pydanticai_boundary::test_nyf3_logfire_and_mcp_are_not_locked_dependencies",
+        "test_pydanticai_boundary::test_nyf3_guard_2_reaches_every_first_party_package_and_never_tests",
+        "test_pydanticai_boundary::test_nyf3_guard_3_fails_on_any_reference_to_an_agent_class_outside_the_allowed_file",
+        "test_pydanticai_boundary::test_nyf3_guard_3_ordinary_code_is_not_a_reference",
+        "test_pydanticai_boundary::test_nyf3_guard_3_the_allowed_file_is_exempt_and_nothing_else_is",
     ],
 }
 
