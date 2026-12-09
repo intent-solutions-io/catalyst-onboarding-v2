@@ -285,7 +285,22 @@ def test_required_checks_preserve_parallel_fast_feedback_and_complete_evidence()
     docs = text.split("\n  docs:\n")[1]
     assert "shard: [0, 1, 2, 3]" in shards and "fail-fast: false" in shards
     assert "if-no-files-found: error" in shards and "continue-on-error" not in shards
-    assert "needs: shards" in runtime and "if: ${{ always() }}" in runtime
+    assert "needs: [plan, shards]" in runtime and "if: ${{ always() }}" in runtime
     assert 'test "$SHARDS_RESULT" = success' in runtime and "--count 4" in runtime
     assert "pattern: test-shard-*-${{ github.run_attempt }}" in runtime
     assert "needs:" not in docs and "Runtime checks succeeded" not in docs
+    # 6dt.32.1 and 6dt.32.3: the plan job never fails open, and the runtime job accepts a skipped shard set only for
+    # a reuse on a main push, with an unknown lane refused.
+    assert 'test "$PLAN_RESULT" = success' in runtime
+    assert 'full|docs) test "$SHARDS_RESULT" = success ;;' in runtime
+    assert (
+        'reuse) test "$SHARDS_RESULT" = skipped && test "$GITHUB_EVENT_NAME" = push'
+        in runtime
+    )
+    assert '*) echo "FAILED GATE: unknown lane' in runtime
+    assert "--lane docs --count 4" in runtime and "verify-reuse" in runtime
+    assert (
+        runtime.count("if-no-files-found: error") == 1
+        and "name: ci-receipt-${{ github.run_attempt }}" in runtime
+    )
+    assert "set -o pipefail" in runtime and runtime.count("| tee aggregate.txt") == 2

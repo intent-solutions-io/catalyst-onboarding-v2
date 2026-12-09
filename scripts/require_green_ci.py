@@ -10,6 +10,12 @@ The gate fails closed. A required check that is missing, still running, or ended
 success (failure, cancelled, skipped, timed out) refuses the release. When a check ran more than once
 on the commit (a re-run), the latest run decides, and a run still in progress counts as not green.
 
+CI lanes (beads 6dt.32.1 and 6dt.32.3, 009 section 5.8) leave this gate unchanged on purpose. A green runtime check on a
+main commit is produced only by the full suite on that tree, by a re-verified reuse of a full-lane run whose tested
+tree is byte-identical (the reuse receipt is the runtime job's own artifact), or by a docs-only change whose parent's
+runtime check was itself green. Each lane fails closed to the full suite, so "green on the exact release SHA" keeps
+meaning a complete, successful suite on that exact code tree.
+
 Usage: python3 scripts/require_green_ci.py <commit-sha>
   Reads the commit's check runs through `gh api` (GH_TOKEN, GITHUB_REPOSITORY), or from the JSON file
   named by CHECK_RUNS_JSON (tests). Standard library only.
@@ -35,8 +41,17 @@ def check_runs(sha: str) -> list[dict]:
             return json.load(f)["check_runs"]
     repo = os.environ["GITHUB_REPOSITORY"]
     out = subprocess.run(
-        ["gh", "api", "--paginate", f"repos/{repo}/commits/{sha}/check-runs?per_page=100", "--jq", ".check_runs[]"],
-        check=True, capture_output=True, text=True,
+        [
+            "gh",
+            "api",
+            "--paginate",
+            f"repos/{repo}/commits/{sha}/check-runs?per_page=100",
+            "--jq",
+            ".check_runs[]",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
     ).stdout
     return [json.loads(line) for line in out.splitlines() if line.strip()]
 
@@ -45,7 +60,12 @@ def problems(runs: list[dict], sha: str) -> list[str]:
     found = []
     for name in REQUIRED:
         # Only GitHub Actions' own runs count: a same-named check posted by another app proves nothing.
-        matching = [r for r in runs if r.get("name") == name and (r.get("app") or {}).get("slug") == "github-actions"]
+        matching = [
+            r
+            for r in runs
+            if r.get("name") == name
+            and (r.get("app") or {}).get("slug") == "github-actions"
+        ]
         if not matching:
             found.append(f"required check '{name}' did not run on {sha}")
             continue
@@ -59,14 +79,18 @@ def problems(runs: list[dict], sha: str) -> list[str]:
 
 def main(argv: list[str]) -> int:
     if len(argv) != 2 or not re.fullmatch(r"[0-9a-f]{40}", argv[1]):
-        print("::error::release gate: usage: require_green_ci.py <full 40-character commit SHA>")
+        print(
+            "::error::release gate: usage: require_green_ci.py <full 40-character commit SHA>"
+        )
         return 2
     sha = argv[1]
     found = problems(check_runs(sha), sha)
     for problem in found:
         print(f"::error::release gate: {problem}")
     if found:
-        print("::error::release refused: every required CI check must succeed on the release commit first")
+        print(
+            "::error::release refused: every required CI check must succeed on the release commit first"
+        )
         return 1
     print(f"release gate: all {len(REQUIRED)} required checks succeeded on {sha}")
     return 0
