@@ -35,9 +35,7 @@ REPAIR_LIMIT = (
     1  # one output repair per attempt (agent.run_checked: retries=REPAIR_LIMIT)
 )
 REQUESTS_PER_ATTEMPT = 1 + REPAIR_LIMIT
-BUILDER_VERSION = (
-    "7"  # assessment: per-question provenance with a unique, atomically recorded proof
-)
+BUILDER_VERSION = "8"  # assessment: hard and soft injection-marker tiers, multi-line claim scan (dy7.12.3)
 CORRESPONDENCE_BUILDER_VERSION = "5"
 INTERPRET_SCHEMA_VERSION = "1"  # interpret.InterpretOutput.schema_version
 # bgl.12: the clarification draft and its check are two more purposes through the same checked-run path, each needing

@@ -222,4 +222,8 @@ def flags(output: AssessmentOutput, request) -> list[str]:
                 out.append("citation_overlaps_an_injection_marker")
     if any(item.markers or item.marker_spans for item in request.items.values()):
         out.append("injection_markers_in_evidence")
+    # dy7.12.3: soft markers (a descriptive override phrase, "system prompt" as a noun, a bare "act as") are recorded for
+    # staff and never block: this flag is not in policy.BLOCKING_FLAGS and creates no human obligation.
+    if any(item.soft_markers for item in request.items.values()):
+        out.append("injection_markers_noted")
     return sorted(set(out))
