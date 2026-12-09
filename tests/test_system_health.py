@@ -757,6 +757,10 @@ def test_bbl3_failed_rows_are_counted_as_superseded_internal_or_outstanding(p2):
     row(
         "run_assessment", failed, "a3", subject_id=uuid.uuid4()
     )  # another subject's success never supersedes
+    row("read_agreement", failed, "r3", input_ref="agreement-c")
+    row(
+        "read_agreement", done, "r4", input_ref="agreement-c"
+    )  # same agreement read again
     row("read_agreement", failed, "r1", input_ref="agreement-a")
     row(
         "read_agreement", done, "r2", input_ref="agreement-b"
@@ -772,7 +776,7 @@ def test_bbl3_failed_rows_are_counted_as_superseded_internal_or_outstanding(p2):
     row("twenty_details_fill", failed, "d1")
     row("file_copy", failed, "f1")
     queue = system_health.queue_health()
-    assert queue["failed_superseded"] == 1
+    assert queue["failed_superseded"] == 2
     assert queue["failed_internal"] == 3
     assert queue["failed_outstanding"] == 5
     assert queue["failed_outstanding_by_kind"] == {
