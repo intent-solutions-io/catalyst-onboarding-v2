@@ -3,8 +3,11 @@
 Before bbl.1, resolving a reply's review item through the generic staff or agent resolution left the reply
 itself `awaiting_processing`, so health reported a reply backlog that nobody owned. This owner-run command
 finds those replies and settles each one through `settle_reviewed_reply`, the step `resolve_item` now runs.
-That step leaves a reply waiting while an item for it is still open, a question link is pending or its own
-`process_reply` is queued or held. It sends nothing.
+That step leaves a reply waiting while an item for it is still open, a question link is pending or any
+queued, running or held action (`process_reply`, `agent_reply`, `interpret_message`, `interpret_reply`) still
+holds it, and unless `response_evidence_for` shows an accepted bound response or a staff-recorded
+`informational_no_response`. A reply resolved as "answered" with no accepted send behind it stays waiting and is
+counted as `no_response_evidence`, apart from `still_owned`. It sends nothing.
 
 A dry run by default: it changes nothing and prints what `--apply` would do. `--apply` needs `--approval-ref`.
 Prints counts only, never an address, a subject or a name."""
@@ -17,7 +20,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
 from correspondence.models import InboundMessage, StaffItem
-from correspondence.staff_items import REPLY_REVIEW_REASONS, settle_reviewed_reply
+from correspondence.staff_items import REPLY_REVIEW_REASONS, settle_outcome
 
 
 class _DryRun(Exception):
@@ -38,9 +41,12 @@ class Command(BaseCommand):
             raise CommandError(
                 "--apply needs --approval-ref: a short reference (letters, digits, . _ : # / -)"
             )
-        waiting = InboundMessage.objects.filter(
-            status=InboundMessage.Status.AWAITING_PROCESSING
-        ).order_by("pk")
+        # The count before any change, the same in a dry run and in apply mode.
+        waiting = list(
+            InboundMessage.objects.filter(
+                status=InboundMessage.Status.AWAITING_PROCESSING
+            ).order_by("pk")
+        )
         outcomes = Counter()
         for message in waiting:
             key = f"inbound:{message.public_id}"
@@ -58,20 +64,18 @@ class Command(BaseCommand):
                 continue
             try:
                 with transaction.atomic():
-                    settled = settle_reviewed_reply(item)
+                    outcome = settle_outcome(item)
                     if not apply:
                         raise _DryRun
             except _DryRun:
                 pass
-            outcomes["settled" if settled else "still_owned"] += 1
+            outcomes[outcome if outcome != "not_applicable" else "not_awaiting"] += 1
         self.stdout.write(
             json.dumps(
                 {
                     "mode": "apply" if apply else "dry_run",
                     "approval_ref": approval_ref.strip() if apply else "",
-                    "awaiting_processing": waiting.count()
-                    if apply
-                    else sum(outcomes.values()),
+                    "awaiting_processing": len(waiting),
                     "outcomes": dict(sorted(outcomes.items())),
                 },
                 sort_keys=True,

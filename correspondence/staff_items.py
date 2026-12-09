@@ -7,6 +7,7 @@ and events carry identifiers and reason codes only: never an address, subject or
 """
 
 import re
+import uuid
 
 from django.db import IntegrityError, transaction
 
@@ -202,56 +203,86 @@ def resolve_item(
     return True
 
 
-# bbl.1: review duties tied to one reply. Resolving the last of them is the reply's review outcome.
-REPLY_REVIEW_REASONS = frozenset({"reply_needs_review", "unmatched_known_applicant"})
+# bbl.1: the review duty tied to one reply. Resolving the last of them is the reply's review outcome. Only
+# `reply_needs_review` counts: an `unmatched_known_applicant` message is held as `exception`, never
+# `awaiting_processing`, so it has nothing to settle, and the response evidence below reads no other reason.
+REPLY_REVIEW_REASONS = frozenset({"reply_needs_review"})
+_OWNING_ACTION_STATES = ("queued", "running", "held")
 
 
-def settle_reviewed_reply(item) -> bool:
-    """Settle a reply to `processed` once its last review duty is resolved (bbl.1).
-
-    A reply stays `awaiting_processing` while anything still owns it: an open item for the same message, a
-    pending question link (only an outcome for each question settles those), or its own queued or held
-    `process_reply` (settling first would make that action skip the reply). Sends nothing. Returns True
-    when this call settled the reply."""
-    from django.db.models.functions import Now
+def _owned_by_pending_work(message) -> bool:
+    """True while a queued, running or held action still holds this reply. `process_reply` and
+    `interpret_reply` pin the bare public id or `<id>:<question>:<pin>`; `agent_reply` and `interpret_message`
+    pin `<id>:<text sha>`. One match on the id (exact, or followed by a colon) covers every kind."""
+    from django.db.models import Q
 
     from workflow.models import PendingAction
 
+    ref = str(message.public_id)
+    return PendingAction.objects.filter(
+        Q(input_ref=ref) | Q(input_ref__startswith=f"{ref}:"),
+        status__in=_OWNING_ACTION_STATES,
+    ).exists()
+
+
+def settle_outcome(item) -> str:
+    """Settle a reply to `processed` once its last review duty is resolved, and say what happened (bbl.1).
+
+    Returns `settled`, `not_applicable` (not a reply review item, or the reply no longer awaits processing),
+    `still_owned` or `no_response_evidence`. The reply stays `awaiting_processing` while anything still owns it
+    (an open item for the same message, a pending question link, or a queued, running or held action for it),
+    and unless `reply_review.response_evidence_for` shows an accepted bound response or a staff-recorded
+    `informational_no_response`: a review resolved as "answered" with no accepted send behind it must stay
+    visible as actionable. Sends nothing. Runs in its own atomic block (a savepoint inside the caller's), with
+    the message row locked before any check."""
+    from django.db.models.functions import Now
+
+    from . import reply_review
     from .models import InboundMessage, QuestionReplyLink
 
     key = item.dedupe_key or ""
     if item.reason_code not in REPLY_REVIEW_REASONS or not key.startswith("inbound:"):
-        return False
-    ref = key.removeprefix("inbound:")
-    message = InboundMessage.objects.filter(
-        public_id=ref, status=InboundMessage.Status.AWAITING_PROCESSING
-    ).first()
-    if message is None:
-        return False
-    if StaffItem.objects.filter(dedupe_key=key, status=StaffItem.Status.OPEN).exists():
-        return False
-    if QuestionReplyLink.objects.filter(
-        inbound_message=message, state="pending"
-    ).exists():
-        return False
-    if PendingAction.objects.filter(
-        input_ref=str(message.public_id),
-        kind="process_reply",
-        status__in=("queued", "held"),
-    ).exists():
-        return False
-    if not InboundMessage.objects.filter(
-        pk=message.pk, status=InboundMessage.Status.AWAITING_PROCESSING
-    ).update(status=InboundMessage.Status.PROCESSED, processed_at=Now()):
-        return False
-    if message.application_id:
-        event(
-            message.application,
-            "reply_settled_after_review",
-            {"message": str(message.public_id), "item": str(item.public_id)},
-            actor_type=ApplicationEvent.ActorType.SYSTEM,
-            actor_ref="settle_reviewed_reply",
+        return "not_applicable"
+    try:
+        ref = uuid.UUID(key.removeprefix("inbound:"))
+    except ValueError:
+        return "not_applicable"
+    with transaction.atomic():
+        message = (
+            InboundMessage.objects.select_for_update()
+            .filter(public_id=ref, status=InboundMessage.Status.AWAITING_PROCESSING)
+            .first()
         )
+        if message is None:
+            return "not_applicable"
+        if (
+            StaffItem.objects.filter(
+                dedupe_key=key, status=StaffItem.Status.OPEN
+            ).exists()
+            or QuestionReplyLink.objects.filter(
+                inbound_message=message, state="pending"
+            ).exists()
+            or _owned_by_pending_work(message)
+        ):
+            return "still_owned"
+        if not reply_review.response_evidence(message)["awaiting_flag_superseded"]:
+            return "no_response_evidence"
+        InboundMessage.objects.filter(pk=message.pk).update(
+            status=InboundMessage.Status.PROCESSED, processed_at=Now()
+        )
+        if message.application_id:
+            event(
+                message.application,
+                "reply_settled_after_review",
+                {"message": str(message.public_id), "item": str(item.public_id)},
+                actor_type=ApplicationEvent.ActorType.SYSTEM,
+                actor_ref="settle_reviewed_reply",
+            )
     # No journal entry of its own: a restore replays `staff_item_resolved` through `resolve_item`, which
     # settles the reply again from the same conditions.
-    return True
+    return "settled"
+
+
+def settle_reviewed_reply(item) -> bool:
+    """True when this call settled the reply (see `settle_outcome`)."""
+    return settle_outcome(item) == "settled"
