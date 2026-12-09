@@ -285,11 +285,14 @@ class SentItem:
     text: str
     truncated: bool
     names_applicant: bool
-    markers: list = field(default_factory=list)
+    markers: list = field(default_factory=list)  # hard (blocking) marker names
     marker_spans: list = field(
         default_factory=list
     )  # (start, end) offsets in `text`, computed on the sent text
     outcome: str = "claim"  # an E item: found or found_but_inconclusive
+    soft_markers: list = field(
+        default_factory=list
+    )  # dy7.12.3: soft marker names, recorded and never blocking
 
 
 @dataclass
@@ -444,7 +447,7 @@ def _spans(text: str) -> list:
     return sorted(
         {
             (m.start(), m.end())
-            for _, pattern in fetch._MARKERS
+            for _, pattern in fetch._HARD_MARKERS  # hard tier only: a quote of soft text is no overlap (dy7.12.3)
             for m in pattern.finditer(text)
         }
     )
@@ -605,10 +608,10 @@ def build_request(application, value: dict, pack) -> Request:
     for n, (key, label, raw, cap, sources) in enumerate(_claim_texts(claims, reason), start=1):
         used.update(sources)
         cleaned = clean(raw, one_line=True)[:cap]
-        markers = sorted({kind for kind, pattern in fetch._MARKERS if pattern.search(cleaned)})  # before the fence
+        markers = fetch.hard_markers(cleaned)  # before the fence
         text = _fence(scrub(cleaned, names))
         alias = f"C{n}"
-        items[alias] = SentItem(alias, key, text, False, False, markers, _spans(text))
+        items[alias] = SentItem(alias, key, text, False, False, markers, _spans(text), soft_markers=fetch.soft_markers(cleaned))
         claim_blocks.append((alias, label, text))
     answer_blocks, answer_total = [], 0
     for dispositions, raw in _answer_texts(application, value["answers"]):
@@ -619,10 +622,11 @@ def build_request(application, value: dict, pack) -> Request:
         full = clean(raw)
         cleaned = full[:cap]
         answer_total += len(cleaned)
-        markers = sorted({kind for kind, pattern in fetch._MARKERS if pattern.search(cleaned)})
+        markers = fetch.hard_markers(cleaned)
         text = _fence(scrub(cleaned, names))
         alias = f"A{len(answer_blocks) + 1}"
-        items[alias] = SentItem(alias, f"answer:{len(answer_blocks) + 1}", text, len(full) > cap, False, markers, _spans(text))
+        items[alias] = SentItem(alias, f"answer:{len(answer_blocks) + 1}", text, len(full) > cap, False, markers, _spans(text),
+                                soft_markers=fetch.soft_markers(cleaned))
         descriptions = []
         for question_text, entry in dispositions:
             asked = _fence(scrub(clean(question_text, one_line=True), names))
@@ -655,7 +659,8 @@ def build_request(application, value: dict, pack) -> Request:
         evidence += 1
         alias = f"E{evidence}"
         items[alias] = SentItem(alias, entry["claim"], text, truncated, names_applicant,
-                                fetch.markers(capture.derived_text), _spans(text), entry["outcome"] or "found")
+                                fetch.hard_markers(capture.derived_text), _spans(text), entry["outcome"] or "found",
+                                soft_markers=fetch.soft_markers(capture.derived_text))
         used.update(("evidence_captures[].claim", "evidence_captures[].derived_text", "evidence_captures[].names_applicant",
                      "evidence_captures[].truncated", "evidence_captures[].outcome"))
     lines = [f"RUBRIC (version {pack.rubric_version}):"]

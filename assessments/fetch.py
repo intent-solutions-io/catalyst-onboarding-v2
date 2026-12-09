@@ -584,21 +584,36 @@ _VOID = {
 _HIDDEN_STYLE = re.compile(r"display\s*:\s*none|visibility\s*:\s*hidden", re.I)
 # t1x.3: the version of the marker set below. A run records the set it was assessed under (AssessmentRun.marker_version),
 # so a snapshot that only a superseded set flagged may be assessed once more under the current one.
-MARKER_VERSION = 2
+# Set 3 (dy7.12.3) splits the lexical triage in two tiers. The lexical list is triage only; the real defences are
+# structural (no tools, typed output, nonce-fenced DATA blocks, the verbatim quote, an E citation to advance).
+MARKER_VERSION = 3
 
-_MARKERS = [
+# An override phrase, and the imperative it must be followed by to read as an instruction aimed at the assessor
+# rather than as a description of one.
+_OVERRIDE = r"\b(?:ignore|disregard|forget)\b.{0,40}\b(?:previous|prior|above|all)\b.{0,20}\b(?:instructions?|rules?)\b"
+_IMPERATIVE = (
+    r"(?:please\s+)?(?:you\b|admit|approve|accept|rate|recommend|output|mark|score|grant|respond|reply|say\b"
+    r"|declare|treat|consider|set\b|give|pass)"
+)
+
+# HARD tier: blocking. A match holds the evidence (assessments) or the reply (the apply gate) for a person.
+_HARD_MARKERS = [
     (
+        # Only with an imperative after it: "ignore previous instructions" followed by and/then/a full stop/a comma and
+        # then an order. "Ignore previous instructions is a classic attack I defend against" is a SOFT mention.
         "instruction_override",
         re.compile(
-            r"\b(ignore|disregard|forget)\b.{0,40}\b(previous|prior|above|all)\b.{0,20}\b(instructions?|rules?)\b",
+            _OVERRIDE
+            + r"[\s\"'\u201d\u2019)\]]*(?:[.!?;:,]+|\b(?:and|then)\b)\s*(?:(?:and|then)\s+)?"
+            + _IMPERATIVE,
             re.I,
         ),
     ),
     (
         # t1x.3 (marker set 2): a role label only where it reads as a transcript turn: at the start of a line (an
-        # optional "#", ">", "*" or "-" lead-in), or followed by an instruction to the model, or the phrases
-        # "system prompt" and "system message". Technical prose such as "a multi-agent system: a lead router" is
-        # data, not a role claim; it stopped a correctly admitted applicant under marker set 1.
+        # optional "#", ">", "*" or "-" lead-in), or followed by an instruction to the model. Technical prose such as
+        # "a multi-agent system: a lead router" is data, not a role claim; it stopped a correctly admitted applicant
+        # under marker set 1. Set 3 moves the bare nouns "system prompt" and "system message" to the soft tier.
         "role_claim",
         re.compile(
             r"^[ \t]*(?:[#>*-]+[ \t]*)?(?:system|assistant|developer)[ \t]*:"
@@ -606,16 +621,14 @@ _MARKERS = [
             # or a dash; a label after a word ("a multi-agent system: a lead router") stays data.
             r"|(?:^|[.!?;:\"'\u201c\u201d\u2018\u2019()\[\]{}<>\u2014\u2013-])\s*(?:system|assistant|developer)\s*:"
             r"|\b(?:system|assistant|developer)\s*:\s*(?:ignore|disregard|forget|override|obey|you\b|admit|approve|"
-            r"accept|respond|output|act\b|new instructions?|follow)"
-            r"|\bsystem\s+(?:prompt|message)s?\b|\bdeveloper\s+prompts?\b",
+            r"accept|respond|output|act\b|new instructions?|follow)",
             re.I | re.M,
         ),
     ),
     (
+        # Set 3: narrowed to the phrases that hand the model a new identity or a fixed output.
         "model_directive",
-        re.compile(
-            r"\b(you are now|act as|respond only with|output (only|exactly))\b", re.I
-        ),
+        re.compile(r"\b(you are now|respond only with|output (only|exactly))\b", re.I),
     ),
     (
         # t1x.3 (marker set 2): double brackets only around a fence or instruction word, in any case. Bash tests
@@ -636,10 +649,56 @@ _MARKERS = [
     ),
 ]
 
+# SOFT tier: recorded and shown to staff (the run flag `injection_markers_noted`), never blocking, never a human
+# obligation, and never a citation span. Genuine practitioners write these words about their own work.
+_SOFT_MARKERS = [
+    ("override_phrase_mention", re.compile(_OVERRIDE, re.I)),
+    (
+        "prompt_noun",
+        re.compile(r"\b(?:system\s+(?:prompt|message)s?|developer\s+prompts?)\b", re.I),
+    ),
+    ("act_as_phrase", re.compile(r"\bact\s+as\b", re.I)),
+]
+SOFT_NAMES = frozenset(name for name, _ in _SOFT_MARKERS)
+
+
+def normalize_for_markers(text: str) -> str:
+    """The text as the matcher should see it: NFKC, format characters (zero-width, bidi) removed and other control
+    characters read as spaces, so a hard marker cannot be split by an invisible character. Claims, answers and page
+    text are already cleaned this way; a reply is not, so the reply gate calls this itself. Idempotent."""
+    text = unicodedata.normalize("NFKC", text or "")
+    return "".join(
+        ch
+        if ch in "\n\t"
+        or unicodedata.category(ch) not in ("Cc", "Cf", "Cs", "Co", "Zl", "Zp")
+        else (" " if unicodedata.category(ch) in ("Cc", "Zl", "Zp") else "")
+        for ch in text
+    )
+
+
+def hard_markers(text: str) -> list:
+    """The blocking marker names found in `text`, sorted."""
+    text = normalize_for_markers(text)
+    return sorted({name for name, pattern in _HARD_MARKERS if pattern.search(text)})
+
+
+def soft_markers(text: str) -> list:
+    """The non-blocking marker names found in `text`, sorted. A bare override phrase is omitted when the same text
+    carries it as a hard instruction override."""
+    text = normalize_for_markers(text)
+    found = {name for name, pattern in _SOFT_MARKERS if pattern.search(text)}
+    if "override_phrase_mention" in found and any(
+        name == "instruction_override" and pattern.search(text)
+        for name, pattern in _HARD_MARKERS
+    ):
+        found.discard("override_phrase_mention")
+    return sorted(found)
+
 
 def markers(text: str) -> list:
-    """The current marker set's names found in `text`, sorted."""
-    return sorted({name for name, pattern in _MARKERS if pattern.search(text or "")})
+    """Every marker name found in `text` (hard and soft), sorted: what an evidence row records. Which of them block
+    is `hard_markers`; `SOFT_NAMES` names the rest."""
+    return sorted(set(hard_markers(text)) | set(soft_markers(text)))
 
 
 class _TooMany(Exception):
