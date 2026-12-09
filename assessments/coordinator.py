@@ -969,4 +969,36 @@ def digest() -> str:
     for item in tier3:
         ref = item.application.reference if item.application else "-"
         lines.append(f"  {ref}  {item.reason_code}  since {item.opened_at:%Y-%m-%d}")
+    lines.extend(_health_lines())
     return "\n".join(lines)
+
+
+def _health_lines() -> list[str]:
+    """bbl.2: every still-active health anomaly, once a day, with the age of its oldest item where health reports one.
+
+    The 15-minute health check reports only when its findings change, so an anomaly that stays active is
+    announced once and then goes quiet. Repeating it here gives it a daily owner prompt until it clears. Names and
+    ages only; health carries no identifiers."""
+    from config import system_health
+
+    try:
+        report = system_health.report()
+    except (
+        Exception
+    ) as exc:  # the digest still goes out; the failed check is itself a finding
+        return [f"Health check failed (defect): {type(exc).__name__}"]
+    active = sorted(
+        (part, name, values)
+        for part, values in report.items()
+        for name in values.get("anomalies", ())
+    )
+    lines = [f"Health still active: {len(active)}"]
+    for part, name, values in active:
+        oldest = (
+            (values.get(name) or {}).get("oldest_seconds")
+            if isinstance(values.get(name), dict)
+            else None
+        )
+        age = f"  oldest {int(oldest) // 3600} h" if oldest else ""
+        lines.append(f"  {part}.{name}{age}  (needs an owning bead until it clears)")
+    return lines

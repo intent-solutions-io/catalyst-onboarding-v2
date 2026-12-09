@@ -2851,6 +2851,8 @@ P6_SUPPORTING = {
         "test_coordinator::test_t1x9_the_sweep_is_scheduled_once",
         "test_coordinator::test_t1x9_the_timeline_is_time_ordered_and_carries_no_personal_data",
         "test_coordinator::test_t1x9_the_digest_lists_counts_and_tier3_items_only",
+        "test_coordinator::test_bbl2_the_digest_repeats_every_still_active_health_anomaly_daily",
+        "test_coordinator::test_bbl2_a_failing_health_check_is_reported_and_the_digest_still_goes_out",
         "test_coordinator::test_t1x9_a_processed_reply_with_no_recorded_outcome_is_a_record_gap",
         "test_coordinator::test_t1x9_the_conversation_side_stage_waits_are_counted_without_paging",
         "test_coordinator::test_t1x9_a_persistently_refused_action_escalates_once_and_stops_requeuing",

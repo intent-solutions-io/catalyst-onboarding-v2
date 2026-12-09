@@ -616,3 +616,45 @@ def test_coordinator_rechecks_same_action_when_history_arrives(
         ).count()
         == 1
     )
+
+
+def test_bbl2_the_digest_repeats_every_still_active_health_anomaly_daily(
+    case, monkeypatch
+):
+    from config import system_health
+
+    env, app = case
+    monkeypatch.setattr(
+        system_health,
+        "report",
+        lambda: {
+            "aged_waits": {
+                "anomalies": ["replies_awaiting_processing"],
+                "replies_awaiting_processing": {"oldest_seconds": 3 * 86400},
+            },
+            "journal": {"anomalies": ["effect_journal_never_shipped"]},
+            "worker": {"anomalies": []},
+        },
+    )
+    text = StringIO()
+    call_command("catalyst_owner_digest", stdout=text)
+    out = text.getvalue()
+    assert "Health still active: 2" in out
+    assert "aged_waits.replies_awaiting_processing  oldest 72 h" in out
+    assert "journal.effect_journal_never_shipped  (needs an owning bead" in out
+    assert app.email not in out
+
+
+def test_bbl2_a_failing_health_check_is_reported_and_the_digest_still_goes_out(
+    case, monkeypatch
+):
+    from config import system_health
+
+    def broken():
+        raise RuntimeError("synthetic")
+
+    monkeypatch.setattr(system_health, "report", broken)
+    text = StringIO()
+    call_command("catalyst_owner_digest", stdout=text)
+    out = text.getvalue()
+    assert "open case(s)" in out and "Health check failed (defect): RuntimeError" in out
