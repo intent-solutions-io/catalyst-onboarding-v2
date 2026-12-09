@@ -1,4 +1,4 @@
-"""Independent source adapters for initial contact verification and first mailbox credentials.
+"""Independent source adapters for first-time onboarding effects and their continuation.
 
 Each adapter reads an exact, custodian-owned capture from a protected export mount. It
 derives a finding from named record streams; a positive verdict supplied by a caller
@@ -22,7 +22,24 @@ CREDENTIALS = {"provision_invite", "provision_welcome_password"}
 QUESTION = "question"
 NDA = "issue_nda"
 NDA_STEPS = {"create_agreement", "distribute_agreement", "send_signing_link"}
-EFFECTS = {VERIFY, QUESTION, NDA, *CREDENTIALS, *NDA_STEPS}
+# The continuation chain of a case already in progress. Each request carries the case's
+# own digest-only history; custodians attest exactly that history and nothing else. The
+# provider steps of a later agreement reuse NDA_STEPS with a native kind and history.
+ADVANCE = "advance_agreements"
+COUNTERSIGN = "countersign_agreement"
+RELEASE = "provision"
+CREATE = "provision_create"
+ACTIVATE = "provision_activate"
+WELCOME = "initial_welcome"
+CONTINUATION = {ADVANCE, COUNTERSIGN, RELEASE, CREATE, ACTIVATE, WELCOME}
+MAILBOX_CONTINUATION = {CREATE, ACTIVATE, WELCOME}
+EFFECTS = {VERIFY, QUESTION, NDA, *CREDENTIALS, *NDA_STEPS, *CONTINUATION}
+ENVELOPE_STATUS = {
+    "distribute_pending": "DRAFT",
+    "issued": "PENDING",
+    "completed": "COMPLETED",
+}
+HISTORY_FIELDS = {"kind", "instance", "version", "envelope", "status", "custody"}
 STREAMS = {
     "flask_history": {
         "cases",
@@ -66,7 +83,61 @@ def hex_digest(value):
 
 
 def _single(rows, expected):
-    return len(rows) == 1 and rows[0] == expected
+    """Exactly one record, equal in value AND type: False or 0.0 never match 0."""
+    return len(rows) == 1 and receipts.digest(rows[0]) == receipts.digest(expected)
+
+
+def _same(rows, expected):
+    """Exactly these records, in any order: a missing, extra or altered record refuses."""
+    require(len(rows) == len(expected) and all(isinstance(r, dict) for r in rows))
+    require(
+        sorted(receipts.digest(r) for r in rows)
+        == sorted(receipts.digest(e) for e in expected)
+    )
+
+
+def _own_history(case, history, *, countersign=None):
+    """Expected agreement records for this case's own instruments, derived natively."""
+    require(isinstance(history, list))
+    expected = {"instruments": [], "envelopes": [], "signatures": [], "custody": []}
+    kinds = set()
+    for item in history:
+        require(isinstance(item, dict) and set(item) == HISTORY_FIELDS)
+        require(isinstance(item["kind"], str) and item["kind"] not in kinds)
+        kinds.add(item["kind"])
+        status = item["status"]
+        require(status == "create_pending" or status in ENVELOPE_STATUS)
+        require(hex_digest(item["version"]) and isinstance(item["instance"], str))
+        base = {
+            "case": case,
+            "kind": item["kind"],
+            "instance": item["instance"],
+            "version": item["version"],
+            "envelope": item["envelope"],
+        }
+        expected["instruments"].append(base)
+        if status == "create_pending":
+            require(item["envelope"] == "")
+        else:
+            require(hex_digest(item["envelope"]))
+            expected["envelopes"].append({**base, "status": ENVELOPE_STATUS[status]})
+        if status == "completed":
+            expected["signatures"].append({**base, "state": "all_required_verified"})
+        elif countersign is not None and item["instance"] == countersign:
+            require(status == "issued")
+            expected["signatures"].append(
+                {**base, "state": "applicant_verified_company_outstanding"}
+            )
+        if item["custody"]:
+            require(status == "completed" and item["custody"] == "document_verified")
+            expected["custody"].append({**base, "state": "document_verified"})
+        else:
+            require(item["custody"] == "")
+    return expected
+
+
+def _completed(history):
+    return all(item["status"] == "completed" for item in history)
 
 
 def qualify(
@@ -81,6 +152,9 @@ def qualify(
     """Each stream covers all matches for this exact subject/aliases or obligation."""
     effect = request["effect"]
     require(effect in EFFECTS and source in STREAMS)
+    if effect in CONTINUATION:
+        # Holds are bound into the scope; a held case is never attested.
+        require(request.get("held") is False)
     rows = captured["streams"]
     require(isinstance(rows, dict) and set(rows) == STREAMS[source])
     require(all(isinstance(items, list) for items in rows.values()))
@@ -103,8 +177,18 @@ def qualify(
         )
         require(not any(rows[s] for s in ("aliases", "conflicts", "revocations")))
     elif source == "membership":
-        # Community access alone cannot prove ownership or absence of membership.
-        require(not any(rows.values()))
+        # Community access alone cannot prove ownership or absence of membership. After
+        # this case's own activation, the only acceptable record is that activation.
+        own = {
+            "case": request["case"],
+            "identities": request["identities"],
+            "state": "activated_by_case",
+        }
+        for stream, items in rows.items():
+            if effect == WELCOME and stream in ("roster", "community") and items:
+                require(_single(items, own))
+            else:
+                require(not items)
     elif source == "mailbox" and effect in CREDENTIALS:
         mailbox = request["mailbox"]
         require(hex_digest(mailbox))
@@ -126,6 +210,114 @@ def qualify(
             )
         )
         require(not rows["aliases"] and not rows["prior_credentials"])
+    elif source == "mailbox" and effect in MAILBOX_CONTINUATION:
+        mailbox = request["mailbox"]
+        require(hex_digest(mailbox) and isinstance(request["provisioning"], str))
+        binding = {
+            "case": request["case"],
+            "request": request["provisioning"],
+            "mailbox": mailbox,
+        }
+        require(_single(rows["reservations"], {**binding, "state": "reserved"}))
+        require(not rows["aliases"])
+        if effect == CREATE:
+            # Reserved for this case and request; never created, read or credentialed.
+            require(
+                not any(
+                    rows[s]
+                    for s in (
+                        "accounts",
+                        "creation",
+                        "verification",
+                        "prior_credentials",
+                    )
+                )
+            )
+        else:
+            credential = request["credential"]
+            require(
+                isinstance(credential, dict)
+                and set(credential) == {"setup", "series"}
+                and isinstance(credential["setup"], str)
+                and type(credential["series"]) is int
+            )
+            require(_single(rows["accounts"], {**binding, "state": "owned"}))
+            require(
+                _single(
+                    rows["creation"],
+                    {**binding, "state": "created_after_verified_absence"},
+                )
+            )
+            require(
+                _single(
+                    rows["verification"], {**binding, "state": "provider_read_verified"}
+                )
+            )
+            # The one credential this case's own setup already delivered, nothing else.
+            require(
+                _single(
+                    rows["prior_credentials"],
+                    {**binding, **credential, "state": "delivered"},
+                )
+            )
+    elif source == "correspondence" and effect in (ACTIVATE, WELCOME):
+        credential = request["credential"]
+        require(
+            isinstance(credential, dict)
+            and set(credential) == {"setup", "series"}
+            and isinstance(credential["setup"], str)
+            and type(credential["series"]) is int
+        )
+        delivered = {"case": request["case"], **credential, "kind": "credential"}
+        require(_single(rows["outbound"], delivered))
+        for stream in ("smtp", "sent", "filing"):
+            require(not rows[stream] or _single(rows[stream], delivered))
+        require(not rows["uncertain"] and not rows["suppression"])
+        if effect == WELCOME:
+            require(hex_digest(request["content"]))
+            require(
+                _single(
+                    rows["frozen"],
+                    {
+                        "case": request["case"],
+                        "input": request["input"],
+                        "content": request["content"],
+                        "kind": "welcome",
+                    },
+                )
+            )
+        else:
+            require(not rows["frozen"])
+    elif source == "agreements" and effect in CONTINUATION:
+        history = request["history"]
+        countersign = request["input"] if effect == COUNTERSIGN else None
+        expected = _own_history(request["case"], history, countersign=countersign)
+        for stream, records in expected.items():
+            _same(rows[stream], records)
+        require(history and not rows["exceptions"])
+        kinds = {item["kind"] for item in history}
+        if effect == ADVANCE:
+            # The next agreement is issued at its current approved version, as the NDA.
+            require(
+                _completed(history)
+                and request["input"] not in kinds
+                and hex_digest(request["template"])
+                and isinstance(required_versions, dict)
+                and required_versions.get(request["input"]) == request["template"]
+            )
+        elif effect == COUNTERSIGN:
+            require(
+                _completed(i for i in history if i["instance"] != countersign)
+                and any(i["instance"] == countersign for i in history)
+            )
+        else:
+            # Every required instrument of this case is complete. Whether first
+            # credentials also need current template versions is decided elsewhere.
+            require(
+                _completed(history)
+                and isinstance(required_versions, dict)
+                and kinds == set(required_versions)
+            )
     elif source == "correspondence" and effect == QUESTION:
         require(hex_digest(request["content"]))
         require(
@@ -142,9 +334,23 @@ def qualify(
         require(not any(rows[s] for s in STREAMS[source] - {"frozen"}))
     elif source == "agreements" and effect in NDA_STEPS:
         native = request["provider"]
+        # The first NDA carries no kind or history. A later agreement names its own
+        # kind and the case's own, already completed, earlier instruments.
+        kind = native.get("kind", "nda")
+        history = native.get("history", [])
+        require(
+            ("kind" in native) == (kind != "nda")
+            and ("history" in native) == (kind != "nda")
+        )
+        own = _own_history(request["case"], history)
+        require(
+            _completed(history)
+            and kind not in {item["kind"] for item in history}
+            and (kind == "nda" or history)
+        )
         require(
             isinstance(required_versions, dict)
-            and required_versions.get("nda") == native["template"]
+            and required_versions.get(kind) == native["template"]
         )
         require(
             all(
@@ -166,7 +372,7 @@ def qualify(
             and native["custody"] == "not_due"
         )
         instrument = {
-            "kind": "nda",
+            "kind": kind,
             "case": request["case"],
             "instance": request["input"],
             "version": native["template"],
@@ -174,23 +380,22 @@ def qualify(
             "participants": native["participants"],
             "external": native["external"],
         }
-        require(_single(rows["instruments"], instrument))
-        require(not any(rows[key] for key in ("signatures", "custody", "exceptions")))
+        _same(rows["instruments"], [instrument, *own["instruments"]])
+        for key in ("signatures", "custody"):
+            _same(rows[key], own[key])
+        require(not rows["exceptions"])
         if effect == "create_agreement":
-            require(
-                native["issue"] == "create_pending"
-                and native["envelope"] == ""
-                and not rows["envelopes"]
-            )
+            require(native["issue"] == "create_pending" and native["envelope"] == "")
+            _same(rows["envelopes"], own["envelopes"])
         else:
             draft = effect == "distribute_agreement"
             require(
                 hex_digest(native["envelope"])
                 and native["issue"] == ("distribute_pending" if draft else "issued")
             )
-            require(
-                _single(
-                    rows["envelopes"],
+            _same(
+                rows["envelopes"],
+                [
                     {
                         **instrument,
                         "envelope": native["envelope"],
@@ -198,7 +403,8 @@ def qualify(
                         "distribution": "NONE",
                         "all_slots_unsigned": True,
                     },
-                )
+                    *own["envelopes"],
+                ],
             )
     elif source == "correspondence" and effect == "send_signing_link":
         native = request["provider"]

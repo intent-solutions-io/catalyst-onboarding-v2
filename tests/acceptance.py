@@ -2876,6 +2876,14 @@ P6_SUPPORTING = {
         "test_assessment_provenance::test_9kg109_malformed_tool_arguments_record_the_parser_kind_and_position",
         "test_assessment_provenance::test_9kg109_a_budget_stop_names_the_bound_that_was_reached",
     ],
+    "dy7.11.1 an applicant already in progress obtains continuation evidence for its own history only": [
+        "test_onboarding_sources::test_continuation_sources_accept_own_history_and_refuse_another_case",
+        "test_onboarding_sources::test_first_nda_agreement_custodian_admits_no_earlier_instrument",
+        "test_onboarding_outcomes::test_first_nda_provider_binding_carries_no_continuation_fields",
+        "test_onboarding_outcomes::test_continuation_receipt_clears_only_the_cases_own_history",
+        "test_onboarding_outcomes::test_continuation_admission_refuses_foreign_or_unclean_history",
+        "test_onboarding_outcomes::test_in_progress_applicant_reaches_activation_one_published_receipt_at_a_time",
+    ],
 }
 
 # Cases with no pytest evidence of their own: shown only by a live script (026 section 16).

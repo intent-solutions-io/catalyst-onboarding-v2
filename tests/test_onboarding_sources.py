@@ -28,6 +28,15 @@ def _request(effect):
         "action": 1,
     }
 
+    if effect in sources.CONTINUATION:
+        r["history"] = _history(effect)
+        r["held"] = False
+        r["credential"] = {"setup": "synthetic-setup", "series": 0}
+        if effect == sources.ADVANCE:
+            r["input"] = "user_agreement"
+            r["template"] = receipts.digest(["user_agreement", 1])
+        if effect == sources.COUNTERSIGN:
+            r["input"] = "synthetic-ua-instance"
     if effect in sources.NDA_STEPS:
         r["provider"] = {
             "template": r["template"],
@@ -63,6 +72,67 @@ def _request(effect):
 VERSIONS = {kind: receipts.digest([kind, 1]) for kind in ("nda", "user_agreement")}
 
 
+def _instrument(kind, status, instance=None):
+    """One own instrument of the synthetic case, as the native history describes it."""
+    return {
+        "kind": kind,
+        "instance": instance or f"synthetic-{kind}-instance",
+        "version": VERSIONS[kind],
+        "envelope": "" if status == "create_pending" else receipts.digest(kind),
+        "status": status,
+        "custody": "document_verified" if status == "completed" else "",
+    }
+
+
+def _history(effect):
+    nda = _instrument("nda", "completed")
+    if effect == sources.ADVANCE:
+        return [nda]
+    if effect == sources.COUNTERSIGN:
+        return [nda, _instrument("user_agreement", "issued", "synthetic-ua-instance")]
+    return [nda, _instrument("user_agreement", "completed")]
+
+
+def _ua_request(effect):
+    """A later agreement's provider step: the User Agreement after the completed NDA."""
+    r = _request(effect)
+    r["template"] = VERSIONS["user_agreement"]
+    r["provider"].update(
+        kind="user_agreement",
+        history=[_instrument("nda", "completed")],
+        template=VERSIONS["user_agreement"],
+        current_template=VERSIONS["user_agreement"],
+    )
+    return r
+
+
+def _own_rows(r, history, countersign=None):
+    """What a truthful agreement custodian shows for exactly this case's instruments."""
+    rows = {key: [] for key in ("instruments", "envelopes", "signatures", "custody")}
+    status = {
+        "distribute_pending": "DRAFT",
+        "issued": "PENDING",
+        "completed": "COMPLETED",
+    }
+    for item in history:
+        base = {
+            "case": r["case"],
+            **{k: item[k] for k in ("kind", "instance", "version", "envelope")},
+        }
+        rows["instruments"].append(base)
+        if item["status"] in status:
+            rows["envelopes"].append({**base, "status": status[item["status"]]})
+        if item["status"] == "completed":
+            rows["signatures"].append({**base, "state": "all_required_verified"})
+        elif item["instance"] == countersign:
+            rows["signatures"].append(
+                {**base, "state": "applicant_verified_company_outstanding"}
+            )
+        if item["custody"]:
+            rows["custody"].append({**base, "state": "document_verified"})
+    return rows
+
+
 def _streams(source, r):
     rows = {stream: [] for stream in sources.STREAMS[source]}
     if source == "identity":
@@ -93,16 +163,20 @@ def _streams(source, r):
             ]
     if source == "agreements" and r["effect"] in sources.NDA_STEPS:
         provider = r["provider"]
+        own = _own_rows(r, provider.get("history", []))
+        for stream in ("signatures", "custody"):
+            rows[stream] = own[stream]
         instrument = {
             "case": r["case"],
             "instance": r["input"],
-            "kind": "nda",
+            "kind": provider.get("kind", "nda"),
             "version": provider["template"],
             "provider_pdf_sha256": provider["document"],
             "participants": provider["participants"],
             "external": provider["external"],
         }
-        rows["instruments"] = [instrument]
+        rows["instruments"] = [instrument, *own["instruments"]]
+        rows["envelopes"] = own["envelopes"]
         if r["effect"] != "create_agreement":
             rows["envelopes"] = [
                 {
@@ -113,6 +187,41 @@ def _streams(source, r):
                     else "PENDING",
                     "distribution": "NONE",
                     "all_slots_unsigned": True,
+                },
+                *own["envelopes"],
+            ]
+    if source == "agreements" and r["effect"] in sources.CONTINUATION:
+        countersign = r["input"] if r["effect"] == sources.COUNTERSIGN else None
+        rows.update(_own_rows(r, r["history"], countersign))
+    if source == "mailbox" and r["effect"] in sources.MAILBOX_CONTINUATION:
+        binding = {
+            "case": r["case"],
+            "request": r["provisioning"],
+            "mailbox": r["mailbox"],
+        }
+        rows["reservations"] = [{**binding, "state": "reserved"}]
+        if r["effect"] != sources.CREATE:
+            rows["accounts"] = [{**binding, "state": "owned"}]
+            rows["creation"] = [{**binding, "state": "created_after_verified_absence"}]
+            rows["verification"] = [{**binding, "state": "provider_read_verified"}]
+            rows["prior_credentials"] = [
+                {**binding, **r["credential"], "state": "delivered"}
+            ]
+    if source == "correspondence" and r["effect"] in (
+        sources.ACTIVATE,
+        sources.WELCOME,
+    ):
+        delivered = {"case": r["case"], **r["credential"], "kind": "credential"}
+        rows["outbound"] = [delivered]
+        rows["smtp"] = [delivered]
+        rows["sent"] = [delivered]
+        if r["effect"] == sources.WELCOME:
+            rows["frozen"] = [
+                {
+                    "case": r["case"],
+                    "input": r["input"],
+                    "content": r["content"],
+                    "kind": "welcome",
                 }
             ]
     if source == "correspondence" and r["effect"] == "send_signing_link":
@@ -334,6 +443,155 @@ def test_six_source_adapters_bind_complete_inputs_and_refuse_contradictions():
                 }
             },
         )
+
+
+def _qualifies(role, r, streams):
+    sources.qualify(
+        role,
+        r,
+        {"streams": streams, "tenant": TENANT},
+        required_versions=VERSIONS,
+        provider_tenant=TENANT,
+        observed_at=10,
+    )
+
+
+def _refuses(role, r, streams):
+    with pytest.raises(ValueError):
+        _qualifies(role, r, streams)
+
+
+CONTINUATION_REQUESTS = [
+    *[(effect, _request) for effect in sorted(sources.CONTINUATION)],
+    *[(effect, _ua_request) for effect in sorted(sources.NDA_STEPS)],
+]
+
+
+@pytest.mark.parametrize(
+    "effect,build", CONTINUATION_REQUESTS, ids=[e for e, b in CONTINUATION_REQUESTS]
+)
+def test_continuation_sources_accept_own_history_and_refuse_another_case(effect, build):
+    r = build(effect)
+    other = "synthetic-other-case"
+    for role in sources.STREAMS:
+        _qualifies(role, r, _streams(role, r))
+        if effect in sources.CONTINUATION:
+            # A case held at discovery is never attested, by any custodian.
+            _refuses(role, {**r, "held": True}, _streams(role, r))
+            _refuses(
+                role, {k: v for k, v in r.items() if k != "held"}, _streams(role, r)
+            )
+    if effect == sources.ADVANCE:
+        # The next agreement only at its current approved version.
+        _refuses(
+            "agreements", {**r, "template": VERSIONS["nda"]}, _streams("agreements", r)
+        )
+    if effect in sources.MAILBOX_CONTINUATION - {sources.CREATE}:
+        # The delivered credential's series is an exact integer: False or 0.0 is not 0.
+        for series in (False, 0.0, "0"):
+            changed = {**r, "credential": {**r["credential"], "series": series}}
+            for role in ("mailbox", "correspondence"):
+                _refuses(role, changed, _streams(role, r))
+    agreements = _streams("agreements", r)
+    # Another person's instrument, or this case's instrument attributed to another case.
+    stranger = {**agreements["instruments"][-1], "case": other}
+    _refuses(
+        "agreements",
+        r,
+        {**agreements, "instruments": [*agreements["instruments"], stranger]},
+    )
+    _refuses(
+        "agreements",
+        r,
+        {**agreements, "instruments": [*agreements["instruments"][:-1], stranger]},
+    )
+    # Own history that is missing a completed signature or carries an exception.
+    _refuses(
+        "agreements", r, {**agreements, "signatures": agreements["signatures"][1:]}
+    )
+    _refuses("agreements", r, {**agreements, "exceptions": [{"case": r["case"]}]})
+    # Any membership record of another case, or any record before this case's activation.
+    roster = {
+        "case": other,
+        "identities": r["identities"],
+        "state": "activated_by_case",
+    }
+    membership = _streams("membership", r)
+    _refuses("membership", r, {**membership, "roster": [roster]})
+    own = {**roster, "case": r["case"]}
+    if effect == sources.WELCOME:
+        _qualifies("membership", r, {**membership, "roster": [own], "community": [own]})
+    else:
+        _refuses("membership", r, {**membership, "roster": [own]})
+    mailbox = _streams("mailbox", r)
+    correspondence = _streams("correspondence", r)
+    if effect in sources.MAILBOX_CONTINUATION:
+        # The mailbox, reservation or delivered credential of another case or setup.
+        for stream in ("reservations", "accounts", "prior_credentials"):
+            for rows in (mailbox[stream], [{"case": other}]):
+                changed = [{**row, "case": other} for row in rows] or [{"case": other}]
+                _refuses("mailbox", r, {**mailbox, stream: changed})
+        _refuses(
+            "mailbox",
+            r,
+            {**mailbox, "aliases": [{"case": other, "mailbox": r["mailbox"]}]},
+        )
+        if effect != sources.CREATE:
+            second = {**mailbox["prior_credentials"][0], "setup": "synthetic-other"}
+            _refuses(
+                "mailbox",
+                r,
+                {
+                    **mailbox,
+                    "prior_credentials": [*mailbox["prior_credentials"], second],
+                },
+            )
+            # A second credential delivery, or one of another setup, is not own history.
+            delivered = correspondence["outbound"][0]
+            for outbound in (
+                [delivered, {**delivered, "setup": "synthetic-other"}],
+                [{**delivered, "case": other}],
+            ):
+                _refuses("correspondence", r, {**correspondence, "outbound": outbound})
+            _refuses("correspondence", r, {**correspondence, "uncertain": [delivered]})
+    else:
+        # Before creation there is no mailbox for this case at all.
+        _refuses(
+            "mailbox",
+            r,
+            {**mailbox, "reservations": [{"case": r["case"], "state": "reserved"}]},
+        )
+    if effect == sources.WELCOME:
+        frozen = correspondence["frozen"][0]
+        _refuses(
+            "correspondence",
+            r,
+            {**correspondence, "frozen": [{**frozen, "content": receipts.digest("x")}]},
+        )
+
+
+def test_first_nda_agreement_custodian_admits_no_earlier_instrument():
+    # The real first-NDA binding is asserted against the database in
+    # test_onboarding_outcomes::test_first_nda_provider_binding_carries_no_continuation_fields.
+    for effect in sorted(sources.NDA_STEPS):
+        r = _request(effect)
+        streams = _streams("agreements", r)
+        assert [row["kind"] for row in streams["instruments"]] == ["nda"]
+        _qualifies("agreements", r, streams)
+        # The first NDA admits no earlier instrument, even one of its own case.
+        completed = _own_rows(r, [_instrument("user_agreement", "completed")])
+        for stream in ("instruments", "signatures", "custody"):
+            _refuses(
+                "agreements",
+                r,
+                {**streams, stream: [*streams[stream], *completed[stream]]},
+            )
+        # A history field smuggled into the first NDA's binding cannot widen it.
+        widened = {
+            **r,
+            "provider": {**r["provider"], "history": [_instrument("nda", "completed")]},
+        }
+        _refuses("agreements", widened, streams)
 
 
 @pytest.fixture
