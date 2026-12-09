@@ -32,8 +32,10 @@ from assessments.schema import AssessmentOutput
 from tests import support
 from tests.pydanticai_scan import (
     agent_references,
+    agent_sites,
     agent_violations,
     banned_references,
+    dynamic_constructions,
     repo_references,
     repo_sites,
     source_files,
@@ -48,6 +50,19 @@ SPECIALIST_PACKAGES = (  # the packages a scoped negative test names
 )
 ALLOWED_SITES = {"assessments/agent.py": ["call"]}
 ALLOWED_FILES = {"assessments/agent.py"}
+# The two files exempt from the reference scan, and exactly what each may hold. A new `Agent.from_spec`, `MyAgent = Agent`,
+# `getattr(m, "Agent")` or `type(x)(...)` changes its count and fails the test that reads these.
+#   assessments/agent.py: `from pydantic_ai import Agent` and the one `Agent(...)` in run_checked.
+#   this file: the spy's `agent.Agent` and `setattr(agent, "Agent", ...)` (references), and `type(built[0])(...)` for the
+#   bad agents (the one dynamic construction).
+EXEMPT_FILES = {
+    "assessments/agent.py": {"references": 2, "dynamic": 0, "sites": ["call"]},
+    "tests/test_pydanticai_boundary.py": {
+        "references": 2,
+        "dynamic": 1,
+        "sites": ["call"],
+    },
+}
 
 # What the library itself puts on every agent (pydantic-ai-slim 2.77.0 `_AUTO_INJECT_CAPABILITY_TYPES`) and the
 # container that holds them. Anything else on a production agent is a change to review.
@@ -108,6 +123,20 @@ def test_nyf3_logfire_and_mcp_are_not_locked_dependencies():
     assert not names & {"logfire", "mcp"}
 
 
+def test_nyf3_the_two_exempt_files_hold_exactly_the_agent_references_they_are_pinned_to():
+    for rel, pinned in EXEMPT_FILES.items():
+        source = (support.ROOT / rel).read_text()
+        assert {
+            "references": len(agent_references(source, rel)),
+            "dynamic": len(dynamic_constructions(source, rel)),
+            "sites": [site.kind for site in agent_sites(source, rel)],
+        } == pinned, rel
+
+
+def test_nyf3_no_module_outside_tests_builds_an_instance_by_type_or_class_call():
+    assert repo_references(support.ROOT, dynamic_constructions) == {}
+
+
 def test_nyf3_the_scanners_read_every_python_file_outside_tests():
     names = {p.relative_to(support.ROOT).as_posix() for p in source_files(support.ROOT)}
     assert "assessments/agent.py" in names and "config/settings.py" in names
@@ -157,6 +186,10 @@ VIOLATING_CONSTRUCTIONS = {
     "run tools": CLEAN_CONSTRUCTION + "agent.run_sync(p, tools=[f])\n",
     "run instrument": CLEAN_CONSTRUCTION + "agent.run_sync(p, instrument=True)\n",
     "run capabilities": CLEAN_CONSTRUCTION + "agent.run_sync(p, capabilities=[c])\n",
+    "run splat": CLEAN_CONSTRUCTION + "agent.run_sync(p, **options)\n",
+    "run async splat": CLEAN_CONSTRUCTION
+    + "async def f():\n    await agent.run(p, **options)\n",
+    "iter splat": CLEAN_CONSTRUCTION + "agent.iter(p, **options)\n",
     "run async": CLEAN_CONSTRUCTION
     + "async def f():\n    await agent.run(p, toolsets=[t])\n",
     "run_stream": CLEAN_CONSTRUCTION + "agent.run_stream(p, tools=[f])\n",
@@ -310,6 +343,14 @@ VIOLATING_AGENT_REFERENCES = {
     "setattr string": "setattr(mod, 'Agent', Other)\n",
     "hasattr string": "ok = hasattr(pydantic_ai, 'TemporalAgent')\n",
     "attrgetter string": "import operator\nget = operator.attrgetter('Agent')\n",
+    "globals get": "x = globals().get('Agent')\n",
+    "globals pop": "x = globals().pop('Agent')\n",
+    "vars get": "x = vars(pydantic_ai).get('TemporalAgent')\n",
+    "dict get": "x = pydantic_ai.__dict__.get('Agent')\n",
+    "from_spec": "x = pydantic_ai.Agent.from_spec(spec)\n",
+    "from_spec on any receiver": "x = thing.from_spec(spec)\n",
+    "from_file": "x = klass.from_file('agent.yaml')\n",
+    "assigned alias": "MyAgent = Agent\n",
     "globals lookup": "x = globals()['Agent']\n",
     "dict lookup": "x = pydantic_ai.__dict__['Agent']\n",
     "importlib": "import importlib\nx = importlib.import_module('pydantic_ai').Agent\n",
@@ -338,6 +379,37 @@ def test_nyf3_guard_3_ordinary_code_is_not_a_reference():
         "label = ('agent', 'Agent')\n"  # a choice label, as in a migration, is text
     )
     assert agent_references(ordinary, "synthetic.py") == []
+
+
+DYNAMIC_CONSTRUCTIONS = {
+    "type call": "x = type(other)(model)\n",
+    "class call": "x = other.__class__(model)\n",
+}
+
+
+@pytest.mark.parametrize(
+    "source", DYNAMIC_CONSTRUCTIONS.values(), ids=DYNAMIC_CONSTRUCTIONS
+)
+def test_nyf3_guard_3_fails_on_a_construction_through_type_or_class(source):
+    assert dynamic_constructions(source, "synthetic.py"), source
+    assert dynamic_constructions("x = type(other)\ny = isinstance(a, B)\n") == []
+
+
+def test_nyf3_guard_3_a_new_reference_in_an_exempt_file_changes_its_count():
+    """The pin on the exempt files is a count; each of these would change it."""
+    base = (support.ROOT / "assessments/agent.py").read_text()
+    pinned = EXEMPT_FILES["assessments/agent.py"]
+    assert len(agent_references(base)) == pinned["references"]
+    for extra in (
+        "x = Agent.from_spec(spec)\n",
+        "MyAgent = Agent\n",
+        "y = getattr(pydantic_ai, 'Agent')\n",
+    ):
+        assert len(agent_references(base + "\n" + extra)) > pinned["references"], extra
+    assert (
+        len(dynamic_constructions(base + "\nz = type(agent)(m)\n")) > pinned["dynamic"]
+    )
+    assert [s.kind for s in agent_sites(base + "\nAgent(m)\n")] != pinned["sites"]
 
 
 def test_nyf3_guard_3_the_allowed_file_is_exempt_and_nothing_else_is(tmp_path):

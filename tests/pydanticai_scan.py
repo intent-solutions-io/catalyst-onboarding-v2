@@ -236,7 +236,11 @@ def agent_violations(source, path="<source>"):
             and node.func.attr in RUN_METHODS
         ):
             for keyword in node.keywords:
-                if keyword.arg in BANNED_RUN_KEYWORDS:
+                if keyword.arg is None:
+                    found.append(
+                        f"{path}:{node.lineno}: .{node.func.attr}(...) passes a ** splat"
+                    )
+                elif keyword.arg in BANNED_RUN_KEYWORDS:
                     found.append(
                         f"{path}:{node.lineno}: .{node.func.attr}(...) passes {keyword.arg}="
                     )
@@ -336,10 +340,15 @@ def agent_references(source, path="<source>"):
                     found.append(f"{path}:{line}: from {module} import {alias.name}")
         elif isinstance(node, ast.Attribute) and AGENT_NAME.match(node.attr):
             found.append(f"{path}:{line}: attribute .{node.attr}")
+        elif isinstance(node, ast.Attribute) and node.attr in AGENT_FACTORIES:
+            found.append(f"{path}:{line}: .{node.attr} builds an agent from a spec")
         elif isinstance(node, ast.Name) and AGENT_NAME.match(node.id):
             found.append(f"{path}:{line}: name {node.id}")
         elif isinstance(node, ast.Call):
-            # an agent class named by a string a lookup resolves: getattr(module, "Agent"), attrgetter("Agent")
+            # an agent class named by a string a lookup resolves: getattr(module, "Agent"), attrgetter("Agent"),
+            # globals().get("Agent"). Residual, accepted: a loop or variable that carries the name
+            # (`for n in ("Agent",): getattr(m, n)`) is not read; the pinned reference counts (REFERENCE_COUNTS in
+            # tests/test_pydanticai_boundary.py) and the construction scan are what stand behind it.
             if _is_lookup(node.func):
                 for arg in (
                     node.args[1:2] if _takes_object(node.func) else node.args[:1]
@@ -348,6 +357,16 @@ def agent_references(source, path="<source>"):
                         found.append(
                             f"{path}:{line}: string {arg.value!r} looked up as an agent class"
                         )
+            elif (
+                isinstance(node.func, ast.Attribute)
+                and node.func.attr in _NAMESPACE_READS
+                and _is_namespace(node.func.value)
+                and node.args
+                and _agent_string(node.args[0])
+            ):
+                found.append(
+                    f"{path}:{line}: namespace .{node.func.attr}({node.args[0].value!r})"
+                )
         elif isinstance(node, ast.Subscript) and _is_namespace(node.value):
             if _agent_string(node.slice):
                 found.append(f"{path}:{line}: namespace lookup of {node.slice.value!r}")
@@ -355,6 +374,10 @@ def agent_references(source, path="<source>"):
 
 
 # A bare string "Agent" is ordinary text (a choice label in a migration); it names the class only where a lookup reads it.
+_NAMESPACE_READS = frozenset({"get", "pop", "setdefault"})
+AGENT_FACTORIES = frozenset(
+    {"from_spec", "from_file"}
+)  # Agent.from_spec / Agent.from_file build an Agent
 _OBJECT_LOOKUPS = frozenset({"getattr", "setattr", "hasattr", "delattr"})
 
 
@@ -369,7 +392,7 @@ def _takes_object(func):
 
 
 def _is_namespace(node):
-    """`globals()[...]`, `vars(x)[...]` and `x.__dict__[...]`."""
+    """`globals()`, `vars(x)` and `x.__dict__`, which are read by `[...]`, `.get(...)` and `.pop(...)`."""
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
         return node.func.id in {"globals", "vars", "locals"}
     return isinstance(node, ast.Attribute) and node.attr == "__dict__"
@@ -395,4 +418,26 @@ def repo_references(root, scan, exclude_tests=True, allowed=()):
         hits = scan(path.read_text(), rel)
         if hits:
             found[rel] = hits
+    return found
+
+
+def dynamic_constructions(source, path="<source>"):
+    """`type(x)(...)` and `x.__class__(...)`: a construction by another road, which builds whatever class `x` has (an
+    agent, if `x` is one) without naming it. Kept apart from `agent_references` because ordinary test code uses both."""
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.Call):
+            continue
+        if (
+            isinstance(node.func, ast.Call)
+            and isinstance(node.func.func, ast.Name)
+            and node.func.func.id == "type"
+        ):
+            found.append(
+                f"{path}:{node.lineno}: type(...)(...) builds another object's class"
+            )
+        elif isinstance(node.func, ast.Attribute) and node.func.attr == "__class__":
+            found.append(
+                f"{path}:{node.lineno}: .__class__(...) builds another object's class"
+            )
     return found
