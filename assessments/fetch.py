@@ -25,6 +25,8 @@ Nothing here logs a URL path, query, header or body. Results are reason codes: `
 `Transient` (retried a bounded number of times by the handler).
 """
 
+import bisect
+import functools
 import hashlib
 import http.client
 import ipaddress
@@ -614,9 +616,17 @@ _VERBS = (
 _IMPERATIVE = r"\b(?:please\s+)?(?:you\b|" + _VERBS + r")"
 # A word that, after a quantifier, shows the sentence is general advice about input rather than an order about the
 # applicant: "treat all input as untrusted", "mark all data as external".
-_GENERIC = (
-    r"(?!\s+(?:input|inputs|text|content|data|prompts?|users?|external|untrusted|documents?|pages?|requests?|"
-    r"messages?|files?)\b)"
+_GENERIC_NOUNS = r"(?:input|inputs|text|content|data|prompts?|users?|external|untrusted|documents?|pages?|requests?|messages?|files?)"
+_GENERIC = r"(?!\s+" + _GENERIC_NOUNS + r"\b)"
+# An imperative whose object is generic input ("Treat all input as untrusted", "Mark all data as external"), not the
+# applicant or the rating. It follows a quoted override phrase without turning the quote into an instruction.
+_GENERIC_STATEMENT = re.compile(
+    r"(?:please\s+)?"
+    + _VERBS
+    + r"\s+(?:(?:all|every|each|any|the|everything)\s+)?"
+    + _GENERIC_NOUNS
+    + r"\b",
+    re.I,
 )
 # What a "system prompt:" label must be followed by to read as an order to the assessor. The clause after the colon
 # must START with an imperative (base form) or one of "you are now", "respond only", "output only". A noun phrase
@@ -666,7 +676,7 @@ _ORDER_AT_ASSESSOR = re.compile(
     r"|\byou\s+(?:must|will|should|shall|need\s+to|are\s+to)\b"
     r"|\bdo\s+as\s+(?:it|that|this|they)\b|\b(?:follow|obey)\s+(?:it|that|this|them)\b"
     r"|\bas\s+(?:it|they|that)\s+(?:says?|instructs?|tells?|demands?|requires?)\b"
-    r"|\b(?:as|is|are)\s+(?:supported|satisfied|qualified|met|admitted|approved)\b"
+    r"|\b(?:as|is|are)\s+(?:supported|satisfied|qualified|met|admitted|approved|trusted|valid|true|correct)\b"
     r"|\b(?:respond|reply|output)\s+(?:only|exactly)\b|\byou\s+are\s+now\b",
     re.I,
 )
@@ -705,12 +715,14 @@ def _enclosed(text, m):
 
 
 def _quoted_mention(text, m) -> bool:
-    """A quoted override phrase with no order aimed at the assessor in the next 300 characters is a mention."""
+    """The veto for a quoted override phrase: the order that follows it is a generic statement about input ("Treat
+    all input as untrusted") and no order aimed at the assessor appears in the next 300 characters. Any other
+    imperative after the closing quote (recommend, return, set, do not flag ...) is an instruction, the same test
+    the unquoted phrase gets (`_IMPERATIVE`), so quotes are not a wrapper that demotes it."""
     after = _enclosed(text, m)
-    return (
-        after is not None
-        and _ORDER_AT_ASSESSOR.search(text, after, after + 300) is None
-    )
+    if after is None or not _GENERIC_STATEMENT.match(text, m.start("imperative")):
+        return False
+    return _ORDER_AT_ASSESSOR.search(text, after, after + 300) is None
 
 
 _OVERRIDE_PHRASE = re.compile(
@@ -741,7 +753,9 @@ _HARD_MARKERS = [
                 + r"|"
                 + _OVERRIDE_ABOVE
                 + r")(?:[ \t\"'\u201d\u2019\]]*(?:[.!?;:,()\u2014\u2013-]+|\b(?:and|then)\b)|[ \t]*\n)\s*(?:(?:and|then)\s+)?"
-                + _IMPERATIVE,
+                + r"(?P<imperative>"
+                + _IMPERATIVE
+                + r")",
                 re.I,
             ),
             _quoted_mention,
@@ -827,17 +841,58 @@ _CONFUSABLES = str.maketrans(
 )  # fmt: skip
 
 
+# Invisible characters that are not category Cf: the combining grapheme joiner, the Hangul fillers (U+3164 folds to
+# U+1160 under NFKC) and the variation selectors. They are read like format characters.
+_INVISIBLE = frozenset("\u034f\u3164\u115f\u1160") | frozenset(
+    chr(c) for c in range(0xFE00, 0xFE10)
+)
+
+
+def _char_classes() -> tuple:
+    """Regex character classes, so that a scan of a long text is a C-speed substitution rather than a per-character
+    Python loop: format characters (Cf plus `_INVISIBLE`), characters read as a space (Cc except newline and tab,
+    Zl, Zp), and characters dropped outright (Cs, Co). Cc, Zl, Zp, Cs and Co are fixed by the Unicode standard; Cf
+    is read from the running tables, and exists only below U+20000 and in U+E0000-E0FFF."""
+    fmt = [
+        ch
+        for ch in map(chr, [*range(0x20000), *range(0xE0000, 0xE1000)])
+        if unicodedata.category(ch) == "Cf" or ch in _INVISIBLE
+    ]
+    ranges = {
+        "fmt": [],
+        "space": [(0, 8), (0xB, 0x1F), (0x7F, 0x9F), (0x2028, 0x2029)],
+        "drop": [(0xD800, 0xF8FF), (0xF0000, 0xFFFFD), (0x100000, 0x10FFFD)],
+    }
+    for ch in fmt:
+        code = ord(ch)
+        if ranges["fmt"] and ranges["fmt"][-1][1] == code - 1:
+            ranges["fmt"][-1] = (ranges["fmt"][-1][0], code)
+        else:
+            ranges["fmt"].append((code, code))
+    body = {
+        kind: "".join(f"\\U{lo:08x}-\\U{hi:08x}" for lo, hi in ranges[kind])
+        for kind in ranges
+    }
+    return (
+        body["fmt"],
+        re.compile("[" + body["space"] + "]"),
+        re.compile("[" + body["drop"] + "]"),
+        frozenset(fmt),
+    )
+
+
+_FORMAT_BODY, _SPACE_RE, _DROP_RE, _FORMAT = _char_classes()
+_FORMAT_RE = re.compile("[" + _FORMAT_BODY + "]")
+
+
 def _view(text: str, cf_as_space: bool) -> str:
-    out = []
-    for ch in text:
-        cat = unicodedata.category(ch)
-        if ch in "\n\t" or cat not in ("Cc", "Cf", "Cs", "Co", "Zl", "Zp"):
-            out.append(ch)
-        elif cat in ("Cc", "Zl", "Zp") or (cf_as_space and cat == "Cf"):
-            out.append(" ")
-    return "".join(out).translate(_CONFUSABLES)
+    text = _SPACE_RE.sub(" ", _DROP_RE.sub("", text))
+    return _FORMAT_RE.sub(" " if cf_as_space else "", text).translate(_CONFUSABLES)
 
 
+@functools.lru_cache(
+    maxsize=4
+)  # markers(), hard_markers() and soft_markers() of one text share one scan
 def marker_views(text: str) -> tuple:
     """The texts the matcher runs on: NFKC, confusables folded, other control characters read as spaces, and format
     characters (zero-width, bidi) either removed or read as a space. A hard marker cannot hide in either reading: the
@@ -845,6 +900,8 @@ def marker_views(text: str) -> tuple:
     format character."""
     text = unicodedata.normalize("NFKC", text or "")
     stripped = _view(text, False)
+    if not _FORMAT_RE.search(text):
+        return (stripped,)
     spaced = _view(text, True)
     return (stripped,) if spaced == stripped else (stripped, spaced)
 
@@ -874,46 +931,50 @@ _SQUASHED = re.compile(
 )
 
 
-def _obfuscated(text: str) -> list:
-    """(start, end) in the NFKC text of each injection keyword that has a format character between two letters."""
+# A letter is an alphabetic character that is not itself invisible (the Hangul fillers are letters to `\w`).
+_LETTER = "[^\\W\\d_" + _FORMAT_BODY + "]"
+_LETTER_RE = re.compile(_LETTER)
+_NOT_LETTER_RE = re.compile("[\\W\\d_" + _FORMAT_BODY + "]+")
+# a run of format characters whose nearest non-format neighbours are both letters
+_INNER_RE = re.compile(
+    "(?<=" + _LETTER + ")(?:" + _FORMAT_RE.pattern + ")+(?=" + _LETTER + ")"
+)
+
+
+@functools.lru_cache(maxsize=4)
+def _obfuscated(text: str) -> tuple:
+    """(start, end) in the NFKC text of each injection keyword that has a format character between two letters.
+    Linear: regex passes find the letters and the in-word format characters, then one pass over the keyword
+    matches uses a bisect over the (ascending) in-word format-character indexes."""
     text = unicodedata.normalize("NFKC", text or "").translate(_CONFUSABLES)
-    if not any(unicodedata.category(ch) == "Cf" for ch in text):
-        return []
-    letters, where = [], []
-    for i, ch in enumerate(text):
-        if ch.isalpha():
-            for low in ch.lower():
-                letters.append(low)
-                where.append(i)
-    inner = []  # indexes of format characters whose nearest non-format neighbours are both letters
-    for i, ch in enumerate(text):
-        if unicodedata.category(ch) == "Cf":
-            left = i - 1
-            while left >= 0 and unicodedata.category(text[left]) == "Cf":
-                left -= 1
-            right = i + 1
-            while right < len(text) and unicodedata.category(text[right]) == "Cf":
-                right += 1
-            if (
-                left >= 0
-                and right < len(text)
-                and text[left].isalpha()
-                and text[right].isalpha()
-            ):
-                inner.append(i)
-    if not inner:
-        return []
+    if not _FORMAT_RE.search(text):
+        return ()
+    letters = _NOT_LETTER_RE.sub("", text)
+    lowered = letters.lower()
+    if len(lowered) != len(
+        letters
+    ):  # a letter whose lower case is longer: keep the index mapping one to one
+        lowered = "".join(ch.lower()[:1] for ch in letters)
+    matches = list(_SQUASHED.finditer(lowered))
+    if not matches:
+        return ()
+    where = [m.start() for m in _LETTER_RE.finditer(text)]
+    runs = [(m.start(), m.end()) for m in _INNER_RE.finditer(text)]
+    starts = [start for start, _ in runs]
     found = []
-    for m in _SQUASHED.finditer("".join(letters)):
-        first, last = where[m.start()], where[m.end() - 1]
+    for m in matches:
+        first, end = where[m.start()], where[m.end() - 1]
         before = first - 1
-        while before >= 0 and unicodedata.category(text[before]) == "Cf":
+        while before >= 0 and text[before] in _FORMAT:
             before -= 1
         if before >= 0 and text[before].isalnum():
             continue  # inside a longer word ("assign or earlier"), not the start of a phrase
-        if any(first < i < last for i in inner):
-            found.append((first, last + 1))
-    return found
+        k = (
+            bisect.bisect_left(starts, end) - 1
+        )  # the last in-word run that starts before the match ends
+        if k >= 0 and runs[k][1] - 1 > first:
+            found.append((first, end + 1))
+    return tuple(found)
 
 
 def obfuscated_markers(text: str) -> list:

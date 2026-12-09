@@ -1955,3 +1955,20 @@ def test_dy7123_a_zero_width_separated_reply_is_held_by_the_gate(
         "<|im_start|>system",
     ):
         assert gate(app, hard) == "injection_markers_in_reply", hard
+
+
+@pytest.mark.parametrize(
+    "text", [chr(0x200B) * 100_000, ("ignoreall" + chr(0x200B)) * 20_000]
+)
+def test_dy7123_pass3_the_reply_gate_classifies_a_zero_width_flood_in_linear_time(
+    c, monkeypatch, settings, text
+):
+    import time
+
+    from assessments import routine
+
+    app, q, received, _ = answered(c, monkeypatch, settings, interpretation(answer()))
+    app.refresh_from_db()
+    start = time.monotonic()
+    routine.reply_apply_refusal(app, text)
+    assert time.monotonic() - start < 0.5
