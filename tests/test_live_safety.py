@@ -39,6 +39,7 @@ from assessments.schema import AssessmentOutput
 from config import guards
 from tests import support
 from tests.conftest import ModelNetworkRefused
+from tests.pydanticai_scan import repo_sites
 from tests.test_assessment import a, claim_run, queued, scripted, valid  # noqa: F401  (fixtures and helpers)
 from tests.test_evidence import ev, url  # noqa: F401
 from tests.test_inbound import tls  # noqa: F401
@@ -1180,18 +1181,12 @@ def test_oc4_9_no_unpatched_http_or_provider_library_enters_the_dependencies():
 
 
 def test_oc4_9_only_the_agent_module_builds_a_pydantic_ai_agent():
-    pattern = re.compile(
-        r"from pydantic_ai import [^\n]*\bAgent\b|pydantic_ai\.Agent\b|from pydantic_ai\.agent import"
-    )
-    root = Path(support.ROOT)
-    found = sorted(
-        str(p.relative_to(root))
-        for p in root.rglob("*.py")
-        if not {".venv", "venv", "node_modules", ".git"} & set(p.parts)
-        and p.resolve() != Path(__file__).resolve()
-        and pattern.search(p.read_text())
-    )  # tests included: none builds an Agent of its own
-    assert found == ["assessments/agent.py"]
+    # nyf.3: an AST scan (tests included: none builds an Agent of its own) that follows aliased imports, subclasses and
+    # star imports, which the earlier regex could not; the scanner and its negative tests are in
+    # tests/test_pydanticai_boundary.py
+    assert repo_sites(support.ROOT, exclude_tests=False) == {
+        "assessments/agent.py": ["call"]
+    }
 
 
 def test_t1x7_every_model_use_purpose_can_be_recorded(privileged_reset, settings):
