@@ -1730,6 +1730,41 @@ def test_bbl1_any_queued_running_or_held_action_for_the_reply_keeps_it_waiting(
     assert settle_outcome(item) == "settled"
 
 
+def test_bbl1_an_accepted_bound_send_settles_the_reply_on_resolution(
+    mailbox, monkeypatch, settings, reconciled_synthetic_sources
+):
+    """The accepted-response branch of the evidence, not `informational_no_response`: a staff message bound to the
+    resolution by its send ref and accepted by the server after the reply."""
+    from correspondence import staff_actions
+    from correspondence.staff_items import resolve_item
+
+    received = associated_reply_without_questions(mailbox, monkeypatch)
+    settings.CATALYST_MAIL_SENT_FOLDER = "Sent"
+    draft = staff_actions.preview_staff_message(
+        mailbox.app.pk,
+        mailbox.operator,
+        "Synthetic follow-up",
+        "The requested synthetic answer.",
+    )
+    answer = staff_actions.confirm_staff_message(
+        draft.pk, draft.content_sha256, mailbox.operator
+    )
+    run_worker()  # the send goes out against the local fake and is accepted by the server
+    [item] = StaffItem.objects.filter(reason_code="reply_needs_review", status="open")
+    assert resolve_item(
+        item,
+        code="closed_without_outcome",
+        actor_ref="user:synthetic",
+        effects={
+            "reason": "staff_response_accepted",
+            "send_ref": str(answer.send_ref),
+        },
+    )
+    received.refresh_from_db()
+    assert received.status == "processed" and received.processed_at is not None
+    assert mailbox.app.events.filter(kind="reply_settled_after_review").count() == 1
+
+
 def test_bbl1_a_pending_question_link_keeps_the_reply_waiting(mailbox):
     from correspondence.staff_items import resolve_item
 

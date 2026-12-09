@@ -516,6 +516,7 @@ P2_CASES = {
         "test_processing::test_bbl1_an_answered_review_without_an_accepted_response_keeps_the_reply_waiting",
         "test_processing::test_bbl1_a_second_open_item_keeps_the_reply_waiting",
         "test_processing::test_bbl1_any_queued_running_or_held_action_for_the_reply_keeps_it_waiting",
+        "test_processing::test_bbl1_an_accepted_bound_send_settles_the_reply_on_resolution",
         "test_processing::test_bbl1_a_pending_question_link_keeps_the_reply_waiting",
         "test_processing::test_bbl1_a_dry_run_settles_nothing_and_counts_the_same_as_apply",
         "test_processing::test_bbl1_the_repair_command_reports_replies_kept_for_lack_of_response_evidence",

@@ -19,6 +19,7 @@ from collections import Counter
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
+from applications.models import Application
 from correspondence.models import InboundMessage, StaffItem
 from correspondence.staff_items import REPLY_REVIEW_REASONS, settle_outcome
 
@@ -42,14 +43,17 @@ class Command(BaseCommand):
                 "--apply needs --approval-ref: a short reference (letters, digits, . _ : # / -)"
             )
         # The count before any change, the same in a dry run and in apply mode.
+        # Ids only: the derived text of each reply is never loaded here.
         waiting = list(
             InboundMessage.objects.filter(
                 status=InboundMessage.Status.AWAITING_PROCESSING
-            ).order_by("pk")
+            )
+            .order_by("pk")
+            .values_list("public_id", "application_id")
         )
         outcomes = Counter()
-        for message in waiting:
-            key = f"inbound:{message.public_id}"
+        for public_id, application_id in waiting:
+            key = f"inbound:{public_id}"
             item = (
                 StaffItem.objects.filter(
                     dedupe_key=key,
@@ -64,6 +68,15 @@ class Command(BaseCommand):
                 continue
             try:
                 with transaction.atomic():
+                    # Lock order: the application, then the message (settle_outcome locks the message). A running
+                    # agent_reply or process_reply takes them in that order, and the settle event insert needs the
+                    # application's key-share lock, so message-first here could deadlock with it.
+                    if application_id is not None:
+                        list(
+                            Application.objects.select_for_update()
+                            .filter(pk=application_id)
+                            .values_list("pk", flat=True)
+                        )
                     outcome = settle_outcome(item)
                     if not apply:
                         raise _DryRun
