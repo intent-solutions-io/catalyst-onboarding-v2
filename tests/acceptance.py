@@ -2884,6 +2884,12 @@ P6_SUPPORTING = {
         "test_onboarding_outcomes::test_continuation_admission_refuses_foreign_or_unclean_history",
         "test_onboarding_outcomes::test_in_progress_applicant_reaches_activation_one_published_receipt_at_a_time",
     ],
+    "dy7.12.4 owner-decided knowledge entries load, select on their topics, and a proposal is never served": [
+        "test_knowledge_entries::test_dy7_12_4_the_new_entries_load_and_validate",
+        "test_knowledge_entries::test_dy7_12_4_established_entries_are_selected_for_their_topics",
+        "test_knowledge_entries::test_dy7_12_4_a_proposal_entry_is_never_served",
+        "test_knowledge_entries::test_dy7_12_4_no_entry_carries_an_address_a_foreign_link_or_credentials",
+    ],
 }
 
 # Cases with no pytest evidence of their own: shown only by a live script (026 section 16).
