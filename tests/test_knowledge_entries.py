@@ -1,0 +1,208 @@
+"""dy7.12.4: owner-decided knowledge entries (correspondence.knowledge). No database; the entries are public files.
+
+- the four entries added for owner decisions load and pass the base's own validation, with the statuses decided;
+- the three established ones are selected deterministically for questions on their topics;
+- the proposal (uploading an agreement to an AI tool) is never served: `select` sends any question that touches it to
+  a person, even alongside an established topic, and neither the exact-question binding nor the approved-text
+  assembly accepts it;
+- the key wording of each established entry is pinned, so a rewrite that drops a qualification fails here;
+- at the worker boundary, `freeze_answer` never freezes a proposal entry, even if selection were bypassed;
+- no entry carries an email address, a link outside the approved list, credential-like text or a private path. The
+  loader does not restrict links itself; this list does, and the answer screen allows only links an offered entry
+  carries.
+"""
+
+import re
+from types import SimpleNamespace
+
+import pytest
+
+from assessments import agent_reply, respond
+from correspondence import knowledge
+from correspondence.models import ApprovedMessage
+
+NEW_ENTRIES = {
+    "user-agreement-liability-and-indemnity": knowledge.ESTABLISHED,
+    "exam-deadline": knowledge.ESTABLISHED,
+    "sharing-certification-badge": knowledge.ESTABLISHED,
+    "agreement-upload-to-ai-tools": knowledge.PROPOSAL,
+}
+APPROVED_LINKS = {"https://learn.intentsolutions.io/start"}
+_LINK = re.compile(r"https?://\S+|www\.\S+", re.I)
+_ADDRESS = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+UPLOAD = "May I upload the agreement to ChatGPT to help me read it?"
+PASTE = "Can I paste the agreement into ChatGPT, and is there an exam deadline?"
+KEY_PHRASES = {
+    "user-agreement-liability-and-indemnity": (
+        "Sections 11 and 12",
+        "stay as written",
+        "do not negotiate",
+        "may decline to sign",
+        "nothing is held against you",
+    ),
+    "exam-deadline": ("no deadline on our side", "provider"),
+    "sharing-certification-badge": (
+        "Credly certificate on LinkedIn",
+        "welcome to mention Intent Solutions",
+        "accurately",
+    ),
+}
+
+
+def test_dy7_12_4_the_new_entries_load_and_validate():
+    loaded = {e.id: e for e in knowledge.entries()}
+    for entry_id, status in NEW_ENTRIES.items():
+        entry = loaded[entry_id]
+        assert entry.status == status and entry.version == 1, entry_id
+        assert knowledge._entry(knowledge.ROOT / f"{entry_id}.json") == entry
+        assert len(entry.answer) <= knowledge.ANSWER_CHARS and entry.source.strip()
+    assert (
+        "Owner decision 2026-11-21, recorded on bead catalyst-v2-dy7.12.4"
+        in loaded["user-agreement-liability-and-indemnity"].source
+    )
+    assert loaded["exam-deadline"].source.startswith(
+        "Owner decision 2026-12-09, recorded on bead catalyst-v2-dy7.12.4"
+    )
+    assert loaded["sharing-certification-badge"].source.startswith(
+        "Owner decision 2026-12-09, recorded on bead catalyst-v2-dy7.12.4"
+    )
+    assert loaded["agreement-upload-to-ai-tools"].source.startswith(
+        "Pending owner decision, tracked on bead catalyst-v2-dy7.12.4"
+    )
+    assert len(loaded) == len(knowledge.entries())  # ids stay unique
+    assert len(knowledge.digest()) == 64
+
+
+def test_dy7_12_4_established_entries_are_selected_for_their_topics():
+    for question, entry_id in (
+        ("Is there a deadline to take the exam after I sign?", "exam-deadline"),
+        ("Can I share my Credly badge on LinkedIn?", "sharing-certification-badge"),
+        (
+            "Will you lower the liability cap for me?",
+            "user-agreement-liability-and-indemnity",
+        ),
+        (
+            "Can the indemnity in section 12 be changed?",
+            "user-agreement-liability-and-indemnity",
+        ),
+    ):
+        chosen, uncovered = knowledge.select([question])
+        assert entry_id in {e.id for e in chosen} and uncovered == (), question
+    # The agent's own path still hands an agreement-terms question to a person before any knowledge is consulted.
+    assert (
+        agent_reply.keyword_escalation("Will you lower the liability cap for me?")
+        == "legal_interpretation"
+    )
+
+
+def test_dy7_12_4_a_proposal_entry_is_never_served(monkeypatch):
+    proposal = knowledge.by_id("agreement-upload-to-ai-tools")
+    assert (
+        proposal.status == knowledge.PROPOSAL
+        and proposal not in knowledge.established()
+    )
+    assert knowledge.select([UPLOAD]) == ((), (UPLOAD,))
+    mixed = (
+        "Can I put my agreement into an AI tool, and is there a deadline for the exam?"
+    )
+    assert knowledge.select([mixed]) == (
+        (),
+        (mixed,),
+    )  # an established topic does not rescue it
+    for entry in knowledge.entries():  # every proposal, on every one of its own topics
+        if entry.status == knowledge.PROPOSAL:
+            for topic in entry.topics:
+                question = f"Could you tell me about {topic} please?"
+                chosen, uncovered = knowledge.select([question])
+                assert entry not in chosen and uncovered == (question,), (
+                    entry.id,
+                    topic,
+                )
+    deadline = knowledge.by_id("exam-deadline")
+    assert knowledge.approved_text([proposal]) is None
+    assert knowledge.approved_text([deadline, proposal]) is None
+    assert knowledge.approved_text([deadline]) == deadline.answer
+    assert proposal.id not in knowledge.EXACT_QUESTIONS.values()
+    monkeypatch.setitem(knowledge.EXACT_QUESTIONS, UPLOAD.casefold(), proposal.id)
+    assert knowledge.reviewed_entry([UPLOAD]) is None  # even a binding cannot serve it
+
+
+def test_dy7_12_4_no_entry_carries_an_address_a_foreign_link_or_credentials():
+    for entry in knowledge.entries():
+        for text in (entry.answer, entry.source, " ".join(entry.topics)):
+            links = {m.group(0).rstrip(".,;)") for m in _LINK.finditer(text)}
+            assert links <= APPROVED_LINKS, entry.id
+            assert not _ADDRESS.search(text), entry.id
+            assert not respond._CREDENTIAL.search(text), entry.id
+        assert respond.body_problems(entry.answer, [entry]) == [], entry.id
+
+
+def test_dy7_12_4_the_key_wording_of_each_entry_is_pinned():
+    for entry_id, phrases in KEY_PHRASES.items():
+        answer = knowledge.by_id(entry_id).answer
+        for phrase in phrases:
+            assert phrase in answer, (entry_id, phrase)
+    assert not re.search(
+        r"\d", knowledge.by_id("exam-deadline").answer
+    )  # no invented date or period
+    badge = knowledge.by_id("sharing-certification-badge").answer
+    assert (
+        "endorse" not in badge and "ask us first" not in badge
+    )  # mentioning the company is welcome (owner, 2026-12-09); no approval step
+
+
+def test_dy7_12_4_an_ai_tool_question_goes_to_a_person_and_exam_questions_still_select():
+    assert knowledge.select([PASTE]) == ((), (PASTE,))
+    for question in (
+        "How do I register for the Claude Certified Architect exam?",
+        "Where do I book the CCA exam?",
+    ):
+        chosen, uncovered = knowledge.select([question])
+        assert "exam-registration" in {e.id for e in chosen} and uncovered == (), (
+            question
+        )
+        assert "agreement-upload-to-ai-tools" not in {e.id for e in chosen}
+    proposal = knowledge.by_id("agreement-upload-to-ai-tools")
+    assert "claude" not in proposal.topics  # CCA questions name Claude
+
+
+@pytest.mark.django_db
+def test_dy7_12_4_freeze_answer_never_freezes_a_proposal_entry(monkeypatch):
+    proposal = knowledge.by_id("agreement-upload-to-ai-tools")
+    question = "Can I paste the agreement into ChatGPT?"
+    monkeypatch.setitem(knowledge.EXACT_QUESTIONS, question.casefold(), proposal.id)
+    monkeypatch.setattr(agent_reply, "_whole_question", lambda *a: True)
+    message = SimpleNamespace(
+        derived_text=question, auto_markers={"full_plain_reply": True}
+    )
+    result = {
+        "reading": SimpleNamespace(
+            output=SimpleNamespace(
+                applicant_questions=[question], intent="question", answers=[]
+            )
+        ),
+        "entries": (proposal,),
+        "uncovered": (),
+        "exact": True,
+        "draft": None,
+        "check": None,
+    }
+    before = ApprovedMessage.objects.count()
+    approved, code, _ = agent_reply.freeze_answer(None, message, result)
+    assert approved is None and code == "outside_authority"
+    # Even with the exact-question guard bypassed, the whole-approved-text check refuses it.
+    monkeypatch.setattr(knowledge, "reviewed_entry", lambda questions: proposal)
+    approved, code, attempted = agent_reply.freeze_answer(None, message, result)
+    assert (
+        approved is None
+        and code == "operational_blocker"
+        and "grounding_screen" in attempted
+    )
+    assert ApprovedMessage.objects.count() == before
+
+
+def test_dy7_12_4_no_entry_carries_a_private_path():
+    for path in sorted(knowledge.ROOT.glob("*.json")):
+        text = path.read_text(encoding="utf-8")
+        for marker in ("/home/", "~/", "/root/", "/Users/"):
+            assert marker not in text, (path.name, marker)

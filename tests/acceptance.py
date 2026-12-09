@@ -2903,6 +2903,16 @@ P6_SUPPORTING = {
         "test_onboarding_outcomes::test_continuation_admission_refuses_foreign_or_unclean_history",
         "test_onboarding_outcomes::test_in_progress_applicant_reaches_activation_one_published_receipt_at_a_time",
     ],
+    "dy7.12.4 owner-decided knowledge entries load, select on their topics, and a proposal is never served": [
+        "test_knowledge_entries::test_dy7_12_4_the_new_entries_load_and_validate",
+        "test_knowledge_entries::test_dy7_12_4_established_entries_are_selected_for_their_topics",
+        "test_knowledge_entries::test_dy7_12_4_a_proposal_entry_is_never_served",
+        "test_knowledge_entries::test_dy7_12_4_no_entry_carries_an_address_a_foreign_link_or_credentials",
+        "test_knowledge_entries::test_dy7_12_4_the_key_wording_of_each_entry_is_pinned",
+        "test_knowledge_entries::test_dy7_12_4_an_ai_tool_question_goes_to_a_person_and_exam_questions_still_select",
+        "test_knowledge_entries::test_dy7_12_4_freeze_answer_never_freezes_a_proposal_entry",
+        "test_knowledge_entries::test_dy7_12_4_no_entry_carries_a_private_path",
+    ],
 }
 
 # Cases with no pytest evidence of their own: shown only by a live script (026 section 16).

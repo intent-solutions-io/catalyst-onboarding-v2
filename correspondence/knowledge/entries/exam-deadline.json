@@ -1,0 +1,8 @@
+{
+  "id": "exam-deadline",
+  "version": 1,
+  "status": "established",
+  "source": "Owner decision 2026-12-09, recorded on bead catalyst-v2-dy7.12.4: Intent Solutions sets no deadline for taking the CCA: Foundations exam after joining; any timing rules of the exam provider are the provider's own",
+  "topics": ["deadline", "deadlines", "time limit"],
+  "answer": "There is no deadline on our side for taking Claude Certified Architect (CCA): Foundations after you join; you can book the exam when you are ready. Any timing rules set by the exam provider are their own, so please check their official pages."
+}
