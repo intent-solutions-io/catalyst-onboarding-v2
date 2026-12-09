@@ -413,6 +413,7 @@ def problem(application, effect, *, input_ref="", claim=None, service_digest="")
         # duplicate suppression.
         return INVALID if hold_active() else ""
     service_reply = False
+    member_service = False
     if (
         effect == ApprovedMessage.Kind.STAFF_MESSAGE
         and service_digest
@@ -429,11 +430,13 @@ def problem(application, effect, *, input_ref="", claim=None, service_digest="")
             content_sha256=service_digest,
         ).exists()
     if service_reply:
-        if (
+        # A reply to an existing member or prior mailbox owner goes out only on the custodian's
+        # independent receipt bound to this exact message (below). Without one it is the held
+        # member effect, named, rather than a wait for source evidence.
+        member_service = bool(
             _member_problem(application, aliases, effect)
             or _mailbox_evidence(application.provisioning_requests.all()).exists()
-        ):
-            return MEMBER_SERVICE_HELD
+        )
     else:
         if reason := _member_problem(application, aliases, effect):
             return reason
@@ -467,7 +470,10 @@ def problem(application, effect, *, input_ref="", claim=None, service_digest="")
             return HISTORY
     if service_reply:
         scope["content"] = service_digest
-    return independent_disposition(scope, service_reply=service_reply)
+    disposition = independent_disposition(scope, service_reply=service_reply)
+    if member_service and disposition == HISTORY:
+        return MEMBER_SERVICE_HELD
+    return disposition
 
 
 def obligation_scope(application, effect, *, input_ref, aliases, action_id):
