@@ -68,6 +68,31 @@ def protected(app):
     )
 
 
+def _adopted_version(decision):
+    """The adopted version as the caller loaded it, or (dy7.9.2) only the two columns checked, never the submitted
+    answers: the source role cannot read them."""
+    from applications.models import SubmissionVersion
+
+    if type(decision).adopted_version.is_cached(decision):
+        return decision.adopted_version
+    return SubmissionVersion.objects.only("origin", "application_id").get(
+        pk=decision.adopted_version_id
+    )
+
+
+# dy7.9.2: the decision columns the admission reads; never its rationale, reasons or inputs.
+DECISION_FIELDS = (
+    "application_id",
+    "outcome",
+    "public_id",
+    "actor_ref",
+    "adopted_version_id",
+    "created_at",
+    "policy_ref",
+    "decision_digest",
+)
+
+
 def admission_problem(app, decision):
     """Case-level admission invariants shared by the first NDA and every continuation.
 
@@ -89,8 +114,8 @@ def admission_problem(app, decision):
         (
             "decision_version_foreign",
             lambda: (
-                decision.adopted_version.origin != "form"
-                or decision.adopted_version.application_id != app.pk
+                _adopted_version(decision).origin != "form"
+                or _adopted_version(decision).application_id != app.pk
             ),
         ),
         ("first_generation_history", lambda: app.first_generation_records.exists()),
@@ -137,7 +162,9 @@ def admission_problem(app, decision):
 def admitted_case(app, decision=None):
     """(decision, activation) for a natively admitted case; raises ValueError(reason)."""
     if decision is None:
-        decision = app.qualification_decisions.get(outcome="admit")
+        decision = app.qualification_decisions.only(*DECISION_FIELDS).get(
+            outcome="admit"
+        )
     reason = admission_problem(app, decision)
     if reason:
         raise ValueError(reason)

@@ -19,6 +19,28 @@ JUSTIFICATIONS = {
 }
 
 
+# dy7.9.2: the reply columns the hold decision reads (reply_review.reviewable and routine_text, and _proof).
+REVIEW_FIELDS = (
+    "public_id",
+    "application_id",
+    "status",
+    "classification",
+    "trust_decision",
+    "identity_state",
+    "from_matches_verified_address",
+    "from_normalized",
+    "truncated",
+    "omitted_parts",
+    "attachments",
+    "redactions",
+    "auto_markers",
+    "derived_text",
+    "derived_text_sha256",
+    "derivation_version",
+    "redaction_version",
+)
+
+
 def _proof(message, item):
     return {
         "message": str(message.public_id),
@@ -128,7 +150,7 @@ def problem(application, *, handling=None):
     # messages as well as every open item, including after a worker restart.
     messages = application.inbound_messages.filter(
         status=InboundMessage.Status.AWAITING_PROCESSING
-    )
+    ).only(*REVIEW_FIELDS)  # dy7.9.2: never the headers or the sender's raw address
     for message in messages:
         related = by_message.pop(f"inbound:{message.public_id}", [])
         if not reply_review.reviewable(message, application):

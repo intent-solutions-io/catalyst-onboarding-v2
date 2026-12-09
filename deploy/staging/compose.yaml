@@ -99,6 +99,10 @@
         {
           "source": "fetcher_password",
           "target": "fetcher_password"
+        },
+        {
+          "source": "source_password",
+          "target": "source_password"
         }
       ],
       "command": [
@@ -749,6 +753,9 @@
     },
     "fetcher_password": {
       "file": "${CATALYST_STAGING_SECRETS:?}/fetcher_password"
+    },
+    "source_password": {
+      "file": "${CATALYST_STAGING_SECRETS:?}/source_password"
     }
   }
 }

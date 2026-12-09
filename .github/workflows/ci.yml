@@ -119,6 +119,7 @@ jobs:
       CATALYST_DB_RETENTION_PASSWORD: synthetic-ci-retention-only
       CATALYST_DB_BACKUP_PASSWORD: synthetic-ci-backup-only
       CATALYST_DB_FETCHER_PASSWORD: synthetic-ci-fetcher-only
+      CATALYST_DB_SOURCE_PASSWORD: synthetic-ci-source-only
     steps:
       - name: Install test container tools
         run: apk add --no-cache git bash coreutils openssl-4.0 gnutar zstd libstdc++

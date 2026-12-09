@@ -53,7 +53,7 @@ case "$stack" in
   staging)
     public=catalyst.staging.test staffh=staff.staging.test other=other.staging.test
     export CATALYST_STAGING_SECRETS="$secrets"
-    secret_names="secret_key verification_key admin_password owner_password app_password retention_password backup_password fetcher_password" ;;
+    secret_names="secret_key verification_key admin_password owner_password app_password retention_password backup_password fetcher_password source_password" ;;
   production)
     public=catalyst-v2.production-check.test staffh=staff-v2.production-check.test other=other.production-check.test
     mail_user=v2-check@example.test
@@ -66,7 +66,7 @@ case "$stack" in
       CATALYST_JOURNAL_SHIP_LAG_SECONDS=900 CATALYST_FROM_EMAIL=onboarding@catalyst-v2.production-check.test \
       CATALYST_HEALTH_AGED_WAITS_PAGE=replies_awaiting_processing CATALYST_HEALTH_PENDING_AGE_SECONDS=3600 \
       CATALYST_EGRESS_DENY_FILE="$PWD/deploy/staging/egress-deny" CATALYST_JOURNAL_SHIP_DIR="$work/ship"
-    secret_names="secret_key verification_key admin_password owner_password app_password retention_password backup_password fetcher_password mail_password" ;;
+    secret_names="secret_key verification_key admin_password owner_password app_password retention_password backup_password fetcher_password source_password mail_password" ;;
 esac
 # The request form answers 200 in staging (a marked draft wording may be shown there) and 503 in production, where the
 # page is withheld until the owner approves real, non-synthetic wording (applications.notices; 9kg.52). Either status

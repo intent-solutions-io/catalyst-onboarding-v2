@@ -181,7 +181,7 @@ DATABASES = {
 }
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
-# ADR-14 (D-17): three database roles, provisioned outside the application (scripts/provision_db_roles.py).
+# ADR-14 (D-17): the database roles, provisioned outside the application (scripts/provision_db_roles.py).
 # Migrations run as the owner and grant the application and retention roles exactly what they need.
 # Web and worker processes connect as the application role, never as the owner or a superuser.
 CATALYST_DB_ROLES = {
@@ -194,6 +194,9 @@ CATALYST_DB_ROLES = {
     "fetcher": env(
         "CATALYST_DB_FETCHER_ROLE", "catalyst_fetcher"
     ),  # 9kg.24: only what the evidence fetch touches
+    "source": env(
+        "CATALYST_DB_SOURCE_ROLE", "catalyst_source"
+    ),  # dy7.9.2: SELECT only, what the django_history source observer reads
 }
 # Role names reach SQL as identifiers in migrations: accept only plain lowercase identifiers.
 for _key, _role in CATALYST_DB_ROLES.items():
@@ -203,7 +206,7 @@ for _key, _role in CATALYST_DB_ROLES.items():
         )
 if len(set(CATALYST_DB_ROLES.values())) != len(CATALYST_DB_ROLES):
     raise ImproperlyConfigured(
-        "the owner, application, retention, backup and fetcher roles must be different roles"
+        "the owner, application, retention, backup, fetcher and source roles must be different roles"
     )
 # The kind of process for the catalyst.E002 diagnostic. Runtime enforcement does not read it: entry points
 # declare their kind in code (config.runtime), so a stale value cannot exempt the web process.
@@ -260,10 +263,12 @@ if (
         "CATALYST_PUBLIC_BASE_URL must be an http(s) origin such as https://example.test"
     )
 CATALYST_PUBLIC_BASE_URL = f"{_base.scheme}://{_base.netloc}"
-# The fetcher builds no links, so it does not get the link-signing key (026 section 5; PR #65 review).
+# The fetcher and the source observer build no links, so they do not get the link-signing key (026 section 5;
+# PR #65 review; dy7.9.2).
 CATALYST_PROCESS_ROLE = os.environ.get("CATALYST_PROCESS_ROLE", "").strip()
 CATALYST_VERIFICATION_KEY = secret(
-    "CATALYST_VERIFICATION_KEY", "" if CATALYST_PROCESS_ROLE == "fetcher" else None
+    "CATALYST_VERIFICATION_KEY",
+    "" if CATALYST_PROCESS_ROLE in ("fetcher", "source") else None,
 )
 CATALYST_VERIFICATION_FALLBACK_KEYS = [
     k.strip()

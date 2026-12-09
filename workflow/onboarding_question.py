@@ -3,7 +3,12 @@
 from django.db.models import Q
 
 from applications.identity import email_key
-from applications.models import Application, MemberAgreementOnFile, Stage
+from applications.models import (
+    Application,
+    MemberAgreementOnFile,
+    Stage,
+    SubmissionVersion,
+)
 from assessments.models import AssessmentRun
 from config.backup import RESTORE_HOLD
 from correspondence.models import AddressChange, ApprovedMessage, Question, StaffItem
@@ -60,7 +65,15 @@ def question_evidence(action, application):
         ).exists()
     ):
         raise ValueError("unreconciled clarification")
-    adopted = application.adoptions.get(submission_version__origin="form")
+    # dy7.9.2: identifiers only, never the submitted answers or the assessment's snapshot and output.
+    adopted = application.adoptions.only("submission_version_id").get(
+        submission_version__origin="form"
+    )
+    version_ref = (
+        SubmissionVersion.objects.filter(pk=adopted.submission_version_id)
+        .values_list("public_id", flat=True)
+        .get()
+    )
     links = message.question_links.all()
     eligible = links.filter(
         purpose="initial",
@@ -75,14 +88,14 @@ def question_evidence(action, application):
         or eligible.filter(question__reply_links__isnull=False).exists()
     ):
         raise ValueError("question no longer awaiting initial dispatch")
-    assessment = AssessmentRun.objects.get(
+    assessment = AssessmentRun.objects.only("public_id").get(
         application=application,
         adopted_version_id=adopted.submission_version_id,
         round=1,
         status="succeeded",
     )
     return {
-        "version": str(adopted.submission_version.public_id),
+        "version": str(version_ref),
         "assessment": str(assessment.public_id),
         "content": message.content_sha256,
         "questions": sorted(

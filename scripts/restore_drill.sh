@@ -75,7 +75,7 @@ closed() {  # closed <port> <path>: the application's own "not valid" answer for
 
 install -d -m 0700 "$work/secrets" "$archive"
 for name in secret_key verification_key admin_password owner_password app_password retention_password \
-            backup_password fetcher_password; do
+            backup_password fetcher_password source_password; do
   printf 'synthetic-%s-%s' "$name" "$(head -c 96 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 64)" > "$work/secrets/$name"
 done
 : > "$work/secrets/verification_fallback_keys"
