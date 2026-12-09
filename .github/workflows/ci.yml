@@ -2,11 +2,15 @@ name: CI
 
 # Existing required check names remain stable. Four isolated shards execute the complete suite;
 # runtime verifies their combined evidence. Fast checks start alongside the shards (9kg.93).
+# Lanes (owner authorization 2026-12-09, beads 6dt.32.1 and 6dt.32.3; 009 sections 5.3 and 5.8): the plan job
+# picks full, docs or reuse with scripts/ci_lane.py and falls back to full on any doubt. The required runtime and
+# documentation checks run in every lane; runtime accepts only the evidence its lane requires and writes a receipt.
 
 on:
   push:
     branches: [main]
   pull_request:
+    branches: [main] # the docs lane and the reuse source are defined only for pull requests into main
 
 permissions:
   contents: read
@@ -18,8 +22,59 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  plan:
+    name: Choose the CI lane
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read        # the source run's jobs and receipt artifact (reuse on main)
+      checks: read         # the parent commit's runtime check (docs lane)
+      pull-requests: read  # the merged pull request behind a main commit (reuse on main)
+    outputs:
+      lane: ${{ steps.lane.outputs.lane }}
+      source_run: ${{ steps.lane.outputs.source_run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2 # the tested commit and its first parent
+          persist-credentials: false
+
+      - name: Classify the change (any doubt runs the full suite)
+        id: lane
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -uo pipefail
+          classifier="$RUNNER_TEMP/ci_lane.py"
+          if [ "$EVENT" = pull_request ]; then
+            parent="$PR_BASE"
+            # The rule comes from the protected base, never from the candidate (G11). No base copy: full lane.
+            git --no-replace-objects show "HEAD^1:scripts/ci_lane.py" > "$classifier" 2>/dev/null || : > "$classifier"
+          else
+            parent="$BEFORE"
+            cp scripts/ci_lane.py "$classifier"
+          fi
+          out=""
+          if [ -s "$classifier" ]; then
+            out="$(python3 -I -B "$classifier" plan --event "$EVENT" --sha "$GITHUB_SHA" --parent "$parent" --ref "$REF")" || out=""
+          fi
+          if ! printf '%s\n' "$out" | head -1 | grep -qxE 'lane=(full|docs|reuse)'; then
+            out="$(printf 'lane=full\nreason=no classifier decision\nsource_run=')"
+          fi
+          printf '%s\n' "$out" >> "$GITHUB_OUTPUT"
+          { echo "### CI lane"; printf '%s\n' "$out" | sed 's/^/    /'; } >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' "$out"
+
   shards:
     name: Test shard ${{ matrix.shard }}/4
+    needs: plan
+    # Reuse on main skips the shards; the required runtime job then verifies the reuse itself.
+    if: ${{ needs.plan.outputs.lane == 'full' || needs.plan.outputs.lane == 'docs' }}
     strategy:
       fail-fast: false
       matrix:
@@ -69,6 +124,8 @@ jobs:
         run: apk add --no-cache git bash coreutils openssl-4.0 gnutar zstd libstdc++
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install pinned Python runtime
         run: sh scripts/install_python_runtime.sh
@@ -93,10 +150,23 @@ jobs:
         run: /tmp/venv/bin/python scripts/provision_db_roles.py
 
       - name: Test suite (PostgreSQL)
+        if: ${{ needs.plan.outputs.lane == 'full' }}
         run: /tmp/venv/bin/python -m pytest -v --durations=25 --ci-shard=${{ matrix.shard }}/4 --ci-shard-output=shard.json
 
+      - name: Documentation-reading tests (PostgreSQL; docs lane)
+        if: ${{ needs.plan.outputs.lane == 'docs' }}
+        shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          set -euo pipefail
+          modules="$(/tmp/venv/bin/python -m scripts.ci_lane docs-tests --shard "$SHARD/4")"
+          test -n "$modules"
+          # shellcheck disable=SC2086 # one module path per line, none with spaces
+          /tmp/venv/bin/python -m pytest -v --durations=25 --junitxml=docs-lane.xml $modules
+
       - name: Keep the shard evidence (required for aggregation)
-        if: ${{ always() }}
+        if: ${{ always() && needs.plan.outputs.lane == 'full' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: test-shard-${{ matrix.shard }}-${{ github.run_attempt }}
@@ -104,27 +174,96 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Keep the docs-lane evidence (required for aggregation)
+        if: ${{ always() && needs.plan.outputs.lane == 'docs' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-docs-lane-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: docs-lane.xml
+          if-no-files-found: error
+          retention-days: 7
+
   runtime:
     name: Runtime checks (Python 3.14.8, PostgreSQL 16.15)
-    needs: shards
+    needs: [plan, shards]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read        # reuse: re-read the source run's jobs and receipt
+      checks: read
+      pull-requests: read  # reuse: re-read the merged pull request
+    env:
+      LANE: ${{ needs.plan.outputs.lane }}
     steps:
-      - name: Every shard succeeded
+      - name: Every shard succeeded (full and docs lanes) or was skipped for a reuse (main only)
         env:
+          PLAN_RESULT: ${{ needs.plan.result }}
           SHARDS_RESULT: ${{ needs.shards.result }}
-        run: test "$SHARDS_RESULT" = success
+        run: |
+          set -eu
+          test "$PLAN_RESULT" = success
+          case "$LANE" in
+            full) test "$SHARDS_RESULT" = success ;;
+            docs) test "$SHARDS_RESULT" = success && test "$GITHUB_EVENT_NAME" = pull_request ;;
+            reuse) test "$SHARDS_RESULT" = skipped && test "$GITHUB_EVENT_NAME" = push && test "$GITHUB_REF" = refs/heads/main ;;
+            *) echo "FAILED GATE: unknown lane '$LANE'"; exit 1 ;;
+          esac
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ env.LANE == 'full' }}
         with:
           pattern: test-shard-*-${{ github.run_attempt }}
           path: shard-results
 
       - name: Verify complete coverage and every acceptance gate
-        run: python3 -m scripts.ci_shards shard-results --count 4 --commit "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"
+        if: ${{ env.LANE == 'full' }}
+        shell: bash
+        run: |
+          set -o pipefail
+          python3 -m scripts.ci_shards shard-results --count 4 --commit "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" | tee aggregate.txt
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ env.LANE == 'docs' }}
+        with:
+          pattern: test-docs-lane-*-${{ github.run_attempt }}
+          path: docs-results
+
+      - name: Verify every documentation-reading test ran exactly once (docs lane)
+        if: ${{ env.LANE == 'docs' }}
+        shell: bash
+        run: |
+          set -o pipefail
+          python3 -m scripts.ci_shards docs-results --lane docs --count 4 --commit "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" | tee aggregate.txt
+
+      - name: Write the lane receipt (full and docs lanes)
+        if: ${{ env.LANE == 'full' || env.LANE == 'docs' }}
+        run: python3 -m scripts.ci_lane receipt --lane "$LANE" --summary-file aggregate.txt --sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --output ci-receipt.json
+
+      - name: Re-verify the exact-tree reuse and write its receipt (reuse lane)
+        if: ${{ env.LANE == 'reuse' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ needs.plan.outputs.source_run }}
+        run: python3 -m scripts.ci_lane verify-reuse --sha "$GITHUB_SHA" --source-run "$SOURCE_RUN" --output ci-receipt.json
+
+      - name: Show the receipt in the job summary
+        run: |
+          { echo "### CI lane: $LANE"; echo '```json'; cat ci-receipt.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      # Mandatory: a later main push reuses only a run whose full-lane receipt it can read.
+      - name: Keep the lane receipt (ci-receipt.json)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ci-receipt-${{ github.run_attempt }}
+          path: ci-receipt.json
+          if-no-files-found: error
+          retention-days: 30
 
       # The combined register has the same schema as a local full run. Its archival upload remains optional;
       # shard transport above is mandatory because missing evidence must never produce a green runtime gate.
@@ -148,6 +287,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # full history for the secret scan
+          persist-credentials: false
 
       - name: Markdown lint
         uses: DavidAnson/markdownlint-cli2-action@3ce8f712b5d8f31acd8e201be6d97e3d2bb23eb7 # v25.1.0
