@@ -8,6 +8,7 @@ Synthetic only, against the scripted SMTP and IMAP servers of tests/test_inbound
 import json
 import threading
 import uuid
+from datetime import timedelta
 from io import StringIO
 from pathlib import Path
 
@@ -15,6 +16,7 @@ import pytest
 from django.apps import apps
 from django.core.exceptions import PermissionDenied
 from django.core.management import CommandError, call_command
+from django.utils import timezone
 
 from applications import staff as staff_view
 from applications.models import Application, ApplicationEvent, VersionAdoption
@@ -1580,3 +1582,253 @@ def test_9kg100_a_reply_is_judged_against_the_address_verified_now(
     }
     assert state(received) == ("exception", "reply_unverified", "unverified")
     assert StaffItem.objects.get(reason_code="reply_unverified").status == "open"
+
+
+def _reviewed_reply_without_question(env):
+    """A person's reply that answers no open question: only its review item owns it (bbl.1)."""
+    _, _, received = delivered(env)
+    QuestionReplyLink.objects.filter(inbound_message=received).update(
+        state="void_withdrawn"
+    )
+    PendingAction.objects.filter(kind="interpret_reply").update(status="cancelled")
+    [item] = StaffItem.objects.filter(
+        reason_code="reply_needs_review", dedupe_key=f"inbound:{received.public_id}"
+    )
+    return received, item
+
+
+# What a staff decision records when the person needs no response, and what Bob's resolution records when an
+# agent answer is claimed. Only the first is response evidence on its own (reply_review.response_evidence_for).
+INFORMATIONAL = {
+    "code": "closed_without_outcome",
+    "actor_ref": "user:synthetic",
+    "effects": {"reason": "informational_no_response"},
+}
+ANSWERED_BY_AGENT = {"code": "answered_by_agent", "actor_ref": "bob"}
+
+
+def _command(*args):
+    out = StringIO()
+    call_command("settle_reviewed_replies", *args, stdout=out)
+    return json.loads(out.getvalue())
+
+
+def _pre_bbl1_resolution(item, **resolution):
+    """The pre-bbl.1 state: the item resolved without settling the reply."""
+    StaffItem.objects.filter(pk=item.pk).update(status="resolved")
+    StaffItemResolution.objects.create(
+        item=item,
+        resolution_code=resolution["code"],
+        resolved_by=resolution["actor_ref"],
+        effects=resolution.get("effects", {}),
+    )
+
+
+def test_bbl1_resolving_the_last_review_duty_settles_the_reply_with_response_evidence(
+    mailbox,
+):
+    from correspondence.staff_items import resolve_item
+
+    received, item = _reviewed_reply_without_question(mailbox)
+    received.refresh_from_db()
+    assert received.status == "awaiting_processing"
+    assert resolve_item(item, **INFORMATIONAL)
+    received.refresh_from_db()
+    assert received.status == "processed" and received.processed_at is not None
+    assert mailbox.app.events.filter(kind="reply_settled_after_review").count() == 1
+    assert reply_health()["awaiting_processing"] == 0
+
+
+def test_bbl1_an_answered_review_without_an_accepted_response_keeps_the_reply_waiting(
+    mailbox,
+):
+    from correspondence.staff_items import resolve_item, settle_outcome
+
+    received, item = _reviewed_reply_without_question(mailbox)
+    assert resolve_item(item, **ANSWERED_BY_AGENT)
+    received.refresh_from_db()
+    assert received.status == "awaiting_processing"
+    assert settle_outcome(item) == "no_response_evidence"
+    assert reply_review.response_evidence(received)["response"] == (
+        "unknown_historical_handling"
+    )
+    assert reply_health()["awaiting_processing"] == 1  # still visible as actionable
+    assert not mailbox.app.events.filter(kind="reply_settled_after_review").exists()
+
+
+def test_bbl1_a_second_open_item_keeps_the_reply_waiting(mailbox):
+    from correspondence.staff_items import open_item, resolve_item
+
+    received, item = _reviewed_reply_without_question(mailbox)
+    other = open_item(
+        "agent_outside_authority", item.dedupe_key, application=mailbox.app
+    )
+    assert other.status == "open" and not _link_or_action_owns(received)
+    assert resolve_item(item, **INFORMATIONAL)  # one of two: nothing is pending
+    received.refresh_from_db()
+    assert received.status == "awaiting_processing"
+    assert resolve_item(other, code="reviewed", actor_ref="user:synthetic")
+    # The review duty settles it, so the last item of another reason leaves it for the repair command.
+    assert _command("--apply", "--approval-ref", "synthetic-1")["outcomes"] == {
+        "settled": 1
+    }
+    received.refresh_from_db()
+    assert received.status == "processed"
+
+
+def _link_or_action_owns(message):
+    from correspondence.staff_items import _owned_by_pending_work
+
+    return QuestionReplyLink.objects.filter(
+        inbound_message=message, state="pending"
+    ).exists() or _owned_by_pending_work(message)
+
+
+def test_bbl1_any_queued_running_or_held_action_for_the_reply_keeps_it_waiting(
+    mailbox,
+):
+    from correspondence.staff_items import resolve_item, settle_outcome
+
+    received, item = _reviewed_reply_without_question(mailbox)
+    ref = str(received.public_id)
+    shapes = {
+        "process_reply": ref,
+        "agent_reply": f"{ref}:{'a' * 64}",
+        "interpret_message": f"{ref}:{'b' * 64}",
+        "interpret_reply": f"{ref}:{uuid.uuid4()}:pin",
+        "agent_reply_for_another_message": f"{uuid.uuid4()}:{'a' * 64}",
+    }
+    actions = {
+        name: PendingAction.objects.create(
+            kind=name.removesuffix("_for_another_message"),
+            subject_type="application",
+            subject_id=mailbox.app.public_ref,
+            input_ref=input_ref,
+            idempotency_key=f"bbl1-{name}",
+            status="queued",
+            lease_token=uuid.uuid4(),  # a running row must carry its lease
+            lease_expires_at=timezone.now() + timedelta(hours=1),
+        )
+        for name, input_ref in shapes.items()
+    }
+    assert resolve_item(item, **INFORMATIONAL)  # owned, so it stays waiting
+    foreign = actions.pop("agent_reply_for_another_message")
+    for name, action in actions.items():
+        for status in ("queued", "running", "held"):
+            for other in actions.values():
+                PendingAction.objects.filter(pk=other.pk).update(status="done")
+            PendingAction.objects.filter(pk=action.pk).update(status=status)
+            assert settle_outcome(item) == "still_owned", (name, status)
+            received.refresh_from_db()
+            assert received.status == "awaiting_processing"
+    # Another message's queued action and the reply's own finished ones hold nothing.
+    for status in ("done", "failed", "cancelled"):
+        for other in actions.values():
+            PendingAction.objects.filter(pk=other.pk).update(status=status)
+        assert not _link_or_action_owns(received)
+    assert PendingAction.objects.get(pk=foreign.pk).status == "queued"
+    assert settle_outcome(item) == "settled"
+
+
+def test_bbl1_an_accepted_bound_send_settles_the_reply_on_resolution(
+    mailbox, monkeypatch, settings, reconciled_synthetic_sources
+):
+    """The accepted-response branch of the evidence, not `informational_no_response`: a staff message bound to the
+    resolution by its send ref and accepted by the server after the reply."""
+    from correspondence import staff_actions
+    from correspondence.staff_items import resolve_item
+
+    received = associated_reply_without_questions(mailbox, monkeypatch)
+    settings.CATALYST_MAIL_SENT_FOLDER = "Sent"
+    draft = staff_actions.preview_staff_message(
+        mailbox.app.pk,
+        mailbox.operator,
+        "Synthetic follow-up",
+        "The requested synthetic answer.",
+    )
+    answer = staff_actions.confirm_staff_message(
+        draft.pk, draft.content_sha256, mailbox.operator
+    )
+    run_worker()  # the send goes out against the local fake and is accepted by the server
+    [item] = StaffItem.objects.filter(reason_code="reply_needs_review", status="open")
+    assert resolve_item(
+        item,
+        code="closed_without_outcome",
+        actor_ref="user:synthetic",
+        effects={
+            "reason": "staff_response_accepted",
+            "send_ref": str(answer.send_ref),
+        },
+    )
+    received.refresh_from_db()
+    assert received.status == "processed" and received.processed_at is not None
+    assert mailbox.app.events.filter(kind="reply_settled_after_review").count() == 1
+
+
+def test_bbl1_a_pending_question_link_keeps_the_reply_waiting(mailbox):
+    from correspondence.staff_items import resolve_item
+
+    _, _, received = delivered(mailbox)
+    [item] = StaffItem.objects.filter(reason_code="reply_needs_review")
+    assert QuestionReplyLink.objects.filter(
+        inbound_message=received, state="pending"
+    ).exists()
+    assert resolve_item(item, **INFORMATIONAL)
+    received.refresh_from_db()
+    assert received.status == "awaiting_processing"
+
+
+def test_bbl1_a_dry_run_settles_nothing_and_counts_the_same_as_apply(mailbox):
+    received, item = _reviewed_reply_without_question(mailbox)
+    _pre_bbl1_resolution(item, **INFORMATIONAL)
+    dry = _command()
+    received.refresh_from_db()
+    assert dry["mode"] == "dry_run" and dry["outcomes"] == {"settled": 1}
+    assert received.status == "awaiting_processing"
+    assert not mailbox.app.events.filter(kind="reply_settled_after_review").exists()
+    with pytest.raises(CommandError):
+        call_command("settle_reviewed_replies", "--apply")
+    applied = _command("--apply", "--approval-ref", "synthetic-1")
+    received.refresh_from_db()
+    assert applied["awaiting_processing"] == dry["awaiting_processing"] == 1
+    assert applied["outcomes"] == {"settled": 1}
+    assert received.status == "processed"
+    assert mailbox.app.events.filter(kind="reply_settled_after_review").count() == 1
+    again = _command("--apply", "--approval-ref", "synthetic-1")
+    assert again["awaiting_processing"] == 0 and again["outcomes"] == {}
+
+
+def test_bbl1_the_repair_command_reports_replies_kept_for_lack_of_response_evidence(
+    mailbox,
+):
+    received, item = _reviewed_reply_without_question(mailbox)
+    _pre_bbl1_resolution(item, **ANSWERED_BY_AGENT)
+    for args in ((), ("--apply", "--approval-ref", "synthetic-1")):
+        report = _command(*args)
+        assert report["awaiting_processing"] == 1
+        assert report["outcomes"] == {"no_response_evidence": 1}
+    received.refresh_from_db()
+    assert received.status == "awaiting_processing"
+
+
+def test_bbl1_a_restore_replay_resolves_through_resolve_item_and_settles_by_the_same_rule(
+    mailbox,
+):
+    from types import SimpleNamespace
+
+    from correspondence import restore
+
+    received, item = _reviewed_reply_without_question(mailbox)
+    entry = SimpleNamespace(
+        kind="staff_item_resolved",
+        key=f"item:{item.public_id}",
+        data={"resolution": "answered_by_agent"},
+        seq=1,
+    )
+    assert restore.replay([entry], None)["replayed"] == 1
+    item.refresh_from_db()
+    assert item.status == "resolved"
+    # The journal carries a code, never a response: replay records none, so the reply stays visible.
+    received.refresh_from_db()
+    assert received.status == "awaiting_processing"
+    assert restore.replay([entry], None)["reflected"] == 1
