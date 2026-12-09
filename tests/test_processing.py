@@ -1580,3 +1580,91 @@ def test_9kg100_a_reply_is_judged_against_the_address_verified_now(
     }
     assert state(received) == ("exception", "reply_unverified", "unverified")
     assert StaffItem.objects.get(reason_code="reply_unverified").status == "open"
+
+
+def _reviewed_reply_without_question(env):
+    """A person's reply that answers no open question: only its review item owns it (bbl.1)."""
+    _, _, received = delivered(env)
+    QuestionReplyLink.objects.filter(inbound_message=received).update(
+        state="void_withdrawn"
+    )
+    PendingAction.objects.filter(kind="interpret_reply").update(status="cancelled")
+    [item] = StaffItem.objects.filter(
+        reason_code="reply_needs_review", dedupe_key=f"inbound:{received.public_id}"
+    )
+    return received, item
+
+
+def test_bbl1_resolving_the_last_review_duty_settles_the_reply(mailbox):
+    from correspondence.staff_items import resolve_item
+
+    received, item = _reviewed_reply_without_question(mailbox)
+    received.refresh_from_db()
+    assert received.status == "awaiting_processing"
+    assert resolve_item(item, code="reviewed", actor_ref="user:synthetic")
+    received.refresh_from_db()
+    assert received.status == "processed" and received.processed_at is not None
+    assert mailbox.app.events.filter(kind="reply_settled_after_review").count() == 1
+    assert reply_health()["awaiting_processing"] == 0
+
+
+def test_bbl1_a_reply_stays_waiting_while_anything_still_owns_it(mailbox):
+    from correspondence.staff_items import open_item, resolve_item
+
+    question, _, received = delivered(mailbox)
+    [item] = StaffItem.objects.filter(reason_code="reply_needs_review")
+    # A pending question link: only an outcome for each question settles the reply.
+    assert resolve_item(item, code="reviewed", actor_ref="user:synthetic")
+    received.refresh_from_db()
+    assert received.status == "awaiting_processing"
+    # A second open duty for the same message keeps it waiting after the first resolves.
+    QuestionReplyLink.objects.filter(inbound_message=received).update(
+        state="void_withdrawn"
+    )
+    key = f"inbound:{received.public_id}"
+    other = open_item("unmatched_known_applicant", key, application=mailbox.app)
+    assert other.status == "open"
+    received.refresh_from_db()
+    assert received.status == "awaiting_processing"
+    # Its own queued process_reply still owns it.
+    pr = PendingAction.objects.get(
+        kind="process_reply", input_ref=str(received.public_id)
+    )
+    PendingAction.objects.filter(pk=pr.pk).update(status="queued")
+    assert resolve_item(other, code="reviewed", actor_ref="user:synthetic")
+    received.refresh_from_db()
+    assert received.status == "awaiting_processing"
+
+
+def test_bbl1_the_repair_command_is_a_dry_run_until_applied(mailbox):
+    received, item = _reviewed_reply_without_question(mailbox)
+    # The pre-bbl.1 state: the item was resolved without settling the reply.
+    StaffItem.objects.filter(pk=item.pk).update(status="resolved")
+    out = StringIO()
+    call_command("settle_reviewed_replies", stdout=out)
+    report = json.loads(out.getvalue())
+    received.refresh_from_db()
+    assert report["mode"] == "dry_run" and report["outcomes"] == {"settled": 1}
+    assert received.status == "awaiting_processing"
+    with pytest.raises(CommandError):
+        call_command("settle_reviewed_replies", "--apply")
+    out = StringIO()
+    call_command(
+        "settle_reviewed_replies",
+        "--apply",
+        "--approval-ref",
+        "synthetic-1",
+        stdout=out,
+    )
+    received.refresh_from_db()
+    assert json.loads(out.getvalue())["outcomes"] == {"settled": 1}
+    assert received.status == "processed"
+    out = StringIO()
+    call_command(
+        "settle_reviewed_replies",
+        "--apply",
+        "--approval-ref",
+        "synthetic-1",
+        stdout=out,
+    )
+    assert json.loads(out.getvalue())["outcomes"] == {}

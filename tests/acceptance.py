@@ -512,6 +512,9 @@ P2_CASES = {
     ],
     "TEST-P2-43": [
         "test_processing::test_p2_43_a_persons_reply_holds_interpretation_for_p3_and_asks_staff",
+        "test_processing::test_bbl1_resolving_the_last_review_duty_settles_the_reply",
+        "test_processing::test_bbl1_a_reply_stays_waiting_while_anything_still_owns_it",
+        "test_processing::test_bbl1_the_repair_command_is_a_dry_run_until_applied",
         "test_processing::test_p2_43_correspondence_imports_no_model_client",
         "test_processing::test_p2_43_no_network_outside_the_transports_and_no_interpret_handler",
         "test_processing::test_p3_eligibility_refuses_degraded_or_untrusted_text",

@@ -198,4 +198,60 @@ def resolve_item(
         f"item:{item.public_id}",
         {"reason": item.reason_code, "resolution": code},
     )
+    settle_reviewed_reply(item)
+    return True
+
+
+# bbl.1: review duties tied to one reply. Resolving the last of them is the reply's review outcome.
+REPLY_REVIEW_REASONS = frozenset({"reply_needs_review", "unmatched_known_applicant"})
+
+
+def settle_reviewed_reply(item) -> bool:
+    """Settle a reply to `processed` once its last review duty is resolved (bbl.1).
+
+    A reply stays `awaiting_processing` while anything still owns it: an open item for the same message, a
+    pending question link (only an outcome for each question settles those), or its own queued or held
+    `process_reply` (settling first would make that action skip the reply). Sends nothing. Returns True
+    when this call settled the reply."""
+    from django.db.models.functions import Now
+
+    from workflow.models import PendingAction
+
+    from .models import InboundMessage, QuestionReplyLink
+
+    key = item.dedupe_key or ""
+    if item.reason_code not in REPLY_REVIEW_REASONS or not key.startswith("inbound:"):
+        return False
+    ref = key.removeprefix("inbound:")
+    message = InboundMessage.objects.filter(
+        public_id=ref, status=InboundMessage.Status.AWAITING_PROCESSING
+    ).first()
+    if message is None:
+        return False
+    if StaffItem.objects.filter(dedupe_key=key, status=StaffItem.Status.OPEN).exists():
+        return False
+    if QuestionReplyLink.objects.filter(
+        inbound_message=message, state="pending"
+    ).exists():
+        return False
+    if PendingAction.objects.filter(
+        input_ref=str(message.public_id),
+        kind="process_reply",
+        status__in=("queued", "held"),
+    ).exists():
+        return False
+    if not InboundMessage.objects.filter(
+        pk=message.pk, status=InboundMessage.Status.AWAITING_PROCESSING
+    ).update(status=InboundMessage.Status.PROCESSED, processed_at=Now()):
+        return False
+    if message.application_id:
+        event(
+            message.application,
+            "reply_settled_after_review",
+            {"message": str(message.public_id), "item": str(item.public_id)},
+            actor_type=ApplicationEvent.ActorType.SYSTEM,
+            actor_ref="settle_reviewed_reply",
+        )
+    # No journal entry of its own: a restore replays `staff_item_resolved` through `resolve_item`, which
+    # settles the reply again from the same conditions.
     return True
