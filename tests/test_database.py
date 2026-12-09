@@ -205,6 +205,10 @@ APPROVED_MIGRATIONS = {
         "workflow",
         "0009_source_role_grants",
     ),  # dy7.9.2: the django_history observer's SELECT-only role
+    (
+        "workflow",
+        "0010_source_role_journey_grants",
+    ),  # dy7.11.2: the journey effects' extra column reads for that role
     ("correspondence", "0029_agent_reply"),
     ("correspondence", "0030_address_change"),
     ("correspondence", "0031_mail_erasure_scope"),

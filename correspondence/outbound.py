@@ -642,7 +642,7 @@ class SendMessage:
                 return refuse("knowledge_answer_requires_review")
             if address_change.is_change_message(
                 message
-            ) and not address_change.send_allowed(message, application):
+            ) and not address_change.dispatch_allowed(message, application):
                 return refuse("address_challenge_not_authorized")
             if message.disposition != Disposition.ACTIVE:
                 return skip("message_not_active")

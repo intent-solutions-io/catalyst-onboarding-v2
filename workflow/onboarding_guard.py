@@ -24,21 +24,35 @@ from provisioning.models import CredentialSetup, ProvisioningRequest
 
 from . import ledger
 from . import onboarding_receipts as receipts
-from .onboarding_sources import CONTINUATION
+from .onboarding_sources import (
+    CONTINUATION,
+    MEMBER_SERVICE_REPLY,
+    SERVICE_REPLY,
+    category,
+)
 
 DIRECTORY = Path("/run/catalyst/onboarding-reconciliation")
 HISTORY = "onboarding_history_unverified"
 INVALID = "onboarding_source_evidence_invalid"
+# dy7.11.2: an effect in no registry category (onboarding_sources) is refused outright.
+UNCLASSIFIED = "onboarding_effect_unclassified"
+AMBIGUOUS = "onboarding_identity_ambiguous"
+# dy7.11.2: a staff message to an existing member or a prior mailbox owner is the registry's
+# held effect. The refusal names it, so it reads as a suppression, not a wait for evidence.
+MEMBER_SERVICE_HELD = f"onboarding_held_{MEMBER_SERVICE_REPLY}"
 CREDENTIAL_EFFECTS = {
     "provision_invite",
     "provision_welcome_password",
     "provision_set_password",
 }
 AFTER_CREATE = CREDENTIAL_EFFECTS | {"provision_activate", "initial_welcome"}
-NON_ONBOARDING = {
-    "withdrawal_confirmation",
-    "identity_confirmation",
-}
+# A staff message is routed to one of two registered effects: a service reply to a pre-NDA
+# applicant (discovered) or to a member or later case (held). Both keep the same checks.
+ROUTED = {ApprovedMessage.Kind.STAFF_MESSAGE: (SERVICE_REPLY, MEMBER_SERVICE_REPLY)}
+
+
+def registered(effect):
+    return effect in ROUTED or category(effect) is not None
 
 
 TRUSTED_UID = 0
@@ -92,9 +106,38 @@ def read_receipt(key):
     return data if data is not None else INVALID
 
 
+def hold_active():
+    """Whether the custodian's protected IMMEDIATE_HOLD fences every future lookup.
+
+    A directory that does not exist holds nothing; one that cannot be read or trusted cannot
+    say it does not, so it fences too.
+    """
+    try:
+        directory = os.open(DIRECTORY, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    try:
+        meta = os.fstat(directory)
+        if meta.st_uid != TRUSTED_UID or meta.st_mode & 0o027:
+            return True
+        try:
+            os.stat("IMMEDIATE_HOLD", dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return True
+        return True
+    finally:
+        os.close(directory)
+
+
 def independent_disposition(scope, *, service_reply=False):
+    effect = SERVICE_REPLY if service_reply else scope["effect"]
+    if not registered(effect):
+        return UNCLASSIFIED
     key = receipts.digest(scope)
-    effect = "service_correspondence" if service_reply else scope["effect"]
     data = read_receipt(key)
     if data is None:
         return HISTORY
@@ -226,6 +269,26 @@ def _new_mailbox(application, effect, input_ref):
     )
 
 
+def _member_problem(application, aliases, effect):
+    """An existing member or a first-generation mailbox: a case with history this journey cannot cover."""
+    if (
+        MemberAgreementOnFile.objects.filter(
+            email_key__in=aliases,
+            superseded_at__isnull=True,
+            covers__has_key="user_agreement",
+        ).exists()
+        or application.events.filter(kind="adopted_existing_member").exists()
+        or application.stage == Stage.ACTIVE
+        and effect != "initial_welcome"
+    ):
+        return "onboarding_existing_member"
+    if ImportedRecord.objects.filter(
+        application=application, v1_table="mailbox_account"
+    ).exists():
+        return "onboarding_prior_mailbox"
+    return ""
+
+
 def _mailbox_evidence(requests):
     return requests.filter(
         Q(
@@ -311,6 +374,8 @@ def undispatched_disposition(reason):
 
 def problem(application, effect, *, input_ref="", claim=None, service_digest=""):
     """Recheck local authoritative facts and the exact externally reconciled obligation before effect."""
+    if not registered(effect):
+        return UNCLASSIFIED
     if (
         not application
         or not application.email_key
@@ -341,8 +406,14 @@ def problem(application, effect, *, input_ref="", claim=None, service_digest="")
         .exists()
         or competing_changes.exists()
     ):
-        return "onboarding_identity_ambiguous"
+        return AMBIGUOUS
+    if category(effect) == "exempt":
+        # The seven-source receipt governs onboarding effects. An exempt effect keeps its
+        # identity checks here, the operator's immediate hold, and its own local checks and
+        # duplicate suppression.
+        return INVALID if hold_active() else ""
     service_reply = False
+    member_service = False
     if (
         effect == ApprovedMessage.Kind.STAFF_MESSAGE
         and service_digest
@@ -358,23 +429,17 @@ def problem(application, effect, *, input_ref="", claim=None, service_digest="")
             staff_draft__isnull=False,
             content_sha256=service_digest,
         ).exists()
-    onboarding = effect not in NON_ONBOARDING and not service_reply
-    if onboarding:
-        if (
-            MemberAgreementOnFile.objects.filter(
-                email_key__in=aliases,
-                superseded_at__isnull=True,
-                covers__has_key="user_agreement",
-            ).exists()
-            or application.events.filter(kind="adopted_existing_member").exists()
-            or application.stage == Stage.ACTIVE
-            and effect != "initial_welcome"
-        ):
-            return "onboarding_existing_member"
-        if ImportedRecord.objects.filter(
-            application=application, v1_table="mailbox_account"
-        ).exists():
-            return "onboarding_prior_mailbox"
+    if service_reply:
+        # A reply to an existing member or prior mailbox owner goes out only on the custodian's
+        # independent receipt bound to this exact message (below). Without one it is the held
+        # member effect, named, rather than a wait for source evidence.
+        member_service = bool(
+            _member_problem(application, aliases, effect)
+            or _mailbox_evidence(application.provisioning_requests.all()).exists()
+        )
+    else:
+        if reason := _member_problem(application, aliases, effect):
+            return reason
         if effect in AFTER_CREATE:
             if not _new_mailbox(application, effect, input_ref):
                 return "onboarding_mailbox_delivery_unverified"
@@ -405,7 +470,10 @@ def problem(application, effect, *, input_ref="", claim=None, service_digest="")
             return HISTORY
     if service_reply:
         scope["content"] = service_digest
-    return independent_disposition(scope, service_reply=service_reply)
+    disposition = independent_disposition(scope, service_reply=service_reply)
+    if member_service and disposition == HISTORY:
+        return MEMBER_SERVICE_HELD
+    return disposition
 
 
 def obligation_scope(application, effect, *, input_ref, aliases, action_id):

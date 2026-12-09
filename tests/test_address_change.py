@@ -581,3 +581,46 @@ def test_native_confirmation_keeps_a_new_case_distinct_from_a_confirmed_recipien
         == 1
     )
     assert verified_address(mailbox.app) == NEW
+
+
+def test_dy7112_the_challenge_is_refused_at_dispatch_when_another_case_now_holds_the_new_address(
+    mailbox, runtime_agent
+):
+    """The collision check `start` makes is repeated when Bob's two messages are sent: the other case may have
+    appeared, or been verified at that address, after the change started."""
+    from applications.models import Application
+    from correspondence.outbound import SEND_REFUSED
+    from workflow.models import PendingAction
+
+    _, original = sent_question(mailbox)
+    operator = staff(mailbox, "release-operator", DECISION_MAKER)
+    staff_actions.pause(mailbox.app.pk, operator, "Hold queued delivery")
+    mailbox.imap.deliver(
+        reply(original, sender=NEW, body="My answer, from my other address.")
+    )
+    collect()
+    change = AddressChange.objects.get(application=mailbox.app)
+    Application.objects.create(
+        email=NEW,
+        email_key=NEW,
+        display_name="Synthetic Other",
+        stage="contact_verified",
+    )
+    staff_actions.resume(mailbox.app.pk, operator, "Synthetic resume after collision")
+    run_worker()
+    run_worker()
+    messages = (change.verified_request, change.new_address_challenge)
+    assert not OutboundMessage.objects.filter(approved_message__in=messages).exists()
+    for message in messages:
+        send = PendingAction.objects.get(input_ref=str(message.send_ref))
+        assert (send.status, send.last_error) == (
+            "failed",
+            "address_challenge_not_authorized",
+        )
+        assert StaffItem.objects.filter(
+            application=mailbox.app,
+            approved_message=message,
+            reason_code=SEND_REFUSED,
+            status="open",
+        ).exists()
+    assert not mailbox.app.events.filter(kind="address_change_confirmed").exists()

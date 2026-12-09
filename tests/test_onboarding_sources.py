@@ -143,6 +143,10 @@ def _streams(source, r):
                 "input": r["input"],
                 "state": "pending_first_challenge"
                 if r["effect"] == sources.VERIFY
+                or (
+                    r["effect"] == sources.RECEIPT
+                    and r.get("stage") != "contact_verified"
+                )
                 else "confirmed_recipient",
             }
         ]
@@ -255,13 +259,18 @@ def _streams(source, r):
                 ("custody", "document_verified"),
             ):
                 rows[stream].append({**instrument, "state": state})
-    if source == "correspondence" and r["effect"] == sources.QUESTION:
+    if source == "correspondence" and r["effect"] in (
+        sources.QUESTION,
+        sources.SERVICE_REPLY,
+    ):
         rows["frozen"] = [
             {
                 "case": r["case"],
                 "input": r["input"],
                 "content": r["content"],
-                "kind": "question",
+                "kind": "question"
+                if r["effect"] == sources.QUESTION
+                else "staff_message",
             }
         ]
     return rows
@@ -459,6 +468,95 @@ def _qualifies(role, r, streams):
 def _refuses(role, r, streams):
     with pytest.raises(ValueError):
         _qualifies(role, r, streams)
+
+
+@pytest.mark.parametrize("effect", sorted(sources.JOURNEY))
+def test_dy7112_journey_sources_accept_the_first_time_obligation_and_refuse_history(
+    effect,
+):
+    """dy7.11.2: the six external sources apply the first verification's rules to every journey effect: every
+    stream empty except one identity `current` row in the effect's state (the service reply also has its one frozen
+    reply). Another case, an alias, a conflict, a revocation, a wrong identity state or any other record refuses."""
+    r = _request(effect)
+    first = effect in (sources.VERIFY, sources.RECEIPT)
+    for role in sources.STREAMS:
+        streams = _streams(role, r)
+        _qualifies(role, r, streams)
+        for stream, rows in streams.items():
+            # Any other record in any stream, the custodian's own or an unrelated one, refuses.
+            _refuses(role, r, {**streams, stream: [*rows, {"unknown": "record"}]})
+            if rows:
+                _refuses(role, r, {**streams, stream: []})
+    identity = _streams("identity", r)
+    (current,) = identity["current"]
+    for changed in (
+        {"case": "another-synthetic-case"},
+        {"identities": receipts.digest(["other.invalid"])},
+        {"input": "another-input"},
+        {"state": "confirmed_recipient" if first else "pending_first_challenge"},
+        {"state": 0},
+    ):
+        _refuses("identity", r, {**identity, "current": [{**current, **changed}]})
+    for stream in ("aliases", "conflicts", "revocations"):
+        _refuses("identity", r, {**identity, stream: [{"case": r["case"]}]})
+    _refuses("identity", r, {**identity, "current": [current, current]})
+    if effect == sources.SERVICE_REPLY:
+        reply = _streams("correspondence", r)
+        (frozen,) = reply["frozen"]
+        for changed in (
+            {"kind": "question"},
+            {"content": receipts.digest("other reply")},
+            {"case": "another-synthetic-case"},
+        ):
+            _refuses("correspondence", r, {**reply, "frozen": [{**frozen, **changed}]})
+        _refuses("correspondence", {**r, "content": "not-a-digest"}, reply)
+    # The membership, mailbox and agreements custodians find nothing at all for a first-time obligation.
+    for role in ("membership", "mailbox", "agreements", "flask_history"):
+        assert not any(_streams(role, r).values())
+
+
+@pytest.mark.parametrize(
+    "stage,state,other",
+    [
+        ("submitted", "pending_first_challenge", "confirmed_recipient"),
+        ("contact_verified", "confirmed_recipient", "pending_first_challenge"),
+    ],
+)
+def test_dy7112_the_receipt_expects_the_identity_state_of_the_stage_its_request_names(
+    stage, state, other
+):
+    """The receipt may go out before or after the challenge is answered. The identity custodian attests the state
+    that matches the stage the request names, and the other state refuses."""
+    r = {**_request(sources.RECEIPT), "stage": stage}
+    identity = _streams("identity", r)
+    (current,) = identity["current"]
+    assert current["state"] == state
+    for role in sources.STREAMS:
+        _qualifies(role, r, _streams(role, r))
+    _refuses("identity", r, {**identity, "current": [{**current, "state": other}]})
+    # A request that names no stage is the earlier one: the later state refuses.
+    if stage == "contact_verified":
+        bare = _request(sources.RECEIPT)
+        _refuses("identity", bare, identity)
+
+
+def test_dy7112_the_registry_classifies_every_effect_once_with_a_reason():
+    names = [*sources.DISCOVERED, *sources.HELD, *sources.EXEMPT]
+    assert len(names) == len(set(names))
+    assert set(sources.DISCOVERED) == sources.EFFECTS
+    for effect in names:
+        assert sources.category(effect) in sources.CATEGORIES
+    assert sources.category("not_a_registered_effect") is None
+    for category in sources.CATEGORIES.values():
+        assert all(
+            isinstance(reason, str) and reason.strip() for reason in category.values()
+        )
+    # Exempt and held effects are never requested: a discovery batch naming one is refused.
+    for effect in (*sources.HELD, *sources.EXEMPT):
+        with pytest.raises(ValueError):
+            _qualifies(
+                "identity", _request(effect), _streams("identity", _request(effect))
+            )
 
 
 CONTINUATION_REQUESTS = [
@@ -858,3 +956,55 @@ def test_discovery_wraps_without_mutating_native_obligations(
         cycle.native(r)
     assert cycle.discover(cfg)["requested"] == 1
     assert sources.load_batch(cfg)["requests"][0]["action"] == second.pk
+
+
+def test_dy7112_discovery_logs_and_counts_each_refusal_by_code_without_personal_data(
+    tmp_path, client, monkeypatch, privileged_reset, caplog
+):
+    import logging
+    import uuid
+
+    from applications.models import Application
+    from tests.test_intake import post
+    from workflow.management.commands import catalyst_onboarding_cycle as cycle
+    from workflow.models import PendingAction
+
+    monkeypatch.setattr(receipts, "RUNTIME_OWNER", os.geteuid())
+    queue = tmp_path / "batch"
+    queue.mkdir(mode=0o700)
+    cfg = {"batch_directory": queue, "limit": 128}
+    assert post(client, email="one@example.test").status_code == 302
+    app = Application.objects.get()
+    # One row that finds no case, and one whose case is no longer where a receipt can follow.
+    for ref in (uuid.uuid4(), app.public_ref):
+        PendingAction.objects.create(
+            kind=sources.RECEIPT,
+            subject_type="application",
+            subject_id=ref,
+            input_ref=str(uuid.uuid4()),
+            idempotency_key=f"synthetic-receipt:{ref}",
+        )
+    owner = privileged_reset.connect("owner", autocommit=True)
+    owner.execute(
+        "UPDATE applications_application SET stage = 'withdrawn' WHERE id = %s",
+        [app.pk],
+    )
+    with caplog.at_level(logging.INFO, logger=cycle.logger.name):
+        result = cycle.discover(cfg)
+    assert result["examined"] == 3 and result["requested"] == 1
+    assert result["refused"] == {"DoesNotExist": 1, "ValueError": 1}
+    logged = sorted(
+        record.getMessage()
+        for record in caplog.records
+        if record.getMessage().startswith("discovery refused")
+    )
+    assert logged == [
+        f"discovery refused: {sources.RECEIPT} DoesNotExist",
+        f"discovery refused: {sources.RECEIPT} ValueError",
+    ]
+    assert (
+        "one@example.test" not in caplog.text and str(app.public_ref) not in caplog.text
+    )
+    # With nothing refused the result says so.
+    PendingAction.objects.filter(kind=sources.RECEIPT).update(status="cancelled")
+    assert cycle.discover(cfg)["refused"] == {}

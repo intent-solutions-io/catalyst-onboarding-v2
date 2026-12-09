@@ -815,6 +815,7 @@ class SendWithdrawalLink(_Action):
                         ),
                     )
                     return
+            from correspondence.staff_items import open_item
             from workflow import onboarding_guard
 
             problem = onboarding_guard.before_dispatch(
@@ -824,7 +825,19 @@ class SendWithdrawalLink(_Action):
                 claim=claim,
             )
             if problem:
-                ledger.finish(claim, self, status=Status.HELD, error=problem)
+                write = None
+                if problem == onboarding_guard.AMBIGUOUS:
+                    # An identity another case also claims: a person decides, so the privacy
+                    # request does not sit held and unseen.
+                    write = lambda: open_item(  # noqa: E731
+                        "agent_operational_blocker",
+                        f"withdrawal:{row.public_id}:{problem}",
+                        application=row.application,
+                        pending_action_id=claim.id,
+                    )
+                ledger.finish(
+                    claim, self, status=Status.HELD, error=problem, write=write
+                )
                 return
             WithdrawalConfirmation.objects.filter(pk=row.pk).update(
                 state="uncertain", updated_at=Now()

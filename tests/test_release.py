@@ -152,7 +152,7 @@ def test_6b10_release_facts_read_back_from_the_database(p2):
     receipt = json.loads(out.getvalue())
     assert (
         receipt["migrations_pending"] == 0
-        and receipt["schema_heads"]["workflow"] == "0009_source_role_grants"
+        and receipt["schema_heads"]["workflow"] == "0010_source_role_journey_grants"
     )
     assert set(receipt) == {
         "commit",
@@ -512,14 +512,14 @@ def test_9kg_38_the_drill_reverts_n_plus_one_to_n_on_the_expanded_schema_and_ref
     forward-only, as the drill's does), and the script reverts through the wrapper with the data checked."""
     for app in release.APPS:
         (tmp_path / app / "migrations").mkdir(parents=True)
-    (tmp_path / "workflow" / "migrations" / "0010_expand.py").write_text(
+    (tmp_path / "workflow" / "migrations" / "0011_expand.py").write_text(
         drill_migration("expand_migration")
     )
-    (tmp_path / "workflow" / "migrations" / "0011_contract.py").write_text(
+    (tmp_path / "workflow" / "migrations" / "0012_contract.py").write_text(
         drill_migration("contract_migration")
     )
     assert release.contracting(tmp_path, baseline={}) == {
-        "workflow.0011_contract": ["RemoveField"]
+        "workflow.0012_contract": ["RemoveField"]
     }
     drill = (ROOT / "scripts" / "deploy_drill.sh").read_text()
     steps = [
@@ -530,11 +530,11 @@ def test_9kg_38_the_drill_reverts_n_plus_one_to_n_on_the_expanded_schema_and_ref
             '"$adapters/predeploy.sh" "$n"',
             'wrapper "$n"',
             '"$adapters/smoke.sh"\ncheck "the schema was not rolled back',
-            'FORWARD_ONLY: frozenset[str] = frozenset({\\"workflow.0011_contract\\"})',
+            'FORWARD_ONLY: frozenset[str] = frozenset({\\"workflow.0012_contract\\"})',
             'wrapper "$contract"',
             "op revert-across-contract",
             'wrapper "$expand"; rc=$?\ncheck "a revert across a forward-only migration is refused',
-            "workflow.0011_contract.*restore instead",
+            "workflow.0012_contract.*restore instead",
         )
     ]
     assert (
