@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+November 8 to December 9, 2026 (PRs #205 to #284): the agent-staffed onboarding workflow, first-generation continuity, the numbered audit remediations A01 to A21 and governance records G01 to G12, independent recovery, and the OR03 historical-source guard with continuation evidence. Production still serves an earlier release; deploying current `main` waits on seven-source commissioning and the recovery gates (AAR 137).
+
 Phases P1 to P5 are implemented and accepted for synthetic work: GATE-S1 (2026-10-11, D-26), GATE-P2 (2026-10-13,
 D-33), GATE-P3 (2026-10-17, D-36) and GATE-P4 (2026-10-18, D-45), each recorded in `000-docs/011` section 4. P5 is
 built against a local fake of the documented MXroute operations (PRs #53 to #56). GATE-P5 was signed off for synthetic
@@ -30,6 +32,33 @@ only an already-merged, CI-green commit of `main` without committing or pushing 
 
 ### Added
 
+- Bob's onboarding agent:
+  - the authority matrix, with Bob's own account and actor type (#221);
+  - re-sending expired links, closing unverified and inactive cases, and acting on a stated withdrawal (#224);
+  - two-sided confirmation of a new applicant address (#226);
+  - knowledge-base answers checked twice, with everything else handed to a person (#227);
+  - the case coordinator, the fifteen-minute reconciler, the case timeline and the owner digest (#228);
+  - the owner's directive run as end-to-end scenarios (#232).
+- First-generation continuity:
+  - existing first-generation members attach as active cases (#207);
+  - reviewed imported cases continue on the normal assessment path (#222);
+  - first-generation identity and agreement ownership are preserved (A15, #255).
+- Agreement custody, privacy, retention and subject-bound erasure (A11, #248). The worker deletes an erased person's mail copies for the mail handoffs (#233).
+- Verification of native community onboarding from intake to credential delivery (#239).
+- Recovery and operations:
+  - the inbox collector recovery runbook (#215);
+  - the outage wait before setting a mailbox password, with the reopen command (#219);
+  - independent recovery and operational assurance (A12.1, #250; A12.3, #252);
+  - application health connected to the estate alert route (#251);
+  - sealed journal operations bound to isolated source privileges, an audit of command outcomes without payloads, and verifier retrieval bound to the scoped receiver (#274 to #276).
+- Duplicate-onboarding protection:
+  - backlog accounting and duplicate checks (A13, #253);
+  - historical-source publication for initial verification (#280);
+  - recovery of clarification handoffs, with source and release controls (OR03.1, #281);
+  - staff intervention bound to authenticated evidence and delivery receipts (OR03.2, #282);
+  - an authenticated admission executed through the existing worker (OR03.3, #283);
+  - continuation evidence, so an applicant already in progress clears the guard against their own history only (#284).
+- Company addresses in the staff application directory (#208).
 - Initial project setup with full governance
 - README, LICENSE, CODE_OF_CONDUCT, CONTRIBUTING, SECURITY, SUPPORT
 - Docs CI (Markdown lint, index completeness) and a release workflow, inert at the time (since replaced; see above)
@@ -283,6 +312,29 @@ only an already-merged, CI-green commit of `main` without committing or pushing 
 
 ### Changed
 
+- Assessment:
+  - the marker set tells technical prose from injected instructions (#223);
+  - provider failures are retried for a day, and the model timeout is 120 seconds (#225);
+  - a rejected answer is asked once more, with the failing schema fields recorded (#216);
+  - a list the model wrote another way is read correctly, and how a refused answer ended is recorded (#218);
+  - the model is told who accepted each answer (#235);
+  - cases with no claims move on to assessment (#234);
+  - per-answer evidence is frozen and model repairs are fenced (A10, #247);
+  - operator activation is linked to its queued work (#243).
+- Correspondence:
+  - a threaded reply from the verified address is trusted, and a held reply is checked again (#214);
+  - unmatched mail is filed by rule (#234);
+  - consequential mail is bound to verified applicant intent (A09, #246);
+  - mailbox holds are bound to reviewed correspondence (#237).
+- Workflow:
+  - an unverified case past intake waits on the applicant (#230);
+  - internal bookkeeping items and a refused clarification draft no longer hold an applicant (#236);
+  - Bob's delegated boundaries are enforced (A05, #242);
+  - concurrent obligations are reconciled (A07, #244);
+  - lifecycle evidence is preserved across closure and recovery (A08, #245);
+  - provider cancellation is guarded (A17, #257).
+- Dependencies: eight Python packages (#213) and the GitHub Actions group (#212).
+- Records: the README now describes the system as built (#220). Added the governance and audit records A01 to A21 and G01 to G12, the shared project and integration records, and the recovery commissioning reports (#238, #240, #241, #256, #258 to #273, #277 to #279).
 - Public page copy (bead `bgl.24`): the request form states the terms of joining (free to apply, reviewed, mutual NDA
   and User Agreement, company mailbox for the CCA: Foundations registration, exam fee paid by the member, no
   employment, work, certification or partner-program guarantee); the received page names the receipt sender and the
@@ -302,6 +354,11 @@ only an already-merged, CI-green commit of `main` without committing or pushing 
 
 ### Fixed
 
+- Mailbox collection recovers after a temporary connection outage (#209).
+- The queue backlog signal leaves out actions for paused subjects (#205).
+- The required image scan passes again: zlib1g (#206) and openssl-4.0 (#231).
+- The owner can record approvals for the knowledge-base purposes (#229).
+- A release preserves erasure containment and reconciles retention reviews (#249).
 - Legacy handover no longer depends on the CRM projection queued by import or staff audit events.
   Review, envelope adoption, release and mailbox reconciliation preserve CRM work and its independent
   retries even when a worker claims it during handover; conflicting onboarding work still blocks.
