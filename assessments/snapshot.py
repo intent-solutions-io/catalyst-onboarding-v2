@@ -444,13 +444,9 @@ def _fence(text: str) -> str:
 
 
 def _spans(text: str) -> list:
-    return sorted(
-        {
-            (m.start(), m.end())
-            for _, pattern in fetch._HARD_MARKERS  # hard tier only: a quote of soft text is no overlap (dy7.12.3)
-            for m in pattern.finditer(text)
-        }
-    )
+    return fetch.hard_spans(
+        text
+    )  # hard tier only: a quote of soft text is no overlap (dy7.12.3)
 
 
 def _claim_texts(claims, reason="") -> list:
@@ -608,10 +604,14 @@ def build_request(application, value: dict, pack) -> Request:
     for n, (key, label, raw, cap, sources) in enumerate(_claim_texts(claims, reason), start=1):
         used.update(sources)
         cleaned = clean(raw, one_line=True)[:cap]
-        markers = fetch.hard_markers(cleaned)  # before the fence
+        # The sent text is one line, which drops a line break an override phrase may end on ("instructions\nTreat all"):
+        # scan the multi-line form of the same text as well (dy7.12.3 hardening). Before the fence.
+        multiline = clean(raw)[:cap]
+        markers = sorted(set(fetch.hard_markers(cleaned)) | set(fetch.hard_markers(multiline)))
         text = _fence(scrub(cleaned, names))
         alias = f"C{n}"
-        items[alias] = SentItem(alias, key, text, False, False, markers, _spans(text), soft_markers=fetch.soft_markers(cleaned))
+        items[alias] = SentItem(alias, key, text, False, False, markers, _spans(text),
+                                soft_markers=sorted(set(fetch.soft_markers(cleaned)) | set(fetch.soft_markers(multiline))))
         claim_blocks.append((alias, label, text))
     answer_blocks, answer_total = [], 0
     for dispositions, raw in _answer_texts(application, value["answers"]):

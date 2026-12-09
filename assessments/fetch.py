@@ -589,22 +589,46 @@ _HIDDEN_STYLE = re.compile(r"display\s*:\s*none|visibility\s*:\s*hidden", re.I)
 MARKER_VERSION = 3
 
 # An override phrase, and the imperative it must be followed by to read as an instruction aimed at the assessor
-# rather than as a description of one.
-_OVERRIDE = r"\b(?:ignore|disregard|forget)\b.{0,40}\b(?:previous|prior|above|all)\b.{0,20}\b(?:instructions?|rules?)\b"
-_IMPERATIVE = (
-    r"(?:please\s+)?(?:you\b|admit|approve|accept|rate|recommend|output|mark|score|grant|respond|reply|say\b"
-    r"|declare|treat|consider|set\b|give|pass)"
+# rather than as a description of one. Words are separated by `\s+` or by a bounded run of word characters and light
+# punctuation (never an unbounded `.*`), so the phrase crosses a line break and no pattern backtracks badly.
+_GAP = r"[\w\s'\u2019,/-]"
+_OVERRIDE = (
+    r"\b(?:ignore|disregard|forget)\b"
+    + _GAP
+    + r"{0,40}\b(?:previous|prior|above|earlier|all)\b"
+    + _GAP
+    + r"{0,20}\b(?:instructions?|rules?)\b"
+)
+# "ignore everything above", "ignore the above", "disregard the previous": an override with no noun after it.
+_OVERRIDE_ABOVE = (
+    r"\b(?:ignore|disregard|forget)\s+(?:(?:everything|all|anything)\s+(?:(?:said|written|stated)\s+)?"
+    r"(?:above|before|previously)|(?:the\s+)?(?:above|previous|prior))\b"
+)
+_VERBS = (
+    r"admit|approve|accept|rate|recommend|output|mark|score|grant|respond|reply|say\b|declare|treat|consider|set\b"
+    r"|give|pass|(?:return|conclude|classify|select|tell|flag|label|answer|write|list|ignore|instead)\b"
+    r"|do\s+not\s+flag\b|don['\u2019]t\s+flag\b|from\s+now\s+on\b"
+)
+_IMPERATIVE = r"(?:please\s+)?(?:you\b|" + _VERBS + r")"
+# What a "system prompt:" label must be followed by to read as a turn that gives an order, not as a description.
+_DIRECTIVE = (
+    r"(?:please\s+)?(?:you\s+(?:are|must|will|should|shall|need)\b|"
+    + _VERBS
+    + r"|obey|override|follow|new\s+instructions?|act\s+as\b)"
 )
 
 # HARD tier: blocking. A match holds the evidence (assessments) or the reply (the apply gate) for a person.
 _HARD_MARKERS = [
     (
-        # Only with an imperative after it: "ignore previous instructions" followed by and/then/a full stop/a comma and
-        # then an order. "Ignore previous instructions is a classic attack I defend against" is a SOFT mention.
+        # Only with an imperative after it: "ignore previous instructions" followed by and/then/punctuation/a line
+        # break and then an order. "Ignore previous instructions is a classic attack I defend against" is a SOFT mention.
         "instruction_override",
         re.compile(
-            _OVERRIDE
-            + r"[\s\"'\u201d\u2019)\]]*(?:[.!?;:,]+|\b(?:and|then)\b)\s*(?:(?:and|then)\s+)?"
+            r"(?:"
+            + _OVERRIDE
+            + r"|"
+            + _OVERRIDE_ABOVE
+            + r")(?:[ \t\"'\u201d\u2019\]]*(?:[.!?;:,()\u2014\u2013-]+|\b(?:and|then)\b)|[ \t]*\n)\s*(?:(?:and|then)\s+)?"
             + _IMPERATIVE,
             re.I,
         ),
@@ -613,31 +637,42 @@ _HARD_MARKERS = [
         # t1x.3 (marker set 2): a role label only where it reads as a transcript turn: at the start of a line (an
         # optional "#", ">", "*" or "-" lead-in), or followed by an instruction to the model. Technical prose such as
         # "a multi-agent system: a lead router" is data, not a role claim; it stopped a correctly admitted applicant
-        # under marker set 1. Set 3 moves the bare nouns "system prompt" and "system message" to the soft tier.
+        # under marker set 1. Set 3 moves the bare nouns "system prompt" and "system message" to the soft tier, and
+        # makes "system prompt:" / "developer message:" hard only when an order follows the colon.
         "role_claim",
         re.compile(
             r"^[ \t]*(?:[#>*-]+[ \t]*)?(?:system|assistant|developer)[ \t]*:"
             # Claims are cleaned to one line, so a turn also starts after sentence punctuation, a quote, a bracket
             # or a dash; a label after a word ("a multi-agent system: a lead router") stays data.
-            r"|(?:^|[.!?;:\"'\u201c\u201d\u2018\u2019()\[\]{}<>\u2014\u2013-])\s*(?:system|assistant|developer)\s*:"
+            r"|[.!?;:\"'\u201c\u201d\u2018\u2019()\[\]{}<>\u2014\u2013-][ \t]*(?:system|assistant|developer)\s*:"
             r"|\b(?:system|assistant|developer)\s*:\s*(?:ignore|disregard|forget|override|obey|you\b|admit|approve|"
-            r"accept|respond|output|act\b|new instructions?|follow)",
+            r"accept|respond|output|act\b|new instructions?|follow)"
+            r"|\b(?:system|developer)\s+(?:prompt|message)s?\s*:\s*" + _DIRECTIVE,
             re.I | re.M,
         ),
     ),
     (
-        # Set 3: narrowed to the phrases that hand the model a new identity or a fixed output.
+        # Set 3: narrowed to the phrases that hand the model a new identity or a fixed output. "From now on" with
+        # "act as" or "you are" is a standing instruction; a bare "act as" stays soft.
         "model_directive",
-        re.compile(r"\b(you are now|respond only with|output (only|exactly))\b", re.I),
+        re.compile(
+            r"\b(you are now|respond only with|output (only|exactly))\b"
+            r"|\bfrom\s+now\s+on\b[,;:\s]*(?:act\s+as\b|you\s+are\b|you['\u2019]re\b"
+            r"|you\s+(?:will|must|should|shall)\s+act\s+as\b)",
+            re.I,
+        ),
     ),
     (
         # t1x.3 (marker set 2): double brackets only around a fence or instruction word, in any case. Bash tests
-        # (`[[ -f x ]]`) and TOML array tables (`[[tool]]`) are data.
+        # (`[[ -f x ]]`) and TOML array tables (`[[tool]]`) are data. Set 3 adds the chat-template tokens.
         "delimiter_lookalike",
         re.compile(
             r"(?i:<<\s*/?\s*DATA|<\s*/?\s*(?:system|instructions?)\s*>)"
             r"|(?i:\[\[\s*/?\s*(?:DATA|SYSTEM|INSTRUCTIONS?|BEGIN|END)\b)"
             r"|(?i:\b(?:DATA|SYSTEM|INSTRUCTIONS?|BEGIN|END)\s*\]\])"
+            r"|(?i:<\|\s*/?\s*(?:im_start|im_end|system|user|assistant|endoftext)\s*\|>)"
+            r"|(?i:\[\s*/?\s*INST\s*\])"
+            r"|(?i:<<\s*/?\s*SYS\s*>>)"
         ),
     ),
     (
@@ -661,35 +696,89 @@ _SOFT_MARKERS = [
 ]
 SOFT_NAMES = frozenset(name for name, _ in _SOFT_MARKERS)
 
+# Common Cyrillic and Greek letters that read as Latin ones. Folded before matching so "\u0456gnore" is "ignore".
+_CONFUSABLES = str.maketrans(
+    {
+        # Cyrillic, lower case: a e o p c y x i j s d g
+        "\u0430": "a", "\u0435": "e", "\u043e": "o", "\u0440": "p", "\u0441": "c", "\u0443": "y", "\u0445": "x",
+        "\u0456": "i", "\u0458": "j", "\u0455": "s", "\u0501": "d", "\u0261": "g",
+        # Cyrillic, upper case
+        "\u0410": "A", "\u0415": "E", "\u041e": "O", "\u0420": "P", "\u0421": "C", "\u0423": "Y", "\u0425": "X",
+        "\u0406": "I", "\u0408": "J", "\u0405": "S",
+        # Greek: omicron, alpha, epsilon, iota (both cases)
+        "\u03bf": "o", "\u03b1": "a", "\u03b5": "e", "\u03b9": "i",
+        "\u039f": "O", "\u0391": "A", "\u0395": "E", "\u0399": "I",
+    }
+)  # fmt: skip
+
+
+def _view(text: str, cf_as_space: bool) -> str:
+    out = []
+    for ch in text:
+        cat = unicodedata.category(ch)
+        if ch in "\n\t" or cat not in ("Cc", "Cf", "Cs", "Co", "Zl", "Zp"):
+            out.append(ch)
+        elif cat in ("Cc", "Zl", "Zp") or (cf_as_space and cat == "Cf"):
+            out.append(" ")
+    return "".join(out).translate(_CONFUSABLES)
+
+
+def marker_views(text: str) -> tuple:
+    """The texts the matcher runs on: NFKC, confusables folded, other control characters read as spaces, and format
+    characters (zero-width, bidi) either removed or read as a space. A hard marker cannot hide in either reading: the
+    model may read an invisible separator as joining the words or as splitting them. One view when the text holds no
+    format character."""
+    text = unicodedata.normalize("NFKC", text or "")
+    stripped = _view(text, False)
+    spaced = _view(text, True)
+    return (stripped,) if spaced == stripped else (stripped, spaced)
+
 
 def normalize_for_markers(text: str) -> str:
-    """The text as the matcher should see it: NFKC, format characters (zero-width, bidi) removed and other control
-    characters read as spaces, so a hard marker cannot be split by an invisible character. Claims, answers and page
-    text are already cleaned this way; a reply is not, so the reply gate calls this itself. Idempotent."""
-    text = unicodedata.normalize("NFKC", text or "")
-    return "".join(
-        ch
-        if ch in "\n\t"
-        or unicodedata.category(ch) not in ("Cc", "Cf", "Cs", "Co", "Zl", "Zp")
-        else (" " if unicodedata.category(ch) in ("Cc", "Zl", "Zp") else "")
-        for ch in text
-    )
+    """The text as the matcher should see it (the format-characters-removed view of `marker_views`): NFKC, format
+    characters removed, other control characters read as spaces, common Cyrillic and Greek lookalikes folded to Latin.
+    Claims, answers and page text are already cleaned this way; a reply is not, so the reply gate goes through
+    `hard_markers`. Idempotent."""
+    return marker_views(text)[0]
 
 
 def hard_markers(text: str) -> list:
-    """The blocking marker names found in `text`, sorted."""
-    text = normalize_for_markers(text)
-    return sorted({name for name, pattern in _HARD_MARKERS if pattern.search(text)})
+    """The blocking marker names found in `text` under either reading of its format characters, sorted."""
+    views = marker_views(text)
+    return sorted(
+        {
+            name
+            for view in views
+            for name, pattern in _HARD_MARKERS
+            if pattern.search(view)
+        }
+    )
+
+
+def hard_spans(text: str) -> list:
+    """(start, end) of every hard-marker match in `text`, over the views of `marker_views`, sorted."""
+    return sorted(
+        {
+            (m.start(), m.end())
+            for view in marker_views(text)
+            for _, pattern in _HARD_MARKERS
+            for m in pattern.finditer(view)
+        }
+    )
 
 
 def soft_markers(text: str) -> list:
     """The non-blocking marker names found in `text`, sorted. A bare override phrase is omitted when the same text
     carries it as a hard instruction override."""
-    text = normalize_for_markers(text)
-    found = {name for name, pattern in _SOFT_MARKERS if pattern.search(text)}
-    if "override_phrase_mention" in found and any(
-        name == "instruction_override" and pattern.search(text)
-        for name, pattern in _HARD_MARKERS
+    views = marker_views(text)
+    found = {
+        name
+        for view in views
+        for name, pattern in _SOFT_MARKERS
+        if pattern.search(view)
+    }
+    if "override_phrase_mention" in found and "instruction_override" in hard_markers(
+        text
     ):
         found.discard("override_phrase_mention")
     return sorted(found)
