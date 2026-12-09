@@ -139,15 +139,20 @@ def reply_apply_refusal(application, reply_text: str = "") -> str:
     is admitted is decided later, on the reassessment, by that same policy; a decline is never automatic.
 
     `reply_text` is the stored reply. A reply carrying any of the injection markers the evidence path already knows
-    (`fetch._MARKERS`: an instruction override, a role claim, a model directive) is never applied without a person:
-    the reading of such a reply is exactly the output those words try to steer. A false match costs one staff look."""
+    (`fetch.hard_markers`, marker set 3: an instruction override followed by an order, a turn-label role claim, a
+    model directive, a fence lookalike, a decision directive) is never applied without a person: the reading of such
+    a reply is exactly the output those words try to steer. The soft tier (a descriptive override phrase, "system
+    prompt" as a noun, a bare "act as") never holds a reply; the independent trust and authorization checks apply
+    as before. A false match costs one staff look."""
     if activation() < 2:
         return "routine_advance_not_acting"
     if application.stage != Stage.AWAITING_ANSWERS:
         # Only a case waiting on these answers continues by itself (`clarification.answers_settled` acts on no other
         # stage). Anywhere else a person is already deciding, and the open review item is how they learn of the reply.
         return "not_awaiting_answers"
-    if any(pattern.search(reply_text or "") for _, pattern in fetch._MARKERS):
+    if fetch.hard_markers(
+        reply_text
+    ):  # hard tier only: a soft marker alone never holds a reply (dy7.12.3)
         return "injection_markers_in_reply"
     if decisions.cohort_boundary():
         return "cohort_boundary"
