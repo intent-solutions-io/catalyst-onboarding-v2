@@ -292,7 +292,11 @@ def test_required_checks_preserve_parallel_fast_feedback_and_complete_evidence()
     # 6dt.32.1 and 6dt.32.3: the plan job never fails open, and the runtime job accepts a skipped shard set only for
     # a reuse on a main push, with an unknown lane refused.
     assert 'test "$PLAN_RESULT" = success' in runtime
-    assert 'full|docs) test "$SHARDS_RESULT" = success ;;' in runtime
+    assert 'full) test "$SHARDS_RESULT" = success ;;' in runtime
+    assert (
+        'docs) test "$SHARDS_RESULT" = success && test "$GITHUB_EVENT_NAME" = pull_request ;;'
+        in runtime
+    )
     assert (
         'reuse) test "$SHARDS_RESULT" = skipped && test "$GITHUB_EVENT_NAME" = push'
         in runtime

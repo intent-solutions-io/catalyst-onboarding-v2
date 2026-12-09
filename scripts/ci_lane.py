@@ -10,7 +10,7 @@ Owner authorization 2026-12-09. Three lanes, all reported under the unchanged re
   main is reuse or full.
 * ``reuse`` (push to main only): the pushed tree is byte-identical to the tree a merged same-repository pull
   request's latest CI run tested, and every claim of that run's receipt is cross-checked with GitHub's own records
-  (the run's pull request and base, the tested commit's tree and parents, the jobs' steps). The runtime job verifies
+  (the run's head SHA and branch, the tested commit's tree and parents, the jobs' steps). The runtime job verifies
   all of it again and records a reuse receipt.
 
 The classifier runs from the protected base on pull requests (``git show <base>:scripts/ci_lane.py``), so a
@@ -233,7 +233,7 @@ def reuse_decision(facts):
         or facts["head_tree"] != tree
     ):
         return "", "the pull request head tree differs from the pushed tree"
-    # Fork heads are refused (fail closed): GitHub omits pull_requests[] for them, so the binding below is unprovable.
+    # Fork heads are refused (fail closed): the binding below relies on a same-repository head branch.
     if ((pr.get("head") or {}).get("repo") or {}).get("full_name") != REPO:
         return "", "the pull request head is not in this repository"
     runs = [
@@ -255,16 +255,14 @@ def reuse_decision(facts):
         run.get("head_repository") or {}
     ).get("full_name") != REPO:
         return "", "the CI run or its head belongs to another repository"
-    bound = [
-        p
-        for p in run.get("pull_requests") or []
-        if p.get("number") == pr.get("number")
-        and (p.get("base") or {}).get("ref") == "main"
-        and (p.get("base") or {}).get("sha") == base_sha
-        and (p.get("head") or {}).get("sha") == head
-    ]
-    if len(bound) != 1:
-        return "", "the CI run is not bound to this pull request against its main base"
+    # The run is bound to the merged pull request by its own head, not by run.pull_requests[]: GitHub lists only
+    # open pull requests there, so it is empty once the PR merges. ci.yml triggers pull_request for base main only,
+    # so a same-repository pull_request run for this head SHA and head branch was a run against main; the tested
+    # merge commit's parents (checked below) then pin it to this PR's head and to main history.
+    if not (pr.get("head") or {}).get("ref") or run.get("head_branch") != (
+        pr.get("head") or {}
+    ).get("ref"):
+        return "", "the CI run's head branch is not the pull request's head branch"
     attempt = run.get("run_attempt")
     jobs = facts["jobs"]
     for name in SOURCE_JOBS:
@@ -299,7 +297,10 @@ def reuse_decision(facts):
         or (tested.get("tree") or {}).get("sha") != tree
         or len(parents) != 2
         or parents[1] != head
-        or facts["base_status"] not in ("ahead", "identical")
+        or (
+            parents[0] != base_sha
+            and facts["base_status"] not in ("ahead", "identical")
+        )
     ):
         return (
             "",

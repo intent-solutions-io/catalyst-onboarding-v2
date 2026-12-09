@@ -185,7 +185,11 @@ def facts(**changes):
                 "number": 7,
                 "merge_commit_sha": SHA,
                 "merged_at": "2026-12-09T00:00:00Z",
-                "head": {"sha": HEAD, "repo": {"full_name": ci_lane.REPO}},
+                "head": {
+                    "sha": HEAD,
+                    "ref": "feature/docs",
+                    "repo": {"full_name": ci_lane.REPO},
+                },
                 "base": {
                     "ref": "main",
                     "sha": BASE,
@@ -205,13 +209,8 @@ def facts(**changes):
                 "created_at": "2026-12-09T00:00:00Z",
                 "repository": {"full_name": ci_lane.REPO},
                 "head_repository": {"full_name": ci_lane.REPO},
-                "pull_requests": [
-                    {
-                        "number": 7,
-                        "head": {"sha": HEAD},
-                        "base": {"ref": "main", "sha": BASE},
-                    }
-                ],
+                "head_branch": "feature/docs",
+                "pull_requests": [],  # GitHub lists only open pull requests here; empty after the merge
             }
         ],
         "jobs": jobs,
@@ -238,7 +237,9 @@ def facts(**changes):
 def test_an_identical_tree_with_a_green_full_run_is_reused():
     source, reason = ci_lane.reuse_decision(facts())
     assert source == "41" and "pull request #7" in reason
-    assert ci_lane.reuse_decision(facts(base_status="identical"))[0] == "41"
+    assert (
+        ci_lane.reuse_decision(facts(base_status=None))[0] == "41"
+    )  # first parent is the PR base itself
 
 
 def mutate(path, value):
@@ -248,6 +249,23 @@ def mutate(path, value):
         target = target[key]
     target[path[-1]] = value
     return data
+
+
+def off_main(status):
+    """The tested merge's first parent differs from the PR base, with the given compare status against main."""
+    data = facts(base_status=status)
+    data["receipt_commit"]["parents"][0]["sha"] = "8" * 40
+    return data
+
+
+def test_an_empty_pull_request_list_is_accepted_when_the_head_binds_the_run():
+    """N1: GitHub empties run.pull_requests[] after the merge; the head SHA, head branch, same-repository head and
+    the tested commit's parents bind the run instead (ci.yml only runs pull_request for base main)."""
+    assert facts()["runs"][0]["pull_requests"] == []
+    assert ci_lane.reuse_decision(facts())[0] == "41"  # first parent is the PR base
+    # A first parent other than the recorded PR base is accepted only as main history.
+    assert ci_lane.reuse_decision(off_main("ahead"))[0] == "41"
+    assert ci_lane.reuse_decision(off_main("identical"))[0] == "41"
 
 
 def with_job(index, job):
@@ -275,12 +293,13 @@ def with_job(index, job):
         mutate(("runs", 0, "event"), "push"),
         mutate(("runs", 0, "path"), ".github/workflows/targeted.yml"),
         mutate(("runs", 0, "repository", "full_name"), "someone/fork"),
-        # H1: the run belongs to another pull request with the same head SHA
-        mutate(("runs", 0, "pull_requests", 0, "number"), 8),
-        mutate(("runs", 0, "pull_requests"), []),
-        # H1: the run's pull request targets another base branch or another base commit
-        mutate(("runs", 0, "pull_requests", 0, "base", "ref"), "release"),
-        mutate(("runs", 0, "pull_requests", 0, "base", "sha"), "8" * 40),
+        # N1: run.pull_requests[] is empty after a merge, so the run is bound by its own head instead
+        mutate(
+            ("runs", 0, "head_branch"), "other-branch"
+        ),  # same SHA pushed under another branch
+        mutate(("runs", 0, "head_branch"), None),
+        mutate(("pulls", 0, "head", "ref"), ""),
+        mutate(("runs", 0, "head_sha"), "e" * 40),  # a run for another head
         # A later run for the same head failed: the latest decides even when an earlier one was green.
         facts(
             runs=facts()["runs"]
@@ -320,9 +339,10 @@ def with_job(index, job):
         mutate(("receipt_commit", "parents"), [{"sha": BASE}]),
         mutate(("receipt_commit", "parents", 1, "sha"), "e" * 40),
         facts(receipt_commit=None),
-        facts(base_status="diverged"),  # the tested base is not main history
-        facts(base_status="behind"),
-        facts(base_status=None),
+        # The tested merge's first parent is neither the PR base nor main history
+        off_main("diverged"),
+        off_main("behind"),
+        off_main(None),
     ],
 )
 def test_any_mismatch_or_failure_refuses_reuse(data):

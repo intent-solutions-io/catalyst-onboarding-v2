@@ -243,6 +243,7 @@ SUPPORTING = {
         "test_ci_lane::test_unparseable_diff_output_is_refused",
         "test_ci_lane::test_the_real_git_delta_classifies_docs_renames_and_unknown_bases",
         "test_ci_lane::test_an_identical_tree_with_a_green_full_run_is_reused",
+        "test_ci_lane::test_an_empty_pull_request_list_is_accepted_when_the_head_binds_the_run",
         "test_ci_lane::test_any_mismatch_or_failure_refuses_reuse",
         "test_ci_lane::test_provider_errors_fall_back_to_the_full_lane",
         "test_ci_lane::test_main_is_reuse_or_full_never_docs",

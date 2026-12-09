@@ -205,7 +205,8 @@ jobs:
           set -eu
           test "$PLAN_RESULT" = success
           case "$LANE" in
-            full|docs) test "$SHARDS_RESULT" = success ;;
+            full) test "$SHARDS_RESULT" = success ;;
+            docs) test "$SHARDS_RESULT" = success && test "$GITHUB_EVENT_NAME" = pull_request ;;
             reuse) test "$SHARDS_RESULT" = skipped && test "$GITHUB_EVENT_NAME" = push && test "$GITHUB_REF" = refs/heads/main ;;
             *) echo "FAILED GATE: unknown lane '$LANE'"; exit 1 ;;
           esac
