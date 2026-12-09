@@ -3,18 +3,19 @@
 # migrate as the owner role). Two targets: `production` carries the application only; `staging` adds the two
 # synthetic fakes staging is allowed to use (6B.1). Secrets never enter a layer; they are mounted at run time.
 FROM cgr.dev/chainguard/wolfi-base@sha256:28c39be5a5e1e9b85081c10740e8495f6518a865b23bc6a486637c4b21e74b43 AS runtime
+# Every apk add names the official Wolfi repository; see scripts/install_python_runtime.sh.
 COPY scripts/install_python_runtime.sh /tmp/install_python_runtime.sh
 RUN sh /tmp/install_python_runtime.sh && rm /tmp/install_python_runtime.sh
 # Security floor (CVE-2026-124709, High): the pinned base carries openssl-4.0 4.0.3-r8; take 4.0.4-r0 or later.
-RUN apk add --no-cache 'openssl-4.0-libcrypto>=4.0.4-r0' 'openssl-4.0-libssl>=4.0.4-r0'
+RUN apk add --no-cache --repositories-file /dev/null -X https://packages.wolfi.dev/os 'openssl-4.0-libcrypto>=4.0.4-r0' 'openssl-4.0-libssl>=4.0.4-r0'
 
 FROM runtime AS test-runtime
-RUN apk add --no-cache openssl-4.0 bash git coreutils
+RUN apk add --no-cache --repositories-file /dev/null -X https://packages.wolfi.dev/os openssl-4.0 bash git coreutils
 
 FROM runtime AS base
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1 \
     DJANGO_SETTINGS_MODULE=config.settings CATALYST_STATIC_ROOT=/app/static
-RUN apk add --no-cache shadow coreutils \
+RUN apk add --no-cache --repositories-file /dev/null -X https://packages.wolfi.dev/os shadow coreutils \
     && python3.14 -m venv /opt/catalyst-python
 ENV PATH="/opt/catalyst-python/bin:${PATH}"
 RUN groupadd --system --gid 10001 catalyst \

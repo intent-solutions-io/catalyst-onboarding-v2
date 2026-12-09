@@ -1304,6 +1304,7 @@ P6_CASES = {
         "test_image::test_6b5_the_base_image_is_the_digest_the_tests_run_on",
         "test_image::test_6b5_dependencies_are_hash_locked_and_the_process_is_not_root",
         "test_image::test_6b5_no_secret_reaches_a_layer",
+        "test_image::test_1t3_every_apk_install_names_the_official_wolfi_repository",
         "test_staging_compose::test_6b5b_every_catalyst_container_is_locked_down_and_pinned_to_staging",
         "test_release::test_6b10_the_image_workflow_attests_only_main_and_pushes_nowhere",
         "test_staging_compose::test_6b5b_the_image_creates_the_mount_points_with_their_owners_and_modes",
