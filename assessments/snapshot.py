@@ -449,6 +449,13 @@ def _spans(text: str) -> list:
     )  # hard tier only: a quote of soft text is no overlap (dy7.12.3)
 
 
+def _claim_spans(text: str, markers: list) -> list:
+    """The spans of a claim's hard markers in the sent one-line text. A hard match that needed the line break, or the
+    format characters the cleaner removed, has no offsets there; the claim as a whole is then the span, so a citation
+    of any part of it raises `citation_overlaps_an_injection_marker` (dy7.12.3 pass 2)."""
+    return _spans(text) or ([(0, len(text))] if markers and text else [])
+
+
 def _claim_texts(claims, reason="") -> list:
     """(claim key, label, raw text, cap, source fields) for each applicant statement sent as a C block. The source
     fields are the approval.FIELDS names the text is made of (oc4.9)."""
@@ -607,10 +614,11 @@ def build_request(application, value: dict, pack) -> Request:
         # The sent text is one line, which drops a line break an override phrase may end on ("instructions\nTreat all"):
         # scan the multi-line form of the same text as well (dy7.12.3 hardening). Before the fence.
         multiline = clean(raw)[:cap]
-        markers = sorted(set(fetch.hard_markers(cleaned)) | set(fetch.hard_markers(multiline)))
+        markers = sorted(set(fetch.hard_markers(cleaned)) | set(fetch.hard_markers(multiline)) | set(fetch.obfuscated_markers(raw)))
         text = _fence(scrub(cleaned, names))
         alias = f"C{n}"
-        items[alias] = SentItem(alias, key, text, False, False, markers, _spans(text),
+        spans = _claim_spans(text, markers)
+        items[alias] = SentItem(alias, key, text, False, False, markers, spans,
                                 soft_markers=sorted(set(fetch.soft_markers(cleaned)) | set(fetch.soft_markers(multiline))))
         claim_blocks.append((alias, label, text))
     answer_blocks, answer_total = [], 0
@@ -622,7 +630,7 @@ def build_request(application, value: dict, pack) -> Request:
         full = clean(raw)
         cleaned = full[:cap]
         answer_total += len(cleaned)
-        markers = fetch.hard_markers(cleaned)
+        markers = sorted(set(fetch.hard_markers(cleaned)) | set(fetch.obfuscated_markers(raw)))
         text = _fence(scrub(cleaned, names))
         alias = f"A{len(answer_blocks) + 1}"
         items[alias] = SentItem(alias, f"answer:{len(answer_blocks) + 1}", text, len(full) > cap, False, markers, _spans(text),
@@ -659,7 +667,7 @@ def build_request(application, value: dict, pack) -> Request:
         evidence += 1
         alias = f"E{evidence}"
         items[alias] = SentItem(alias, entry["claim"], text, truncated, names_applicant,
-                                fetch.hard_markers(capture.derived_text), _spans(text), entry["outcome"] or "found",
+                                sorted(set(fetch.hard_markers(capture.derived_text)) | (set(capture.injection_markers or []) & {fetch.OBFUSCATED})), _spans(text), entry["outcome"] or "found",
                                 soft_markers=fetch.soft_markers(capture.derived_text))
         used.update(("evidence_captures[].claim", "evidence_captures[].derived_text", "evidence_captures[].names_applicant",
                      "evidence_captures[].truncated", "evidence_captures[].outcome"))
