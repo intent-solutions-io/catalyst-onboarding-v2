@@ -855,6 +855,16 @@ def test_ci_runs_the_whole_suite_with_no_selection():
     assert commands == [
         "/tmp/venv/bin/python -m pytest -v --durations=25 --ci-shard=${{ matrix.shard }}/4 --ci-shard-output=shard.json"
     ]
+    # The one other pytest invocation is the docs lane's documentation-reading subset (6dt.32.3). Its evidence is
+    # JUnit, never shard.json, so it cannot reach the full aggregate or write the acceptance register.
+    others = [
+        line.strip()
+        for line in ci.splitlines()
+        if "-m pytest" in line and not line.strip().startswith("run:")
+    ]
+    assert others == [
+        "/tmp/venv/bin/python -m pytest -v --durations=25 --junitxml=docs-lane.xml $modules"
+    ]
     assert (
         "PYTEST_ADDOPTS" not in ci
     )  # options injected through the environment could select too
