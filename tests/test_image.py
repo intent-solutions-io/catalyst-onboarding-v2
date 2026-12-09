@@ -110,3 +110,26 @@ def test_6b5_every_path_the_dockerfile_copies_is_in_the_build_context():
     assert sources and all(source in allowed for source in sources), sorted(
         set(sources) - allowed
     )
+
+
+def test_1t3_every_apk_install_names_the_official_wolfi_repository():
+    """The base image's mirror redirects package downloads in a way its apk-tools cannot follow (bead 1t3)."""
+    repository = "--repositories-file /dev/null -X https://packages.wolfi.dev/os"
+    sources = {
+        "Dockerfile": dockerfile(),
+        "scripts/install_python_runtime.sh": (
+            ROOT / "scripts/install_python_runtime.sh"
+        ).read_text(),
+        ".github/workflows/ci.yml": (ROOT / ".github/workflows/ci.yml").read_text(),
+        ".github/workflows/targeted.yml": (
+            ROOT / ".github/workflows/targeted.yml"
+        ).read_text(),
+    }
+    installs = 0
+    for name, text in sources.items():
+        for line in text.splitlines():
+            if "apk add" in line and not line.lstrip().startswith("#"):
+                installs += 1
+                assert repository in line, f"{name}: {line.strip()}"
+                assert "--allow-untrusted" not in line, f"{name}: {line.strip()}"
+    assert installs == 6
