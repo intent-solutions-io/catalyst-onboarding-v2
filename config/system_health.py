@@ -85,19 +85,22 @@ def queue_health() -> dict:
 def _failed_rows() -> dict:
     """bbl.3: failed ledger rows in three classes, counts and kind names only, so a failed count means outstanding work.
 
-    - superseded: a later row of the same kind for the same subject finished `done`; the failure is history.
-    - internal: our own bookkeeping (CRM projection, filed Sent copies), which never holds an applicant
+    - superseded: a later row of the same kind, subject and input_ref finished `done`; the failure is history.
+    - internal: our own bookkeeping (CRM projection and detail fill, filed Sent copies), which never holds an applicant
       (owner rule 2026-12-04) but still needs a recovery path.
     - outstanding: every other failure, the ones that may still owe an applicant something.
     Reported, not an anomaly: the classes inform the census and the digest without changing paging."""
     from correspondence.messages import FILE_COPY
-    from crm.projection import PROJECT
+    from crm.projection import FILL, PROJECT
 
-    internal = (PROJECT, FILE_COPY)
+    internal = (PROJECT, FILL, FILE_COPY)
     later_done = PendingAction.objects.filter(
         kind=OuterRef("kind"),
         subject_type=OuterRef("subject_type"),
         subject_id=OuterRef("subject_id"),
+        # The unit of work: a later success for a different message or agreement is different work. A retry
+        # filed under a new input_ref stays outstanding, which errs toward visible.
+        input_ref=OuterRef("input_ref"),
         status=PendingAction.Status.DONE,
         pk__gt=OuterRef(
             "pk"

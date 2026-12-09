@@ -734,11 +734,12 @@ def test_bbl3_failed_rows_are_counted_as_superseded_internal_or_outstanding(p2):
 
     subject = uuid.uuid4()
 
-    def row(kind, status, key, subject_id=subject):
+    def row(kind, status, key, subject_id=subject, input_ref=""):
         return PendingAction.objects.create(
             kind=kind,
             subject_type="application",
             subject_id=subject_id,
+            input_ref=input_ref,
             status=status,
             idempotency_key=f"bbl3-{key}",
         )
@@ -756,13 +757,27 @@ def test_bbl3_failed_rows_are_counted_as_superseded_internal_or_outstanding(p2):
     row(
         "run_assessment", failed, "a3", subject_id=uuid.uuid4()
     )  # another subject's success never supersedes
+    row("read_agreement", failed, "r1", input_ref="agreement-a")
+    row(
+        "read_agreement", done, "r2", input_ref="agreement-b"
+    )  # another agreement's read is different work
+    row("countersign_agreement", failed, "c1", input_ref="agreement-a")
+    row(
+        "countersign_agreement",
+        PendingAction.Status.CANCELLED,
+        "c2",
+        input_ref="agreement-a",
+    )  # not done
     row("twenty_project", failed, "t1")
+    row("twenty_details_fill", failed, "d1")
     row("file_copy", failed, "f1")
     queue = system_health.queue_health()
     assert queue["failed_superseded"] == 1
-    assert queue["failed_internal"] == 2
-    assert queue["failed_outstanding"] == 3
+    assert queue["failed_internal"] == 3
+    assert queue["failed_outstanding"] == 5
     assert queue["failed_outstanding_by_kind"] == {
+        "countersign_agreement": 1,
+        "read_agreement": 1,
         "run_assessment": 1,
         "send_message": 1,
         "send_verification": 1,
