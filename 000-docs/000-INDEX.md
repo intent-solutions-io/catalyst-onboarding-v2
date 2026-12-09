@@ -112,6 +112,7 @@ Every document in this directory is **preliminary and subject to review** until 
 | [136-AA-AACR-or03-3-approved-decision-execution.md](000-aars/136-AA-AACR-or03-3-approved-decision-execution.md) | Execute a previously approved admission | OR03.3 engineering candidate |
 | [137-AA-AACR-or03-5-operational-takeover-and-continuation-evidence.md](000-aars/137-AA-AACR-or03-5-operational-takeover-and-continuation-evidence.md) | Operational takeover, model-use disposition and continuation evidence for in-progress applicants | OR03.5 engineering candidate |
 | [138-AA-AACR-or03-6-sdlc-efficiency-context-layer-and-source-role.md](000-aars/138-AA-AACR-or03-6-sdlc-efficiency-context-layer-and-source-role.md) | CI lane selection, read-only source role, knowledge entries, context-layer decisions and the Brain transcript exposure fix | OR03.6 engineering candidate |
+| [140-AA-AACR-or03-8-injection-marker-tiers.md](000-aars/140-AA-AACR-or03-8-injection-marker-tiers.md) | Injection markers split into hard and soft tiers for assessments and replies; 037 amended | OR03.8 engineering candidate |
 
 Allocate the next global number after the highest filed or reserved document. Check the final numbered row above and the reservations in [register 090](090-RA-REFF-remediation-register.md) before assigning it. Numbers 040–086 belong to the historical audit, including restricted originals.
 
