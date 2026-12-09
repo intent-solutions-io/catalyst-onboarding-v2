@@ -974,31 +974,40 @@ def digest() -> str:
 
 
 def _health_lines() -> list[str]:
-    """bbl.2: every still-active health anomaly, once a day, with the age of its oldest item where health reports one.
+    """bbl.2: every still-active health anomaly, once a day, with an age where health reports one.
 
     The 15-minute health check reports only when its findings change, so an anomaly that stays active is
     announced once and then goes quiet. Repeating it here gives it a daily owner prompt until it clears. Names and
-    ages only; health carries no identifiers."""
+    ages only; health carries no identifiers. A failure anywhere here is printed as a defect: the digest always
+    goes out."""
+    from django.db import transaction
+
     from config import system_health
 
     try:
-        report = system_health.report()
-    except (
-        Exception
-    ) as exc:  # the digest still goes out; the failed check is itself a finding
-        return [f"Health check failed (defect): {type(exc).__name__}"]
-    active = sorted(
-        (part, name, values)
-        for part, values in report.items()
-        for name in values.get("anomalies", ())
-    )
-    lines = [f"Health still active: {len(active)}"]
-    for part, name, values in active:
-        oldest = (
-            (values.get(name) or {}).get("oldest_seconds")
-            if isinstance(values.get(name), dict)
-            else None
+        with transaction.atomic():  # a savepoint: a failed check cannot poison the digest's read-only transaction
+            report = system_health.report()
+        names = sorted(
+            {
+                (part, name)
+                for part, values in report.items()
+                if isinstance(values, dict)
+                for name in values.get("anomalies", ())
+            }
         )
-        age = f"  oldest {int(oldest) // 3600} h" if oldest else ""
-        lines.append(f"  {part}.{name}{age}  (needs an owning bead until it clears)")
-    return lines
+        lines = [f"Health still active: {len(names)}"]
+        for part, name in names:
+            values = report[part]
+            detail = values.get(name) if isinstance(values.get(name), dict) else {}
+            seconds = (
+                detail.get("oldest_seconds")
+                or values.get("ship_lag_seconds")
+                or values.get("age_seconds")
+            )
+            age = f"  oldest {int(seconds) // 3600} h" if seconds else ""
+            lines.append(
+                f"  {part}.{name}{age}  (needs an owning bead until it clears)"
+            )
+        return lines
+    except Exception as exc:
+        return [f"Health check failed (defect): {type(exc).__name__}"]

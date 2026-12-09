@@ -2853,6 +2853,8 @@ P6_SUPPORTING = {
         "test_coordinator::test_t1x9_the_digest_lists_counts_and_tier3_items_only",
         "test_coordinator::test_bbl2_the_digest_repeats_every_still_active_health_anomaly_daily",
         "test_coordinator::test_bbl2_a_failing_health_check_is_reported_and_the_digest_still_goes_out",
+        "test_coordinator::test_bbl2_duplicate_missing_and_empty_health_parts_never_drop_the_digest",
+        "test_coordinator::test_bbl2_the_real_health_report_runs_inside_the_read_only_digest",
         "test_coordinator::test_t1x9_a_processed_reply_with_no_recorded_outcome_is_a_record_gap",
         "test_coordinator::test_t1x9_the_conversation_side_stage_waits_are_counted_without_paging",
         "test_coordinator::test_t1x9_a_persistently_refused_action_escalates_once_and_stops_requeuing",

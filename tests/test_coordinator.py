@@ -658,3 +658,41 @@ def test_bbl2_a_failing_health_check_is_reported_and_the_digest_still_goes_out(
     call_command("catalyst_owner_digest", stdout=text)
     out = text.getvalue()
     assert "open case(s)" in out and "Health check failed (defect): RuntimeError" in out
+
+
+def test_bbl2_duplicate_missing_and_empty_health_parts_never_drop_the_digest(
+    case, monkeypatch
+):
+    from config import system_health
+
+    monkeypatch.setattr(
+        system_health,
+        "report",
+        lambda: {
+            "journal": {
+                "anomalies": ["effect_journal_stale", "effect_journal_stale"],
+                "ship_lag_seconds": 7200,
+            },
+            "odd": {},
+            "worker": {"anomalies": []},
+        },
+    )
+    text = StringIO()
+    call_command("catalyst_owner_digest", stdout=text)
+    out = text.getvalue()
+    assert (
+        "Health still active: 1" in out
+        and "journal.effect_journal_stale  oldest 2 h" in out
+    )
+    monkeypatch.setattr(system_health, "report", lambda: {"worker": {"anomalies": []}})
+    text = StringIO()
+    call_command("catalyst_owner_digest", stdout=text)
+    assert "Health still active: 0" in text.getvalue()
+
+
+def test_bbl2_the_real_health_report_runs_inside_the_read_only_digest(case):
+    text = StringIO()
+    call_command("catalyst_owner_digest", stdout=text)
+    out = text.getvalue()
+    assert "open case(s)" in out and "Health still active:" in out
+    assert "Health check failed" not in out
