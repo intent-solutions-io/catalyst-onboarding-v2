@@ -2940,6 +2940,28 @@ P6_SUPPORTING = {
         "test_source_role::test_dy792_estate_in_progress_to_activation_under_source_grants",
         "test_source_role::test_dy792_every_attested_effect_is_observed_under_the_source_role",
     ],
+    "dy7.11.2 every guarded effect is discovered, explicitly held or explicitly exempt": [
+        "test_dispatch_coverage::test_dy7112_every_guard_call_site_is_mapped_and_no_mapping_is_stale",
+        "test_dispatch_coverage::test_dy7112_every_dispatched_effect_is_in_exactly_one_category_with_a_reason",
+        "test_dispatch_coverage::test_dy7112_every_discovered_effect_is_requested_by_the_cycle",
+        "test_dispatch_coverage::test_dy7112_the_guard_refuses_an_unregistered_effect",
+        "test_dispatch_coverage::test_dy7112_the_scan_recognizes_guard_calls_and_ignores_lookalikes",
+        "test_onboarding_sources::test_dy7112_journey_sources_accept_the_first_time_obligation_and_refuse_history",
+        "test_onboarding_sources::test_dy7112_the_registry_classifies_every_effect_once_with_a_reason",
+        "test_onboarding_outcomes::test_dy7112_send_receipt_is_discovered_for_a_new_submission_only",
+        "test_onboarding_outcomes::test_dy7112_evidence_collection_is_discovered_for_the_one_adopted_version",
+        "test_onboarding_outcomes::test_dy7112_run_assessment_is_discovered_for_the_cases_own_uninvoked_run",
+        "test_onboarding_outcomes::test_dy7112_routine_advance_is_discovered_for_the_current_succeeded_run",
+        "test_onboarding_outcomes::test_dy7112_coordinator_actions_are_discovered_from_the_recomputed_verdict",
+        "test_onboarding_outcomes::test_dy7112_a_service_reply_is_discovered_only_for_a_pre_nda_applicant",
+        "test_onboarding_outcomes::test_dy7112_exempt_effects_proceed_without_a_receipt_but_keep_identity_and_duplicate_checks",
+        "test_source_role::test_dy7112_estate_receipt_under_source_grants",
+        "test_source_role::test_dy7112_estate_evidence_under_source_grants",
+        "test_source_role::test_dy7112_estate_assessment_under_source_grants",
+        "test_source_role::test_dy7112_estate_routine_under_source_grants",
+        "test_source_role::test_dy7112_estate_coordinator_under_source_grants",
+        "test_source_role::test_dy7112_estate_service_reply_under_source_grants",
+    ],
 }
 
 # Cases with no pytest evidence of their own: shown only by a live script (026 section 16).

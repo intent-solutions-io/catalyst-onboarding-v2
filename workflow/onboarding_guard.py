@@ -24,21 +24,31 @@ from provisioning.models import CredentialSetup, ProvisioningRequest
 
 from . import ledger
 from . import onboarding_receipts as receipts
-from .onboarding_sources import CONTINUATION
+from .onboarding_sources import (
+    CONTINUATION,
+    MEMBER_SERVICE_REPLY,
+    SERVICE_REPLY,
+    category,
+)
 
 DIRECTORY = Path("/run/catalyst/onboarding-reconciliation")
 HISTORY = "onboarding_history_unverified"
 INVALID = "onboarding_source_evidence_invalid"
+# dy7.11.2: an effect in no registry category (onboarding_sources) is refused outright.
+UNCLASSIFIED = "onboarding_effect_unclassified"
 CREDENTIAL_EFFECTS = {
     "provision_invite",
     "provision_welcome_password",
     "provision_set_password",
 }
 AFTER_CREATE = CREDENTIAL_EFFECTS | {"provision_activate", "initial_welcome"}
-NON_ONBOARDING = {
-    "withdrawal_confirmation",
-    "identity_confirmation",
-}
+# A staff message is routed to one of two registered effects: a service reply to a pre-NDA
+# applicant (discovered) or to a member or later case (held). Both keep the same checks.
+ROUTED = {ApprovedMessage.Kind.STAFF_MESSAGE: (SERVICE_REPLY, MEMBER_SERVICE_REPLY)}
+
+
+def registered(effect):
+    return effect in ROUTED or category(effect) is not None
 
 
 TRUSTED_UID = 0
@@ -93,8 +103,10 @@ def read_receipt(key):
 
 
 def independent_disposition(scope, *, service_reply=False):
+    effect = SERVICE_REPLY if service_reply else scope["effect"]
+    if not registered(effect):
+        return UNCLASSIFIED
     key = receipts.digest(scope)
-    effect = "service_correspondence" if service_reply else scope["effect"]
     data = read_receipt(key)
     if data is None:
         return HISTORY
@@ -311,6 +323,8 @@ def undispatched_disposition(reason):
 
 def problem(application, effect, *, input_ref="", claim=None, service_digest=""):
     """Recheck local authoritative facts and the exact externally reconciled obligation before effect."""
+    if not registered(effect):
+        return UNCLASSIFIED
     if (
         not application
         or not application.email_key
@@ -342,6 +356,10 @@ def problem(application, effect, *, input_ref="", claim=None, service_digest="")
         or competing_changes.exists()
     ):
         return "onboarding_identity_ambiguous"
+    if category(effect) == "exempt":
+        # The seven-source receipt governs onboarding effects. An exempt effect keeps its
+        # identity checks here and its own local checks and duplicate suppression.
+        return ""
     service_reply = False
     if (
         effect == ApprovedMessage.Kind.STAFF_MESSAGE
@@ -358,8 +376,7 @@ def problem(application, effect, *, input_ref="", claim=None, service_digest="")
             staff_draft__isnull=False,
             content_sha256=service_digest,
         ).exists()
-    onboarding = effect not in NON_ONBOARDING and not service_reply
-    if onboarding:
+    if not service_reply:
         if (
             MemberAgreementOnFile.objects.filter(
                 email_key__in=aliases,

@@ -23,7 +23,9 @@ from applications.identity import email_key
 from applications.models import Application, MemberAgreementOnFile, Stage
 from config import guards, runtime
 from config.backup import RESTORE_HOLD
+from assessments import coordinator
 from correspondence.models import AddressChange, ApprovedMessage
+from correspondence.outbound import SEND_STAFF
 from provisioning import core
 from provisioning.credentials import recipient_problem
 from provisioning.models import CredentialSetup
@@ -33,6 +35,7 @@ from workflow import (
     onboarding_sources as sources,
 )
 from workflow import onboarding_continuation as continuation
+from workflow import onboarding_journey as journey
 from workflow.models import AutomationPause, PendingAction
 from workflow.onboarding_nda import nda_evidence, provider_evidence
 from workflow.onboarding_question import question_evidence
@@ -51,6 +54,23 @@ APPLICATION_FIELDS = (
 # Look ahead only after a known no-effect source-evidence refund. All other due
 # dates retain their existing meaning. Positive observations expire in 3 minutes.
 LOOKAHEAD = 90
+# Every ledger kind the cycle discovers. dy7.11.2 adds the pre-agreement journey: the intake
+# receipt, evidence collection, the assessment run, the routine decision, the coordinator's
+# own pre-decision actions and a staff service reply (onboarding_sources.DISCOVERY_KIND).
+DUE_KINDS = (
+    sources.VERIFY,
+    sources.NDA,
+    *sorted(sources.NDA_STEPS),
+    "send_message",
+    *sorted(sources.CREDENTIALS),
+    *sorted(continuation.KINDS),
+    sources.RECEIPT,
+    sources.EVIDENCE,
+    sources.ASSESS,
+    sources.ROUTINE,
+    coordinator.KIND,
+    SEND_STAFF,
+)
 REFUSALS = (
     DatabaseError,
     ObjectDoesNotExist,
@@ -76,14 +96,7 @@ def _due(now):
             kind__in=(*sources.NDA_STEPS, *continuation.KINDS),
             attempts__lt=F("max_attempts"),
         ),
-        kind__in=(
-            sources.VERIFY,
-            sources.NDA,
-            *sources.NDA_STEPS,
-            "send_message",
-            *sources.CREDENTIALS,
-            *continuation.KINDS,
-        ),
+        kind__in=DUE_KINDS,
         status="queued",
         subject_type="application",
     )
@@ -95,6 +108,7 @@ def _request(action):
     )
     effect, ref = action.kind, action.input_ref
     scope_action = action.pk
+    scope_effect = None
     extra = {}
     if (
         action.kind == "send_message"
@@ -109,6 +123,24 @@ def _request(action):
         )
         effect = sources.QUESTION
         extra["content"] = message.content_sha256
+    elif action.kind == SEND_STAFF:
+        # The guard binds a staff reply to its exact human-approved content (service_digest).
+        message = ApprovedMessage.objects.only("content_sha256").get(
+            application=app,
+            send_ref=ref,
+            kind=ApprovedMessage.Kind.STAFF_MESSAGE,
+            authority=ApprovedMessage.Authority.STAFF,
+            staff_draft__isnull=False,
+        )
+        effect = sources.SERVICE_REPLY
+        scope_effect = ApprovedMessage.Kind.STAFF_MESSAGE
+        extra["content"] = message.content_sha256
+    elif action.kind == coordinator.KIND:
+        # The coordinator asks the guard about its verdict's action; recompute it here, and
+        # only for the two pre-decision stages its discovered actions can come from.
+        sources.require(app.stage in (Stage.CONTACT_VERIFIED, Stage.ASSESSING))
+        effect = coordinator.classify(app).action
+        sources.require(effect in sources.COORDINATOR)
     elif action.kind in continuation.KINDS:
         effect, ref, scope_action = continuation.obligation(action, app)
     elif effect in sources.CREDENTIALS:
@@ -124,8 +156,14 @@ def _request(action):
             "mailbox": receipts.digest(email_key(setup.request.reservation.address)),
         }
     scope = guard.obligation_scope(
-        app, effect, input_ref=ref, aliases={app.email_key}, action_id=scope_action
+        app,
+        scope_effect or effect,
+        input_ref=ref,
+        aliases={app.email_key},
+        action_id=scope_action,
     )
+    if effect == sources.SERVICE_REPLY:
+        scope["content"] = extra["content"]
     if effect in sources.CONTINUATION:
         sources.require(isinstance(scope["history"], list) and scope["held"] is False)
         if effect == sources.ADVANCE:
@@ -236,6 +274,8 @@ def native(request):
                 detail = provider_evidence(action, app)
             elif request["effect"] in sources.CONTINUATION:
                 detail = continuation.evidence(action, app, request)
+            elif request["effect"] in sources.JOURNEY:
+                detail = journey.evidence(action, app, request)
             else:
                 setup = CredentialSetup.objects.select_related(
                     "request__reservation"

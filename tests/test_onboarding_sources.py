@@ -142,7 +142,7 @@ def _streams(source, r):
                 "identities": r["identities"],
                 "input": r["input"],
                 "state": "pending_first_challenge"
-                if r["effect"] == sources.VERIFY
+                if r["effect"] in (sources.VERIFY, sources.RECEIPT)
                 else "confirmed_recipient",
             }
         ]
@@ -255,13 +255,18 @@ def _streams(source, r):
                 ("custody", "document_verified"),
             ):
                 rows[stream].append({**instrument, "state": state})
-    if source == "correspondence" and r["effect"] == sources.QUESTION:
+    if source == "correspondence" and r["effect"] in (
+        sources.QUESTION,
+        sources.SERVICE_REPLY,
+    ):
         rows["frozen"] = [
             {
                 "case": r["case"],
                 "input": r["input"],
                 "content": r["content"],
-                "kind": "question",
+                "kind": "question"
+                if r["effect"] == sources.QUESTION
+                else "staff_message",
             }
         ]
     return rows
@@ -459,6 +464,70 @@ def _qualifies(role, r, streams):
 def _refuses(role, r, streams):
     with pytest.raises(ValueError):
         _qualifies(role, r, streams)
+
+
+@pytest.mark.parametrize("effect", sorted(sources.JOURNEY))
+def test_dy7112_journey_sources_accept_the_first_time_obligation_and_refuse_history(
+    effect,
+):
+    """dy7.11.2: the six external sources apply the first verification's rules to every journey effect: every
+    stream empty except one identity `current` row in the effect's state (the service reply also has its one frozen
+    reply). Another case, an alias, a conflict, a revocation, a wrong identity state or any other record refuses."""
+    r = _request(effect)
+    first = effect in (sources.VERIFY, sources.RECEIPT)
+    for role in sources.STREAMS:
+        streams = _streams(role, r)
+        _qualifies(role, r, streams)
+        for stream, rows in streams.items():
+            # Any other record in any stream, the custodian's own or an unrelated one, refuses.
+            _refuses(role, r, {**streams, stream: [*rows, {"unknown": "record"}]})
+            if rows:
+                _refuses(role, r, {**streams, stream: []})
+    identity = _streams("identity", r)
+    (current,) = identity["current"]
+    for changed in (
+        {"case": "another-synthetic-case"},
+        {"identities": receipts.digest(["other.invalid"])},
+        {"input": "another-input"},
+        {"state": "confirmed_recipient" if first else "pending_first_challenge"},
+        {"state": 0},
+    ):
+        _refuses("identity", r, {**identity, "current": [{**current, **changed}]})
+    for stream in ("aliases", "conflicts", "revocations"):
+        _refuses("identity", r, {**identity, stream: [{"case": r["case"]}]})
+    _refuses("identity", r, {**identity, "current": [current, current]})
+    if effect == sources.SERVICE_REPLY:
+        reply = _streams("correspondence", r)
+        (frozen,) = reply["frozen"]
+        for changed in (
+            {"kind": "question"},
+            {"content": receipts.digest("other reply")},
+            {"case": "another-synthetic-case"},
+        ):
+            _refuses("correspondence", r, {**reply, "frozen": [{**frozen, **changed}]})
+        _refuses("correspondence", {**r, "content": "not-a-digest"}, reply)
+    # The membership, mailbox and agreements custodians find nothing at all for a first-time obligation.
+    for role in ("membership", "mailbox", "agreements", "flask_history"):
+        assert not any(_streams(role, r).values())
+
+
+def test_dy7112_the_registry_classifies_every_effect_once_with_a_reason():
+    names = [*sources.DISCOVERED, *sources.HELD, *sources.EXEMPT]
+    assert len(names) == len(set(names))
+    assert set(sources.DISCOVERED) == sources.EFFECTS
+    for effect in names:
+        assert sources.category(effect) in sources.CATEGORIES
+    assert sources.category("not_a_registered_effect") is None
+    for category in sources.CATEGORIES.values():
+        assert all(
+            isinstance(reason, str) and reason.strip() for reason in category.values()
+        )
+    # Exempt and held effects are never requested: a discovery batch naming one is refused.
+    for effect in (*sources.HELD, *sources.EXEMPT):
+        with pytest.raises(ValueError):
+            _qualifies(
+                "identity", _request(effect), _streams("identity", _request(effect))
+            )
 
 
 CONTINUATION_REQUESTS = [

@@ -34,10 +34,21 @@ from tests.test_agreements import a, c, d, ev, g, p2, tls  # noqa: F401  (the ot
 from tests.test_agreement_completion import h  # noqa: F401
 from tests.test_agreement_custody import k  # noqa: F401
 from tests.test_onboarding_sources import publisher_estate  # noqa: F401
+from tests.test_onboarding_outcomes import routine  # noqa: F401
 from tests.test_parity_mxroute import mx, otp  # noqa: F401
 
 ROLES = django_settings.CATALYST_DB_ROLES
 GRANTS = importlib.import_module("workflow.migrations.0009_source_role_grants")
+# dy7.11.2: the journey effects' extra column reads (workflow 0010), on top of 0009.
+JOURNEY_GRANTS = importlib.import_module(
+    "workflow.migrations.0010_source_role_journey_grants"
+)
+GRANTED = {
+    (t, c)
+    for module in (GRANTS, JOURNEY_GRANTS)
+    for t, columns in module.COLUMNS.items()
+    for c in columns
+}
 # Secrets the source observer never needs: it reads the database and writes its own manifest, nothing else.
 LISTS = {
     "CATALYST_ERASURE_PREVIOUS_KEYS",
@@ -387,9 +398,10 @@ def test_dy792_the_source_role_holds_select_on_exactly_the_granted_columns():
         )
         attributes = cursor.fetchone()
     readable = {(table, column) for table, column, select, _ in rows if select}
-    assert readable == {
-        (t, c) for t, columns in GRANTS.COLUMNS.items() for c in columns
-    }
+    assert readable == GRANTED
+    assert not {
+        (t, c) for t, columns in JOURNEY_GRANTS.COLUMNS.items() for c in columns
+    } & {(t, c) for t, columns in GRANTS.COLUMNS.items() for c in columns}
     assert not any(write for *_, write in rows)
     assert whole_tables == 0  # column grants only: no table-wide SELECT anywhere
     assert sequences_reachable == 0
@@ -855,6 +867,14 @@ ESTATES = {
         "provision_activate",
         "initial_welcome",
     },
+    # dy7.11.2: the pre-agreement journey.
+    "receipt": {"send_receipt"},
+    "evidence": {"start_evidence_collection"},
+    "assessment": {"run_assessment"},
+    "routine": {"routine_advance"},
+    "coordinator[proceed_without_claims]": {"proceed_without_claims"},
+    "coordinator[requeue_missing_assessment]": {"requeue_missing_assessment"},
+    "service_reply": {"service_correspondence"},
 }
 
 
@@ -979,3 +999,73 @@ def test_dy792_estate_in_progress_to_activation_under_source_grants(
 def test_dy792_every_attested_effect_is_observed_under_the_source_role():
     covered = set().union(*ESTATES.values()) | {sources.VERIFY, sources.QUESTION}
     assert covered == sources.EFFECTS, sources.EFFECTS ^ covered
+
+
+# dy7.11.2: the journey estates. A refusal those tests expect is still recorded if the database denied the read.
+
+
+def test_dy7112_estate_receipt_under_source_grants(
+    p2, monkeypatch, settings, source_grants
+):
+    from tests import test_onboarding_outcomes as outcomes
+
+    outcomes.test_dy7112_send_receipt_is_discovered_for_a_new_submission_only(
+        p2, monkeypatch, settings
+    )
+    _estate("receipt", source_grants)
+
+
+def test_dy7112_estate_evidence_under_source_grants(ev, monkeypatch, source_grants):
+    from tests import test_onboarding_outcomes as outcomes
+
+    outcomes.test_dy7112_evidence_collection_is_discovered_for_the_one_adopted_version(
+        ev, monkeypatch
+    )
+    _estate("evidence", source_grants)
+
+
+def test_dy7112_estate_assessment_under_source_grants(
+    a, monkeypatch, settings, source_grants
+):
+    from tests import test_onboarding_outcomes as outcomes
+
+    outcomes.test_dy7112_run_assessment_is_discovered_for_the_cases_own_uninvoked_run(
+        a, monkeypatch, settings
+    )
+    _estate("assessment", source_grants)
+
+
+def test_dy7112_estate_routine_under_source_grants(
+    routine, monkeypatch, settings, source_grants
+):
+    from tests import test_onboarding_outcomes as outcomes
+
+    outcomes.test_dy7112_routine_advance_is_discovered_for_the_current_succeeded_run(
+        routine, monkeypatch, settings
+    )
+    _estate("routine", source_grants)
+
+
+@pytest.mark.parametrize(
+    "verdict", ["proceed_without_claims", "requeue_missing_assessment"]
+)
+def test_dy7112_estate_coordinator_under_source_grants(
+    runtime_agent, p2, monkeypatch, verdict, source_grants
+):
+    from tests import test_onboarding_outcomes as outcomes
+
+    outcomes.test_dy7112_coordinator_actions_are_discovered_from_the_recomputed_verdict(
+        runtime_agent, p2, monkeypatch, verdict
+    )
+    _estate(f"coordinator[{verdict}]", source_grants)
+
+
+def test_dy7112_estate_service_reply_under_source_grants(
+    p2, monkeypatch, source_grants
+):
+    from tests import test_onboarding_outcomes as outcomes
+
+    outcomes.test_dy7112_a_service_reply_is_discovered_only_for_a_pre_nda_applicant(
+        p2, monkeypatch
+    )
+    _estate("service_reply", source_grants)

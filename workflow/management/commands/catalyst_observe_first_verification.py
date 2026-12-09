@@ -11,14 +11,12 @@ from django.db import DatabaseError, connection, transaction
 from django.db.models import Q
 
 from applications.identity import email_key
-from applications.models import Application, MemberAgreementOnFile, Stage
+from applications.models import Application, Stage
 from applications.services import SEND_VERIFICATION, send_verification_key
-from config.backup import RESTORE_HOLD
-from correspondence.models import AddressChange
-from correspondence.staff_items import hard_bounce_open
 from workflow import onboarding_receipts as receipts
-from workflow.models import AutomationPause, PendingAction
+from workflow.models import PendingAction
 from workflow.onboarding_guard import obligation_scope
+from workflow.onboarding_journey import native_journey
 
 
 def _observe(action_id, expected, *, refunded_lookahead=0):
@@ -28,7 +26,13 @@ def _observe(action_id, expected, *, refunded_lookahead=0):
         cursor.execute("SELECT transaction_timestamp()")
         now = cursor.fetchone()[0]
     action = PendingAction.objects.only(
-        "kind", "subject_type", "subject_id", "input_ref", "idempotency_key"
+        "kind",
+        "subject_type",
+        "subject_id",
+        "input_ref",
+        "idempotency_key",
+        "status",
+        "attempts",
     ).get(
         Q(due_at__lte=now)
         | Q(
@@ -73,23 +77,9 @@ def _observe(action_id, expected, *, refunded_lookahead=0):
         or action.idempotency_key != send_verification_key(challenge.public_id)
         or app.challenges.exclude(pk=challenge.pk).exists()
         or app.versions.exclude(pk=version.pk).exists()
-        or app.first_generation_records.exists()
         or app.events.filter(
-            kind__in=(
-                "repeat_submission",
-                "contact_verified",
-                "verification_sent",
-                "adopted_existing_member",
-            )
+            kind__in=("contact_verified", "verification_sent")
         ).exists()
-        or Application.objects.filter(email_key=app.email_key)
-        .exclude(pk=app.pk)
-        .exists()
-        or AddressChange.objects.filter(
-            Q(application=app) | Q(new_address__iexact=app.email_key)
-        ).exists()
-        or MemberAgreementOnFile.objects.filter(email_key=app.email_key).exists()
-        or app.provisioning_requests.exists()
         or app.outbound_messages.filter(
             Q(pending_action=action) | Q(pending_action__kind=SEND_VERIFICATION)
         ).exists()
@@ -100,13 +90,11 @@ def _observe(action_id, expected, *, refunded_lookahead=0):
         )
         .exclude(pk=action.pk)
         .exists()
-        or AutomationPause.objects.filter(
-            Q(subject_type=action.subject_type, subject_id=app.public_ref)
-            | Q(subject_type=RESTORE_HOLD[0], subject_id=RESTORE_HOLD[1])
-        ).exists()
-        or hard_bounce_open(app)
     ):
         raise ValueError("unreconciled native history")
+    # dy7.11.2: the shared first-time invariant (identity, aliases, membership, history,
+    # pauses and bounces), lifted into onboarding_journey for every journey effect.
+    native_journey(app, action)
     observed = int(now.timestamp())
     expires = min(observed + 300, int(challenge.expires_at.timestamp()))
     if expires <= observed:

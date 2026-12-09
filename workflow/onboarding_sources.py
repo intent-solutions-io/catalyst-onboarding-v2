@@ -33,7 +33,20 @@ ACTIVATE = "provision_activate"
 WELCOME = "initial_welcome"
 CONTINUATION = {ADVANCE, COUNTERSIGN, RELEASE, CREATE, ACTIVATE, WELCOME}
 MAILBOX_CONTINUATION = {CREATE, ACTIVATE, WELCOME}
-EFFECTS = {VERIFY, QUESTION, NDA, *CREDENTIALS, *NDA_STEPS, *CONTINUATION}
+# dy7.11.2: the pre-agreement journey. Each is discovered for the first time exactly as
+# the first verification is: one case, its own unfulfilled obligation, no other history.
+RECEIPT = "send_receipt"
+EVIDENCE = "start_evidence_collection"
+ASSESS = "run_assessment"
+ROUTINE = "routine_advance"
+# The coordinator's own actions are its verdict, recomputed in the observer's snapshot.
+COORDINATOR = {"requeue_missing_assessment", "proceed_without_claims"}
+# A human-approved staff reply. The guard routes a staff message to one of two effects;
+# only the reply to a pre-NDA applicant is ever discovered.
+SERVICE_REPLY = "service_correspondence"
+MEMBER_SERVICE_REPLY = "member_service_correspondence"
+JOURNEY = {RECEIPT, EVIDENCE, ASSESS, ROUTINE, *COORDINATOR, SERVICE_REPLY}
+EFFECTS = {VERIFY, QUESTION, NDA, *CREDENTIALS, *NDA_STEPS, *CONTINUATION, *JOURNEY}
 ENVELOPE_STATUS = {
     "distribute_pending": "DRAFT",
     "issued": "PENDING",
@@ -71,6 +84,84 @@ STREAMS = {
         "suppression",
     },
 }
+
+
+# dy7.11.2: every effect the onboarding guard can be asked about is in exactly one of three
+# categories, each with its reason. The guard refuses an effect in none of them. DISCOVERED
+# effects are requested by the cycle and attested by all seven sources. HELD effects keep
+# the guard's receipt lookup, but nothing discovers them, so they wait for an owner path.
+# EXEMPT effects pass after the guard's identity and ambiguity checks; their own local
+# checks and duplicate suppression still apply at the dispatch site.
+DISCOVERED = {
+    VERIFY: "the first contact challenge of a new submission",
+    QUESTION: "the first clarification question of a verified applicant",
+    NDA: "the initial NDA of an admitted applicant",
+    **{step: "a provider step of the case's own next agreement" for step in NDA_STEPS},
+    **{
+        effect: "the first credential for the case's own newly created mailbox"
+        for effect in CREDENTIALS
+    },
+    **{
+        effect: "the continuation of a case already in progress, bound to its own history"
+        for effect in CONTINUATION
+    },
+    RECEIPT: "the one intake receipt of a new submission, before any challenge is answered",
+    EVIDENCE: "evidence collection for the one adopted version of a verified applicant",
+    ASSESS: "the case's own queued, uninvoked assessment run",
+    ROUTINE: "the routine decision on the case's current succeeded run, with no decision yet",
+    **{
+        action: "a coordinator action on a pre-decision case, recomputed in the snapshot"
+        for action in COORDINATOR
+    },
+    SERVICE_REPLY: "a staff-approved service reply to a pre-NDA applicant, every other stream empty",
+}
+HELD = {
+    "issue_invitation": "an owner path: an invitation can precede any application",
+    "historical_member_adoption": "an owner path: adoption reconciles first-generation history",
+    "continue_imported_assessment": "imported cases always carry first-generation history",
+    "reprepare_legacy_review": "imported cases always carry first-generation history",
+    "reminder": "a later message to an applicant already in correspondence",
+    "decline": "a closing message after a decision; no first-time journey to discover",
+    "lapse_note": "a closing message after a lapse; no first-time journey to discover",
+    "hold_notice": "a message after a hold decision; no first-time journey to discover",
+    "agent_answer": "an agent reply to an applicant already in correspondence",
+    "lapse": "closes a case already in correspondence or signing",
+    "remind_signing": "a later message to an applicant with an issued agreement",
+    "provision_set_password": "web redemption; awaits the owner decision on its evidence",
+    "provision_checklist_create": "a staff checklist mailbox; no automatic discovery",
+    MEMBER_SERVICE_REPLY: "needs a membership and mailbox custodian contract first",
+}
+EXEMPT = {
+    "withdrawal_confirmation": "a privacy right: blocking a withdrawal defeats it",
+    "identity_confirmation": "confirms the applicant's own address change, not onboarding",
+}
+CATEGORIES = {"discovered": DISCOVERED, "held": HELD, "exempt": EXEMPT}
+# The ledger kind through which the cycle discovers each discovered effect.
+DISCOVERY_KIND = {
+    VERIFY: VERIFY,
+    QUESTION: "send_message",
+    NDA: NDA,
+    **{step: step for step in NDA_STEPS},
+    **{effect: effect for effect in CREDENTIALS},
+    ADVANCE: ADVANCE,
+    COUNTERSIGN: COUNTERSIGN,
+    RELEASE: "auto_release",
+    CREATE: CREATE,
+    ACTIVATE: ACTIVATE,
+    WELCOME: "send_message",
+    RECEIPT: RECEIPT,
+    EVIDENCE: EVIDENCE,
+    ASSESS: ASSESS,
+    ROUTINE: ROUTINE,
+    **{action: "coordinate_case" for action in COORDINATOR},
+    SERVICE_REPLY: "send_staff_message",
+}
+
+
+def category(effect):
+    """The one category an effect is registered in, or None for an unregistered effect."""
+    found = [name for name, effects in CATEGORIES.items() if effect in effects]
+    return found[0] if len(found) == 1 else None
 
 
 def require(condition):
@@ -163,7 +254,9 @@ def qualify(
         # unattached rows. Any match requires case-specific historical reconciliation.
         require(not any(rows.values()))
     elif source == "identity":
-        state = "pending_first_challenge" if effect == VERIFY else "confirmed_recipient"
+        # Only the receipt precedes the challenge; every later journey effect follows it.
+        first = effect in (VERIFY, RECEIPT)
+        state = "pending_first_challenge" if first else "confirmed_recipient"
         require(
             _single(
                 rows["current"],
@@ -328,6 +421,21 @@ def qualify(
                     "input": request["input"],
                     "content": request["content"],
                     "kind": "question",
+                },
+            )
+        )
+        require(not any(rows[s] for s in STREAMS[source] - {"frozen"}))
+    elif source == "correspondence" and effect == SERVICE_REPLY:
+        # The one frozen, human-approved reply; nothing else for this purpose or subject.
+        require(hex_digest(request["content"]))
+        require(
+            _single(
+                rows["frozen"],
+                {
+                    "case": request["case"],
+                    "input": request["input"],
+                    "content": request["content"],
+                    "kind": "staff_message",
                 },
             )
         )

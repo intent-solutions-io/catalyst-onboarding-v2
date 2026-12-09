@@ -36,6 +36,7 @@ from tests.test_live_safety import record_approval
 from tests.test_outbound import run_worker
 from tests.test_parity_mxroute import mx, otp, password_template  # noqa: F401
 from tests.test_production_admission import activate, reported
+from correspondence import staff_actions
 
 
 @pytest.mark.parametrize(
@@ -1440,3 +1441,480 @@ def test_in_progress_applicant_reaches_activation_one_published_receipt_at_a_tim
             == 1
         )
         assert OutboundMessage.objects.filter(approved_message=welcome).count() <= 1
+
+
+# --- dy7.11.2: the pre-agreement journey, discovered and attested like the first verification --------------------
+
+
+class _Journey:
+    """Discover one queued action, observe its native history, and prove each refusal is attributable: the
+    observation is accepted, refused after one committed change, and accepted again once the change is undone."""
+
+    def __init__(self, env, monkeypatch, action):
+        from workflow.management.commands import catalyst_onboarding_cycle as cycle
+
+        self.env, self.monkeypatch, self.cycle = env, monkeypatch, cycle
+        self.action = action
+        self.owner = env.committed.connect("owner", autocommit=True)
+        self.request = cycle._request(action)
+        self.app = self._app()
+
+    def _app(self):
+        from applications.models import Application
+
+        return Application.objects.get(public_ref=self.action.subject_id)
+
+    def accepted(self):
+        assert self.cycle._request(self.action) == self.request
+        manifest = self.cycle.native(self.request)
+        assert manifest["scope"] == self.request["scope"]
+        assert manifest["effect"] == self.request["effect"]
+        assert manifest["action"] == self.action.pk
+        assert self.app.email.encode() not in json.dumps(manifest).encode()
+        return manifest
+
+    def refused(self, request=None):
+        with pytest.raises(ValueError):
+            self.cycle.native(request or self.request)
+
+    def refused_while(self, do, undo):
+        self.accepted()
+        do()
+        self.refused()
+        undo()
+        self.accepted()
+
+    def sql(self, statement, *args):
+        self.owner.execute(statement, list(args))
+
+    def guard_scope(self, effect, input_ref, service_digest=""):
+        """The scope the dispatch guard itself builds for this action, captured at its receipt lookup."""
+        from workflow import onboarding_guard as guard
+
+        seen = {}
+
+        def capture(scope, *, service_reply=False):
+            seen["scope"], seen["service_reply"] = scope, service_reply
+            return guard.HISTORY
+
+        with self.monkeypatch.context() as patched:
+            patched.setattr(guard, "_isolated_recipient", lambda aliases: False)
+            patched.setattr(guard, "independent_disposition", capture)
+            reason = guard.problem(
+                self._app(),
+                effect,
+                input_ref=input_ref,
+                claim=self.action,
+                service_digest=service_digest,
+            )
+        assert reason == guard.HISTORY, reason
+        return seen
+
+    def common_refusals(self):
+        """Another case or identity, a conflicting application, a second action, a pause."""
+        from applications.models import Application
+        from workflow import onboarding_receipts as receipts
+        from workflow.models import AutomationPause
+
+        for key in ("case", "identities", "scope", "input", "action", "effect"):
+            self.refused({**self.request, key: receipts.digest(["substitute", key])})
+        app = self.app
+        twin = {}
+        self.refused_while(
+            lambda: twin.setdefault(
+                "app",
+                Application.objects.create(
+                    email=app.email,
+                    email_key=app.email_key,
+                    display_name="Synthetic Twin",
+                    stage="withdrawn",
+                ),
+            ),
+            lambda: self.sql(
+                "DELETE FROM applications_application WHERE id = %s", twin["app"].pk
+            ),
+        )
+        second = {}
+        self.refused_while(
+            lambda: second.setdefault(
+                "action",
+                PendingAction.objects.create(
+                    kind=self.action.kind,
+                    subject_type="application",
+                    subject_id=app.public_ref,
+                    input_ref=self.action.input_ref,
+                    idempotency_key=f"dy7112-second:{self.action.pk}",
+                ),
+            ),
+            lambda: self.sql(
+                "DELETE FROM workflow_pendingaction WHERE id = %s", second["action"].pk
+            ),
+        )
+        self.refused_while(
+            lambda: AutomationPause.objects.create(
+                subject_type="application",
+                subject_id=app.public_ref,
+                reason="synthetic",
+                actor_ref="synthetic",
+            ),
+            lambda: self.resume(app),
+        )
+
+    @staticmethod
+    def resume(app):
+        """A pause is cleared only with an audited staff resume in the same transaction (workflow 0005)."""
+        from django.db import transaction
+        from applications.models import ApplicationEvent
+        from workflow.models import AutomationPause
+
+        with transaction.atomic():
+            ApplicationEvent.objects.create(
+                application=app,
+                kind="automation_resumed",
+                actor_type="staff",
+                actor_ref="synthetic-operator",
+                data={"note": "synthetic resume after the refusal check"},
+            )
+            AutomationPause.objects.filter(
+                subject_type="application", subject_id=app.public_ref
+            ).delete()
+
+    def stage_refusal(self, other):
+        stage = self.app.stage
+        self.refused_while(
+            lambda: self.sql(
+                "UPDATE applications_application SET stage = %s WHERE id = %s",
+                other,
+                self.app.pk,
+            ),
+            lambda: self.sql(
+                "UPDATE applications_application SET stage = %s WHERE id = %s",
+                stage,
+                self.app.pk,
+            ),
+        )
+
+    def identity_refusal(self):
+        """The contact-verification state the effect does not expect."""
+        verified = self.app.contact_verified_at
+        self.refused_while(
+            lambda: self.sql(
+                "UPDATE applications_application SET contact_verified_at = %s WHERE id = %s",
+                None if verified else self.app.created_at,
+                self.app.pk,
+            ),
+            lambda: self.sql(
+                "UPDATE applications_application SET contact_verified_at = %s WHERE id = %s",
+                verified,
+                self.app.pk,
+            ),
+        )
+
+
+@pytest.fixture
+def routine(c, settings):
+    """tests.test_routine_advance's `r`: the assessment chain with the routine policy acting."""
+    settings.CATALYST_ROUTINE_ADVANCE_ACTIVATION = 2
+    settings.CATALYST_ROUTINE_DAILY_SENDS = 5
+    settings.CATALYST_ROUTINE_RETRY_AFTER_SECONDS = 0
+    settings.CATALYST_ROUTINE_RETRY_LIMIT = 1
+    return c
+
+
+def _journey_settings(settings):
+    settings.CATALYST_INTAKE_RECEIPT = True
+    settings.CATALYST_RECEIPT_IS_VERIFICATION = False
+
+
+def test_dy7112_send_receipt_is_discovered_for_a_new_submission_only(
+    p2, monkeypatch, settings
+):
+    from django.test import Client
+    from urllib.parse import urlencode
+    from tests.test_outbound import FORM, VALID
+
+    _journey_settings(settings)
+    assert (
+        Client()
+        .post(FORM, urlencode(VALID), content_type="application/x-www-form-urlencoded")
+        .status_code
+        == 302
+    )
+    action = PendingAction.objects.get(kind="send_receipt")
+    j = _Journey(p2, monkeypatch, action)
+    assert j.request["effect"] == "send_receipt"
+    manifest = j.accepted()
+    assert manifest["version"] == action.input_ref
+    seen = j.guard_scope("send_receipt", action.input_ref)
+    from workflow import onboarding_receipts as receipts
+
+    assert receipts.digest(seen["scope"]) == j.request["scope"]
+    j.common_refusals()
+    j.identity_refusal()
+    j.stage_refusal("contact_verified")
+    # A prior receipt (its success event) refuses for good.
+    from applications.models import ApplicationEvent
+
+    ApplicationEvent.objects.create(
+        application=j.app,
+        kind="receipt_sent",
+        actor_type="system",
+        actor_ref="synthetic",
+        data={},
+    )
+    j.refused()
+
+
+def test_dy7112_evidence_collection_is_discovered_for_the_one_adopted_version(
+    ev, monkeypatch
+):
+    from tests.test_evidence import activate as activate_collection
+    from tests.test_evidence import url
+
+    app = apply(ev, work_url_1=url(ev, "/w"), contribution="I wrote the parser.")
+    activate_collection()  # the owner's release of held collection starts (D-34)
+    action = PendingAction.objects.get(
+        kind="start_evidence_collection", subject_id=app.public_ref
+    )
+    assert action.status == "queued"
+    j = _Journey(ev, monkeypatch, action)
+    assert j.accepted()["version"] == action.input_ref
+    from workflow import onboarding_receipts as receipts
+
+    seen = j.guard_scope("start_evidence_collection", action.input_ref)
+    assert receipts.digest(seen["scope"]) == j.request["scope"]
+    j.common_refusals()
+    j.identity_refusal()
+    j.stage_refusal("assessing")
+    # A finished first action is not a second first action, and no other key is accepted.
+    j.refused_while(
+        lambda: j.sql(
+            "UPDATE workflow_pendingaction SET idempotency_key = %s WHERE id = %s",
+            "claims_missing_recovery:0",
+            action.pk,
+        ),
+        lambda: j.sql(
+            "UPDATE workflow_pendingaction SET idempotency_key = %s WHERE id = %s",
+            action.idempotency_key,
+            action.pk,
+        ),
+    )
+
+
+def test_dy7112_run_assessment_is_discovered_for_the_cases_own_uninvoked_run(
+    a, monkeypatch, settings
+):
+    from assessments.models import AssessmentInvocation
+    from tests.test_assessment import queued, valid
+
+    app, run, _ = queued(a, monkeypatch, settings, valid())
+    action = PendingAction.objects.get(
+        kind="run_assessment", input_ref=str(run.public_id)
+    )
+    j = _Journey(a, monkeypatch, action)
+    assert j.accepted()["run"] == str(run.public_id)
+    from workflow import onboarding_receipts as receipts
+
+    seen = j.guard_scope("run_assessment", run.public_id)
+    assert receipts.digest(seen["scope"]) == j.request["scope"]
+    j.common_refusals()
+    j.identity_refusal()
+    j.stage_refusal("awaiting_decision")
+    j.refused_while(
+        lambda: j.sql(
+            "UPDATE assessments_assessmentrun SET status = 'reserved' WHERE id = %s",
+            run.pk,
+        ),
+        lambda: j.sql(
+            "UPDATE assessments_assessmentrun SET status = 'queued' WHERE id = %s",
+            run.pk,
+        ),
+    )
+    # An invocation already recorded (the model may have been called) refuses for good.
+    AssessmentInvocation.objects.create(
+        run=run,
+        application=app,
+        snapshot_sha256=run.snapshot_sha256,
+        attempt=1,
+        reserved_requests=1,
+        reserved_tokens=1,
+    )
+    j.refused()
+
+
+def test_dy7112_routine_advance_is_discovered_for_the_current_succeeded_run(
+    routine, monkeypatch, settings
+):
+    r = routine
+    from tests.test_assessment import assessed
+    from tests.test_routine_advance import routine_admit
+
+    handlers = dict(settings.CATALYST_ACTION_HANDLERS)
+    settings.CATALYST_ACTION_HANDLERS = {
+        k: v for k, v in handlers.items() if k != "routine_advance"
+    }
+    app, run, _ = assessed(r, monkeypatch, routine_admit())
+    settings.CATALYST_ACTION_HANDLERS = handlers
+    assert app.stage == "awaiting_decision" and run.status == "succeeded"
+    action = PendingAction.objects.get(
+        kind="routine_advance", input_ref=str(run.public_id)
+    )
+    j = _Journey(r, monkeypatch, action)
+    assert j.accepted()["run"] == str(run.public_id)
+    from workflow import onboarding_receipts as receipts
+
+    seen = j.guard_scope("routine_advance", run.public_id)
+    assert receipts.digest(seen["scope"]) == j.request["scope"]
+    j.common_refusals()
+    j.identity_refusal()
+    j.stage_refusal("assessing")
+
+
+@pytest.mark.parametrize(
+    "verdict", ["proceed_without_claims", "requeue_missing_assessment"]
+)
+def test_dy7112_coordinator_actions_are_discovered_from_the_recomputed_verdict(
+    runtime_agent, p2, monkeypatch, verdict
+):
+    from assessments import coordinator
+    from correspondence.staff_items import open_item
+    from tests.test_coordinator import quiet, set_stage
+    from tests.test_outbound import verified_application
+
+    app = quiet(verified_application())
+    if verdict == "proceed_without_claims":
+        open_item("claims_missing", f"evidence:{app.public_ref}", application=app)
+    else:
+        set_stage(p2, app, "assessing")
+    assert coordinator.classify(app).action == verdict
+    assert coordinator.queue(app)
+    action = PendingAction.objects.get(kind=coordinator.KIND, subject_id=app.public_ref)
+    j = _Journey(p2, monkeypatch, action)
+    assert j.request["effect"] == verdict and j.request["input"] == ""
+    j.accepted()
+    from workflow import onboarding_receipts as receipts
+
+    seen = j.guard_scope(verdict, "")
+    assert receipts.digest(seen["scope"]) == j.request["scope"]
+    j.common_refusals()
+    j.identity_refusal()
+    # A stage that changes the verdict changes the effect: the request no longer matches.
+    j.stage_refusal("awaiting_decision")
+    # A held or reconciling action is not discovered at all.
+    for effect in ("continue_imported_assessment", "reprepare_legacy_review"):
+        j.refused({**j.request, "effect": effect})
+
+
+def test_dy7112_a_service_reply_is_discovered_only_for_a_pre_nda_applicant(
+    p2, monkeypatch
+):
+    from tests.support import on_file
+    from tests.test_outbound import OPERATOR, staff, verified_application
+
+    app = verified_application()
+    PendingAction.objects.filter(subject_id=app.public_ref).update(status="done")
+    operator = staff(p2, "operator", OPERATOR)
+    draft = staff_actions.preview_staff_message(
+        app.pk, operator, "About your application", "A synthetic staff reply."
+    )
+    message = staff_actions.confirm_staff_message(
+        draft.pk, draft.content_sha256, operator
+    )
+    action = PendingAction.objects.get(
+        kind="send_staff_message", input_ref=str(message.send_ref)
+    )
+    j = _Journey(p2, monkeypatch, action)
+    assert j.request["effect"] == "service_correspondence"
+    assert j.request["content"] == message.content_sha256
+    assert j.accepted()["content"] == message.content_sha256
+    from workflow import onboarding_receipts as receipts
+
+    seen = j.guard_scope(
+        "staff_message", message.send_ref, service_digest=message.content_sha256
+    )
+    assert seen["service_reply"] is True
+    assert receipts.digest(seen["scope"]) == j.request["scope"]
+    j.refused({**j.request, "content": receipts.digest("other content")})
+    j.common_refusals()
+    j.identity_refusal()
+    j.stage_refusal("agreements")
+    j.refused_while(
+        lambda: j.sql(
+            "UPDATE correspondence_approvedmessage SET disposition = 'accepted_by_server' WHERE id = %s",
+            message.pk,
+        ),
+        lambda: j.sql(
+            "UPDATE correspondence_approvedmessage SET disposition = 'active' WHERE id = %s",
+            message.pk,
+        ),
+    )
+    # A member's service reply stays held: nothing is ever discovered for it.
+    on_file(app.email, "--user-agreement", "Synthetic prior membership")
+    j.refused()
+
+
+def test_dy7112_exempt_effects_proceed_without_a_receipt_but_keep_identity_and_duplicate_checks(
+    p2, monkeypatch, tmp_path
+):
+    """A withdrawal and an identity confirmation need no seven-source receipt in the production profile (a
+    privacy right and the applicant's own address change). The guard still refuses an erased identity and a second
+    application on the same identity, and the withdrawal's own duplicate suppression still holds."""
+    import os
+
+    from applications.models import Application
+    from provisioning import closure
+    from provisioning.models import WithdrawalConfirmation
+    from tests.test_agreements import grant
+    from tests.test_outbound import staff, verified_application
+    from workflow import onboarding_guard as guard
+
+    app = verified_application()
+    PendingAction.objects.filter(subject_id=app.public_ref).update(status="done")
+    empty = tmp_path / "no-receipts"
+    empty.mkdir(mode=0o700)
+    monkeypatch.setattr(guard, "DIRECTORY", empty)
+    monkeypatch.setattr(guard, "TRUSTED_UID", os.getuid())
+    monkeypatch.setattr(guard, "_isolated_recipient", lambda aliases: False)
+    for effect in ("withdrawal_confirmation", "identity_confirmation"):
+        assert guard.problem(app, effect, input_ref="synthetic") == ""
+    # An onboarding effect in the same profile still waits for its receipt.
+    assert guard.problem(app, "run_assessment", input_ref="synthetic") == guard.HISTORY
+
+    closer = grant(p2, staff(p2, "application-closer"), "close_application")
+    row = closure.request_withdrawal_link(
+        app.pk, closer, "Applicant asked to withdraw by email"
+    )
+    before = len(mail.outbox)
+    run_worker()
+    row.refresh_from_db()
+    assert row.state == "sent" and len(mail.outbox) == before + 1
+    # A second action for the same confirmation and another worker pass send nothing more.
+    PendingAction.objects.create(
+        kind=closure.WITHDRAW_SEND,
+        subject_type="application",
+        subject_id=app.public_ref,
+        input_ref=str(row.public_id),
+        idempotency_key=f"dy7112-duplicate:{row.public_id}",
+    )
+    run_worker()
+    assert len(mail.outbox) == before + 1
+    assert WithdrawalConfirmation.objects.filter(application=app).count() == 1
+
+    for effect in ("withdrawal_confirmation", "identity_confirmation"):
+        erased = Application.objects.get(pk=app.pk)
+        erased.email_key = "erased:" + "0" * 64
+        assert (
+            guard.problem(erased, effect, input_ref="synthetic")
+            == "onboarding_identity_unverified"
+        )
+    Application.objects.create(
+        email=app.email,
+        email_key=app.email_key,
+        display_name="Synthetic Twin",
+        stage="withdrawn",
+    )
+    for effect in ("withdrawal_confirmation", "identity_confirmation"):
+        assert (
+            guard.problem(app, effect, input_ref="synthetic")
+            == "onboarding_identity_ambiguous"
+        )
