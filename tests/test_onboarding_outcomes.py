@@ -1,15 +1,19 @@
 """One applicant, production business settings, isolated PostgreSQL and synthetic providers."""
 
+from contextlib import contextmanager
 from datetime import timedelta
 from io import StringIO
 import json
 import time
+import uuid
 
 import pytest
 
 from django.core import mail
 from django.core.management import call_command
+from django.db import transaction
 from django.test import override_settings
+from django.utils import timezone
 
 from agreements import provider
 from agreements.models import CountersignClaim
@@ -1510,8 +1514,10 @@ class _Journey:
         assert reason == guard.HISTORY, reason
         return seen
 
-    def common_refusals(self):
-        """Another case or identity, a conflicting application, a second action, a pause."""
+    def common_refusals(self, *, paused=True):
+        """Another case or identity, a conflicting application, a second action, a pause.
+
+        A staff reply is a human act that a pause on the case does not hold (`paused=False`)."""
         from applications.models import Application
         from workflow import onboarding_receipts as receipts
         from workflow.models import AutomationPause
@@ -1550,15 +1556,16 @@ class _Journey:
                 "DELETE FROM workflow_pendingaction WHERE id = %s", second["action"].pk
             ),
         )
-        self.refused_while(
-            lambda: AutomationPause.objects.create(
-                subject_type="application",
-                subject_id=app.public_ref,
-                reason="synthetic",
-                actor_ref="synthetic",
-            ),
-            lambda: self.resume(app),
-        )
+        if paused:
+            self.refused_while(
+                lambda: AutomationPause.objects.create(
+                    subject_type="application",
+                    subject_id=app.public_ref,
+                    reason="synthetic",
+                    actor_ref="synthetic",
+                ),
+                lambda: self.resume(app),
+            )
 
     @staticmethod
     def resume(app):
@@ -1805,10 +1812,8 @@ def test_dy7112_coordinator_actions_are_discovered_from_the_recomputed_verdict(
         j.refused({**j.request, "effect": effect})
 
 
-def test_dy7112_a_service_reply_is_discovered_only_for_a_pre_nda_applicant(
-    p2, monkeypatch
-):
-    from tests.support import on_file
+def _service_reply(p2, monkeypatch):
+    """A verified pre-NDA applicant with one human-approved, never-sent staff reply: its journey and the message."""
     from tests.test_outbound import OPERATOR, staff, verified_application
 
     app = verified_application()
@@ -1823,7 +1828,16 @@ def test_dy7112_a_service_reply_is_discovered_only_for_a_pre_nda_applicant(
     action = PendingAction.objects.get(
         kind="send_staff_message", input_ref=str(message.send_ref)
     )
-    j = _Journey(p2, monkeypatch, action)
+    return _Journey(p2, monkeypatch, action), message
+
+
+def test_dy7112_a_service_reply_is_discovered_only_for_a_pre_nda_applicant(
+    p2, monkeypatch
+):
+    from tests.support import on_file
+
+    j, message = _service_reply(p2, monkeypatch)
+    app = j.app
     assert j.request["effect"] == "service_correspondence"
     assert j.request["content"] == message.content_sha256
     assert j.accepted()["content"] == message.content_sha256
@@ -1835,7 +1849,7 @@ def test_dy7112_a_service_reply_is_discovered_only_for_a_pre_nda_applicant(
     assert seen["service_reply"] is True
     assert receipts.digest(seen["scope"]) == j.request["scope"]
     j.refused({**j.request, "content": receipts.digest("other content")})
-    j.common_refusals()
+    j.common_refusals(paused=False)
     j.identity_refusal()
     j.stage_refusal("agreements")
     j.refused_while(
@@ -1918,3 +1932,622 @@ def test_dy7112_exempt_effects_proceed_without_a_receipt_but_keep_identity_and_d
             guard.problem(app, effect, input_ref="synthetic")
             == "onboarding_identity_ambiguous"
         )
+
+
+# --- dy7.11.2 fix pass: what each first-time check refuses, retries, the pause, the holds ----------------------------
+
+DANGLING = 2_000_000_000  # an id no row has: foreign keys are deferred, and these changes are never committed
+
+
+@contextmanager
+def _transient():
+    """Changes made inside are rolled back on exit: nothing here is ever committed."""
+    with transaction.atomic():
+        yield
+        transaction.set_rollback(True)
+
+
+class _Evidence:
+    """One queued journey action and its observer request, asked of `onboarding_journey` directly (no snapshot role
+    and no committed estate), so each `require` can be shown to be the one that refuses."""
+
+    def __init__(self, action):
+        from workflow.management.commands import catalyst_onboarding_cycle as cycle
+
+        self.pk = action.pk
+        self.request = cycle._request(action)
+
+    def give(self, **attrs):
+        """The evidence for the case as stored, or as it would read with `attrs` (the application role may not
+        edit an application's identity columns)."""
+        from applications.models import Application
+        from workflow import onboarding_journey as journey
+
+        action = PendingAction.objects.get(pk=self.pk)
+        app = Application.objects.get(public_ref=action.subject_id)
+        for name, value in attrs.items():
+            setattr(app, name, value)
+        return journey.evidence(action, app, self.request)
+
+    def refused_by(self, name, change):
+        """Given; refused once `change` is made inside a rolled-back transaction; given again after it."""
+        assert self.give(), name
+        with _transient():
+            change()
+            with pytest.raises(ValueError):
+                self.give()
+        assert self.give(), name
+
+    def due(self):
+        from workflow.management.commands import catalyst_onboarding_cycle as cycle
+
+        return (
+            cycle._due(timezone.now() + timedelta(seconds=5))
+            .filter(pk=self.pk)
+            .exists()
+        )
+
+
+def _receipt_estate(settings):
+    """A new submission whose intake receipt is queued and unsent."""
+    from django.test import Client
+    from urllib.parse import urlencode
+    from tests.test_outbound import FORM, VALID
+
+    _journey_settings(settings)
+    assert (
+        Client()
+        .post(FORM, urlencode(VALID), content_type="application/x-www-form-urlencoded")
+        .status_code
+        == 302
+    )
+    return PendingAction.objects.get(kind="send_receipt")
+
+
+def test_dy7112_each_first_time_check_refuses_the_history_it_guards_against(
+    p2, settings
+):
+    from agreements.models import (
+        AgreementInstance,
+        AgreementTemplateVersion,
+        AgreementType,
+    )
+    from applications.models import Application, ApplicationEvent
+    from correspondence.models import AddressChange
+    from correspondence.staff_items import open_item
+    from provisioning.models import AddressReservation, ProvisioningRequest
+    from workflow.models import AutomationPause
+
+    action = _receipt_estate(settings)
+    app = Application.objects.get(public_ref=action.subject_id)
+    evidence = _Evidence(action)
+
+    def event(kind):
+        return lambda: ApplicationEvent.objects.create(
+            application=app,
+            kind=kind,
+            actor_type="system",
+            actor_ref="synthetic",
+            data={},
+        )
+
+    def address_change(**fields):
+        return lambda: AddressChange.objects.create(
+            held_message_id=DANGLING,
+            verified_request_id=DANGLING,
+            new_address_challenge_id=DANGLING,
+            expires_at=timezone.now(),
+            **fields,
+        )
+
+    def pause(subject_type, subject_id):
+        return lambda: AutomationPause.objects.create(
+            subject_type=subject_type,
+            subject_id=subject_id,
+            reason="synthetic",
+            actor_ref="synthetic",
+        )
+
+    def agreement():
+        template = AgreementTemplateVersion.objects.create(
+            agreement_type=AgreementType.objects.get(key="nda"),
+            version=999,
+            provider_template_ref="synthetic-template",
+            provider_template_number=1,
+            recipient_slots={"SIGNER:1": 1},
+            pdf_sha256="0" * 64,
+        )
+        AgreementTemplateVersion.objects.filter(pk=template.pk).update(
+            status="approved", approved_by="user:synthetic", approved_at=timezone.now()
+        )
+        AgreementInstance.objects.create(
+            application=app,
+            agreement_type=template.agreement_type,
+            template_version=template,
+            external_key="synthetic",
+            issue_status="create_pending",
+        )
+
+    def provisioning_request():
+        reservation = AddressReservation.objects.create(
+            application=app,
+            local_part="synthetic.applicant",
+            domain="example.test",
+            basis="naming_rule",
+        )
+        ProvisioningRequest.objects.create(
+            application=app,
+            reservation=reservation,
+            method="api",
+            quota_mb=1,
+            send_limit=1,
+            prerequisite_digest="0" * 64,
+        )
+
+    cases = {
+        "a repeat submission": event("repeat_submission"),
+        "an adopted existing member": event("adopted_existing_member"),
+        "an address change of this case": address_change(
+            application=app, new_address="elsewhere@example.test"
+        ),
+        "an address change to this address": address_change(
+            application_id=DANGLING, new_address=app.email_key
+        ),
+        "an agreement": agreement,
+        "a provisioning request": provisioning_request,
+        "an open hard bounce": lambda: open_item(
+            "hard_bounce", "synthetic", application=app
+        ),
+        "a pause on the case": pause("application", app.public_ref),
+    }
+    for name, change in cases.items():
+        evidence.refused_by(name, change)
+    assert evidence.give()
+    for name, key in (
+        ("an erased key", "erased:" + "0" * 64),
+        ("a key that is not the address", "someone.else@example.test"),
+    ):
+        with pytest.raises(ValueError):
+            evidence.give(email_key=key)
+
+
+RESTORE_HOLD_ROW = (
+    "INSERT INTO workflow_automationpause (subject_type, subject_id, reason, actor_ref, created_at)"
+    " VALUES ('system', '00000000-0000-0000-0000-00000000aaaa', 'synthetic restore hold', 'synthetic', now())"
+)
+
+
+@pytest.mark.parametrize(
+    "history", ["first_generation_record", "member_agreement", "restore_hold"]
+)
+def test_dy7112_a_history_only_the_owner_can_record_refuses(p2, settings, history):
+    from applications.models import Application
+    from tests.support import on_file
+
+    action = _receipt_estate(settings)
+    app = Application.objects.get(public_ref=action.subject_id)
+    evidence = _Evidence(action)
+    assert evidence.give()
+    owner = p2.committed.connect("owner", autocommit=True)
+    if history == "member_agreement":
+        on_file(app.email, "--user-agreement", "Synthetic prior membership")
+    elif history == "restore_hold":
+        owner.execute(
+            RESTORE_HOLD_ROW
+        )  # placed only by the restore, or by hand by the owner
+    else:
+        owner.execute(
+            """INSERT INTO firstgen_importedrecord
+            (v1_table, v1_id, kind, message_id, target, data, run_ref, application_id)
+            VALUES ('case', 'fixture', 'synthetic', '', '', '{}', %s, %s)""",
+            (app.public_ref, app.pk),
+        )
+    with pytest.raises(ValueError):
+        evidence.give()
+
+
+def _decision(app, run):
+    from assessments.models import QualificationDecision
+
+    return lambda: QualificationDecision.objects.create(
+        application=app,
+        adopted_version_id=run.adopted_version_id,
+        run=run,
+        outcome="hold",
+        basis="model_assisted",
+        reason_code="synthetic",
+        snapshot_sha256=run.snapshot_sha256,
+        actor_ref="synthetic",
+    )
+
+
+def _another_run(run, status):
+    from assessments.models import AssessmentRun
+
+    def make():
+        clone = AssessmentRun.objects.get(pk=run.pk)
+        clone.pk = clone.id = None
+        clone.public_id = uuid.uuid4()
+        clone.status = status
+        clone.save(force_insert=True)
+
+    return make
+
+
+def test_dy7112_the_assessment_checks_refuse_a_decision_another_queued_run_and_another_version(
+    a, monkeypatch, settings
+):
+    from tests.test_assessment import queued, valid
+
+    app, run, _ = queued(a, monkeypatch, settings, valid())
+    action = PendingAction.objects.get(
+        kind="run_assessment", input_ref=str(run.public_id)
+    )
+    evidence = _Evidence(action)
+    evidence.refused_by("an existing decision", _decision(app, run))
+    # PostgreSQL allows one run in flight per case, so only the owner can let a second one exist: the check is the
+    # second line of defence behind that index, and is shown to hold with the index out of the way.
+    owner = a.committed.connect("owner", autocommit=True)
+    (indexdef,) = owner.execute(
+        "SELECT indexdef FROM pg_indexes WHERE indexname = 'assessment_run_one_in_flight'"
+    ).fetchone()
+    owner.execute("DROP INDEX assessment_run_one_in_flight")
+    try:
+        evidence.refused_by("another queued run", _another_run(run, "queued"))
+    finally:
+        owner.execute(indexdef)
+    # A run on a version other than the one the applicant adopted (the owner is the only role that may edit a run).
+    other = owner.execute(
+        "INSERT INTO applications_submissionversion (application_id, public_id, version_number, origin, submitted_fields)"
+        " VALUES (%s, gen_random_uuid(), 99, 'form', '{}') RETURNING id",
+        [app.pk],
+    ).fetchone()[0]
+    assert evidence.give()
+    owner.execute(
+        "UPDATE assessments_assessmentrun SET adopted_version_id = %s WHERE id = %s",
+        [other, run.pk],
+    )
+    with pytest.raises(ValueError):
+        evidence.give()
+    owner.execute(
+        "UPDATE assessments_assessmentrun SET adopted_version_id = %s WHERE id = %s",
+        [run.adopted_version_id, run.pk],
+    )
+    assert evidence.give()
+
+
+def test_dy7112_the_routine_checks_refuse_a_decision_and_a_run_that_is_not_the_latest(
+    routine, monkeypatch, settings
+):
+    from tests.test_assessment import assessed
+    from tests.test_routine_advance import routine_admit
+
+    handlers = dict(settings.CATALYST_ACTION_HANDLERS)
+    settings.CATALYST_ACTION_HANDLERS = {
+        k: v for k, v in handlers.items() if k != "routine_advance"
+    }
+    app, run, _ = assessed(routine, monkeypatch, routine_admit())
+    settings.CATALYST_ACTION_HANDLERS = handlers
+    action = PendingAction.objects.get(
+        kind="routine_advance", input_ref=str(run.public_id)
+    )
+    evidence = _Evidence(action)
+    evidence.refused_by("an existing decision", _decision(app, run))
+    evidence.refused_by("a newer run", _another_run(run, "failed"))
+
+
+def test_dy7112_a_requeued_internal_action_is_rediscovered_and_attested_while_attempts_remain(
+    a, monkeypatch, settings
+):
+    from assessments.models import AssessmentInvocation
+    from tests.test_assessment import queued, valid
+
+    app, run, _ = queued(a, monkeypatch, settings, valid())
+    action = PendingAction.objects.get(
+        kind="run_assessment", input_ref=str(run.public_id)
+    )
+    evidence = _Evidence(action)
+    actions = PendingAction.objects.filter(pk=action.pk)
+    assert evidence.due() and evidence.give()
+    # A rate-limited attempt is returned to the queue with its reason: still the one obligation.
+    actions.update(last_error="provider_rate_limited")
+    assert evidence.due() and evidence.give()
+    # A retry after a rejected answer or a dead worker: attempts spent, the run requeued or left reserved with the
+    # invocation its own attempt recorded.
+    actions.update(attempts=1)
+    AssessmentInvocation.objects.create(
+        run=run,
+        application=app,
+        snapshot_sha256=run.snapshot_sha256,
+        attempt=1,
+        reserved_requests=1,
+        reserved_tokens=1,
+    )
+    assert evidence.due() and evidence.give()
+    type(run).objects.filter(pk=run.pk).update(status="reserved")
+    assert evidence.due() and evidence.give()
+    # More invocations than attempts is history this action did not make.
+    AssessmentInvocation.objects.create(
+        run=run,
+        application=app,
+        snapshot_sha256=run.snapshot_sha256,
+        attempt=2,
+        reserved_requests=1,
+        reserved_tokens=1,
+    )
+    with pytest.raises(ValueError):
+        evidence.give()
+    # A first attempt still refuses for good once an invocation exists, and so does a spent action.
+    actions.update(attempts=0)
+    with pytest.raises(ValueError):
+        evidence.give()
+    actions.update(attempts=action.max_attempts)
+    assert not evidence.due()
+    with pytest.raises(ValueError):
+        evidence.give()
+
+
+def test_dy7112_a_requeued_send_is_rediscovered_only_while_no_send_was_recorded_for_it(
+    p2, settings
+):
+    from applications.models import Application
+    from correspondence.models import OutboundMessage
+
+    action = _receipt_estate(settings)
+    app = Application.objects.get(public_ref=action.subject_id)
+    evidence = _Evidence(action)
+    PendingAction.objects.filter(pk=action.pk).update(attempts=1)
+    assert evidence.due() and evidence.give()
+    with _transient():
+        OutboundMessage.objects.create(
+            application=app,
+            pending_action_id=action.pk,
+            attempt_number=1,
+            template_key="receipt",
+            template_version="1",
+            recipient=app.email,
+            message_id="<synthetic@example.test>",
+            status="sending",
+            attempt_series=0,
+            rendered_sha256="0" * 64,
+        )
+        # The outbound row is the exactly-once fence: nothing past it is rediscovered or attested.
+        assert not evidence.due()
+        with pytest.raises(ValueError):
+            evidence.give()
+    assert evidence.due() and evidence.give()
+
+
+def test_dy7112_a_paused_staff_reply_qualifies_and_the_restore_hold_still_refuses_it(
+    p2, monkeypatch
+):
+    from correspondence.models import OutboundMessage
+    from workflow.models import AutomationPause
+
+    j, message = _service_reply(p2, monkeypatch)
+    AutomationPause.objects.create(
+        subject_type="application",
+        subject_id=j.app.public_ref,
+        reason="synthetic",
+        actor_ref="synthetic",
+    )
+    # A staff send is not automated (correspondence.outbound): the takeover path runs while paused.
+    assert j.accepted()["content"] == message.content_sha256
+    evidence = _Evidence(j.action)
+    PendingAction.objects.filter(pk=j.action.pk).update(attempts=1)
+    assert evidence.due() and evidence.give()
+    with _transient():
+        OutboundMessage.objects.create(
+            application=j.app,
+            pending_action_id=j.action.pk,
+            attempt_number=1,
+            template_key="staff_message",
+            template_version="",
+            recipient=j.app.email,
+            message_id="<synthetic@example.test>",
+            status="sending",
+            approved_message=message,
+            attempt_series=0,
+            rendered_sha256="0" * 64,
+        )
+        assert not evidence.due()
+        with pytest.raises(ValueError):
+            evidence.give()
+    j.owner.execute(RESTORE_HOLD_ROW)
+    with pytest.raises(ValueError):
+        evidence.give()
+    j.refused()
+
+
+def test_dy7112_a_receipt_still_owed_after_the_challenge_is_answered_qualifies(
+    p2, monkeypatch, settings
+):
+    from applications.models import ApplicationEvent
+
+    action = _receipt_estate(settings)
+    j = _Journey(p2, monkeypatch, action)
+    assert j.request["stage"] == "submitted"
+    j.accepted()
+    answered = j.app.created_at
+    j.sql(
+        "UPDATE applications_application SET stage = 'contact_verified', contact_verified_at = %s WHERE id = %s",
+        answered,
+        j.app.pk,
+    )
+    # The case is now at the later stage, so the request names it and the scope binds it.
+    j.request = j.cycle._request(action)
+    assert j.request["stage"] == "contact_verified"
+    j.accepted()
+    # The existing no-prior-receipt checks still apply at the later stage.
+    ApplicationEvent.objects.create(
+        application=j.app,
+        kind="receipt_sent",
+        actor_type="system",
+        actor_ref="synthetic",
+        data={},
+    )
+    j.refused()
+
+
+def test_dy7112_the_immediate_hold_blocks_an_exempt_effect(p2, monkeypatch, tmp_path):
+    import os
+
+    from applications.models import Application
+    from tests.test_outbound import verified_application
+    from workflow import onboarding_guard as guard
+
+    app = verified_application()
+    directory = tmp_path / "receipts"
+    directory.mkdir(mode=0o700)
+    monkeypatch.setattr(guard, "DIRECTORY", directory)
+    monkeypatch.setattr(guard, "TRUSTED_UID", os.getuid())
+    monkeypatch.setattr(guard, "_isolated_recipient", lambda aliases: False)
+    exempt = ("withdrawal_confirmation", "identity_confirmation")
+    for effect in exempt:
+        assert guard.problem(app, effect, input_ref="synthetic") == ""
+    hold = directory / "IMMEDIATE_HOLD"
+    hold.write_text("")
+    for effect in exempt:
+        assert guard.problem(app, effect, input_ref="synthetic") == guard.INVALID
+    # The ambiguity check still comes first.
+    Application.objects.create(
+        email=app.email,
+        email_key=app.email_key,
+        display_name="Synthetic Twin",
+        stage="withdrawn",
+    )
+    assert (
+        guard.problem(app, "withdrawal_confirmation", input_ref="synthetic")
+        == guard.AMBIGUOUS
+    )
+    # A directory that cannot be trusted cannot say there is no hold; one that does not exist holds nothing.
+    hold.unlink()
+    directory.chmod(0o777)
+    assert guard.hold_active()
+    monkeypatch.setattr(guard, "DIRECTORY", tmp_path / "absent")
+    assert not guard.hold_active()
+
+
+def test_dy7112_a_withdrawal_held_for_an_ambiguous_identity_opens_a_staff_item(
+    p2, monkeypatch
+):
+    from applications.models import Application
+    from correspondence.models import StaffItem
+    from provisioning import closure
+    from tests.test_agreements import grant
+    from tests.test_outbound import staff, verified_application
+    from workflow import onboarding_guard as guard
+
+    app = verified_application()
+    PendingAction.objects.filter(subject_id=app.public_ref).update(status="done")
+    closer = grant(p2, staff(p2, "application-closer"), "close_application")
+    row = closure.request_withdrawal_link(
+        app.pk, closer, "Applicant asked to withdraw by email"
+    )
+    Application.objects.create(
+        email=app.email,
+        email_key=app.email_key,
+        display_name="Synthetic Twin",
+        stage="withdrawn",
+    )
+    before = len(mail.outbox)
+    run_worker()
+    run_worker()
+    action = PendingAction.objects.get(
+        kind=closure.WITHDRAW_SEND, subject_id=app.public_ref
+    )
+    assert (action.status, action.last_error) == ("held", guard.AMBIGUOUS)
+    item = StaffItem.objects.get(
+        application=app, reason_code="agent_operational_blocker"
+    )
+    assert item.status == "open" and item.pending_action_id == action.pk
+    assert StaffItem.objects.filter(application=app).count() == 1
+    row.refresh_from_db()
+    assert row.state == "pending" and len(mail.outbox) == before
+
+
+@pytest.mark.parametrize("history", ["member_agreement", "first_generation_mailbox"])
+def test_dy7112_a_staff_message_to_a_member_resolves_to_the_held_member_effect(
+    p2, monkeypatch, history
+):
+    from tests.support import on_file
+    from workflow import onboarding_guard as guard
+    from workflow import onboarding_sources as sources
+
+    j, message = _service_reply(p2, monkeypatch)
+    monkeypatch.setattr(guard, "_isolated_recipient", lambda aliases: False)
+    ask = dict(
+        input_ref=message.send_ref,
+        claim=j.action,
+        service_digest=message.content_sha256,
+    )
+    # A pre-NDA applicant's reply waits for its receipt.
+    assert guard.problem(j._app(), "staff_message", **ask) == guard.HISTORY
+    if history == "member_agreement":
+        on_file(j.app.email, "--user-agreement", "Synthetic prior membership")
+    else:
+        j.owner.execute(
+            """INSERT INTO firstgen_importedrecord
+            (v1_table, v1_id, kind, message_id, target, data, run_ref, application_id)
+            VALUES ('mailbox_account', 'fixture', 'synthetic', '', '', '{}', %s, %s)""",
+            (j.app.public_ref, j.app.pk),
+        )
+    held = guard.problem(j._app(), "staff_message", **ask)
+    # A named suppression, not a wait for source evidence: the dispatch path returns it, it never raises a wait.
+    assert held == guard.MEMBER_SERVICE_HELD and sources.MEMBER_SERVICE_REPLY in held
+    assert (
+        guard.before_dispatch(j._app(), "staff_message", **ask)
+        == guard.MEMBER_SERVICE_HELD
+    )
+    assert sources.category(sources.MEMBER_SERVICE_REPLY) == "held"
+
+
+def test_dy7112_the_observer_attests_a_retried_assessment_with_its_own_earlier_attempt(
+    a, monkeypatch, settings
+):
+    from assessments.models import AssessmentInvocation, AssessmentRun
+    from tests.test_assessment import queued, valid
+
+    app, run, _ = queued(a, monkeypatch, settings, valid())
+    action = PendingAction.objects.get(
+        kind="run_assessment", input_ref=str(run.public_id)
+    )
+    # A dead worker: its attempt was counted, its invocation is still started and its run left reserved.
+    PendingAction.objects.filter(pk=action.pk).update(attempts=1)
+    AssessmentInvocation.objects.create(
+        run=run,
+        application=app,
+        snapshot_sha256=run.snapshot_sha256,
+        attempt=1,
+        reserved_requests=1,
+        reserved_tokens=1,
+    )
+    AssessmentRun.objects.filter(pk=run.pk).update(status="reserved")
+    j = _Journey(a, monkeypatch, PendingAction.objects.get(pk=action.pk))
+    assert j.accepted()["run"] == str(run.public_id)
+    j.common_refusals()
+    j.identity_refusal()
+
+
+def test_dy7112_the_observer_attests_a_requeued_receipt_only_until_a_send_is_recorded(
+    p2, monkeypatch, settings
+):
+    from correspondence.models import OutboundMessage
+
+    action = _receipt_estate(settings)
+    PendingAction.objects.filter(pk=action.pk).update(attempts=1)
+    j = _Journey(p2, monkeypatch, PendingAction.objects.get(pk=action.pk))
+    assert j.accepted()["version"] == action.input_ref
+    OutboundMessage.objects.create(
+        application=j.app,
+        pending_action_id=action.pk,
+        attempt_number=1,
+        template_key="receipt",
+        template_version="1",
+        recipient=j.app.email,
+        message_id="<synthetic@example.test>",
+        status="sending",
+        attempt_series=0,
+        rendered_sha256="0" * 64,
+    )
+    j.refused()

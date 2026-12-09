@@ -119,6 +119,13 @@ def late_stage(application):
     return application.stage in LATE_STAGES
 
 
+def address_taken(application, address) -> bool:
+    """Another open case already holds the address: the check `start` makes, and `dispatch_allowed` repeats."""
+    from applications.identity import current_address_cases
+
+    return current_address_cases(address).exclude(pk=application.pk).exists()
+
+
 def send_allowed(message, application):
     from django.db.models import Q
     from .messages import verified_address
@@ -137,6 +144,23 @@ def send_allowed(message, application):
         .filter(Q(verified_request=message) | Q(new_address_challenge=message))
         .exists()
     )
+
+
+def dispatch_allowed(message, application):
+    """`send_allowed`, and the collision check `start` made, repeated as the message is about to go out: another
+    case may have appeared at the proposed address, or been verified there, since the change started."""
+    from django.db.models import Q
+
+    if not send_allowed(message, application):
+        return False
+    change = (
+        AddressChange.objects.filter(
+            application=application, state=AddressChange.State.PENDING
+        )
+        .filter(Q(verified_request=message) | Q(new_address_challenge=message))
+        .first()
+    )
+    return change is not None and not address_taken(application, change.new_address)
 
 
 def challenge_allows(message) -> bool:
@@ -239,9 +263,7 @@ def start(message, application):
         or association.from_matches([new_address], verified)
     ):
         return None
-    from applications.identity import current_address_cases
-
-    if current_address_cases(new_address).exclude(pk=application.pk).exists():
+    if address_taken(application, new_address):
         open_item(
             CONFLICT_ITEM,
             f"address_mismatch:{message.public_id}",

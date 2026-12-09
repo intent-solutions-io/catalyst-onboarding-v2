@@ -44,18 +44,26 @@ PRE_NDA = (
 )
 
 
-def native_journey(application, action):
+def native_journey(application, action, *, retriable=False, staff=False):
     """The invariant the first verification established, shared by every first-time effect.
 
     One native case with one identity: no first-generation record, repeat or adoption, no
     other application or confirmed or pending address change on that identity, no member
     agreement on file, no agreement or mailbox request yet, nothing paused or bounced.
+
+    `retriable` admits a requeued action (a retry or a lease-expiry recovery is still the
+    same unfulfilled obligation) while attempts remain. A send kind passes it only after its
+    own outbound-row checks, which are what fence a second send. `staff` is a human-approved
+    send: a pause on the case does not hold it (correspondence.outbound), the restore hold does.
     """
     require(
         action.subject_type == "application"
         and action.subject_id == application.public_ref
         and action.status == PendingAction.Status.QUEUED
-        and action.attempts == 0
+        and (
+            action.attempts == 0
+            or (retriable and action.attempts < action.max_attempts)
+        )
     )
     key = application.email_key
     require(
@@ -82,12 +90,10 @@ def native_journey(application, action):
         not application.provisioning_requests.exists()
         and not application.agreements.exists()
     )
-    require(
-        not AutomationPause.objects.filter(
-            Q(subject_type="application", subject_id=application.public_ref)
-            | Q(subject_type=RESTORE_HOLD[0], subject_id=RESTORE_HOLD[1])
-        ).exists()
-    )
+    pauses = Q(subject_type=RESTORE_HOLD[0], subject_id=RESTORE_HOLD[1])
+    if not staff:
+        pauses |= Q(subject_type="application", subject_id=application.public_ref)
+    require(not AutomationPause.objects.filter(pauses).exists())
     require(not hard_bounce_open(application))
 
 
@@ -126,8 +132,16 @@ def receipt_evidence(action, application):
     """The one intake receipt of a new submission, before its challenge is answered."""
     _single_action(action, sources.RECEIPT)
     require(action.idempotency_key == send_receipt_key(application.public_ref))
+    # The challenge may be answered before the receipt goes out; the receipt is still owed.
     require(
-        application.stage == Stage.SUBMITTED and application.contact_verified_at is None
+        (
+            application.stage == Stage.SUBMITTED
+            and application.contact_verified_at is None
+        )
+        or (
+            application.stage == Stage.CONTACT_VERIFIED
+            and application.contact_verified_at is not None
+        )
     )
     version = application.versions.only("public_id").get(
         public_id=UUID(action.input_ref), version_number=1, origin="form"
@@ -149,7 +163,7 @@ def receipt_evidence(action, application):
         .exclude(pk=action.pk)
         .exists()
     )
-    native_journey(application, action)
+    native_journey(application, action, retriable=True)
     return {"version": str(version.public_id), "submitted_event": received.pk}
 
 
@@ -186,7 +200,7 @@ def evidence_collection_evidence(action, application):
     _, version = _only_adoption(application)
     require(str(version) == action.input_ref)
     require(not AssessmentRun.objects.filter(application=application).exists())
-    native_journey(application, action)
+    native_journey(application, action, retriable=True)
     return {"version": str(version)}
 
 
@@ -199,7 +213,18 @@ def assessment_evidence(action, application):
     require(action.idempotency_key == f"{sources.ASSESS}:{run.public_id}")
     require(application.stage == Stage.ASSESSING)
     _verified(application)
-    require(run.status == AssessmentRun.Status.QUEUED and not run.invocations.exists())
+    if action.attempts == 0:
+        require(
+            run.status == AssessmentRun.Status.QUEUED and not run.invocations.exists()
+        )
+    else:
+        # A retry follows its own earlier attempts: a rejected answer requeues the run, a dead
+        # worker leaves it reserved with an invocation still started. At most one invocation per
+        # attempt, and the run is neither finished nor decided.
+        require(
+            run.status in (AssessmentRun.Status.QUEUED, AssessmentRun.Status.RESERVED)
+            and run.invocations.count() <= action.attempts
+        )
     require(
         not AssessmentRun.objects.filter(
             application=application, status__in=("queued", "reserved")
@@ -210,7 +235,7 @@ def assessment_evidence(action, application):
     adopted, _ = _only_adoption(application)
     require(run.adopted_version_id == adopted)
     require(not QualificationDecision.objects.filter(application=application).exists())
-    native_journey(application, action)
+    native_journey(application, action, retriable=True)
     return {"run": str(run.public_id)}
 
 
@@ -232,7 +257,7 @@ def routine_evidence(action, application):
     )
     require(latest == run.pk)
     require(not QualificationDecision.objects.filter(application=application).exists())
-    native_journey(application, action)
+    native_journey(application, action, retriable=True)
     return {"run": str(run.public_id)}
 
 
@@ -269,7 +294,7 @@ def coordinator_evidence(action, application, effect):
         )
         require(not AssessmentRun.objects.filter(application=application).exists())
     require(not QualificationDecision.objects.filter(application=application).exists())
-    native_journey(application, action)
+    native_journey(application, action, retriable=True)
     return {"verdict": verdict.code}
 
 
@@ -304,7 +329,7 @@ def service_reply_evidence(action, application, content):
             Q(approved_message=message) | Q(pending_action=action)
         ).exists()
     )
-    native_journey(application, action)
+    native_journey(application, action, retriable=True, staff=True)
     return {"message": str(message.send_ref), "content": content}
 
 

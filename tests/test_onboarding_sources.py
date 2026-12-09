@@ -142,7 +142,11 @@ def _streams(source, r):
                 "identities": r["identities"],
                 "input": r["input"],
                 "state": "pending_first_challenge"
-                if r["effect"] in (sources.VERIFY, sources.RECEIPT)
+                if r["effect"] == sources.VERIFY
+                or (
+                    r["effect"] == sources.RECEIPT
+                    and r.get("stage") != "contact_verified"
+                )
                 else "confirmed_recipient",
             }
         ]
@@ -509,6 +513,31 @@ def test_dy7112_journey_sources_accept_the_first_time_obligation_and_refuse_hist
     # The membership, mailbox and agreements custodians find nothing at all for a first-time obligation.
     for role in ("membership", "mailbox", "agreements", "flask_history"):
         assert not any(_streams(role, r).values())
+
+
+@pytest.mark.parametrize(
+    "stage,state,other",
+    [
+        ("submitted", "pending_first_challenge", "confirmed_recipient"),
+        ("contact_verified", "confirmed_recipient", "pending_first_challenge"),
+    ],
+)
+def test_dy7112_the_receipt_expects_the_identity_state_of_the_stage_its_request_names(
+    stage, state, other
+):
+    """The receipt may go out before or after the challenge is answered. The identity custodian attests the state
+    that matches the stage the request names, and the other state refuses."""
+    r = {**_request(sources.RECEIPT), "stage": stage}
+    identity = _streams("identity", r)
+    (current,) = identity["current"]
+    assert current["state"] == state
+    for role in sources.STREAMS:
+        _qualifies(role, r, _streams(role, r))
+    _refuses("identity", r, {**identity, "current": [{**current, "state": other}]})
+    # A request that names no stage is the earlier one: the later state refuses.
+    if stage == "contact_verified":
+        bare = _request(sources.RECEIPT)
+        _refuses("identity", bare, identity)
 
 
 def test_dy7112_the_registry_classifies_every_effect_once_with_a_reason():
@@ -927,3 +956,55 @@ def test_discovery_wraps_without_mutating_native_obligations(
         cycle.native(r)
     assert cycle.discover(cfg)["requested"] == 1
     assert sources.load_batch(cfg)["requests"][0]["action"] == second.pk
+
+
+def test_dy7112_discovery_logs_and_counts_each_refusal_by_code_without_personal_data(
+    tmp_path, client, monkeypatch, privileged_reset, caplog
+):
+    import logging
+    import uuid
+
+    from applications.models import Application
+    from tests.test_intake import post
+    from workflow.management.commands import catalyst_onboarding_cycle as cycle
+    from workflow.models import PendingAction
+
+    monkeypatch.setattr(receipts, "RUNTIME_OWNER", os.geteuid())
+    queue = tmp_path / "batch"
+    queue.mkdir(mode=0o700)
+    cfg = {"batch_directory": queue, "limit": 128}
+    assert post(client, email="one@example.test").status_code == 302
+    app = Application.objects.get()
+    # One row that finds no case, and one whose case is no longer where a receipt can follow.
+    for ref in (uuid.uuid4(), app.public_ref):
+        PendingAction.objects.create(
+            kind=sources.RECEIPT,
+            subject_type="application",
+            subject_id=ref,
+            input_ref=str(uuid.uuid4()),
+            idempotency_key=f"synthetic-receipt:{ref}",
+        )
+    owner = privileged_reset.connect("owner", autocommit=True)
+    owner.execute(
+        "UPDATE applications_application SET stage = 'withdrawn' WHERE id = %s",
+        [app.pk],
+    )
+    with caplog.at_level(logging.INFO, logger=cycle.logger.name):
+        result = cycle.discover(cfg)
+    assert result["examined"] == 3 and result["requested"] == 1
+    assert result["refused"] == {"DoesNotExist": 1, "ValueError": 1}
+    logged = sorted(
+        record.getMessage()
+        for record in caplog.records
+        if record.getMessage().startswith("discovery refused")
+    )
+    assert logged == [
+        f"discovery refused: {sources.RECEIPT} DoesNotExist",
+        f"discovery refused: {sources.RECEIPT} ValueError",
+    ]
+    assert (
+        "one@example.test" not in caplog.text and str(app.public_ref) not in caplog.text
+    )
+    # With nothing refused the result says so.
+    PendingAction.objects.filter(kind=sources.RECEIPT).update(status="cancelled")
+    assert cycle.discover(cfg)["refused"] == {}

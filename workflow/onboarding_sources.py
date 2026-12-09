@@ -136,6 +136,9 @@ EXEMPT = {
     "identity_confirmation": "confirms the applicant's own address change, not onboarding",
 }
 CATEGORIES = {"discovered": DISCOVERED, "held": HELD, "exempt": EXEMPT}
+# The effects the receipt's custodians attest as a reply or confirmation to a person already in
+# correspondence (membership and mailbox reconciled), not as a new journey's first effect.
+SERVICE = {SERVICE_REPLY, MEMBER_SERVICE_REPLY, *EXEMPT}
 # The ledger kind through which the cycle discovers each discovered effect.
 DISCOVERY_KIND = {
     VERIFY: VERIFY,
@@ -254,8 +257,12 @@ def qualify(
         # unattached rows. Any match requires case-specific historical reconciliation.
         require(not any(rows.values()))
     elif source == "identity":
-        # Only the receipt precedes the challenge; every later journey effect follows it.
-        first = effect in (VERIFY, RECEIPT)
+        # The verification precedes the challenge. The receipt may go out before or after the
+        # challenge is answered, so its request names the stage it was discovered at; a request
+        # that does not is read as the earlier one. Every later journey effect follows the answer.
+        first = effect == VERIFY or (
+            effect == RECEIPT and request.get("stage") != "contact_verified"
+        )
         state = "pending_first_challenge" if first else "confirmed_recipient"
         require(
             _single(

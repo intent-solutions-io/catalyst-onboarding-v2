@@ -8,8 +8,12 @@ does not, derived the same way: by rerunning those observations under the source
 (tests/test_source_role.py records every privilege denial and fails on any).
 - assessments_assessmentinvocation.run_id: "no invocation recorded" for the case's own queued run. The observer reads
   whether an invocation exists, never its snapshot digest, token counts or timing.
+- correspondence_outboundmessage.sent_at: "an accepted verification send is recorded"
+  (applications.confirmation.accepted_verification_sends), which the coordinator's verdict reads. The observer
+  reads whether the time is set, never the recipient, message id or digest.
 Nothing else: no INSERT, UPDATE or DELETE, no sequence, no other column. The reverse revokes exactly these column
-grants, so reversing this migration leaves workflow 0009's grants as they were.
+grants (COLUMNS is the one list both directions read), so reversing this migration leaves workflow 0009's grants as
+they were.
 """
 
 from django.conf import settings
@@ -19,6 +23,7 @@ from config.db_roles import grant
 
 COLUMNS = {
     "assessments_assessmentinvocation": ("run_id",),
+    "correspondence_outboundmessage": ("sent_at",),
 }
 TABLES = tuple(COLUMNS)
 

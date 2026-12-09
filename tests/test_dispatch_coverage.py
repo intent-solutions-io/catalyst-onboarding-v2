@@ -6,7 +6,13 @@ SITES says which effects it dispatches and the registry (workflow.onboarding_sou
 
 import ast
 
+from django.conf import settings
+
+from assessments import coordinator
+from correspondence.models import ApprovedMessage
+from workflow.models import PendingAction
 from workflow import onboarding_guard as guard
+from workflow import onboarding_receipts as receipts
 from workflow import onboarding_sources as sources
 from workflow.management.commands import catalyst_onboarding_cycle as cycle
 from tests.support import ROOT
@@ -22,24 +28,22 @@ ENTRY = {
 # Names a module uses for the guard and its two thin wrappers (agreements.handlers.onboarding_problem and
 # provisioning.handlers._Action._onboarding_wait). `mail_holds.problem` and the like are not guard calls.
 GUARD_MODULES = {"onboarding_guard", "guard", "handlers"}
-WRAPPER = (
-    None  # a wrapper forwards its callers' effects; its callers are mapped individually
-)
-STAFF = sources.COORDINATOR | {
-    "continue_imported_assessment",
-    "reprepare_legacy_review",
+# A module whose name ends in one of these is the guard (or a wrapper) whatever it is imported as.
+GUARD_MODULE_NAMES = ("onboarding_guard", "handlers")
+# The call sites that forward their callers' effects instead of naming one. Each is listed here, by name: a new
+# forwarding site is a deliberate addition in review, never an effect left unmapped. Its callers are mapped
+# individually in SITES.
+WRAPPERS = {
+    ("agreements/handlers.py", "onboarding_problem", "problem"),
+    ("provisioning/handlers.py", "_Action._onboarding_wait", "before_dispatch"),
 }
+# What `SendMessage.check` and the coordinator can ask the guard about, from the code's own enumerations: every
+# approved message kind (a welcome is asked about as `initial_welcome`, an address-change message as
+# `identity_confirmation`) and every coordinator capability.
+STAFF = set(coordinator.CAPABILITIES)
 OUTBOUND = {
-    "question",
-    "reminder",
-    "staff_message",
-    "initial_welcome",
-    "decline",
-    "lapse_note",
-    "hold_notice",
-    "agent_answer",
-    "identity_confirmation",
-}
+    kind.value for kind in ApprovedMessage.Kind if kind != ApprovedMessage.Kind.WELCOME
+} | {sources.WELCOME, "identity_confirmation"}
 # (module, enclosing function, entry point) -> the effects that call can ask the guard about.
 SITES = {
     ("agreements/completion.py", "AdvanceAgreements.run", "onboarding_problem"): {
@@ -53,7 +57,6 @@ SITES = {
     ("agreements/countersign.py", "CountersignAgreement.run", "onboarding_problem"): {
         "countersign_agreement"
     },
-    ("agreements/handlers.py", "onboarding_problem", "problem"): WRAPPER,
     ("agreements/handlers.py", "IssueAgreement.decide", "onboarding_problem"): {
         "issue_nda"
     },
@@ -122,11 +125,6 @@ SITES = {
     ("provisioning/credentials.py", "Activate.run", "_onboarding_wait"): {
         "provision_activate"
     },
-    (
-        "provisioning/handlers.py",
-        "_Action._onboarding_wait",
-        "before_dispatch",
-    ): WRAPPER,
     ("provisioning/handlers.py", "CreateMailbox.run", "_onboarding_wait"): {
         "provision_create"
     },
@@ -153,27 +151,55 @@ SITES = {
 
 
 def _imports(tree):
+    """Each imported name, as it is used here, mapped to (module, original name or None for a module import)."""
     found = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
+            module = "." * node.level + (node.module or "")
             for alias in node.names:
-                found[alias.asname or alias.name] = "." * node.level + (
-                    node.module or ""
-                )
+                found[alias.asname or alias.name] = (module, alias.name)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                found[alias.asname or alias.name.split(".")[0]] = (alias.name, None)
     return found
+
+
+def _dotted(node):
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    if isinstance(node, ast.Name):
+        parts.append(node.id)
+        return ".".join(reversed(parts))
+    return ""
+
+
+def _guard_module(receiver, imported):
+    """Whether a call's receiver is the guard module (or a wrapper module), however it was imported."""
+    if isinstance(receiver, ast.Name):
+        if receiver.id in GUARD_MODULES:
+            return True
+        module, original = imported.get(receiver.id, ("", None))
+        target = original if original is not None else module
+        # `import workflow.onboarding_guard as g` and `from workflow import onboarding_guard as g`
+        return target.rsplit(".", 1)[-1] in GUARD_MODULE_NAMES
+    # `workflow.onboarding_guard.problem(...)` with a plain `import workflow.onboarding_guard`
+    return _dotted(receiver).rsplit(".", 1)[-1] in GUARD_MODULE_NAMES
 
 
 def _guard_call(node, imported, local):
     func = node.func
     if isinstance(func, ast.Attribute) and func.attr in ENTRY:
-        if isinstance(func.value, ast.Name) and (
-            func.value.id in GUARD_MODULES
-            or (func.value.id == "self" and func.attr == "_onboarding_wait")
-        ):
+        # A wrapper method is called on its own instance or any other receiver: always a guard call.
+        if func.attr == "_onboarding_wait" or _guard_module(func.value, imported):
             return func.attr
-    if isinstance(func, ast.Name) and func.id in ENTRY:
-        source = imported.get(func.id, "")
-        if source.endswith(("onboarding_guard", "handlers")) or func.id in local:
+    if isinstance(func, ast.Name):
+        module, original = imported.get(func.id, ("", None))
+        # `from workflow.onboarding_guard import problem as y` calls y, which is the entry `problem`.
+        if original in ENTRY and module.endswith(GUARD_MODULE_NAMES):
+            return original
+        if func.id in ENTRY and func.id in local:
             return func.id
     return None
 
@@ -233,16 +259,16 @@ def _registered(effects):
 
 def test_dy7112_every_guard_call_site_is_mapped_and_no_mapping_is_stale():
     found = scan()
-    assert found - set(SITES) == set(), "unmapped guard call sites"
+    assert found - set(SITES) - WRAPPERS == set(), "unmapped guard call sites"
     assert set(SITES) - found == set(), "stale SITES entries"
+    assert WRAPPERS - found == set(), "stale WRAPPERS entries"
+    assert not WRAPPERS & set(SITES), "a wrapper is never mapped to effects"
     assert len(found) >= 30  # the scan itself still finds the guard calls
 
 
 def test_dy7112_every_dispatched_effect_is_in_exactly_one_category_with_a_reason():
     dispatched = set()
     for site, effects in SITES.items():
-        if effects is WRAPPER:
-            continue
         assert effects, site
         for effect in _registered(effects):
             homes = [
@@ -279,8 +305,16 @@ def test_dy7112_the_guard_refuses_an_unregistered_effect():
     assert guard.UNCLASSIFIED != guard.HISTORY  # never an indefinite wait
 
 
+def _scanned(source, *, local=()):
+    """The guard calls the scan reports for a snippet, in source order."""
+    tree = ast.parse(source)
+    imported = _imports(tree)
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
+    return [_guard_call(c, imported, set(local)) for c in calls]
+
+
 def test_dy7112_the_scan_recognizes_guard_calls_and_ignores_lookalikes():
-    tree = ast.parse(
+    assert _scanned(
         "from .mail_holds import problem\n"
         "from workflow.onboarding_guard import invitation_problem\n"
         "def f(self):\n"
@@ -289,13 +323,117 @@ def test_dy7112_the_scan_recognizes_guard_calls_and_ignores_lookalikes():
         "    invitation_problem(k, m)\n"
         "    onboarding_guard.before_dispatch(a, e)\n"
         "    self._onboarding_wait(c, a, r)\n"
-    )
-    imported = _imports(tree)
-    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
-    assert [_guard_call(c, imported, set()) for c in calls] == [
+    ) == [
         None,
         None,
         "invitation_problem",
         "before_dispatch",
         "_onboarding_wait",
     ]
+
+
+def test_dy7112_the_scan_follows_a_module_import_under_another_name():
+    assert _scanned(
+        "import workflow.onboarding_guard as X\n"
+        "from workflow import onboarding_guard as Y\n"
+        "import workflow.onboarding_guard\n"
+        "import other.mail_holds as Z\n"
+        "def f():\n"
+        "    X.problem(a, e)\n"
+        "    Y.before_dispatch(a, e)\n"
+        "    workflow.onboarding_guard.invitation_problem(k, m)\n"
+        "    Z.problem(a, e)\n"
+    ) == ["problem", "before_dispatch", "invitation_problem", None]
+
+
+def test_dy7112_the_scan_follows_a_function_import_under_another_name():
+    assert _scanned(
+        "from workflow.onboarding_guard import problem as y\n"
+        "from workflow.onboarding_guard import before_dispatch\n"
+        "from .mail_holds import problem as lookalike\n"
+        "def f():\n"
+        "    y(a, e)\n"
+        "    before_dispatch(a, e)\n"
+        "    lookalike(a, e)\n"
+    ) == ["problem", "before_dispatch", None]
+    # A module's own wrapper function is a guard entry point where it is defined.
+    assert _scanned(
+        "def onboarding_problem():\n    onboarding_problem()\n",
+        local={"onboarding_problem"},
+    ) == ["onboarding_problem"]
+
+
+def test_dy7112_the_scan_reports_the_wait_wrapper_on_any_receiver():
+    assert _scanned(
+        "def f(self, claim, other):\n"
+        "    self._onboarding_wait(c, a, r)\n"
+        "    claim._onboarding_wait(c, a, r)\n"
+        "    other.handler._onboarding_wait(c, a, r)\n"
+        "    self._not_a_wait(c, a, r)\n"
+    ) == ["_onboarding_wait", "_onboarding_wait", "_onboarding_wait", None]
+
+
+def test_dy7112_the_wrapper_allowlist_is_exact_and_each_wrapper_forwards_its_callers_effects():
+    found = scan()
+    assert WRAPPERS == {
+        ("agreements/handlers.py", "onboarding_problem", "problem"),
+        ("provisioning/handlers.py", "_Action._onboarding_wait", "before_dispatch"),
+    }
+    assert WRAPPERS <= found
+    # A wrapper names no effect of its own: the effect it passes (second argument) is its caller's, never a literal.
+    for module, function, entry in WRAPPERS:
+        tree = ast.parse((ROOT / module).read_text())
+        scope = tree
+        for name in function.split("."):
+            scope = next(
+                n
+                for n in ast.walk(scope)
+                if isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name == name
+            )
+        imported = _imports(tree)
+        calls = [
+            c
+            for c in ast.walk(scope)
+            if isinstance(c, ast.Call) and _guard_call(c, imported, set()) == entry
+        ]
+        assert calls, (module, function)
+        for call in calls:
+            assert len(call.args) >= 2 and not isinstance(call.args[1], ast.Constant)
+
+
+def test_dy7112_the_exempt_set_is_exactly_the_two_privacy_and_identity_effects():
+    assert set(sources.EXEMPT) == {"withdrawal_confirmation", "identity_confirmation"}
+
+
+def test_dy7112_the_receipt_findings_for_a_service_effect_come_from_the_registry():
+    assert sources.SERVICE == {
+        sources.SERVICE_REPLY,
+        sources.MEMBER_SERVICE_REPLY,
+        *sources.EXEMPT,
+    }
+    service = receipts.required_findings(sources.SERVICE_REPLY)
+    for effect in sources.SERVICE:
+        assert receipts.required_findings(effect) == service, effect
+    # An onboarding effect is attested as a new journey, never as a reply to a person in correspondence.
+    assert receipts.required_findings(sources.ASSESS) != service
+
+
+def test_dy7112_held_on_policy_names_the_onboarding_registrys_held_effects_that_are_ledger_kinds():
+    from applications import staff
+
+    ledger_kinds = {
+        kind for kind in sources.HELD if kind in settings.CATALYST_ACTION_HANDLERS
+    }
+    assert {"lapse", "remind_signing"} <= ledger_kinds
+    for kind in ledger_kinds:
+        assert sources.HELD[kind] in staff.HELD_ON_POLICY[kind]
+        held = PendingAction(kind=kind, status=PendingAction.Status.HELD)
+        assert staff.describe_status(held).startswith(
+            "held on policy: registered as held"
+        )
+    # A held effect that is not a ledger kind of its own has no ledger row to label.
+    assert not (set(sources.HELD) - ledger_kinds) & set(staff.HELD_ON_POLICY)
+    # An explicit entry keeps its own wording, and a queued action is never labelled.
+    assert staff.HELD_ON_POLICY["issue_nda"].startswith("waits for the owner's release")
+    queued = PendingAction(kind="lapse", status=PendingAction.Status.QUEUED)
+    assert staff.describe_status(queued) == "queued"

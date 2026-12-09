@@ -38,7 +38,6 @@ FIRST_MAILBOX = {
     "provision_activate",
     "initial_welcome",
 }
-SERVICE = {"service_correspondence", "identity_confirmation", "withdrawal_confirmation"}
 
 
 def required_findings(effect):
@@ -52,6 +51,10 @@ def required_findings(effect):
             "agreements": "historical_instruments_unclaimed",
             "correspondence": "no_outbound_obligation",
         }
+    from .onboarding_sources import (
+        SERVICE,
+    )  # the registry owns the set; it imports this module
+
     service = effect in SERVICE
     return {
         "flask_history": "history_complete",
