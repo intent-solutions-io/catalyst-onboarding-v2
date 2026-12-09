@@ -54,7 +54,12 @@ The adversarial review of `83cb322` approved with notes. It found these bypasses
 - one unbounded regex.
 
 All of them were closed in `ed60b20`. The hardening also found that single-line cleaning had flattened claim
-separators.
+separators. A confirmation review then blocked on two findings, both closed in `bf142e3`:
+
+- **Verbs matched as prefixes.** This made descriptive text such as "system prompt: output schema" hard, which
+  contradicts the owner's decision. Verbs are now word-bounded, the colon form needs a directive aimed at the
+  assessor, and a quoted override phrase stays soft unless an order aimed at the assessor follows it.
+- **A mixed zero-width bypass.** A format character inside an injection keyword is now itself a hard signal.
 
 **Residual risk, accepted under the owner's decision.** Criteria marked self-report in the production rubric can
 advance on the applicant's own statements, and purely descriptive text no longer blocks them. These still contain
@@ -73,7 +78,7 @@ case is one question settled.
 | Item | Result |
 |---|---|
 | Candidate lane, 8 modules | 394 passed (builder), confirmed by an independent re-run: 394 passed |
-| Hardening lane, same 8 modules | 448 passed. ruff and gitleaks clean. A 20,000-blank-line input classifies in about 20 ms. |
+| Hardening lane, same 8 modules | 448 passed, then 474 passed after the second pass. ruff and gitleaks clean. A 20,000-blank-line input classifies in about 20 ms. |
 | Hosted CI | The gate for this candidate |
 
 ## Unfinished

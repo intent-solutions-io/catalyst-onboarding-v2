@@ -837,4 +837,5 @@ def test_dy7123_pass3_the_obfuscation_scan_is_linear(text):
         fetch._obfuscated.cache_clear()
         start = time.monotonic()
         classify(text)
-        assert time.monotonic() - start < 0.5, classify.__name__
+        # A quadratic scan of these inputs takes minutes; 2 s proves linearity with room for a slow CI runner.
+        assert time.monotonic() - start < 2.0, classify.__name__
