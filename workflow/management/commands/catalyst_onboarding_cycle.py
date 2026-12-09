@@ -1,4 +1,4 @@
-"""Discover unsent native obligations and observe Django history in read-only snapshots."""
+"""Discover unsent native obligations, first-time and continuation, and observe Django history in read-only snapshots."""
 
 import fcntl
 import json
@@ -27,6 +27,7 @@ from workflow import (
     onboarding_receipts as receipts,
     onboarding_sources as sources,
 )
+from workflow import onboarding_continuation as continuation
 from workflow.models import AutomationPause, PendingAction
 from workflow.onboarding_nda import nda_evidence, provider_evidence
 from workflow.onboarding_question import question_evidence
@@ -56,13 +57,17 @@ def _due(now):
         Q(due_at__lte=now)
         | Q(last_error=guard.HISTORY, due_at__lte=now + timedelta(seconds=LOOKAHEAD)),
         Q(attempts=0, last_error__in=("", guard.HISTORY))
-        | Q(kind__in=sources.NDA_STEPS, attempts__lt=F("max_attempts")),
+        | Q(
+            kind__in=(*sources.NDA_STEPS, *continuation.KINDS),
+            attempts__lt=F("max_attempts"),
+        ),
         kind__in=(
             sources.VERIFY,
             sources.NDA,
             *sources.NDA_STEPS,
             "send_message",
             *sources.CREDENTIALS,
+            *continuation.KINDS,
         ),
         status="queued",
         subject_type="application",
@@ -72,13 +77,23 @@ def _due(now):
 def _request(action):
     app = Application.objects.get(public_ref=action.subject_id)
     effect, ref = action.kind, action.input_ref
+    scope_action = action.pk
     extra = {}
-    if action.kind == "send_message":
+    if (
+        action.kind == "send_message"
+        and ApprovedMessage.objects.filter(
+            application=app, send_ref=ref, kind=ApprovedMessage.Kind.WELCOME
+        ).exists()
+    ):
+        effect, ref, scope_action = continuation.obligation(action, app)
+    elif action.kind == "send_message":
         message = ApprovedMessage.objects.get(
             application=app, send_ref=ref, kind=ApprovedMessage.Kind.QUESTION
         )
         effect = sources.QUESTION
         extra["content"] = message.content_sha256
+    elif action.kind in continuation.KINDS:
+        effect, ref, scope_action = continuation.obligation(action, app)
     elif effect in sources.CREDENTIALS:
         setup = CredentialSetup.objects.select_related("request__reservation").get(
             request__public_id=ref,
@@ -92,8 +107,13 @@ def _request(action):
             "mailbox": receipts.digest(email_key(setup.request.reservation.address)),
         }
     scope = guard.obligation_scope(
-        app, effect, input_ref=ref, aliases={app.email_key}, action_id=action.pk
+        app, effect, input_ref=ref, aliases={app.email_key}, action_id=scope_action
     )
+    if effect in sources.CONTINUATION:
+        sources.require(isinstance(scope["history"], list) and scope["held"] is False)
+        if effect == sources.ADVANCE:
+            sources.require(sources.hex_digest(scope["template"]))
+        extra.update({k: scope[k] for k in continuation.SCOPE_KEYS if k in scope})
     if effect in sources.NDA_STEPS:
         sources.require("provider" in scope)
         extra["provider"] = scope["provider"]
@@ -151,8 +171,11 @@ def discover(config):
                     MultipleObjectsReturned,
                     ValidationError,
                     ValueError,
+                    KeyError,
+                    AttributeError,
+                    TypeError,
                 ):
-                    continue
+                    continue  # this row fails closed alone
         start = int(now.timestamp())
         batch = {
             "generation": secrets.token_hex(32),
@@ -192,6 +215,8 @@ def native(request):
                 detail = nda_evidence(action, app)
             elif request["effect"] in sources.NDA_STEPS:
                 detail = provider_evidence(action, app)
+            elif request["effect"] in sources.CONTINUATION:
+                detail = continuation.evidence(action, app, request)
             else:
                 setup = CredentialSetup.objects.select_related(
                     "request__reservation"
@@ -280,7 +305,7 @@ def native(request):
                 "expires_at": observed + 180,
                 **detail,
             }
-    except REFUSALS:
+    except (*REFUSALS, KeyError, AttributeError, TypeError):
         raise ValueError("native history refused") from None
 
 

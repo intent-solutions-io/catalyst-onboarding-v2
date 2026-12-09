@@ -1,4 +1,8 @@
-"""Native evidence for first NDA handoff, service-mode envelope and initial signing notice."""
+"""Native evidence for first NDA handoff, service-mode envelopes and initial signing notices.
+
+The first NDA is the original case. A later agreement of the same case (the User Agreement)
+uses the same provider evidence, bound to its own kind and the case's completed history.
+"""
 
 import hashlib
 import hmac
@@ -31,9 +35,13 @@ from workflow.onboarding_receipts import digest
 from workflow.onboarding_sources import NDA_STEPS
 
 
-def nda_template():
-    version = approved_version("nda")
+def current_template(kind):
+    version = approved_version(kind)
     return template_digest(version) if version else None
+
+
+def nda_template():
+    return current_template("nda")
 
 
 def protected(app):
@@ -60,41 +68,79 @@ def protected(app):
     )
 
 
-def _admission(app):
-    decision = app.qualification_decisions.get(outcome="admit")
-    version = approved_version("nda")
-    if (
-        not app.contact_verified_at
-        or email_key(app.email) != app.email_key
-        or not decision.actor_ref
-        or app.qualification_decisions.exclude(pk=decision.pk).exists()
-        or decision.adopted_version.origin != "form"
-        or decision.adopted_version.application_id != app.pk
-        or app.first_generation_records.exists()
-        or not app.adoptions.filter(
-            submission_version_id=decision.adopted_version_id
-        ).exists()
-        or app.events.filter(
-            kind__in=(
-                "adopted_existing_member",
-                "repeat_submission",
-                "agreement_issue_refused",
-            )
-        ).exists()
-        or Application.objects.filter(email_key=app.email_key)
-        .exclude(pk=app.pk)
-        .exists()
-        or protected(app)
-        or MemberAgreementOnFile.objects.filter(email_key=app.email_key).exists()
-        or referenced(app)
-        or unadopted(app, "nda")
-        or app.provisioning_requests.exists()
-        or version is None
-        or not version.approved_by
-        or not version.approved_at
-        or not details_confirmed(app, version.agreement_type)
-    ):
-        raise ValueError("initial NDA handoff unresolved")
+def admission_problem(app, decision):
+    """Case-level admission invariants shared by the first NDA and every continuation.
+
+    A reason code, or "" when this exact native case was admitted once, from its own form
+    submission, by a recorded actor, with no other person's history attached to it.
+    """
+    checks = (
+        (
+            "contact_unverified",
+            lambda: (
+                not app.contact_verified_at or email_key(app.email) != app.email_key
+            ),
+        ),
+        ("decision_actor_missing", lambda: not decision.actor_ref),
+        (
+            "decision_not_single",
+            lambda: app.qualification_decisions.exclude(pk=decision.pk).exists(),
+        ),
+        (
+            "decision_version_foreign",
+            lambda: (
+                decision.adopted_version.origin != "form"
+                or decision.adopted_version.application_id != app.pk
+            ),
+        ),
+        ("first_generation_history", lambda: app.first_generation_records.exists()),
+        (
+            "decision_adoption_missing",
+            lambda: (
+                not app.adoptions.filter(
+                    submission_version_id=decision.adopted_version_id
+                ).exists()
+            ),
+        ),
+        (
+            "prior_journey",
+            lambda: app.events.filter(
+                kind__in=(
+                    "adopted_existing_member",
+                    "repeat_submission",
+                    "agreement_issue_refused",
+                )
+            ).exists(),
+        ),
+        (
+            "identity_shared",
+            lambda: (
+                Application.objects.filter(email_key=app.email_key)
+                .exclude(pk=app.pk)
+                .exists()
+            ),
+        ),
+        (
+            "existing_member",
+            lambda: MemberAgreementOnFile.objects.filter(
+                email_key=app.email_key
+            ).exists(),
+        ),
+        ("member_reference", lambda: bool(referenced(app))),
+    )
+    for reason, failed in checks:
+        if failed():
+            return reason
+    return ""
+
+
+def admitted_case(app, decision=None):
+    """(decision, activation) for a natively admitted case; raises ValueError(reason)."""
+    if decision is None:
+        decision = app.qualification_decisions.get(outcome="admit")
+    reason = admission_problem(app, decision)
+    if reason:
+        raise ValueError(reason)
     activation = app.events.get(
         kind="agreements_activated", occurred_at__gte=decision.created_at
     )
@@ -113,6 +159,22 @@ def _admission(app):
     )
     if not auth.get("approval_ref") or not (owner_activation or bound_decision):
         raise ValueError("NDA handoff activation missing")
+    return decision, activation
+
+
+def _admission(app):
+    decision, activation = admitted_case(app)
+    version = approved_version("nda")
+    if (
+        protected(app)
+        or unadopted(app, "nda")
+        or app.provisioning_requests.exists()
+        or version is None
+        or not version.approved_by
+        or not version.approved_at
+        or not details_confirmed(app, version.agreement_type)
+    ):
+        raise ValueError("initial NDA handoff unresolved")
     return (
         decision,
         version,
@@ -164,12 +226,12 @@ def writer_tag(tenant):
 
 
 def first_provider_action(instance, effect, action_id):
-    """Only the original native issue_nda child uses the new scope. Preserve separately reconciled paths."""
-    if (
-        settings.CATALYST_AGREEMENT_DISTRIBUTION != "service"
-        or instance.agreement_type.key != "nda"
-        or not action_id
-    ):
+    """Only the original native child of the instance's issuing action uses the new scope.
+
+    The first NDA was issued by issue_nda; a later agreement by the case's advance. Preserve
+    separately reconciled paths (other distribution modes, reminders, reissues).
+    """
+    if settings.CATALYST_AGREEMENT_DISTRIBUTION != "service" or not action_id:
         return False
     case = instance.application
     ref = str(instance.public_id)
@@ -185,6 +247,10 @@ def first_provider_action(instance, effect, action_id):
         idempotency_key=key,
     ).exists():
         return False
+    if instance.agreement_type.key != "nda":
+        from workflow.onboarding_continuation import issuing_advance
+
+        return issuing_advance(instance) is not None
     issue = PendingAction.objects.filter(
         kind="issue_nda",
         subject_type="application",
@@ -220,6 +286,8 @@ def provider_binding(app, effect, ref, action_id):
     if not first_provider_action(instance, effect, action_id):
         return None
     version = instance.template_version
+    kind = instance.agreement_type.key
+    notice = f"agreement_link_{kind}"
     rows = list(
         instance.recipients.order_by("signing_order").values(
             "who", "role", "signing_order", "required", "email", "name"
@@ -253,7 +321,7 @@ def provider_binding(app, effect, ref, action_id):
         .values_list("pk", flat=True)
         .first(),
         "sent_signing_notice": OutboundMessage.objects.filter(
-            application=app, template_key="agreement_link_nda"
+            application=app, template_key=notice
         ).exists(),
         "legacy_route": bool(
             instance.envelope_id
@@ -272,7 +340,7 @@ def provider_binding(app, effect, ref, action_id):
         "writer": digest(settings.CATALYST_AGREEMENT_WRITER_SHA256)
         if re.fullmatch("[0-9a-f]{64}", settings.CATALYST_AGREEMENT_WRITER_SHA256)
         else "",
-        "current_template": nda_template(),
+        "current_template": current_template(kind),
         "blocked": protected(app) or conflicting_observations.exists(),
         "company_recipient": digest(
             [
@@ -283,16 +351,44 @@ def provider_binding(app, effect, ref, action_id):
         "cancelled": bool(instance.cancel_requested_at or instance.replaced_at),
     }
     if effect == "send_signing_link":
-        binding["wording"] = notices.status("agreement_link_nda")
+        binding["wording"] = notices.status(notice)
         binding["signing_origin"] = digest(
             settings.CATALYST_AGREEMENT_SIGNING_BASE_URL.rstrip("/")
         )
+    if kind != "nda":
+        from workflow.onboarding_continuation import history
+
+        # The first NDA's binding is unchanged. A later agreement binds the case's own
+        # other instruments, which custodians must show as this case's and complete.
+        binding["kind"] = kind
+        binding["history"] = history(app, exclude=instance)
     return binding
 
 
 def provider_evidence(action, app):
-    decision, version, evidence = _admission(app)
-    instance = app.agreements.get()
+    instance = app.agreements.select_related("agreement_type").get(
+        public_id=action.input_ref
+    )
+    if instance.agreement_type.key == "nda":
+        decision, version, evidence = _admission(app)
+        original = PendingAction.objects.get(
+            kind="issue_nda",
+            subject_type="application",
+            subject_id=app.public_ref,
+            input_ref=str(decision.public_id),
+            idempotency_key=f"issue_nda:{app.public_ref}",
+            status="done",
+        )
+        origin = f"pending_action:{original.pk}"
+        if (
+            app.agreements.count() != 1
+            or app.events.get(kind="agreements_started").actor_ref != origin
+        ):
+            raise ValueError("native provider obligation unresolved")
+    else:
+        from workflow.onboarding_continuation import agreement_admission
+
+        version, evidence, origin = agreement_admission(app, instance)
     effect = action.kind
     binding = provider_binding(app, effect, action.input_ref, action.pk)
     states = {
@@ -302,15 +398,6 @@ def provider_evidence(action, app):
     }
     create = effect == "create_agreement"
     signing = effect == "send_signing_link"
-    original = PendingAction.objects.get(
-        kind="issue_nda",
-        subject_type="application",
-        subject_id=app.public_ref,
-        input_ref=str(decision.public_id),
-        idempotency_key=f"issue_nda:{app.public_ref}",
-        status="done",
-    )
-    origin = f"pending_action:{original.pk}"
     if (
         effect not in NDA_STEPS
         or app.stage != Stage.AGREEMENTS
@@ -332,7 +419,6 @@ def provider_evidence(action, app):
         or binding["cancelled"]
         or bool(instance.envelope_id) == create
         or not re.fullmatch(r"ag_[0-9a-f]{32}", instance.external_key)
-        or app.events.get(kind="agreements_started").actor_ref != origin
         or not app.events.filter(
             kind="agreement_instance_created",
             actor_ref=origin,
@@ -349,7 +435,7 @@ def provider_evidence(action, app):
         or any(type(n) is not int or n < 1 for n in slots.values())
         or len(set(slots.values())) != len(slots)
     ):
-        raise ValueError("NDA recipient slots unresolved")
+        raise ValueError("agreement recipient slots unresolved")
     for order, recipient in enumerate(recipients, 1):
         expected = (
             app.email if order == 1 else settings.CATALYST_AGREEMENT_COMPANY_EMAIL
@@ -365,7 +451,7 @@ def provider_evidence(action, app):
             or email_key(expected) != email_key(recipient.email)
             or (order == 2 and email_key(expected) == app.email_key)
         ):
-            raise ValueError("NDA participant ownership unresolved")
+            raise ValueError("agreement participant ownership unresolved")
     expected_steps = [] if create else [("create_agreement", "create", "created")]
     if signing:
         expected_steps.append(("distribute_agreement", "distribute", "distributed"))
@@ -375,7 +461,7 @@ def provider_evidence(action, app):
             or wording["synthetic"]
             or not wording["sha256"]
         ):
-            raise ValueError("NDA signing wording unresolved")
+            raise ValueError("agreement signing wording unresolved")
     # Retain exact first-action attempts which the fenced service recorded as never
     # sent (including expiry during the distribution reread). Unknown exchanges stay held.
     attempts = instance.attempts.all()
@@ -397,7 +483,7 @@ def provider_evidence(action, app):
             finished_at__isnull=False,
         )
     if attempts.count() != len(expected_steps):
-        raise ValueError("NDA attempt history unresolved")
+        raise ValueError("agreement attempt history unresolved")
     for kind, step, code in expected_steps:
         prior = PendingAction.objects.get(
             kind=kind,

@@ -830,3 +830,613 @@ def test_original_nda_published_created_distributed_and_mailed_once(
         )
         == 1
     )
+
+
+# --- dy7.11.1: continuation evidence for a case already in progress -----------------------------------------------
+
+
+def _continuation_estate(estate, otp=None):
+    """The agreement custodian's enrolment, with the case's own instrument versions."""
+    from tests.test_onboarding_sources import TENANT
+    from workflow import onboarding_nda, onboarding_receipts as receipts
+
+    estate.configs["agreements"].update(
+        provider_tenant_sha256=TENANT,
+        writer_fence_sha256=receipts.digest("exclusive fake tenant"),
+        required_versions={
+            kind: onboarding_nda.current_template(kind)
+            for kind in ("nda", "user_agreement")
+        },
+    )
+    return {"batch_directory": estate.queue, "limit": 128}
+
+
+def _publish(estate, discovery, *, select, rows=None):
+    """One protected cycle: discover, have each custodian capture what `rows` says it saw for
+    every selected request, then qualify each source and assemble. Returns the requests."""
+    from tests.test_onboarding_sources import _streams
+    from workflow import onboarding_sources as sources
+    from workflow.management.commands import catalyst_onboarding_cycle as cycle
+
+    estate.reader[0] = estate.owner
+    cycle.discover(discovery)
+    batch = sources.load_batch(discovery)
+    chosen = [r for r in batch["requests"] if select(r)]
+    estate.put(
+        estate.queue,
+        "batch.json",
+        estate.encode({**batch, "requests": chosen}),
+        estate.owner,
+    )
+    now = int(time.time())
+    for r in chosen:
+        for role in sources.STREAMS:
+            estate.capture(role, r, (rows or _streams)(role, r), now)
+    held = {}
+    if chosen:
+        for role, uid in estate.uids.items():
+            estate.reader[0] = uid
+            held[role] = sources.run_role(role, estate.configs[role], cycle.native)[
+                "held"
+            ]
+        estate.reader[0] = estate.owner
+        held["assemble"] = sources.run_role("assemble", estate.assembler)["held"]
+    return chosen, held
+
+
+def test_continuation_receipt_clears_only_the_cases_own_history(
+    otp, monkeypatch, settings, publisher_estate
+):
+    from applications.models import Application
+    from correspondence.models import StaffItem
+    from tests.test_onboarding_sources import _streams
+    from tests.test_provisioning import approved
+    from workflow import ledger, onboarding_continuation as continuation
+    from workflow import onboarding_guard as guard
+    from workflow.management.commands import catalyst_onboarding_cycle as cycle
+
+    app, request = approved(otp, monkeypatch)
+    app.refresh_from_db()
+    action = PendingAction.objects.get(
+        kind="provision_create", subject_id=app.public_ref
+    )
+    # A malformed row of another case fails closed alone: discovery still reaches this one.
+    other = Application.objects.create(
+        email="stray@example.test",
+        email_key="stray@example.test",
+        display_name="Synthetic Stray",
+        stage="closed",
+    )
+    stray = PendingAction.objects.create(
+        kind="provision_activate",
+        subject_type="application",
+        subject_id=other.public_ref,
+        input_ref="synthetic-malformed",
+        idempotency_key="synthetic-malformed-row",
+    )
+    obligation, malformed = continuation.obligation, []
+
+    def obligation_or_malformed(row, case):
+        if row.pk == stray.pk:
+            malformed.append(row.pk)
+            raise KeyError("request")
+        return obligation(row, case)
+
+    monkeypatch.setattr(continuation, "obligation", obligation_or_malformed)
+    # The deployed boundary: no reserved-domain bypass for the synthetic recipient.
+    monkeypatch.setattr(guard, "_isolated_recipient", lambda aliases: False)
+    estate = publisher_estate
+    discovery = _continuation_estate(estate)
+
+    def dispatch():
+        return guard.before_dispatch(
+            app, action.kind, input_ref=action.input_ref, claim=action
+        )
+
+    def ours(r):
+        return r["action"] == action.pk
+
+    with pytest.raises(ledger.AwaitingSourceEvidence):
+        dispatch()
+    (r,), held = _publish(estate, discovery, select=ours)
+    assert held == {role: 0 for role in held}, held
+    assert r["effect"] == "provision_create" and r["input"] == str(request.public_id)
+    assert r["provisioning"] == str(request.public_id)
+    assert [(i["kind"], i["status"]) for i in r["history"]] == [
+        ("nda", "completed"),
+        ("user_agreement", "completed"),
+    ]
+    assert app.email not in json.dumps(r)
+    assert dispatch() == ""
+
+    # A custodian that also sees another case's account at the reserved mailbox withdraws it.
+    def foreign_account(role, req):
+        rows = _streams(role, req)
+        if role == "mailbox":
+            rows["accounts"] = [
+                {
+                    "case": "synthetic-other-case",
+                    "request": "synthetic-other-request",
+                    "mailbox": req["mailbox"],
+                    "state": "owned",
+                }
+            ]
+        return rows
+
+    _, held = _publish(estate, discovery, select=ours, rows=foreign_account)
+    assert held["mailbox"] == 1 and held["assemble"] == 1
+    with pytest.raises(ledger.AwaitingSourceEvidence):
+        dispatch()
+    # So does an agreement custodian that attributes one of this case's instruments elsewhere.
+
+    def foreign_instrument(role, req):
+        rows = _streams(role, req)
+        if role == "agreements":
+            rows["instruments"][0] = {**rows["instruments"][0], "case": "other"}
+        return rows
+
+    _, held = _publish(estate, discovery, select=ours, rows=foreign_instrument)
+    assert held["agreements"] == 1 and held["assemble"] == 1
+    _, held = _publish(estate, discovery, select=ours)
+    assert held["assemble"] == 0 and dispatch() == ""
+    assert malformed and malformed[0] == stray.pk
+
+    def reason():
+        return guard.problem(app, action.kind, input_ref=action.input_ref, claim=action)
+
+    # A hold arising after publication is bound into the scope, so the published receipt
+    # no longer applies and the case's own source no longer attests it.
+    assert reason() == ""
+    StaffItem.objects.create(
+        reason_code="synthetic_review",
+        dedupe_key=f"synthetic_review:{app.public_ref}",
+        application=app,
+    )
+    assert continuation.scope_extra(app, action.kind, action.input_ref)["held"]
+    assert reason() == guard.HISTORY
+    with pytest.raises(ledger.AwaitingSourceEvidence):
+        dispatch()
+    with pytest.raises(ValueError, match="case_held"):
+        continuation._case(app)
+    with pytest.raises(ValueError, match="native history refused"):
+        cycle.native(r)
+    chosen, _ = _publish(estate, discovery, select=ours)
+    assert chosen == []
+
+    # Another member's agreement record for this address refuses locally despite the receipt,
+    # and the native admission names that record.
+    owner = otp.committed.connect("owner", autocommit=True)
+    owner.execute(
+        "INSERT INTO applications_memberagreementonfile (public_id, email_key, covers, completion_verified,"
+        " recorded_by) VALUES (gen_random_uuid(), %s, %s, true, 'owner_command')",
+        [app.email_key, json.dumps({"nda": "v1", "user_agreement": "v1"})],
+    )
+    assert dispatch() == "onboarding_existing_member"
+    with pytest.raises(ValueError, match="existing_member"):
+        continuation._case(app)
+
+
+def test_continuation_admission_refuses_foreign_or_unclean_history(otp, monkeypatch):
+    from django.utils import timezone
+    from agreements.models import AgreementInstance
+    from applications.models import Application
+    from provisioning.models import WithdrawalConfirmation
+    from tests.test_provisioning import approved
+    from workflow import onboarding_continuation as continuation, onboarding_nda
+    from workflow.management.commands import catalyst_onboarding_cycle as cycle
+
+    app, _ = approved(otp, monkeypatch)
+    app.refresh_from_db()
+    action = PendingAction.objects.get(
+        kind="provision_create", subject_id=app.public_ref
+    )
+    assert continuation._case(app)["decision"]
+    assert cycle._request(action)["history"]
+
+    # The first NDA's admission invariants, shared. Decisions are append-only, so each
+    # variation is a freshly read decision changed in memory only.
+    def decision():
+        return QualificationDecision.objects.select_related("adopted_version").get(
+            application=app, outcome="admit"
+        )
+
+    unattributed = decision()
+    unattributed.actor_ref = ""
+    foreign = decision()
+    foreign.adopted_version.application_id = Application.objects.create(
+        email="foreign@example.test",
+        email_key="foreign@example.test",
+        display_name="Synthetic Foreign",
+        stage="closed",
+    ).pk
+    imported = decision()
+    imported.adopted_version.origin = "import"
+    for changed, code in (
+        (unattributed, "decision_actor_missing"),
+        (foreign, "decision_version_foreign"),
+        (imported, "decision_version_foreign"),
+    ):
+        assert onboarding_nda.admission_problem(app, changed) == code
+        with pytest.raises(ValueError, match=code):
+            onboarding_nda.admitted_case(app, changed)
+    assert onboarding_nda.admission_problem(app, decision()) == ""
+
+    # Replaced, cancelled or declined own history is never continued automatically.
+    # Those columns are set once by the database, so each is varied on a fresh read
+    # here; a recorded cancel request is exercised against the database below.
+    def ua():
+        return AgreementInstance.objects.get(
+            application=app, agreement_type__key="user_agreement"
+        )
+
+    for change in (
+        {"replaced_at": timezone.now(), "replacement_reason": "synthetic"},
+        {"cancel_requested_at": timezone.now()},
+        {"signing_status": "declined"},
+    ):
+        instance = ua()
+        assert continuation._status(instance) == "completed"
+        for field, value in change.items():
+            setattr(instance, field, value)
+        with pytest.raises(ValueError, match="history_unresolved"):
+            continuation._status(instance)
+
+    # Each refusal below is checked first, so they accumulate.
+    # An NDA not issued through this case's own guarded issue_nda handoff.
+    PendingAction.objects.filter(kind="issue_nda", subject_id=app.public_ref).update(
+        status="cancelled"
+    )
+    with pytest.raises(ValueError, match="nda_not_natively_issued"):
+        continuation._case(app)
+    # An open withdrawal holds the case and is bound into its scope.
+    WithdrawalConfirmation.objects.create(
+        application=app, recipient=app.email, requested_by="fixture"
+    )
+    assert continuation.scope_extra(app, action.kind, action.input_ref)["held"]
+    with pytest.raises(ValueError, match="case_held"):
+        continuation._case(app)
+    with pytest.raises(ValueError):
+        cycle._request(action)
+    # A second application with the same identity, even a closed one.
+    Application.objects.create(
+        email=app.email,
+        email_key=app.email_key,
+        display_name="Synthetic Earlier",
+        stage="closed",
+    )
+    with pytest.raises(ValueError, match="identity_shared"):
+        continuation._case(app)
+    # A cancel request recorded on its own agreement: the history binds nothing attestable.
+    AgreementInstance.objects.filter(pk=ua().pk).update(
+        cancel_requested_at=timezone.now()
+    )
+    with pytest.raises(ValueError, match="history_unresolved"):
+        continuation.history(app)
+    assert continuation.scope_extra(app, action.kind, action.input_ref) == {
+        "history": None
+    }
+    with pytest.raises(ValueError):
+        cycle._request(action)
+
+
+def test_first_nda_provider_binding_carries_no_continuation_fields(
+    otp, monkeypatch, settings
+):
+    from tests.test_agreements import admitted, activate as activate_nda, approve, nda
+    from workflow import ledger, onboarding_continuation as continuation, onboarding_nda
+    from workflow.management.commands import catalyst_onboarding_cycle as cycle
+
+    settings.CATALYST_AGREEMENT_DISTRIBUTION = "service"
+    settings.CATALYST_AGREEMENT_TENANT_SHA256 = "1" * 64
+    settings.CATALYST_AGREEMENT_WRITER_SHA256 = onboarding_nda.writer_tag("1" * 64)
+    app = admitted(otp, monkeypatch)
+    approve(otp)
+    activate_nda()
+    handoff = PendingAction.objects.get(kind="issue_nda", subject_id=app.public_ref)
+    assert ledger.run_one({handoff.kind: ledger.handlers()[handoff.kind]})
+    instance = nda(app)
+    action = PendingAction.objects.get(
+        kind="create_agreement", subject_id=app.public_ref
+    )
+    binding = onboarding_nda.provider_binding(
+        app, action.kind, str(instance.public_id), action.pk
+    )
+    assert binding is not None
+    assert "kind" not in binding and "history" not in binding
+    assert binding["template"] == onboarding_nda.current_template("nda")
+    request = cycle._request(action)
+    assert request["provider"] == binding and "history" not in request
+
+    def refuse(*args):
+        raise AssertionError("continuation admission used for the first NDA")
+
+    # The first NDA keeps its own admission branch, never the continuation's.
+    monkeypatch.setattr(continuation, "agreement_admission", refuse)
+    assert cycle.native(request)["provider"] == binding
+    # A history field smuggled into the first NDA's binding cannot widen it.
+    with pytest.raises(ValueError):
+        cycle.native({**request, "provider": {**binding, "history": []}})
+
+
+@pytest.mark.parametrize("mode", ["one_time_password", "set_your_own"])
+def test_in_progress_applicant_reaches_activation_one_published_receipt_at_a_time(
+    otp, settings, monkeypatch, publisher_estate, mode
+):
+    from agreements import signing_mail
+    from agreements.models import AgreementInstance
+    from applications.models import Application
+    from correspondence.models import (
+        ApprovedMessage,
+        MessageTemplate,
+        MessageTemplateVersion,
+        OutboundMessage,
+        StaffItem,
+    )
+    from provisioning.models import CredentialSetup
+    from tests.test_credentials import LINK, post as set_own_password, welcome_template
+    from tests.test_onboarding_sources import TENANT
+    from workflow import onboarding_guard as guard, onboarding_nda
+    from workflow import onboarding_receipts as receipts, onboarding_sources as sources
+
+    ensure_notice_templates()
+    approve_real(otp.committed)
+    real_version(
+        otp.committed, "data_notice", 2, "Synthetic automated assessment notice."
+    )
+    password_template(otp)
+    settings.CATALYST_PROVISIONING_CREDENTIAL_MODE = mode
+    if mode == "set_your_own":
+        welcome_template(otp)
+    settings.CATALYST_AGREEMENT_COMPANY_EMAIL = COMPANY
+    settings.CATALYST_AGREEMENT_COMPANY_NAME = "Synthetic Company"
+    settings.CATALYST_AGREEMENT_COMPANY_ROLE = "APPROVER"
+    settings.CATALYST_AGREEMENT_COUNTERSIGN_SIGNATURE = SIGNATURE
+    settings.CATALYST_AGREEMENT_COUNTERSIGN = "automatic"
+    settings.CATALYST_RELEASE_MODE = "automatic"
+    # A provider read between publication and dispatch changes the bound observation
+    # (as it would in production); a slower poll lets each published step dispatch.
+    settings.CATALYST_AGREEMENT_READ_INTERVAL_SECONDS = 10
+    settings.CATALYST_AGREEMENT_READ_MIN_INTERVAL_SECONDS = 0
+    settings.CATALYST_RELEASE_RECHECK_SECONDS = 1
+    # The service sends every signing link; the native tenant is enrolled.
+    settings.CATALYST_AGREEMENT_DISTRIBUTION = "service"
+    settings.CATALYST_AGREEMENT_SIGNING_BASE_URL = "https://sign.example.test"
+    settings.CATALYST_AGREEMENT_TENANT_SHA256 = TENANT
+    settings.CATALYST_AGREEMENT_WRITER_SHA256 = onboarding_nda.writer_tag(TENANT)
+    company_templates(otp)
+    signing_mail.SEED.create_templates(MessageTemplate, MessageTemplateVersion)
+    from tests.test_intake_notice import template_owner
+
+    link_owner = template_owner(otp.committed, "owner-signing-links")
+    for kind in ("nda", "user_agreement"):
+        real_version(
+            otp.committed,
+            f"agreement_link_{kind}",
+            2,
+            "Hello $display_name, please sign at $link.",
+            owner=link_owner,
+        )
+    activate(settings)
+    settings.CATALYST_ASSESSMENT_PROMPT_PACK = "assessment_v6"
+    settings.CATALYST_SELECTION_POLICY_PACKS = {"SP-PRACTICE-1": "assessment_v6"}
+    settings.CATALYST_ASSESSMENT_LIVE_BASE_URL = "https://model.example.org/v1"
+    settings.CATALYST_PROVIDER_ALLOWED_HOSTS = ["model.example.org"]
+    settings.CATALYST_ASSESSMENT_API_KEY = "synthetic-never-sent"
+    settings.CATALYST_MINIMAX_REQUESTS_PER_MINUTE = 10
+    record_approval(otp.committed)
+    result, _, source = reported()
+    text = source.items["C1"].text
+    scripted(monkeypatch, result.model_dump())
+    monkeypatch.setattr(live, "build", lambda *args, **kwargs: agent.TEST_MODEL)
+    monkeypatch.setattr(agent._models, "ALLOW_MODEL_REQUESTS", False)
+    exchange = provider.exchange
+
+    def local_exchange(*args, **kwargs):
+        with override_settings(CATALYST_ENV="test"):
+            return exchange(*args, **kwargs)
+
+    monkeypatch.setattr(provider, "exchange", local_exchange)
+    monkeypatch.setattr(
+        StubbedMXrouteHost,
+        "_base",
+        override_settings(CATALYST_ENV="test")(StubbedMXrouteHost._base),
+    )
+
+    # The deployed boundary for every effect: no reserved-domain bypass. First-time
+    # effects have their own coverage and receive a synthetic seven-source receipt
+    # here. Every continuation effect clears only through the cycle.
+    #
+    # STAND-IN: the set-your-own web redemption (`provision_set_password`) has no
+    # discoverable intent, and the policy for its evidence is undecided (dy7.11.1).
+    # Without a receipt it refuses (asserted below, before the stand-in is used);
+    # the synthetic receipt here only stands in for that undecided policy so the
+    # rest of the journey can be exercised. It is recorded and asserted by name.
+    STAND_IN = "provision_set_password"
+    stood_in = []
+    estate = publisher_estate
+    discovery = _continuation_estate(estate)
+    monkeypatch.setattr(guard, "_isolated_recipient", lambda aliases: False)
+    evaluate = guard.independent_disposition
+
+    def continued(scope_or_request):
+        provider_binding = scope_or_request.get("provider") or {}
+        return (
+            scope_or_request["effect"] in sources.CONTINUATION
+            or "kind" in provider_binding
+        )
+
+    waited, cleared = set(), set()
+
+    def disposition(scope, *, service_reply=False):
+        label = scope["effect"] + (
+            "/later" if "kind" in (scope.get("provider") or {}) else ""
+        )
+        if scope["effect"] == STAND_IN:
+            stood_in.append(scope["effect"])
+        if not continued(scope):
+            key = receipts.digest(scope)
+            now = int(time.time())
+            effect = "service_correspondence" if service_reply else scope["effect"]
+            estate.put(
+                estate.ready,
+                key + ".json",
+                estate.encode(
+                    {
+                        role: {
+                            "scope": key,
+                            "finding": finding,
+                            "observed_at": now,
+                            "expires_at": now + 60,
+                            "receipt_sha256": receipts.digest(["synthetic", role, key]),
+                        }
+                        for role, finding in receipts.required_findings(effect).items()
+                    }
+                ),
+                estate.owner,
+            )
+        outcome = evaluate(scope, service_reply=service_reply)
+        if continued(scope):
+            (cleared if outcome == "" else waited).add(label)
+        return outcome
+
+    monkeypatch.setattr(guard, "independent_disposition", disposition)
+    published = set()
+
+    def drive(done, what):
+        deadline = time.monotonic() + 120
+        while not done():
+            assert time.monotonic() < deadline, (
+                what,
+                list(
+                    PendingAction.objects.exclude(status="done").values_list(
+                        "kind", "status", "last_error", "attempts"
+                    )
+                ),
+                sorted(waited),
+                sorted(cleared),
+                sorted(published),
+                list(
+                    StaffItem.objects.filter(status="open").values_list(
+                        "reason_code", flat=True
+                    )
+                ),
+                list(app.events.order_by("-pk").values_list("kind", flat=True)[:12]),
+            )
+            run_worker()
+            chosen, held = _publish(estate, discovery, select=continued)
+            published.update(
+                r["effect"] + ("/later" if "kind" in r.get("provider", {}) else "")
+                for r in chosen
+            )
+            time.sleep(0.5)
+
+    app = apply(otp, contribution=text, reason=text)
+
+    def issued(kind):
+        return AgreementInstance.objects.filter(
+            application=app,
+            agreement_type__key=kind,
+            issue_status="issued",
+            application__outbound_messages__template_key=f"agreement_link_{kind}",
+        ).exists()
+
+    for kind in ("nda", "user_agreement"):
+        drive(lambda: issued(kind), f"{kind} issued")
+        instance = applicant_signs(otp, app, kind)
+        drive(
+            lambda: (
+                AgreementInstance.objects.get(pk=instance.pk).custody_status
+                == "stored_verified"
+            ),
+            f"{kind} custody",
+        )
+    if mode == "set_your_own":
+        drive(
+            lambda: any(
+                LINK.search(m.body) for m in mail.outbox if m.to == [app.email]
+            ),
+            "invitation",
+        )
+        (path,) = {
+            LINK.search(m.body).group(1)
+            for m in mail.outbox
+            if m.to == [app.email] and LINK.search(m.body)
+        }
+        setup = CredentialSetup.objects.get(request__application=app)
+        assert setup.state in ("invited", "presented")
+        # The redemption is still gated: with no receipt it refuses as unverified history.
+        with monkeypatch.context() as gated:
+            gated.setattr(guard, "independent_disposition", evaluate)
+            assert (
+                guard.problem(app, STAND_IN, input_ref=str(setup.public_id))
+                == guard.HISTORY
+            )
+        assert not stood_in
+        assert set_own_password(path).status_code == 200
+        assert stood_in and set(stood_in) == {STAND_IN}
+    drive(
+        lambda: (
+            Application.objects.get(pk=app.pk).stage == "active"
+            # The link flow's welcome is attempted once its own receipt clears. This
+            # fixture has no SMTP listener, so the attempt itself ends with the transport.
+            and (mode == "one_time_password" or "initial_welcome" in cleared)
+        ),
+        "activation",
+    )
+    chain = {
+        "countersign_agreement",
+        "advance_agreements",
+        "create_agreement/later",
+        "distribute_agreement/later",
+        "send_signing_link/later",
+        "provision",
+        "provision_create",
+        "provision_activate",
+    }
+    if mode == "set_your_own":
+        chain.add("initial_welcome")
+    # Each step was discovered, waited without its receipt, then cleared with it.
+    assert chain <= published, chain - published
+    assert chain <= waited, chain - waited
+    assert chain <= cleared, chain - cleared
+    assert [method for method, _ in otp.stub.calls].count("POST") == 1
+    assert (
+        CountersignClaim.objects.filter(
+            instance__application=app, state="signed"
+        ).count()
+        == 2
+    )
+    if mode == "one_time_password":
+        assert not stood_in
+    # Exactly once: each agreement's envelope, each signing mail, and the welcome.
+    for kind in ("nda", "user_agreement"):
+        instance = AgreementInstance.objects.get(
+            application=app, agreement_type__key=kind
+        )
+        assert [env["externalId"] for env in otp.fake.envelopes.values()].count(
+            instance.external_key
+        ) == 1, kind
+        assert (
+            OutboundMessage.objects.filter(
+                application=app, template_key=f"agreement_link_{kind}"
+            ).count()
+            == 1
+        ), kind
+    assert len(otp.fake.calls("POST", "/envelope/use")) == 2
+    assert sum(m.to == [app.email] and "/sign/" in m.body for m in mail.outbox) == 2
+    if mode == "one_time_password":
+        assert app.events.filter(kind="provisioning_welcome_password_sent").count() == 1
+        assert [m.to for m in mail.outbox if m.subject == "Your mailbox"] == [
+            [app.email]
+        ]
+    else:
+        welcome = ApprovedMessage.objects.get(
+            application=app, kind=ApprovedMessage.Kind.WELCOME
+        )
+        assert (
+            PendingAction.objects.filter(
+                kind="send_message", input_ref=welcome.send_ref
+            ).count()
+            == 1
+        )
+        assert OutboundMessage.objects.filter(approved_message=welcome).count() <= 1

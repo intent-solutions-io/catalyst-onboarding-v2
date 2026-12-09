@@ -24,6 +24,7 @@ from provisioning.models import CredentialSetup, ProvisioningRequest
 
 from . import ledger
 from . import onboarding_receipts as receipts
+from .onboarding_sources import CONTINUATION
 
 DIRECTORY = Path("/run/catalyst/onboarding-reconciliation")
 HISTORY = "onboarding_history_unverified"
@@ -426,6 +427,12 @@ def obligation_scope(application, effect, *, input_ref, aliases, action_id):
             binding = None
         if binding is not None:
             extra["provider"] = binding
+    elif effect in CONTINUATION:
+        # A case already in progress binds its own digest-only history, so the receipt
+        # attests exactly that history. A later agreement's provider steps bind it above.
+        from workflow.onboarding_continuation import scope_extra
+
+        extra.update(scope_extra(application, effect, input_ref))
     return {
         **extra,
         "version": 1,
