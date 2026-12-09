@@ -969,4 +969,45 @@ def digest() -> str:
     for item in tier3:
         ref = item.application.reference if item.application else "-"
         lines.append(f"  {ref}  {item.reason_code}  since {item.opened_at:%Y-%m-%d}")
+    lines.extend(_health_lines())
     return "\n".join(lines)
+
+
+def _health_lines() -> list[str]:
+    """bbl.2: every still-active health anomaly, once a day, with an age where health reports one.
+
+    The 15-minute health check reports only when its findings change, so an anomaly that stays active is
+    announced once and then goes quiet. Repeating it here gives it a daily owner prompt until it clears. Names and
+    ages only; health carries no identifiers. A failure anywhere here is printed as a defect: the digest always
+    goes out."""
+    from django.db import transaction
+
+    from config import system_health
+
+    try:
+        with transaction.atomic():  # a savepoint: a failed check cannot poison the digest's read-only transaction
+            report = system_health.report()
+        names = sorted(
+            {
+                (part, name)
+                for part, values in report.items()
+                if isinstance(values, dict)
+                for name in values.get("anomalies", ())
+            }
+        )
+        lines = [f"Health still active: {len(names)}"]
+        for part, name in names:
+            values = report[part]
+            detail = values.get(name) if isinstance(values.get(name), dict) else {}
+            seconds = (
+                detail.get("oldest_seconds")
+                or values.get("ship_lag_seconds")
+                or values.get("age_seconds")
+            )
+            age = f"  oldest {int(seconds) // 3600} h" if seconds else ""
+            lines.append(
+                f"  {part}.{name}{age}  (needs an owning bead until it clears)"
+            )
+        return lines
+    except Exception as exc:
+        return [f"Health check failed (defect): {type(exc).__name__}"]
