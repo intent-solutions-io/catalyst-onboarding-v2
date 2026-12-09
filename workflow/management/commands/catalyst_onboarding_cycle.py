@@ -17,13 +17,15 @@ from django.core.exceptions import (
 )
 from django.core.management.base import BaseCommand, CommandError
 from django.db import DatabaseError, connection, connections, transaction
-from django.db.models import F, Q
+from django.db.models import Exists, F, OuterRef, Q
 
 from applications.identity import email_key
 from applications.models import Application, MemberAgreementOnFile, Stage
 from config import guards, runtime
 from config.backup import RESTORE_HOLD
-from correspondence.models import AddressChange, ApprovedMessage
+from assessments import coordinator
+from correspondence.models import AddressChange, ApprovedMessage, OutboundMessage
+from correspondence.outbound import SEND_STAFF
 from provisioning import core
 from provisioning.credentials import recipient_problem
 from provisioning.models import CredentialSetup
@@ -33,6 +35,7 @@ from workflow import (
     onboarding_sources as sources,
 )
 from workflow import onboarding_continuation as continuation
+from workflow import onboarding_journey as journey
 from workflow.models import AutomationPause, PendingAction
 from workflow.onboarding_nda import nda_evidence, provider_evidence
 from workflow.onboarding_question import question_evidence
@@ -51,6 +54,36 @@ APPLICATION_FIELDS = (
 # Look ahead only after a known no-effect source-evidence refund. All other due
 # dates retain their existing meaning. Positive observations expire in 3 minutes.
 LOOKAHEAD = 90
+# Every ledger kind the cycle discovers. dy7.11.2 adds the pre-agreement journey: the intake
+# receipt, evidence collection, the assessment run, the routine decision, the coordinator's
+# own pre-decision actions and a staff service reply (onboarding_sources.DISCOVERY_KIND).
+DUE_KINDS = (
+    sources.VERIFY,
+    sources.NDA,
+    *sorted(sources.NDA_STEPS),
+    "send_message",
+    *sorted(sources.CREDENTIALS),
+    *sorted(continuation.KINDS),
+    sources.RECEIPT,
+    sources.EVIDENCE,
+    sources.ASSESS,
+    sources.ROUTINE,
+    coordinator.KIND,
+    SEND_STAFF,
+)
+# A requeued action is still its case's one unfulfilled obligation (a retry, or a recovery after a
+# lease expired), so these are rediscovered while attempts remain and take a fresh receipt. The
+# send kinds are rediscovered only until a send was recorded for the action: an outbound row is the
+# exactly-once fence, and nothing past it is rediscovered.
+RETRIED = (
+    *sources.NDA_STEPS,
+    *continuation.KINDS,
+    sources.EVIDENCE,
+    sources.ASSESS,
+    sources.ROUTINE,
+    coordinator.KIND,
+)
+RETRIED_SENDS = (sources.RECEIPT, SEND_STAFF)
 REFUSALS = (
     DatabaseError,
     ObjectDoesNotExist,
@@ -72,18 +105,12 @@ def _due(now):
         Q(due_at__lte=now)
         | Q(last_error=guard.HISTORY, due_at__lte=now + timedelta(seconds=LOOKAHEAD)),
         Q(attempts=0, last_error__in=("", guard.HISTORY))
-        | Q(
-            kind__in=(*sources.NDA_STEPS, *continuation.KINDS),
-            attempts__lt=F("max_attempts"),
+        | Q(kind__in=RETRIED, attempts__lt=F("max_attempts"))
+        | (
+            Q(kind__in=RETRIED_SENDS, attempts__lt=F("max_attempts"))
+            & ~Exists(OutboundMessage.objects.filter(pending_action_id=OuterRef("pk")))
         ),
-        kind__in=(
-            sources.VERIFY,
-            sources.NDA,
-            *sources.NDA_STEPS,
-            "send_message",
-            *sources.CREDENTIALS,
-            *continuation.KINDS,
-        ),
+        kind__in=DUE_KINDS,
         status="queued",
         subject_type="application",
     )
@@ -95,6 +122,7 @@ def _request(action):
     )
     effect, ref = action.kind, action.input_ref
     scope_action = action.pk
+    scope_effect = None
     extra = {}
     if (
         action.kind == "send_message"
@@ -109,6 +137,24 @@ def _request(action):
         )
         effect = sources.QUESTION
         extra["content"] = message.content_sha256
+    elif action.kind == SEND_STAFF:
+        # The guard binds a staff reply to its exact human-approved content (service_digest).
+        message = ApprovedMessage.objects.only("content_sha256").get(
+            application=app,
+            send_ref=ref,
+            kind=ApprovedMessage.Kind.STAFF_MESSAGE,
+            authority=ApprovedMessage.Authority.STAFF,
+            staff_draft__isnull=False,
+        )
+        effect = sources.SERVICE_REPLY
+        scope_effect = ApprovedMessage.Kind.STAFF_MESSAGE
+        extra["content"] = message.content_sha256
+    elif action.kind == coordinator.KIND:
+        # The coordinator asks the guard about its verdict's action; recompute it here, and
+        # only for the two pre-decision stages its discovered actions can come from.
+        sources.require(app.stage in (Stage.CONTACT_VERIFIED, Stage.ASSESSING))
+        effect = coordinator.classify(app).action
+        sources.require(effect in sources.COORDINATOR)
     elif action.kind in continuation.KINDS:
         effect, ref, scope_action = continuation.obligation(action, app)
     elif effect in sources.CREDENTIALS:
@@ -124,8 +170,18 @@ def _request(action):
             "mailbox": receipts.digest(email_key(setup.request.reservation.address)),
         }
     scope = guard.obligation_scope(
-        app, effect, input_ref=ref, aliases={app.email_key}, action_id=scope_action
+        app,
+        scope_effect or effect,
+        input_ref=ref,
+        aliases={app.email_key},
+        action_id=scope_action,
     )
+    if effect == sources.SERVICE_REPLY:
+        scope["content"] = extra["content"]
+    if effect == sources.RECEIPT:
+        # The challenge may be answered before the receipt goes out; its custodians attest each.
+        sources.require(app.stage in (Stage.SUBMITTED, Stage.CONTACT_VERIFIED))
+        extra["stage"] = app.stage
     if effect in sources.CONTINUATION:
         sources.require(isinstance(scope["history"], list) and scope["held"] is False)
         if effect == sources.ADVANCE:
@@ -180,6 +236,7 @@ def discover(config):
                 )
                 page = list(actions.filter(pk__lte=high_water)[:limit])
             requests = []
+            refused = {}
             for action in page:
                 try:
                     requests.append(_request(action))
@@ -191,8 +248,12 @@ def discover(config):
                     KeyError,
                     AttributeError,
                     TypeError,
-                ):
-                    continue  # this row fails closed alone
+                ) as exc:
+                    # This row fails closed alone. The log and the result name its kind and a
+                    # fixed code, never the case, the identity or any value.
+                    code = refusal_code(exc)
+                    refused[code] = refused.get(code, 0) + 1
+                    logger.info("discovery refused: %s %s", action.kind, code)
         start = int(now.timestamp())
         batch = {
             "generation": secrets.token_hex(32),
@@ -208,6 +269,7 @@ def discover(config):
         "generation": batch["generation"],
         "examined": len(page),
         "requested": len(requests),
+        "refused": dict(sorted(refused.items())),
     }
 
 
@@ -236,6 +298,8 @@ def native(request):
                 detail = provider_evidence(action, app)
             elif request["effect"] in sources.CONTINUATION:
                 detail = continuation.evidence(action, app, request)
+            elif request["effect"] in sources.JOURNEY:
+                detail = journey.evidence(action, app, request)
             else:
                 setup = CredentialSetup.objects.select_related(
                     "request__reservation"

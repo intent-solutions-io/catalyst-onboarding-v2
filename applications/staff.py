@@ -19,10 +19,12 @@ decision or the owner's release, and the dossier says which).
 from dataclasses import dataclass
 
 
+from django.conf import settings
 from django.db.models import CharField, Exists, OuterRef, Q, Value
 from django.db.models.functions import Cast, Concat, Now
 
 from workflow.models import AutomationPause, PendingAction
+from workflow.onboarding_sources import HELD
 
 from .confirmation import START_EVIDENCE_COLLECTION, accepted_verification_sends
 from .models import TERMINAL_STAGES, Application, ApplicationEvent, ContactChallenge
@@ -114,6 +116,12 @@ REASONS = {
 # import: applications depends on no later app (003 ADR-01). Any other held action is an operational hold whose reason
 # code the dossier shows as its last error.
 HELD_ON_POLICY = {
+    # dy7.11.2: the onboarding registry's held effects that are ledger kinds of their own (workflow.onboarding_sources.HELD)
+    **{
+        kind: f"registered as held by the onboarding guard: {reason}"
+        for kind, reason in HELD.items()
+        if kind in settings.CATALYST_ACTION_HANDLERS
+    },
     "start_evidence_collection": "waits for the owner's release (activate_evidence_collection, 018 4.1)",
     "issue_nda": "waits for the owner's release (activate_agreements, 021 section 2)",
     "interpret_reply": "model reading of replies is off; staff confirm the outcome on the reply screen, which ends it",

@@ -29,15 +29,27 @@ from workflow import onboarding_receipts as receipts
 from workflow import onboarding_sources as sources
 from workflow.management.commands import catalyst_onboarding_cycle as cycle
 from workflow.models import PendingAction
-from tests.support import ROOT, run
+from tests.support import ROOT, manage_as_owner, run
 from tests.test_agreements import a, c, d, ev, g, p2, tls  # noqa: F401  (the otp and clarification chains)
 from tests.test_agreement_completion import h  # noqa: F401
 from tests.test_agreement_custody import k  # noqa: F401
 from tests.test_onboarding_sources import publisher_estate  # noqa: F401
+from tests.test_onboarding_outcomes import routine  # noqa: F401
 from tests.test_parity_mxroute import mx, otp  # noqa: F401
+from tests.test_db_roles import connect  # noqa: F401  (fixture)
 
 ROLES = django_settings.CATALYST_DB_ROLES
 GRANTS = importlib.import_module("workflow.migrations.0009_source_role_grants")
+# dy7.11.2: the journey effects' extra column reads (workflow 0010), on top of 0009.
+JOURNEY_GRANTS = importlib.import_module(
+    "workflow.migrations.0010_source_role_journey_grants"
+)
+GRANTED = {
+    (t, c)
+    for module in (GRANTS, JOURNEY_GRANTS)
+    for t, columns in module.COLUMNS.items()
+    for c in columns
+}
 # Secrets the source observer never needs: it reads the database and writes its own manifest, nothing else.
 LISTS = {
     "CATALYST_ERASURE_PREVIOUS_KEYS",
@@ -387,9 +399,10 @@ def test_dy792_the_source_role_holds_select_on_exactly_the_granted_columns():
         )
         attributes = cursor.fetchone()
     readable = {(table, column) for table, column, select, _ in rows if select}
-    assert readable == {
-        (t, c) for t, columns in GRANTS.COLUMNS.items() for c in columns
-    }
+    assert readable == GRANTED
+    assert not {
+        (t, c) for t, columns in JOURNEY_GRANTS.COLUMNS.items() for c in columns
+    } & {(t, c) for t, columns in GRANTS.COLUMNS.items() for c in columns}
     assert not any(write for *_, write in rows)
     assert whole_tables == 0  # column grants only: no table-wide SELECT anywhere
     assert sequences_reachable == 0
@@ -855,6 +868,17 @@ ESTATES = {
         "provision_activate",
         "initial_welcome",
     },
+    # dy7.11.2: the pre-agreement journey.
+    "receipt": {"send_receipt"},
+    "evidence": {"start_evidence_collection"},
+    "assessment": {"run_assessment"},
+    "routine": {"routine_advance"},
+    "coordinator[proceed_without_claims]": {"proceed_without_claims"},
+    "coordinator[requeue_missing_assessment]": {"requeue_missing_assessment"},
+    "service_reply": {"service_correspondence"},
+    # dy7.11.2 fix pass: a requeued action is attested again (the observer's own due query and evidence).
+    "retried_assessment": {"run_assessment"},
+    "requeued_receipt": {"send_receipt"},
 }
 
 
@@ -979,3 +1003,148 @@ def test_dy792_estate_in_progress_to_activation_under_source_grants(
 def test_dy792_every_attested_effect_is_observed_under_the_source_role():
     covered = set().union(*ESTATES.values()) | {sources.VERIFY, sources.QUESTION}
     assert covered == sources.EFFECTS, sources.EFFECTS ^ covered
+
+
+# dy7.11.2: the journey estates. A refusal those tests expect is still recorded if the database denied the read.
+
+
+def test_dy7112_estate_receipt_under_source_grants(
+    p2, monkeypatch, settings, source_grants
+):
+    from tests import test_onboarding_outcomes as outcomes
+
+    outcomes.test_dy7112_send_receipt_is_discovered_for_a_new_submission_only(
+        p2, monkeypatch, settings
+    )
+    _estate("receipt", source_grants)
+
+
+def test_dy7112_estate_evidence_under_source_grants(ev, monkeypatch, source_grants):
+    from tests import test_onboarding_outcomes as outcomes
+
+    outcomes.test_dy7112_evidence_collection_is_discovered_for_the_one_adopted_version(
+        ev, monkeypatch
+    )
+    _estate("evidence", source_grants)
+
+
+def test_dy7112_estate_assessment_under_source_grants(
+    a, monkeypatch, settings, source_grants
+):
+    from tests import test_onboarding_outcomes as outcomes
+
+    outcomes.test_dy7112_run_assessment_is_discovered_for_the_cases_own_uninvoked_run(
+        a, monkeypatch, settings
+    )
+    _estate("assessment", source_grants)
+
+
+def test_dy7112_estate_routine_under_source_grants(
+    routine, monkeypatch, settings, source_grants
+):
+    from tests import test_onboarding_outcomes as outcomes
+
+    outcomes.test_dy7112_routine_advance_is_discovered_for_the_current_succeeded_run(
+        routine, monkeypatch, settings
+    )
+    _estate("routine", source_grants)
+
+
+@pytest.mark.parametrize(
+    "verdict", ["proceed_without_claims", "requeue_missing_assessment"]
+)
+def test_dy7112_estate_coordinator_under_source_grants(
+    runtime_agent, p2, monkeypatch, verdict, source_grants
+):
+    from tests import test_onboarding_outcomes as outcomes
+
+    outcomes.test_dy7112_coordinator_actions_are_discovered_from_the_recomputed_verdict(
+        runtime_agent, p2, monkeypatch, verdict
+    )
+    _estate(f"coordinator[{verdict}]", source_grants)
+
+
+def test_dy7112_estate_service_reply_under_source_grants(
+    p2, monkeypatch, source_grants
+):
+    from tests import test_onboarding_outcomes as outcomes
+
+    outcomes.test_dy7112_a_service_reply_is_discovered_only_for_a_pre_nda_applicant(
+        p2, monkeypatch
+    )
+    _estate("service_reply", source_grants)
+
+
+def test_dy7112_estate_retried_assessment_under_source_grants(
+    a, monkeypatch, settings, source_grants
+):
+    from tests import test_onboarding_outcomes as outcomes
+
+    outcomes.test_dy7112_the_observer_attests_a_retried_assessment_with_its_own_earlier_attempt(
+        a, monkeypatch, settings
+    )
+    _estate("retried_assessment", source_grants)
+
+
+def test_dy7112_estate_requeued_receipt_under_source_grants(
+    p2, monkeypatch, settings, source_grants
+):
+    from tests import test_onboarding_outcomes as outcomes
+
+    outcomes.test_dy7112_the_observer_attests_a_requeued_receipt_only_until_a_send_is_recorded(
+        p2, monkeypatch, settings
+    )
+    _estate("requeued_receipt", source_grants)
+
+
+@pytest.mark.django_db
+def test_dy7112_the_source_role_reads_when_an_accepted_send_was_recorded(source_grants):
+    """`applications.confirmation.accepted_verification_sends` (the coordinator's verdict reads it) filters on the
+    send's `sent_at`: the one column workflow 0010 grants on outbound messages."""
+    from applications.confirmation import accepted_verification_sends
+
+    with connection.cursor() as cursor:
+        cursor.execute(f'SET ROLE "{ROLES["source"]}"')
+    try:
+        assert not accepted_verification_sends().exists()
+    finally:
+        with connection.cursor() as cursor:
+            cursor.execute("RESET ROLE")
+
+
+def _source_readable(conn):
+    rows = conn.execute(
+        "SELECT c.relname, a.attname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace"
+        " JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped"
+        " WHERE n.nspname = 'public' AND c.relkind IN ('r', 'v', 'm', 'p')"
+        " AND has_column_privilege(%s, c.oid, a.attnum, 'SELECT')",
+        [ROLES["source"]],
+    ).fetchall()
+    return {(table, column) for table, column in rows}
+
+
+def test_dy7112_migration_0010_grants_exactly_its_columns_and_reverses_to_0009(connect):
+    owner = connect("owner", autocommit=True)
+    ten = {(t, c) for t, columns in JOURNEY_GRANTS.COLUMNS.items() for c in columns}
+    nine = {(t, c) for t, columns in GRANTS.COLUMNS.items() for c in columns}
+    assert ("correspondence_outboundmessage", "sent_at") in ten
+    assert ten.isdisjoint(nine)
+    assert _source_readable(owner) == nine | ten
+    try:
+        manage_as_owner("migrate", "workflow", "0009", "--verbosity", "0")
+        # Exactly what 0010 granted is gone, and 0009's grants are untouched.
+        assert _source_readable(owner) == nine
+    finally:
+        manage_as_owner("migrate", "--verbosity", "0")
+    assert _source_readable(owner) == nine | ten
+
+
+@pytest.mark.django_db
+def test_dy7112_migration_0010_refuses_when_the_source_role_is_missing(settings):
+    settings.CATALYST_DB_ROLES = {**ROLES, "source": "catalyst_no_such_role"}
+
+    class Editor:  # the role check reads only the connection, before any grant is issued
+        connection = connection
+
+    with pytest.raises(RuntimeError, match="does not exist"):
+        JOURNEY_GRANTS.forward(None, Editor)
