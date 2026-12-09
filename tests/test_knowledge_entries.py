@@ -5,14 +5,21 @@
 - the proposal (uploading an agreement to an AI tool) is never served: `select` sends any question that touches it to
   a person, even alongside an established topic, and neither the exact-question binding nor the approved-text
   assembly accepts it;
-- no entry carries an email address, a link outside the approved list or credential-like text. The loader does not
-  restrict links itself; this list does, and the answer screen allows only links an offered entry carries.
+- the key wording of each established entry is pinned, so a rewrite that drops a qualification fails here;
+- at the worker boundary, `freeze_answer` never freezes a proposal entry, even if selection were bypassed;
+- no entry carries an email address, a link outside the approved list, credential-like text or a private path. The
+  loader does not restrict links itself; this list does, and the answer screen allows only links an offered entry
+  carries.
 """
 
 import re
+from types import SimpleNamespace
+
+import pytest
 
 from assessments import agent_reply, respond
 from correspondence import knowledge
+from correspondence.models import ApprovedMessage
 
 NEW_ENTRIES = {
     "user-agreement-liability-and-indemnity": knowledge.ESTABLISHED,
@@ -24,6 +31,22 @@ APPROVED_LINKS = {"https://learn.intentsolutions.io/start"}
 _LINK = re.compile(r"https?://\S+|www\.\S+", re.I)
 _ADDRESS = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 UPLOAD = "May I upload the agreement to ChatGPT to help me read it?"
+PASTE = "Can I paste the agreement into ChatGPT, and is there an exam deadline?"
+KEY_PHRASES = {
+    "user-agreement-liability-and-indemnity": (
+        "Sections 11 and 12",
+        "stay as written",
+        "do not negotiate",
+        "may decline to sign",
+        "nothing is held against you",
+    ),
+    "exam-deadline": ("no deadline on our side", "provider"),
+    "sharing-certification-badge": (
+        "Credly certificate on LinkedIn",
+        "does not mention Intent Solutions",
+        "ask us first",
+    ),
+}
 
 
 def test_dy7_12_4_the_new_entries_load_and_validate():
@@ -34,15 +57,17 @@ def test_dy7_12_4_the_new_entries_load_and_validate():
         assert knowledge._entry(knowledge.ROOT / f"{entry_id}.json") == entry
         assert len(entry.answer) <= knowledge.ANSWER_CHARS and entry.source.strip()
     assert (
-        "Owner decision, 2026-11-21"
+        "Owner decision 2026-11-21, recorded on bead catalyst-v2-dy7.12.4"
         in loaded["user-agreement-liability-and-indemnity"].source
     )
-    assert loaded["exam-deadline"].source.startswith("Owner decision, 2026-12-09")
+    assert loaded["exam-deadline"].source.startswith(
+        "Owner decision 2026-12-09, recorded on bead catalyst-v2-dy7.12.4"
+    )
     assert loaded["sharing-certification-badge"].source.startswith(
-        "Owner decision, 2026-12-09"
+        "Owner decision 2026-12-09, recorded on bead catalyst-v2-dy7.12.4"
     )
     assert loaded["agreement-upload-to-ai-tools"].source.startswith(
-        "Pending owner decision"
+        "Pending owner decision, tracked on bead catalyst-v2-dy7.12.4"
     )
     assert len(loaded) == len(knowledge.entries())  # ids stay unique
     assert len(knowledge.digest()) == 64
@@ -110,3 +135,74 @@ def test_dy7_12_4_no_entry_carries_an_address_a_foreign_link_or_credentials():
             assert not _ADDRESS.search(text), entry.id
             assert not respond._CREDENTIAL.search(text), entry.id
         assert respond.body_problems(entry.answer, [entry]) == [], entry.id
+
+
+def test_dy7_12_4_the_key_wording_of_each_entry_is_pinned():
+    for entry_id, phrases in KEY_PHRASES.items():
+        answer = knowledge.by_id(entry_id).answer
+        for phrase in phrases:
+            assert phrase in answer, (entry_id, phrase)
+    assert not re.search(
+        r"\d", knowledge.by_id("exam-deadline").answer
+    )  # no invented date or period
+    badge = knowledge.by_id("sharing-certification-badge").answer
+    assert (
+        "endorse" not in badge and "anywhere" not in badge
+    )  # scoped as decided, not broadened
+
+
+def test_dy7_12_4_an_ai_tool_question_goes_to_a_person_and_exam_questions_still_select():
+    assert knowledge.select([PASTE]) == ((), (PASTE,))
+    for question in (
+        "How do I register for the Claude Certified Architect exam?",
+        "Where do I book the CCA exam?",
+    ):
+        chosen, uncovered = knowledge.select([question])
+        assert "exam-registration" in {e.id for e in chosen} and uncovered == (), (
+            question
+        )
+        assert "agreement-upload-to-ai-tools" not in {e.id for e in chosen}
+    proposal = knowledge.by_id("agreement-upload-to-ai-tools")
+    assert "claude" not in proposal.topics  # CCA questions name Claude
+
+
+@pytest.mark.django_db
+def test_dy7_12_4_freeze_answer_never_freezes_a_proposal_entry(monkeypatch):
+    proposal = knowledge.by_id("agreement-upload-to-ai-tools")
+    question = "Can I paste the agreement into ChatGPT?"
+    monkeypatch.setitem(knowledge.EXACT_QUESTIONS, question.casefold(), proposal.id)
+    monkeypatch.setattr(agent_reply, "_whole_question", lambda *a: True)
+    message = SimpleNamespace(
+        derived_text=question, auto_markers={"full_plain_reply": True}
+    )
+    result = {
+        "reading": SimpleNamespace(
+            output=SimpleNamespace(
+                applicant_questions=[question], intent="question", answers=[]
+            )
+        ),
+        "entries": (proposal,),
+        "uncovered": (),
+        "exact": True,
+        "draft": None,
+        "check": None,
+    }
+    before = ApprovedMessage.objects.count()
+    approved, code, _ = agent_reply.freeze_answer(None, message, result)
+    assert approved is None and code == "outside_authority"
+    # Even with the exact-question guard bypassed, the whole-approved-text check refuses it.
+    monkeypatch.setattr(knowledge, "reviewed_entry", lambda questions: proposal)
+    approved, code, attempted = agent_reply.freeze_answer(None, message, result)
+    assert (
+        approved is None
+        and code == "operational_blocker"
+        and "grounding_screen" in attempted
+    )
+    assert ApprovedMessage.objects.count() == before
+
+
+def test_dy7_12_4_no_entry_carries_a_private_path():
+    for path in sorted(knowledge.ROOT.glob("*.json")):
+        text = path.read_text(encoding="utf-8")
+        for marker in ("/home/", "~/", "/root/", "/Users/"):
+            assert marker not in text, (path.name, marker)

@@ -2,7 +2,7 @@
   "id": "sharing-certification-badge",
   "version": 1,
   "status": "established",
-  "source": "Owner decision, 2026-12-09: members may share their own certification badge publicly, without stating or implying endorsement by, partnership with or employment by Intent Solutions beyond what is true",
-  "topics": ["badge", "badges", "credly", "linkedin", "share my certification", "post my certification"],
-  "answer": "You may share your own certification badge publicly, for example a Credly badge on LinkedIn; it is your credential. When you share it, please do not state or imply that Intent Solutions endorses you, partners with you or employs you beyond what is actually true. Joining creates no employment relationship."
+  "source": "Owner decision 2026-12-09, recorded on bead catalyst-v2-dy7.12.4: sharing a Credly certificate on LinkedIn without mentioning the company is permitted",
+  "topics": ["credly", "linkedin", "share my certificate", "share my certification", "post my certification"],
+  "answer": "You may share your own Credly certificate on LinkedIn, provided the post does not mention Intent Solutions. If you would like your post to mention Intent Solutions, please ask us first."
 }
