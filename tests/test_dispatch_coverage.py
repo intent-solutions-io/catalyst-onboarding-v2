@@ -276,7 +276,8 @@ CLAIMLESS_EXCEPTIONS = {
         "dy7.11.8 slice 3: as reissue_agreement, a replacement for a superseded instance"
     ),
     ("provisioning/services.py", "release", "problem"): (
-        "owner command only (REQ-014 unaffected); the discovered release is the auto_release row"
+        "owner command only (REQ-014 unaffected); also reached from auto_release, and the discovered "
+        "release is the auto_release row"
     ),
     ("provisioning/services.py", "approve_automatically", "problem"): (
         "no staff request: the automatic release row is discovered with the same scope (auto_release)"

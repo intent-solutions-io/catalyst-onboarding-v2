@@ -253,3 +253,91 @@ def test_dy7118_the_staff_screen_says_the_approval_was_accepted_and_awaits_histo
     ).content.decode()
     assert "independent history check clears" in page
     assert _creates() == []
+
+
+def _staff_client(pv, app):
+    from django.test import Client
+    from django.urls import reverse
+
+    client = Client()
+    client.force_login(type(pv.approver).objects.get(pk=pv.approver.pk))
+    return (
+        client,
+        reverse("provisioning_staff:act", args=[app.public_ref]),
+        reverse("provisioning_staff:provisioning", args=[app.public_ref]),
+    )
+
+
+def test_dy7118_a_row_held_at_the_wait_limit_is_shown_as_held_for_an_authorized_release(
+    pv, monkeypatch, settings
+):
+    from datetime import timedelta
+
+    from django.db.models.functions import Now
+
+    from workflow import ledger
+    from workflow import onboarding_guard as guard
+
+    app, request = _released_for_approval(pv, monkeypatch, receipts_required=True)
+    client, act, screen = _staff_client(pv, app)
+    form = {
+        "action": "approve",
+        "request": str(request.public_id),
+        "digest": request.approval_digest,
+    }
+    assert client.post(act, form).status_code == 302
+    action = PendingAction.objects.get(
+        kind=core.CREATE, input_ref=str(request.public_id)
+    )
+    run_worker()  # the first wait stamps the start of the limit clock
+    action.refresh_from_db()
+    assert (action.status, action.last_error) == ("queued", guard.HISTORY)
+    page = client.get(screen).content.decode()
+    assert "independent history check clears" in page  # still waiting, not held
+    assert "did not clear within the wait limit" not in page
+    # Age the wait past the limit (the stamp is the one column the test role may move) and make it due.
+    limit = timedelta(seconds=settings.CATALYST_SOURCE_WAIT_LIMIT_SECONDS)
+    PendingAction.objects.filter(pk=action.pk).update(
+        source_wait_since=Now() - limit - timedelta(seconds=1), due_at=Now()
+    )
+    run_worker()
+    action.refresh_from_db()
+    assert (action.status, action.last_error) == ("held", ledger.SOURCE_WAIT_EXCEEDED)
+    assert _creates() == []
+    page = client.get(screen).content.decode()
+    assert "did not clear within the wait limit" in page
+    assert "held until an authorized release by the owner" in page
+    assert "The system creates the mailbox" not in page
+    assert "independent history check clears" not in page
+    # The screen's owner is the person who releases it, never the system.
+    assert "(owner: owner)" in page and "(owner: system)" not in page
+    request.refresh_from_db()
+    assert request.status == "approved"
+
+
+def test_dy7118_a_checklist_approval_without_a_receipt_refuses_and_says_why(
+    pv, monkeypatch, settings
+):
+    from workflow import onboarding_guard as guard
+
+    settings.CATALYST_PROVISIONING_METHOD = "checklist"
+    app, request = _released_for_approval(pv, monkeypatch, receipts_required=True)
+    assert request.method == "checklist"
+    _refuses_synchronously(pv, app, request, guard.HISTORY)
+    client, act, _screen = _staff_client(pv, app)
+    response = client.post(
+        act,
+        {
+            "action": "approve",
+            "request": str(request.public_id),
+            "digest": request.approval_digest,
+        },
+    )
+    assert response.status_code == 409
+    page = response.content.decode()
+    assert "approve: refused (onboarding_history_unverified)" in page
+    assert (
+        "checklist approval needs the independent history check to clear first" in page
+    )
+    request.refresh_from_db()
+    assert request.status == "awaiting_approval"

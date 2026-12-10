@@ -1,6 +1,8 @@
 """P5 task 5B.3b: the applicant-centred provisioning staff screen (023 sections 7 and 9). TEST-P5-19, 20.
 Synthetic only: the fake mail host and the locmem sink."""
 
+import uuid
+
 import pytest
 from django.test import Client
 from django.urls import reverse
@@ -429,7 +431,7 @@ def test_review_the_next_action_names_the_right_owner_for_each_status_and_method
     # two signing journeys and release. Keep the real pause lookup; the generated reference has no pause.
     # The permission, rendered-screen and consequential-action tests above retain the complete journey.
     app = Application(stage="provisioning")
-    live = SimpleNamespace(status=status, method=method)
+    live = SimpleNamespace(status=status, method=method, public_id=uuid.uuid4())
     assert staff_views._next_action(app, [live], [])[1] == owner
 
 

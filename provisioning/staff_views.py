@@ -20,6 +20,7 @@ from functools import wraps
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.db.models import Q
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -28,7 +29,7 @@ from django.views.decorators.http import require_GET, require_POST
 
 from applications.models import Application
 from correspondence.models import StaffItem
-from workflow import onboarding_guard
+from workflow import ledger, onboarding_guard
 from workflow.models import AutomationPause, PendingAction
 
 from . import closure, core, credentials, services
@@ -206,20 +207,12 @@ def _next_action(application, requests, items) -> tuple[str, str]:  # noqa: C901
         ).exists():
             return "Release provisioning (owner command activate_provisioning)", "owner"
         return "Nothing to provision yet", "the agreements stage"
+    if live.status == "approved":
+        return _approved_next_action(application, live)
     return {
         "awaiting_approval": (
             "Approve the exact address, limits and method",
             "approver",
-        ),
-        "approved": (
-            ("Create it in the panel and record it", "operator")
-            if live.method == "checklist"
-            else (
-                "Approved; the mailbox is created once the independent history check clears",
-                "system",
-            )
-            if _awaiting_clearance(application)
-            else ("The system creates the mailbox", "system")
         ),
         "create_pending": ("The system creates the mailbox", "system"),
         "create_uncertain": (
@@ -469,16 +462,46 @@ ACTIONS = {
 }
 
 
-def _awaiting_clearance(application):
-    """The application's queued create is waiting for the independent history receipt (dy7.11.8). One live
-    request at a time, so the application's own create row is the request's."""
-    return PendingAction.objects.filter(
-        kind=core.CREATE,
-        subject_type="application",
-        subject_id=application.public_ref,
-        status="queued",
-        last_error=onboarding_guard.HISTORY,
-    ).exists()
+def _clearance_state(application, request) -> str:
+    """Where the request's queued create stands on the independent history receipt (dy7.11.8): "waiting" while
+    the worker re-guards and backs off (queued, `HISTORY`), "held" once the wait limit was reached (the ledger
+    holds it as `SOURCE_WAIT_EXCEEDED` and never requeues it), else "". Scoped to this request's own row."""
+    row = (
+        PendingAction.objects.filter(
+            kind=core.CREATE,
+            subject_type="application",
+            subject_id=application.public_ref,
+            input_ref=str(request.public_id),
+        )
+        .filter(
+            Q(status="queued", last_error=onboarding_guard.HISTORY)
+            | Q(status="held", last_error=ledger.SOURCE_WAIT_EXCEEDED)
+        )
+        .order_by("-id")
+        .first()
+    )
+    if row is None:
+        return ""
+    return "held" if row.status == "held" else "waiting"
+
+
+def _approved_next_action(application, live):
+    if live.method == "checklist":
+        return "Create it in the panel and record it", "operator"
+    state = _clearance_state(application, live)
+    if state == "waiting":
+        return (
+            "Approved; the mailbox is created once the independent history check clears",
+            "system",
+        )
+    if state == "held":
+        # Nothing moves a row held at the wait limit except an owner's or an authorized release; the system does not.
+        return (
+            "The independent history check did not clear within the wait limit; the mailbox request is held "
+            "until an authorized release by the owner. Nothing has been created or sent",
+            "owner",
+        )
+    return "The system creates the mailbox", "system"
 
 
 def _done(action, application, posted):
@@ -522,9 +545,15 @@ def act(request, public_ref):
             application.public_ref,
             code,
         )
-        context = _context(
-            request, application, error=f"{action}: refused ({code})", form=request.POST
-        )
+        error = f"{action}: refused ({code})"
+        if action == "approve" and code == onboarding_guard.HISTORY:
+            # Only a checklist approval can reach this: an API approval tolerates the missing receipt and queues
+            # the worker's own re-check (dy7.11.8), so say why this one is refused and what clears it.
+            error += (
+                ". A checklist approval needs the independent history check to clear first; nothing was "
+                "approved. Approve again after it has"
+            )
+        context = _context(request, application, error=error, form=request.POST)
         return render(
             request, "provisioning/staff/provisioning.html", context, status=409
         )
