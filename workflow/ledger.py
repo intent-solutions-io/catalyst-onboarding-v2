@@ -25,6 +25,10 @@ P2 additions (016 A-7, owner decision D-28):
   deferral (a refunded attempt, a channel fault) never loops hot. This is A-7's `due_at` argument,
   expressed as an offset because application clocks are never trusted.
 - `finish(status=held)` is non-terminal: it sets no `completed_at`.
+dy7.10.1 addition: `source_wait` is the one place an action that has not dispatched waits for source evidence it
+was not given. It backs off in the same row, counts the waits, records the first wait and the limit, and past the limit
+holds the row. It adds no kind, handler or queue.
+
 - `fence(claim)` checks that the claim still holds its lease and extends it, inside the caller's
   transaction, without finishing the action; a lost lease raises `LeaseLost` so the caller rolls back.
 """
@@ -36,14 +40,17 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.db import InterfaceError, OperationalError, transaction
-from django.db.models import Exists, F, OuterRef, Q
-from django.db.models.functions import Now
+from django.db.models import DurationField, Exists, ExpressionWrapper, F, OuterRef, Q
+from django.db.models.functions import Coalesce, Now
 from django.utils.module_loading import import_string
 
 from .models import AutomationPause, PendingAction
 
 logger = logging.getLogger(__name__)
 Status = PendingAction.Status
+
+# The reason a row that waited for source evidence past CATALYST_SOURCE_WAIT_LIMIT_SECONDS is held with (dy7.10.1).
+SOURCE_WAIT_EXCEEDED = "onboarding_history_wait_exceeded"
 
 
 @dataclass(frozen=True)
@@ -266,6 +273,97 @@ def fail_or_retry(claim: Claim, handler, error: str, write=None) -> bool:
     return finish(claim, handler, status=status, error=error, write=write)
 
 
+def source_wait_delay(waits: int) -> timedelta:
+    """The wait before the next look after `waits` earlier waits: the base doubled per wait, never past the cap."""
+    exponent = min(
+        waits, 32
+    )  # the cap is reached long before; this only keeps the integer small
+    return timedelta(
+        seconds=min(
+            settings.CATALYST_SOURCE_WAIT_BASE_SECONDS * 2**exponent,
+            settings.CATALYST_SOURCE_WAIT_CAP_SECONDS,
+        )
+    )
+
+
+def source_wait(claim: Claim, handler, *, reason: str, write=None) -> bool:
+    """An attempt that has not dispatched waits for independently supplied source evidence (dy7.10.1).
+
+    The attempt is given back and the row is queued again after `source_wait_delay`, so the wait neither spends the
+    attempt bound nor loops hot. The first wait stamps `source_wait_since` and records `source_wait_started`. Once the
+    database clock is `CATALYST_SOURCE_WAIT_LIMIT_SECONDS` past that stamp, the row is finished HELD as
+    `SOURCE_WAIT_EXCEEDED` and `source_wait_limit_reached` is recorded: never FAILED (a redeliverable kind would be
+    redelivered) and never DONE (that would claim a prior-onboarding check that never happened). A held row is never
+    queued again by the ledger; an owner or an agent releases it. `reason` is the sanitized code the wait carries;
+    `write(code)` runs in the same fenced transaction after the counters, given the code the row now carries (`reason`,
+    or `SOURCE_WAIT_EXCEEDED`). Returns False, having changed nothing, if the
+    lease was lost."""
+    row = (
+        PendingAction.objects.filter(
+            pk=claim.id, status=Status.RUNNING, lease_token=claim.lease_token
+        )
+        .annotate(
+            waited=ExpressionWrapper(
+                Now() - F("source_wait_since"), output_field=DurationField()
+            )
+        )
+        .values("source_waits", "source_wait_since", "waited")
+        .first()
+    )
+    if row is None:
+        logger.warning(
+            "action %s (%s) attempt %s: lease lost; source wait discarded",
+            claim.id,
+            claim.kind,
+            claim.attempt,
+        )
+        return False
+    waits = row["source_waits"]
+    waited = row["waited"]
+    limit = timedelta(seconds=settings.CATALYST_SOURCE_WAIT_LIMIT_SECONDS)
+    if row["source_wait_since"] is not None and waited >= limit:
+
+        def exceeded():
+            handler.record(
+                claim,
+                "source_wait_limit_reached",
+                {"reason": reason, "waits": waits, "kind": claim.kind},
+            )
+            if write is not None:
+                write(SOURCE_WAIT_EXCEEDED)
+
+        return finish(
+            claim,
+            handler,
+            status=Status.HELD,
+            error=SOURCE_WAIT_EXCEEDED,
+            refund_attempt=True,  # nothing was dispatched: a later release finds the attempts it had
+            write=exceeded,
+        )
+
+    def waiting():
+        PendingAction.objects.filter(pk=claim.id).update(
+            source_waits=F("source_waits") + 1,
+            source_wait_since=Coalesce(F("source_wait_since"), Now()),
+        )
+        if waits == 0:
+            handler.record(
+                claim, "source_wait_started", {"reason": reason, "kind": claim.kind}
+            )
+        if write is not None:
+            write(reason)
+
+    return finish(
+        claim,
+        handler,
+        status=Status.QUEUED,
+        error=reason,
+        refund_attempt=True,
+        due_in=source_wait_delay(waits),
+        write=waiting,
+    )
+
+
 def run_one(registry=None) -> bool:
     """Claim and process at most one action. Returns False when nothing was claimable."""
     registry = registry if registry is not None else handlers()
@@ -296,14 +394,7 @@ def run_one(registry=None) -> bool:
     except OperationalError, InterfaceError:
         raise  # the database is unavailable: the loop reconnects, and lease expiry recovers the claim
     except AwaitingSourceEvidence as waiting:
-        finish(
-            claim,
-            handler,
-            status=Status.QUEUED,
-            error=str(waiting),
-            refund_attempt=True,
-            due_in=timedelta(seconds=settings.CATALYST_RELEASE_RECHECK_SECONDS),
-        )
+        source_wait(claim, handler, reason=str(waiting))
     except SubjectPaused:
         # The interrupted attempt may already have consumed provider capacity. Preserve
         # its number and reservations. The normal claim filter waits for authorized resume.

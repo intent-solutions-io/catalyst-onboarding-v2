@@ -573,7 +573,7 @@ TABLES = {
         subject={"last_error": S("jobs")},
         other=(
             "id kind subject_type subject_id input_ref idempotency_key status due_at attempts max_attempts lease_token"
-            " lease_expires_at created_at updated_at completed_at"
+            " lease_expires_at created_at updated_at completed_at source_waits source_wait_since"
         ),
     ),
 }

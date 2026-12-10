@@ -235,24 +235,34 @@ class SendPasswordWelcome(_Action):
             if code in core.MAIL_WAITS or code.startswith("onboarding_"):
                 # The final pre-password check observed a hold. No request went to the host.
                 # Retain the same series and its action; the already queued sweep sees no pending set.
-                retry = code in core.MAIL_WAITS or code == onboarding_guard.HISTORY
-                ledger.finish(
-                    claim,
-                    self,
-                    status=Status.QUEUED if retry else Status.HELD,
-                    error=code,
-                    refund_attempt=retry,
-                    due_in=timedelta(seconds=settings.CATALYST_RELEASE_RECHECK_SECONDS)
-                    if retry
-                    else None,
-                    write=lambda: CredentialSetup.objects.filter(
+                def reopen():
+                    CredentialSetup.objects.filter(
                         pk=setup.pk, state="set_pending"
                     ).update(
                         state="invitation_pending",
                         set_started_at=None,
                         updated_at=Now(),
-                    ),
-                )
+                    )
+
+                if code == onboarding_guard.HISTORY:
+                    ledger.source_wait(
+                        claim, self, reason=code, write=lambda _code: reopen()
+                    )
+                else:
+                    retry = code in core.MAIL_WAITS
+                    ledger.finish(
+                        claim,
+                        self,
+                        status=Status.QUEUED if retry else Status.HELD,
+                        error=code,
+                        refund_attempt=retry,
+                        due_in=timedelta(
+                            seconds=settings.CATALYST_RELEASE_RECHECK_SECONDS
+                        )
+                        if retry
+                        else None,
+                        write=reopen,
+                    )
                 return
             ledger.finish(
                 claim,

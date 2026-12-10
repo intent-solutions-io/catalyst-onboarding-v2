@@ -38,6 +38,10 @@ class PendingAction(models.Model):
     created_at = models.DateTimeField(db_default=Now())
     updated_at = models.DateTimeField(db_default=Now())
     completed_at = models.DateTimeField(null=True, blank=True)
+    # dy7.10.1: how many times this row waited for independently supplied source evidence, and when the first wait
+    # began (the database clock). `ledger.source_wait` is the only writer; the row stays the one owner of its obligation.
+    source_waits = models.PositiveIntegerField(db_default=0)
+    source_wait_since = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         indexes = [

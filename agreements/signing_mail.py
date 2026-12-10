@@ -246,14 +246,9 @@ class SendSigningLink:
                 self._stop(claim, Stop(Status.CANCELLED, exc.code))
                 return
             if exc.code == "onboarding_signer_history_unresolved":
-                self._stop(
-                    claim,
-                    Stop(
-                        Status.QUEUED,
-                        exc.code,
-                        settings.CATALYST_RELEASE_RECHECK_SECONDS,
-                    ),
-                )
+                # dy7.10.1: the signer's history is not resolved yet; the wait backs off in the one ledger and
+                # ends HELD, never failed or done.
+                ledger.source_wait(claim, self, reason=exc.code)
                 return
             if claim.final:
                 self._stop(claim, Stop(Status.FAILED, exc.code))

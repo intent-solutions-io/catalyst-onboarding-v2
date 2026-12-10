@@ -237,9 +237,19 @@ def discover(config):
                 page = list(actions.filter(pk__lte=high_water)[:limit])
             requests = []
             refused = {}
+            owner = {}  # scope digest -> the lowest-id action that owns it in this batch
+            deduplicated = 0
             for action in page:
                 try:
-                    requests.append(_request(action))
+                    request = _request(action)
+                    if request["scope"] in owner:
+                        # dy7.10.1: rows that share one scope are one obligation's receipt. The lowest id (the page
+                        # is in id order) owns it this cycle; the others stay queued and are looked at again, each
+                        # against its own scope at dispatch. `load_batch` still refuses a duplicate it is handed.
+                        deduplicated += 1
+                        continue
+                    owner[request["scope"]] = action.pk
+                    requests.append(request)
                 except (
                     ObjectDoesNotExist,
                     MultipleObjectsReturned,
@@ -254,6 +264,10 @@ def discover(config):
                     code = refusal_code(exc)
                     refused[code] = refused.get(code, 0) + 1
                     logger.info("discovery refused: %s %s", action.kind, code)
+            # Rows of this pass's frozen window that the per-pass limit left for a later pass.
+            deferred = actions.filter(
+                pk__gt=page[-1].pk if page else cursor, pk__lte=high_water
+            ).count()
         start = int(now.timestamp())
         batch = {
             "generation": secrets.token_hex(32),
@@ -270,6 +284,8 @@ def discover(config):
         "examined": len(page),
         "requested": len(requests),
         "refused": dict(sorted(refused.items())),
+        "deduplicated": deduplicated,
+        "deferred": deferred,
     }
 
 

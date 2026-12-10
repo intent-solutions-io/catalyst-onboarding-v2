@@ -39,7 +39,7 @@ from django.db.models.functions import Coalesce, Now
 from applications.models import Application, Stage
 from correspondence.models import StaffItem
 from correspondence.staff_items import event, open_item, resolve_item
-from workflow import journal, ledger
+from workflow import journal, ledger, onboarding_guard
 from workflow.models import PendingAction
 
 from . import provider
@@ -496,6 +496,9 @@ class CountersignAgreement:
         except _DispatchHeld as exc:
             # The next worker first reads the envelope. A prior field write may
             # have been accepted while the final recipient completion is still due.
+            if str(exc) == onboarding_guard.HISTORY:
+                ledger.source_wait(claim, self, reason=str(exc))  # dy7.10.1
+                return
             ledger.finish(
                 claim,
                 self,

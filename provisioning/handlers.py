@@ -272,10 +272,9 @@ class CreateMailbox(_Action):
                 if problem or request.status != "create_pending":
                     reason = problem or "request_changed"
                     self._not_sent(request, attempt, reason, prefix="create_not_sent_")
-                    if (
-                        reason.startswith("onboarding_")
-                        and reason != onboarding_guard.HISTORY
-                    ):
+                    if reason == onboarding_guard.HISTORY:
+                        ledger.source_wait(claim, self, reason=reason)
+                    elif reason.startswith("onboarding_"):
                         ledger.finish(claim, self, status=Status.HELD, error=reason)
                     else:
                         ledger.finish(

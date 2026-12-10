@@ -1071,6 +1071,24 @@ CATALYST_AGREEMENT_COUNTERSIGN_ATTEMPTS = (
 # CATALYST_RELEASE_RECHECK_SECONDS.
 CATALYST_RELEASE_MODE = "owner"
 CATALYST_RELEASE_RECHECK_SECONDS = 600
+# dy7.10.1 (acting-CTO decision, 2026-12-10): an action that waits for source evidence it was not given (the
+# onboarding guard's `onboarding_history_unverified`) backs off in the one ledger: min(BASE * 2**waits, CAP) seconds
+# between looks, and once LIMIT seconds have passed since its first wait it is HELD as `onboarding_history_wait_exceeded`
+# (never failed, which redelivers, and never done, which would assert a prior-onboarding check that did not happen).
+CATALYST_SOURCE_WAIT_BASE_SECONDS = number("CATALYST_SOURCE_WAIT_BASE_SECONDS", "600")
+CATALYST_SOURCE_WAIT_CAP_SECONDS = number("CATALYST_SOURCE_WAIT_CAP_SECONDS", "3600")
+CATALYST_SOURCE_WAIT_LIMIT_SECONDS = number(
+    "CATALYST_SOURCE_WAIT_LIMIT_SECONDS", str(72 * 3600)
+)
+if not (
+    CATALYST_SOURCE_WAIT_BASE_SECONDS
+    <= CATALYST_SOURCE_WAIT_CAP_SECONDS
+    <= CATALYST_SOURCE_WAIT_LIMIT_SECONDS
+):
+    raise ImproperlyConfigured(
+        "CATALYST_SOURCE_WAIT_BASE_SECONDS must not exceed CATALYST_SOURCE_WAIT_CAP_SECONDS, which must not exceed "
+        "CATALYST_SOURCE_WAIT_LIMIT_SECONDS"
+    )
 
 # bgl.14 (034 rows 42 and 43; owner answer of 2026-10-31, which reverses D-08 on activation): the Twenty projection. Off
 # by default. The switch, the URL, the pinned address and the trust store are fixed in code, never from the environment,
