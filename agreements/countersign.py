@@ -37,6 +37,7 @@ from django.db.models import F
 from django.db.models.functions import Coalesce, Now
 
 from applications.models import Application, Stage
+from config import authority
 from correspondence.models import StaffItem
 from correspondence.staff_items import event, open_item, resolve_item
 from workflow import journal, ledger
@@ -46,6 +47,7 @@ from . import provider
 from .models import AgreementInstance, CountersignClaim
 
 COUNTERSIGN = "countersign_agreement"
+ACTION = "countersign_agreement"  # the config.authority action (a28.5); it shares its name with the ledger kind
 SWEEP = "countersign_sweep"
 SWEEP_SUBJECT = ("system", uuid.UUID("00000000-0000-0000-0000-00000000c051"))
 HOLDER = "catalyst_v2"  # the writer recorded on the claim
@@ -395,12 +397,16 @@ class CountersignAgreement:
                 raise _DispatchHeld("instance_not_found")
             if not automatic() or paused(instance.application):
                 raise _DispatchHeld("automation_paused")
-            reason = eligible(instance) or onboarding_problem(
-                instance.application,
-                self.kind,
-                instance.agreement_type.key,
-                input_ref=str(instance.public_id),
-                claim=claim,
+            reason = (
+                eligible(instance)
+                or ("" if authority.system_permitted(ACTION) else "outside_authority")
+                or onboarding_problem(
+                    instance.application,
+                    self.kind,
+                    instance.agreement_type.key,
+                    input_ref=str(instance.public_id),
+                    claim=claim,
+                )
             )
             if reason:
                 raise _DispatchHeld(reason)
@@ -461,7 +467,9 @@ class CountersignAgreement:
                     return
                 from .handlers import onboarding_problem
 
-                reason = onboarding_problem(
+                reason = (
+                    "" if authority.system_permitted(ACTION) else "outside_authority"
+                ) or onboarding_problem(
                     instance.application,
                     self.kind,
                     instance.agreement_type.key,

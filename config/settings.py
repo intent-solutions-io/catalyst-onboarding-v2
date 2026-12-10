@@ -9,6 +9,7 @@ import re
 from urllib.parse import urlsplit
 
 from config.authority import ACTIONS as DELEGATION_ACTIONS
+from config.authority import RETIRED_ACTIONS
 from django.core.exceptions import ImproperlyConfigured
 
 from config.guards import (
@@ -785,7 +786,7 @@ CATALYST_AGENT_DISABLED_ACTIONS = tuple(
     for name in os.environ.get("CATALYST_AGENT_DISABLED_ACTIONS", "").split(",")
     if name.strip()
 )
-if set(CATALYST_AGENT_DISABLED_ACTIONS) - DELEGATION_ACTIONS.keys():
+if set(CATALYST_AGENT_DISABLED_ACTIONS) - DELEGATION_ACTIONS.keys() - RETIRED_ACTIONS:
     raise ImproperlyConfigured(
         "CATALYST_AGENT_DISABLED_ACTIONS contains an unknown action"
     )

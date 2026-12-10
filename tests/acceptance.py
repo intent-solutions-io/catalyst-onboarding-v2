@@ -3150,6 +3150,22 @@ P6_SUPPORTING = {
         "test_address_change::test_dy7126_a_terminal_case_is_closed_and_a_case_without_a_verified_address_is_not_offered",
         "test_address_change::test_dy7126_a_failure_on_one_message_is_counted_by_class_name_and_fails_the_run",
     ],
+    "a28.5 system-run onboarding actions are Bob's delegated actions in one authority matrix": [
+        "test_system_authority::test_a285_each_system_action_resolves_to_bob_at_its_039_tier",
+        "test_system_authority::test_a285_the_matrix_names_the_real_ledger_kinds",
+        "test_system_authority::test_a285_the_recorded_actors_resolve_to_bob_and_nothing_else_does",
+        "test_system_authority::test_a285_the_system_check_is_source_level_and_deny_only",
+        "test_system_authority::test_a285_no_reserved_tier_3_action_is_delegated_or_system_run",
+        "test_system_authority::test_a285_the_dead_entries_are_retired_not_delegated",
+        "test_system_authority::test_a285_every_live_entry_is_consulted_by_a_service_or_a_known_gap",
+        "test_system_authority::test_a285_nda_issue_waits_while_the_matrix_refuses_then_issues_as_bob",
+        "test_system_authority::test_a285_user_agreement_issue_waits_while_the_matrix_refuses_then_issues_as_bob",
+        "test_system_authority::test_a285_countersign_waits_while_the_matrix_refuses_then_signs_as_bob",
+        "test_system_authority::test_a285_the_countersign_write_boundary_also_consults_the_matrix",
+        "test_system_authority::test_a285_the_automatic_release_waits_while_the_matrix_refuses_then_releases_as_bob",
+        "test_system_authority::test_a285_the_one_time_password_delivery_waits_while_the_matrix_refuses_then_sends_as_bob",
+        "test_system_authority::test_a285_the_deny_switch_holds_a_system_action_like_a_matrix_refusal",
+    ],
 }
 
 # Cases with no pytest evidence of their own: shown only by a live script (026 section 16).

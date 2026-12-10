@@ -38,10 +38,12 @@ def human_permission(user, permission, *, direct=False):
 def delegated(action):
     """Effective delegation: source ceiling, release denial, and the current owner's database grant.
 
-    Human permissions never authorize a delegated call. Native system policies have separate gates.
+    Human permissions never authorize a delegated call. Native system policies have separate gates: the system-run
+    actions (`authority.SYSTEM_RUNS`, a28.5) are Bob's by the matrix but never granted through an account, so this
+    check refuses them and their services call `authority.system_permitted` instead.
     Role revocation or account deactivation affects the next check even in an existing worker.
     """
-    if not authority.permitted(action):
+    if not authority.permitted(action) or action in authority.SYSTEM_RUNS:
         return False
     from django.conf import settings
 
