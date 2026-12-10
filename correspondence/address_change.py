@@ -662,6 +662,8 @@ def offer_for_held(
 
     from config.backup import RESTORE_HOLD
 
+    actor_ref, actor_type = authority.registered_actor(actor_ref, actor_type)
+
     from .inbound import ANSWERABLE
     from .lapse import heard_from_since
     from .messages import verified_address

@@ -3,8 +3,8 @@
 
 `workflow.standing_backfill` calls each command's own service function (never `call_command`) over the candidates the
 owner command selects, as `agent:bob:standing_backfill`, with the standing reference recorded in code. It runs nothing
-unless `CATALYST_STANDING_BACKFILL_ENABLED` is exactly "true", and the deny-only `CATALYST_AGENT_DISABLED_ACTIONS` also
-binds it. The resume command's tests are in `test_parity_mxroute` (they need its mail-host fixtures). Synthetic only:
+for a command named in `CATALYST_STANDING_BACKFILL_COMMANDS` (a positive list, default empty), and the deny-only
+`CATALYST_AGENT_DISABLED_ACTIONS` also binds it. The resume command's tests are in `test_parity_mxroute` (they need its mail-host fixtures). Synthetic only:
 `example.test` addresses and invented references.
 """
 
@@ -12,20 +12,25 @@ import json
 import re
 import subprocess
 import sys
+import threading
 import uuid
+from datetime import timedelta
 from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
+from django.db import DatabaseError, connection, transaction
+from django.utils import timezone
 
-from applications.models import ApplicationEvent
+from applications.models import Application, ApplicationEvent
 from assessments import coordinator
 from config import authority
 from correspondence import processing
 from correspondence.models import AddressChange, InboundMessage, StaffItem
-from tests.test_address_change import NEW, counts, hold_before_g
+from tests.test_address_change import NEW, counts, hold, hold_before_g
 from tests.test_inbound import (  # noqa: F401  (fixtures and helpers)
     collect,
     mailbox,
@@ -61,9 +66,18 @@ FOUR = (
 )
 
 
+@pytest.fixture(autouse=True)
+def fresh_memory():
+    standing_backfill.reset_memory()  # keys are row ids, which a reset database reuses
+    yield
+    standing_backfill.reset_memory()
+
+
 @pytest.fixture
 def on(runtime_agent, settings):
-    settings.CATALYST_STANDING_BACKFILL_ENABLED = True  # the shipped default is off
+    settings.CATALYST_STANDING_BACKFILL_COMMANDS = (
+        FOUR  # the shipped default names none
+    )
     settings.CATALYST_AGENT_DISABLED_ACTIONS = ()
     return runtime_agent
 
@@ -98,7 +112,7 @@ def test_a289_the_matrix_makes_it_bobs_class_2_action_on_a_delegated_group(
 def test_a289_revoking_bobs_role_is_the_owners_off_switch(p2, runtime_agent, settings):
     from accounts.principals import delegated
 
-    settings.CATALYST_STANDING_BACKFILL_ENABLED = True
+    settings.CATALYST_STANDING_BACKFILL_COMMANDS = FOUR
     settings.CATALYST_AGENT_DISABLED_ACTIONS = ()
     assert delegated(standing_backfill.ACTION)
     owner = p2.committed.connect("owner", autocommit=True)
@@ -123,25 +137,30 @@ def test_a289_the_standing_reference_is_a_constant_that_cites_the_directive_and_
     assert source.count("STANDING_APPROVAL =") == 1
 
 
-# --- the switch: off by default, exact "true" only, checked before the matrix --------------------------------------------
+# --- the positive list: empty by default, exact names only, checked before the matrix ----------------------------------------
 
 
 def configured(**extra):
-    """The settings a fresh process computes from the environment, with the two switches removed first."""
+    """The settings a fresh process computes from the environment, with the switches removed first."""
     import os
 
     env_ = {
         k: v
         for k, v in os.environ.items()
         if k
-        not in ("CATALYST_AGENT_DISABLED_ACTIONS", "CATALYST_STANDING_BACKFILL_ENABLED")
+        not in (
+            "CATALYST_AGENT_DISABLED_ACTIONS",
+            "CATALYST_STANDING_BACKFILL_COMMANDS",
+            "CATALYST_STANDING_BACKFILL_MAX_AGE_SECONDS",
+        )
     }
     return subprocess.run(
         [
             sys.executable,
             "-c",
             "import config.settings as s; "
-            "print(s.CATALYST_STANDING_BACKFILL_ENABLED, ','.join(s.CATALYST_AGENT_DISABLED_ACTIONS))",
+            "print(s.CATALYST_STANDING_BACKFILL_COMMANDS, s.CATALYST_STANDING_BACKFILL_MAX_AGE_SECONDS, "
+            "','.join(s.CATALYST_AGENT_DISABLED_ACTIONS))",
         ],
         cwd=ROOT,
         env={**env_, **extra},
@@ -150,45 +169,61 @@ def configured(**extra):
     )
 
 
-def test_a289_the_switch_is_off_by_default_and_only_the_exact_value_true_enables_it():
+def test_a289_the_list_is_empty_by_default_and_the_guard_refuses_any_unlisted_name():
     default = configured()
     assert default.returncode == 0, default.stderr
-    assert default.stdout.split() == ["False"]  # off, and the deny list is empty
-    assert configured(CATALYST_STANDING_BACKFILL_ENABLED="true").stdout.split() == [
-        "True"
-    ]
-    for typo in ("True", "TRUE", "1", "yes", "on", " true", ""):
-        shipped = configured(CATALYST_STANDING_BACKFILL_ENABLED=typo)
-        assert shipped.returncode == 0 and shipped.stdout.split()[0] == "False", typo
-    # a host that sets any deny list, even an empty one, enables nothing by it
+    assert default.stdout.split() == [
+        "()",
+        str(14 * 86400),
+    ]  # nothing named: nothing runs
+    named = configured(CATALYST_STANDING_BACKFILL_COMMANDS="correspondence_retrust")
+    assert named.stdout.split()[0] == "('correspondence_retrust',)"
+    # a host that sets any deny list, even an empty one, names nothing by it
     for deny in ("", "issue_nda", "run_standing_backfill"):
         out = configured(CATALYST_AGENT_DISABLED_ACTIONS=deny)
-        assert out.returncode == 0 and out.stdout.split()[0] == "False", deny
+        assert out.returncode == 0 and out.stdout.split()[:2] == [
+            "()",
+            str(14 * 86400),
+        ], deny
+    for bad in ("0", "-5", "soon"):
+        refused = configured(CATALYST_STANDING_BACKFILL_MAX_AGE_SECONDS=bad)
+        assert refused.returncode != 0, bad
     from types import SimpleNamespace
 
     from config import guards
 
     shipped = SimpleNamespace(CATALYST_QUALIFICATION_AUTHORITY=None)
-    problem = "CATALYST_STANDING_BACKFILL_ENABLED must be true or false"
-    for typo in ("on", "True", "1", "yes", ""):
-        assert problem in guards.decision_problems(
-            shipped, {"CATALYST_STANDING_BACKFILL_ENABLED": typo}
-        ), typo
-    for value in ("true", "false"):
+    for typo in (
+        "activate_provisioning",
+        "Correspondence_Retrust",
+        "correspondence_retrust settle_reviewed_replies",
+        "all",
+        "correspondence_retrust,erase_applicant",
+    ):
+        problems = guards.decision_problems(
+            shipped, {"CATALYST_STANDING_BACKFILL_COMMANDS": typo}
+        )
+        assert any("not allow-listed" in p for p in problems), typo
+    for fine in (
+        "",
+        "correspondence_retrust",
+        ",".join(FOUR),
+        " settle_reviewed_replies , provisioning_setup_resume",
+    ):
         assert (
             guards.decision_problems(
-                shipped, {"CATALYST_STANDING_BACKFILL_ENABLED": value}
+                shipped, {"CATALYST_STANDING_BACKFILL_COMMANDS": fine}
             )
             == []
-        )
+        ), fine
 
 
-def test_a289_the_switch_off_runs_nothing_even_when_the_action_is_delegated(
+def test_a289_nothing_runs_while_no_command_is_named_even_when_the_action_is_delegated(
     mailbox, runtime_agent, settings
 ):
     from accounts.principals import delegated
 
-    settings.CATALYST_STANDING_BACKFILL_ENABLED = False  # the shipped default
+    settings.CATALYST_STANDING_BACKFILL_COMMANDS = ()  # the shipped default
     settings.CATALYST_AGENT_DISABLED_ACTIONS = ()
     assert delegated(
         standing_backfill.ACTION
@@ -204,12 +239,70 @@ def test_a289_the_switch_off_runs_nothing_even_when_the_action_is_delegated(
     for deny in (("issue_nda",), ()):
         settings.CATALYST_AGENT_DISABLED_ACTIONS = deny
         assert sweep() == {standing_backfill.DISABLED: 1}, deny
-    # the dry run reads and needs no switch
+    # a name that is not an exact allow-listed command matches nothing
+    for name in ("Correspondence_Retrust", "activate_provisioning", "all", "true"):
+        settings.CATALYST_STANDING_BACKFILL_COMMANDS = (name,)
+        assert standing_backfill.enabled_commands() == ()
+        assert sweep() == {standing_backfill.DISABLED: 1}, name
+    # the dry run reads and needs no enablement
     assert (
         standing_backfill.sweep(dry_run=True)["correspondence_retrust:would_release"]
         == 1
     )
     assert state(received) == ("exception", "reply_unverified", "unverified")
+
+
+def test_a289_each_command_runs_only_when_it_is_named(mailbox, on, settings):
+    """A command that is not named is not run, whatever its own state: naming settle leaves a ready retrust held, and the
+    state reads out exactly what is named."""
+    _, received = held_reply(mailbox, settings)
+    settings.CATALYST_STANDING_BACKFILL_COMMANDS = ("settle_reviewed_replies",)
+    assert standing_backfill.state() == "enabled: settle_reviewed_replies"
+    result = sweep()
+    assert not any(key.startswith("correspondence_retrust") for key in result)
+    assert state(received) == ("exception", "reply_unverified", "unverified")
+    settings.CATALYST_STANDING_BACKFILL_COMMANDS = ("correspondence_retrust",)
+    assert standing_backfill.state() == "enabled: correspondence_retrust"
+    assert sweep()["correspondence_retrust:released"] == 1
+
+
+def test_a289_the_enable_check_comes_before_the_delegation_check_in_both_delegated_sweeps(
+    runtime_agent, settings, monkeypatch
+):
+    """The positive switch is read before `principals.delegated`, in the item resolver and in this sweep: with it off the
+    delegation is never consulted (and no deny value can enable anything), with it on it is."""
+    from accounts import principals
+    from correspondence import item_resolver
+
+    cases = [
+        (
+            item_resolver.sweep,
+            item_resolver.ACTION,
+            item_resolver.DISABLED,
+            item_resolver.DENIED,
+            lambda on: setattr(settings, "CATALYST_ITEM_RESOLVER_ENABLED", on),
+        ),
+        (
+            standing_backfill.sweep,
+            standing_backfill.ACTION,
+            standing_backfill.DISABLED,
+            standing_backfill.DENIED,
+            lambda on: setattr(
+                settings, "CATALYST_STANDING_BACKFILL_COMMANDS", FOUR if on else ()
+            ),
+        ),
+    ]
+    for run, action, disabled, denied, switch in cases:
+        asked = []
+        monkeypatch.setattr(
+            principals, "delegated", lambda name, _asked=asked: _asked.append(name)
+        )
+        switch(False)
+        assert dict(run()) == {disabled: 1}, action
+        assert asked == [], action  # off: never consulted
+        switch(True)
+        assert dict(run()) == {denied: 1}, action
+        assert asked == [action], action  # on: consulted, and it said no
 
 
 def test_a289_the_deny_list_stops_it_and_lifting_it_runs_it(mailbox, on, settings):
@@ -269,8 +362,10 @@ def test_a289_the_allow_list_is_exactly_the_four_commands_and_no_other_command_r
     from django.core.management import get_commands
 
     assert standing_backfill.COMMANDS == FOUR
-    assert set(standing_backfill._steps(True)) == set(FOUR)
+    assert set(standing_backfill._commands()) == set(FOUR)
     assert set(standing_backfill.APPLIED) == set(standing_backfill.EVENTS) == set(FOUR)
+    assert set(standing_backfill.WOULD) == set(FOUR)
+    assert authority.STANDING_BACKFILL_COMMANDS == FOUR
     commands = set(get_commands())
     assert set(FOUR) <= commands  # each is a real owner command
     forbidden = {
@@ -324,6 +419,10 @@ def test_a289_retrust_runs_only_when_its_predicate_holds_as_bob_and_never_twice(
     assert state(received) == ("exception", "reply_unverified", "unverified")
     assert StaffItem.objects.get(reason_code="reply_unverified").status == "open"
     assert not bob_events("inbound_retrusted_by_rule").exists()
+    assert (
+        sweep()["correspondence_retrust:backed_off"] == 1
+    )  # a stable refusal is not looked at again at once
+    standing_backfill.reset_memory()
     first = sweep()
     assert first["correspondence_retrust:released"] == 1
     received.refresh_from_db()
@@ -418,6 +517,7 @@ def test_a289_settle_runs_only_when_its_predicate_holds_as_bob_and_never_twice(
     )  # the review is still open
     received.refresh_from_db()
     assert received.status == "awaiting_processing"
+    standing_backfill.reset_memory()
     _pre_bbl1_resolution(
         item, **INFORMATIONAL
     )  # a person recorded that no response is owed
@@ -561,6 +661,285 @@ def test_a289_one_failing_item_is_rolled_back_and_the_others_go_on(
     assert bob_events("inbound_retrusted_by_rule").count() == 1
 
 
+# --- the actor registry: a forged actor is refused --------------------------------------------------------------------------
+
+
+def test_a289_registered_actor_accepts_only_the_owner_pair_and_bobs_registered_agent_refs():
+    from correspondence import address_change
+    from provisioning import password_welcome
+
+    for ref in (
+        processing.RETRUST_ACTOR,
+        password_welcome.RESUME_ACTOR,
+        address_change.BACKFILL_ACTOR,
+        "settle_reviewed_reply",
+    ):
+        assert (
+            ref in authority.OWNER_COMMAND_ACTORS
+        )  # the services' own defaults are registered
+        assert authority.registered_actor(ref, "system") == (ref, "system")
+    assert authority.registered_actor(BOB, "agent") == (BOB, "agent")
+    assert (
+        authority.registered_actor(BOB, ApplicationEvent.ActorType.AGENT)[1] == "agent"
+    )
+    forged = [
+        ("user:ada", "staff"),  # a person's name
+        ("user:ada", "agent"),
+        ("agent:bob:not_a_policy", "agent"),  # an unregistered policy
+        ("agent:bob:", "agent"),
+        ("agent:ada", "agent"),
+        (BOB, "staff"),  # Bob's reference under another type
+        (BOB, "system"),
+        (BOB, "applicant"),
+        (processing.RETRUST_ACTOR, "agent"),  # the owner's reference under another type
+        (processing.RETRUST_ACTOR, "staff"),
+        ("owner_command", "system"),  # not one of the four
+        ("owner_command:activate_provisioning", "system"),
+        ("", "system"),
+        ("", "agent"),
+        (None, "agent"),
+    ]
+    for ref, kind in forged:
+        with pytest.raises(ValueError):
+            authority.registered_actor(ref, kind)
+
+
+def test_a289_each_of_the_four_services_refuses_a_forged_actor_before_any_work():
+    from correspondence import address_change, staff_items
+    from provisioning import password_welcome
+
+    bad = [
+        {"actor_ref": "user:ada", "actor_type": "staff"},
+        {"actor_ref": "agent:bob:not_a_policy", "actor_type": "agent"},
+        {"actor_ref": "", "actor_type": "agent"},
+    ]
+    for who in bad:
+        with pytest.raises(ValueError):
+            processing.retrust_held_reply(0, apply=True, approval_ref="x", **who)
+        with pytest.raises(ValueError):
+            staff_items.settle_waiting_reply(uuid.uuid4(), None, apply=True, **who)
+        with pytest.raises(ValueError):
+            password_welcome.resume_after_outage(0, apply=True, approval_ref="x", **who)
+        with pytest.raises(ValueError):
+            address_change.offer_for_held(0, apply=True, approval_ref="x", **who)
+    # the step that resolves an item and settles its reply takes the same actor check
+    with pytest.raises(ValueError):
+        staff_items.settle_outcome(
+            SimpleNamespace(dedupe_key="inbound:x", reason_code="reply_needs_review"),
+            actor_ref="user:ada",
+            actor_type="staff",
+        )
+
+
+# --- stale rows stay with staff; the offer needs authenticated evidence -----------------------------------------------------------
+
+
+def advance(monkeypatch, delta):
+    """The standing-backfill module's own clock, `delta` ahead (the module's `timezone`, never the global clock)."""
+    real = timezone.now()
+    monkeypatch.setattr(
+        standing_backfill, "timezone", SimpleNamespace(now=lambda: real + delta)
+    )
+
+
+def test_a289_retrust_leaves_a_reply_older_than_the_window_to_staff(
+    mailbox, on, settings, monkeypatch
+):
+    _, received = held_reply(mailbox, settings)
+    advance(monkeypatch, timedelta(days=15))  # the window is 14 days
+    assert sweep()["correspondence_retrust:older_than_window"] == 1
+    assert state(received) == ("exception", "reply_unverified", "unverified")
+    assert not bob_events("inbound_retrusted_by_rule").exists()
+    # the owner's own function is unchanged: it would still release this reply on the owner's go
+    assert processing.retrust_held_reply(received.pk, apply=False) == "would_release"
+    standing_backfill.reset_memory()
+    settings.CATALYST_STANDING_BACKFILL_MAX_AGE_SECONDS = 20 * 86400
+    assert sweep()["correspondence_retrust:released"] == 1  # inside a wider window
+
+
+def hold_with(env, monkeypatch, **kwargs):
+    """A `sender_mismatch` reply held before slice G was live, with the given reply options (the evidence)."""
+    monkeypatch.setattr(authority, "LIVE", frozenset({"A"}))
+    _, held = hold(env, **kwargs)
+    monkeypatch.setattr(authority, "LIVE", SHIPPED_LIVE)
+    assert (held.status, held.exception_reason) == ("exception", "sender_mismatch")
+    return held
+
+
+def test_a289_the_address_offer_needs_authenticated_evidence_and_a_recent_reply(
+    mailbox, on, monkeypatch
+):
+    from correspondence import address_change
+
+    held = hold_with(mailbox, monkeypatch, auth=None)
+    assert held.auth_evidence != "pass"
+    before = counts()
+    assert sweep()["correspondence_offer_address_change:unauthenticated_evidence"] == 1
+    assert counts() == before and not AddressChange.objects.exists()
+    # the owner's own function is unchanged: it would offer on the owner's go
+    assert address_change.offer_for_held(held.pk, apply=False) == "would_offer"
+    InboundMessage.objects.filter(pk=held.pk).update(auth_evidence="pass")
+    standing_backfill.reset_memory()
+    advance(monkeypatch, timedelta(days=15))
+    assert sweep()["correspondence_offer_address_change:older_than_window"] == 1
+    assert counts() == before
+    monkeypatch.undo()  # the clock is real again (the held reply is recent)
+    standing_backfill.reset_memory()
+    monkeypatch.setattr(authority, "LIVE", SHIPPED_LIVE)
+    assert sweep()["correspondence_offer_address_change:offered"] == 1
+
+
+# --- locks: never wait on a case another writer holds -------------------------------------------------------------------------
+
+
+def held_elsewhere(model, pk, *, nowait=False):
+    """Hold `model` row `pk` in another transaction until released; returns (release, thread). With `nowait` instead,
+    returns whether the row is locked by someone else (a probe in its own connection)."""
+    if nowait:
+        result = []
+
+        def probe():
+            try:
+                with transaction.atomic():
+                    model.objects.select_for_update(nowait=True).get(pk=pk)
+                result.append(False)
+            except DatabaseError:
+                result.append(True)
+            finally:
+                connection.close()
+
+        thread = threading.Thread(target=probe)
+        thread.start()
+        thread.join(30)
+        return result[0]
+    held, release = threading.Event(), threading.Event()
+
+    def holder():
+        try:
+            with transaction.atomic():
+                model.objects.select_for_update().get(pk=pk)
+                held.set()
+                release.wait(30)
+        finally:
+            connection.close()
+
+    thread = threading.Thread(target=holder)
+    thread.start()
+    assert held.wait(30)
+    return release, thread
+
+
+def test_a289_a_case_another_writer_holds_is_skipped_not_waited_for(
+    mailbox, on, settings
+):
+    _, received = held_reply(mailbox, settings)
+    release, thread = held_elsewhere(Application, mailbox.app.pk)
+    try:
+        result = sweep()  # must return at once, not block on the held case
+    finally:
+        release.set()
+        thread.join(30)
+    assert result["correspondence_retrust:lock_skipped"] == 1
+    assert state(received) == ("exception", "reply_unverified", "unverified")
+    assert not bob_events("inbound_retrusted_by_rule").exists()
+    assert (
+        sweep()["correspondence_retrust:released"] == 1
+    )  # a skip is never remembered: the next sweep takes it
+
+
+def test_a289_the_census_skips_a_held_case_and_keeps_no_lock(mailbox, on, settings):
+    _, received = held_reply(mailbox, settings)
+    release, thread = held_elsewhere(Application, mailbox.app.pk)
+    try:
+        dry = dict(standing_backfill.sweep(dry_run=True))
+    finally:
+        release.set()
+        thread.join(30)
+    assert dry["correspondence_retrust:lock_skipped"] == 1
+    assert state(received) == ("exception", "reply_unverified", "unverified")
+    assert not held_elsewhere(
+        Application, mailbox.app.pk, nowait=True
+    )  # the dry run left nothing locked
+
+
+def test_a289_a_candidate_is_evaluated_without_a_lock_and_locked_only_to_be_applied(
+    mailbox, on, settings
+):
+    _, received = held_reply(mailbox, settings)
+    with transaction.atomic():
+        assert (
+            standing_backfill._evaluate(standing_backfill.RETRUST, received.pk)
+            == "would_release"
+        )
+        assert not held_elsewhere(Application, mailbox.app.pk, nowait=True)
+        assert (
+            standing_backfill._apply(standing_backfill.RETRUST, received.pk)
+            == "released"
+        )
+        assert held_elsewhere(Application, mailbox.app.pk, nowait=True)
+    assert not held_elsewhere(Application, mailbox.app.pk, nowait=True)
+
+
+def test_a289_the_lock_timeout_is_set_for_the_step_and_restored(mailbox, on):
+    def current():
+        with connection.cursor() as cursor:
+            cursor.execute("SHOW lock_timeout")
+            return cursor.fetchone()[0]
+
+    with transaction.atomic():
+        before = current()
+        with standing_backfill._lock_timeout():
+            assert current() == standing_backfill.LOCK_TIMEOUT == "2s"
+        assert current() == before
+
+
+def test_a289_a_lock_a_service_takes_after_the_case_times_out_without_failing_the_sweep(
+    mailbox, on, settings, monkeypatch
+):
+    _, received = held_reply(mailbox, settings)
+    monkeypatch.setattr(standing_backfill, "LOCK_TIMEOUT", "300ms")
+    release, thread = held_elsewhere(
+        InboundMessage, received.pk
+    )  # the message row, not the case
+    try:
+        result = sweep()
+    finally:
+        release.set()
+        thread.join(30)
+    assert result["correspondence_retrust:lock_unavailable"] == 1
+    assert not any(":check_failed" in key for key in result)
+    assert state(received) == ("exception", "reply_unverified", "unverified")
+    assert sweep()["correspondence_retrust:released"] == 1
+
+
+def test_a289_the_examined_cap_and_the_refusal_memory_let_the_rest_through(
+    mailbox, on, settings, monkeypatch
+):
+    held_reply(mailbox, settings)
+    held_reply(mailbox, settings)
+    monkeypatch.setattr(standing_backfill, "MAX_EXAMINED", 1)
+    advance(
+        monkeypatch, timedelta(days=15)
+    )  # both are older than the window: a stable refusal each
+    first = sweep()
+    assert first["correspondence_retrust:older_than_window"] == 1
+    assert first["correspondence_retrust:examine_deferred"] == 1
+    second = (
+        sweep()
+    )  # the refused one is not looked at again, so the other gets its turn
+    assert second["correspondence_retrust:older_than_window"] == 1
+    assert second["correspondence_retrust:backed_off"] == 1
+    third = sweep()
+    assert third["correspondence_retrust:backed_off"] == 2
+    assert not any(key.endswith(":older_than_window") for key in third)
+    advance(
+        monkeypatch, timedelta(days=15, hours=2)
+    )  # the memory runs out after an hour
+    again = sweep()
+    assert again["correspondence_retrust:older_than_window"] == 1
+    assert "correspondence_retrust:backed_off" not in again
+
+
 # --- the coordinator sweep, the census and the digest ----------------------------------------------------------------------
 
 
@@ -590,7 +969,7 @@ def test_a289_the_census_command_and_the_digest_print_the_state_beside_the_count
     mailbox, runtime_agent, settings
 ):
     settings.CATALYST_AGENT_DISABLED_ACTIONS = ()
-    settings.CATALYST_STANDING_BACKFILL_ENABLED = False
+    settings.CATALYST_STANDING_BACKFILL_COMMANDS = ()
     _, received = held_reply(mailbox, settings)
     before = (ApplicationEvent.objects.count(), PendingAction.objects.count())
     out = StringIO()
@@ -600,6 +979,7 @@ def test_a289_the_census_command_and_the_digest_print_the_state_beside_the_count
         "state": "disabled",
         "delegated": True,
         "commands": list(FOUR),
+        "enabled_commands": [],
         "would_run": {"correspondence_retrust:would_release": 1},
         "stay_held": {},
     }
@@ -611,13 +991,18 @@ def test_a289_the_census_command_and_the_digest_print_the_state_beside_the_count
     assert "settle_reviewed_replies  ran 0, candidates now 0" in text
     assert (ApplicationEvent.objects.count(), PendingAction.objects.count()) == before
     assert state(received) == ("exception", "reply_unverified", "unverified")
-    settings.CATALYST_STANDING_BACKFILL_ENABLED = True
+    settings.CATALYST_STANDING_BACKFILL_COMMANDS = ("correspondence_retrust",)
     out = StringIO()
     call_command("catalyst_standing_backfill_census", stdout=out)
-    assert json.loads(out.getvalue())["state"] == "enabled"
+    report = json.loads(out.getvalue())
+    assert report["state"] == "enabled: correspondence_retrust"
+    assert report["enabled_commands"] == ["correspondence_retrust"]
     sweep()
     text = coordinator.digest()
-    assert "Bob's standing backfills (enabled), run (24 h): 1" in text
+    assert (
+        "Bob's standing backfills (enabled: correspondence_retrust), run (24 h): 1"
+        in text
+    )
     assert "correspondence_retrust  ran 1, candidates now 0" in text
     assert "ada@example.test" not in text
 

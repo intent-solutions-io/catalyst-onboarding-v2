@@ -256,7 +256,11 @@ def settle_outcome(
     `informational_no_response`: a review resolved as "answered" with no accepted send behind it must stay
     visible as actionable. Sends nothing. Runs in its own atomic block (a savepoint inside the caller's), with
     the message row locked before any check. The defaults record the system actor the step always had; Bob's standing
-    backfill (a28.9) passes its own actor and its standing reference, which the event then carries."""
+    backfill (a28.9) passes its own actor and its standing reference, which the event then carries. The actor must be
+    a registered one (`config.authority.registered_actor`)."""
+    from config import authority
+
+    actor_ref, actor_type = authority.registered_actor(actor_ref, actor_type)
     from django.db.models.functions import Now
 
     from . import reply_review
@@ -326,8 +330,13 @@ def settle_waiting_reply(
     (`settle_outcome`), or say why not. The one step the owner's `settle_reviewed_replies` command and Bob's standing
     backfill (a28.9) both run. Returns `settled`, `still_owned`, `no_response_evidence`, `not_awaiting` (the reply no
     longer awaits processing) or `no_resolved_review`. Without `apply` it computes the same outcome and writes nothing
-    (the savepoint is rolled back). Sends nothing."""
+    (the savepoint is rolled back). Sends nothing. The actor must be a registered one
+    (`config.authority.registered_actor`)."""
     from django.db import transaction
+
+    from config import authority
+
+    actor_ref, actor_type = authority.registered_actor(actor_ref, actor_type)
 
     from applications.models import Application
 

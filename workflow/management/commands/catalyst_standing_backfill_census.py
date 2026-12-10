@@ -1,12 +1,15 @@
 """Show what Bob's standing backfill (a28.9, `run_standing_backfill`) would do, command by command.
 
 Read-only: it asks each allow-listed backfill's own service function with `apply` false, so it writes nothing, needs no
-approval and sends nothing; it is the dry run the acting CTO reviews before setting `CATALYST_STANDING_BACKFILL_ENABLED`.
+approval and sends nothing, and takes no blocking lock (each candidate is read in a savepoint that is rolled back, with the
+case row taken `skip_locked`); it is the dry run the acting CTO reviews before naming a command in
+`CATALYST_STANDING_BACKFILL_COMMANDS`.
 The backfills themselves run only in the coordinator sweep (and, for the owner, in their own commands); this command is
 not a second trigger. Prints one JSON object of counts and codes, never an applicant identifier, an address or message
 text:
 
-- `state`: `enabled` or `disabled` (`CATALYST_STANDING_BACKFILL_ENABLED`; the sweep runs nothing while it is disabled);
+- `state`: `disabled`, or `enabled: <commands>` (`CATALYST_STANDING_BACKFILL_COMMANDS`; the sweep runs only those);
+- `enabled_commands`: the commands the sweep would run today, a subset of `commands`;
 - `delegated`: whether the matrix, Bob's role and the deny list would also let the sweep run today;
 - `commands`: the allow-list, exactly the four commands Bob may run;
 - `would_run`: counts by `<command>:<would_outcome>` (`would_release`, `would_settle`, `would_resume`, `would_offer`);
@@ -32,6 +35,7 @@ class Command(BaseCommand):
             "state": standing_backfill.state(),
             "delegated": principals.delegated(standing_backfill.ACTION),
             "commands": list(standing_backfill.COMMANDS),
+            "enabled_commands": list(standing_backfill.enabled_commands()),
             "would_run": {
                 key: n
                 for key, n in sorted(counts.items())

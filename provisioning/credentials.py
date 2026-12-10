@@ -169,9 +169,12 @@ def delivery_history_problem(application, setup=None, *, for_redemption=False):
     return "onboarding_delivery_unresolved" if superseded else ""
 
 
-def open_setup(request, actor_ref: str) -> CredentialSetup | None:
+def open_setup(
+    request, actor_ref: str, actor_type: str = "system"
+) -> CredentialSetup | None:
     """Inside the caller's transaction, with the application and request locked. The recipient is the verified
-    external address now, never the new mailbox or any company-domain address."""
+    external address now, never the new mailbox or any company-domain address. `actor_type` is what the opening event
+    records for `actor_ref`: system for the worker and the owner's commands, agent when Bob opens (a28.9)."""
     if request.method != ProvisioningRequest.Method.API:
         # The set-your-own-password flow needs the API (P5-D-6 option a). On the checklist path the credential is
         # the owner's separately approved contingency (option b): staff are told, nothing is sent.
@@ -201,6 +204,7 @@ def open_setup(request, actor_ref: str) -> CredentialSetup | None:
         "provisioning_setup_opened",
         {"request": str(request.public_id), "series": series, "mode": mode},
         actor_ref,
+        actor_type=actor_type,
     )
     return setup
 

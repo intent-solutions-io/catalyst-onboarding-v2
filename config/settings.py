@@ -796,12 +796,19 @@ if set(CATALYST_AGENT_DISABLED_ACTIONS) - DELEGATION_ACTIONS.keys() - RETIRED_AC
 CATALYST_ITEM_RESOLVER_ENABLED = (
     os.environ.get("CATALYST_ITEM_RESOLVER_ENABLED", "false") == "true"
 )
-# a28.9: Bob's standing backfill step (workflow.standing_backfill, action `run_standing_backfill`) runs nothing unless this
-# positive switch is exactly "true" (anything else, or unset, is off; config.guards refuses a value that is not "true" or
-# "false"). It is checked before the matrix and the deny-only list above, which stay a kill switch on top. The acting CTO
-# sets it after reviewing the dry-run census (`catalyst_standing_backfill_census`) and records it on the bead.
-CATALYST_STANDING_BACKFILL_ENABLED = (
-    os.environ.get("CATALYST_STANDING_BACKFILL_ENABLED", "false") == "true"
+# a28.9: Bob's standing backfill (workflow.standing_backfill, action `run_standing_backfill`) runs only the commands named in
+# this positive list: comma-separated exact names from `config.authority.STANDING_BACKFILL_COMMANDS`. Unset or empty runs
+# nothing (the shipped default); config.guards refuses a name that is not on the list, and a name that is not on it never
+# matches. It is checked before the matrix and the deny-only list above, which stay a kill switch on top. The acting CTO
+# names a command after reviewing the dry-run census (`catalyst_standing_backfill_census`) and records it on the bead.
+CATALYST_STANDING_BACKFILL_COMMANDS = tuple(
+    name.strip()
+    for name in os.environ.get("CATALYST_STANDING_BACKFILL_COMMANDS", "").split(",")
+    if name.strip()
+)
+# a28.9: Bob does not act on a held reply older than this (retrust and the address offer); older rows stay with staff.
+CATALYST_STANDING_BACKFILL_MAX_AGE_SECONDS = number(
+    "CATALYST_STANDING_BACKFILL_MAX_AGE_SECONDS", str(14 * 86400)
 )
 CATALYST_QUALIFICATION_AUTHORITY = (
     os.environ.get("CATALYST_QUALIFICATION_AUTHORITY", "").strip() or None

@@ -553,6 +553,7 @@ def resume_after_outage(
     from correspondence.models import StaffItem
     from correspondence.staff_items import resolve_item
 
+    actor_ref, actor_type = authority.registered_actor(actor_ref, actor_type)
     if apply and not APPROVAL_REF.fullmatch(approval_ref or ""):
         return "approval_ref_required"
     with transaction.atomic():
@@ -586,7 +587,7 @@ def resume_after_outage(
             return f"held_{problem}"
         if not apply:
             return "would_resume"
-        setup = open_setup(request, actor_ref)
+        setup = open_setup(request, actor_ref, actor_type)
         if setup is None:
             return "recipient_not_usable"
         for item in items:

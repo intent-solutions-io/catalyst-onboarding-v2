@@ -1076,8 +1076,8 @@ class ReconcileSweep:
                 logger.error(
                     "reconcile sweep: item resolver failed: %s", type(exc).__name__
                 )
-            # a28.9: Bob runs the four allow-listed owner backfills under the standing reference (off until the acting CTO
-            # enables it), in the same fenced finish, each item in its own savepoint.
+            # a28.9: Bob runs the allow-listed owner backfills the acting CTO has named, under the standing reference (none
+            # until then), in the same fenced finish, each item in its own savepoint and none waiting on a held case.
             try:
                 with transaction.atomic():
                     ran = standing_backfill.sweep()
@@ -1212,7 +1212,7 @@ def _resolver_lines() -> list[str]:
 
 
 def _standing_backfill_lines() -> list[str]:
-    """a28.9: whether Bob's standing backfill is enabled, what Bob ran in the last day per command, and how many candidates
+    """a28.9: which of Bob's standing backfills are enabled (the commands named, or none), what Bob ran in the last day per command, and how many candidates
     each command has now (a candidate is not yet a verdict: `catalyst_standing_backfill_census` gives those). Command names
     and counts only. A failure is printed as a defect: the digest always goes out."""
     try:

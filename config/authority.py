@@ -34,14 +34,14 @@ inside the coordinator sweep. It never resends, resumes a pause or touches an id
 CATALYST_ITEM_RESOLVER_ENABLED is exactly "true" (default off), which the acting CTO sets after a census dry run;
 CATALYST_AGENT_DISABLED_ACTIONS stays a deny-only kill switch on top.
 
-Slice N (a28.9; same owner decision, 039 section 10.2 row 3) adds `run_standing_backfill`, class 2 (Tier 1): Bob runs the
-four existing owner backfills (`correspondence_retrust`, `settle_reviewed_replies`, `provisioning_setup_resume`,
-`correspondence_offer_address_change`) from the coordinator sweep, through the same service functions the owner commands
-call, under a standing approval reference that cites the owner directive (`workflow/standing_backfill.py`). It is a
-delegated call like slice M and runs as `agent:bob:standing_backfill`. It runs nothing unless
-CATALYST_STANDING_BACKFILL_ENABLED is exactly "true" (default off), which the acting CTO sets after a census dry run;
-CATALYST_AGENT_DISABLED_ACTIONS stays a deny-only kill switch on top. Bob never runs an `activate_*` command, erasure,
-restore, roles and grants, or anything in class 4.
+Slice N (a28.9; the owner directive of 2026-12-10, "as autonomous as possible in regards to bob", is generic, and the
+acting CTO adopted the four-command allow-list under 039 section 10.2 row 3) adds `run_standing_backfill`, class 2
+(Tier 1): Bob runs four existing owner backfills (`STANDING_BACKFILL_COMMANDS`) from the coordinator sweep, through the
+same service functions the owner commands call, under a standing approval reference (`workflow/standing_backfill.py`).
+It is a delegated call like slice M and runs as `agent:bob:standing_backfill`. A command runs only when it is named in
+CATALYST_STANDING_BACKFILL_COMMANDS (a positive list, default empty, exact names), which the acting CTO sets per command
+after a census dry run; CATALYST_AGENT_DISABLED_ACTIONS stays a deny-only kill switch on top. Bob never runs an
+`activate_*` command, erasure, restore, roles and grants, or anything in class 4.
 
 An action goes live only when the slice that implements it has shipped with its tests (`LIVE`). An action missing
 from the map is Tier 3: the default is a person, never silence.
@@ -205,6 +205,62 @@ SYSTEM_RUNS = {
 }
 ISSUE_ACTIONS = {"nda": "issue_nda", "user_agreement": "issue_user_agreement"}
 LEGACY_RELEASE_ACTOR = "auto-release"
+
+# a28.9: the four owner backfills Bob may run (slice N). Named here, not in `workflow.standing_backfill`, because the
+# settings and the start-up guard validate CATALYST_STANDING_BACKFILL_COMMANDS against it and must not import the app.
+STANDING_BACKFILL_COMMANDS = (
+    "correspondence_retrust",
+    "settle_reviewed_replies",
+    "provisioning_setup_resume",
+    "correspondence_offer_address_change",
+)
+
+# The actors a backfill service accepts (`registered_actor`). The owner commands record these strings as system
+# actors: they are the services' own defaults and nothing else may claim them. An agent actor is `agent:bob:<policy>`
+# for a policy registered below; a caller cannot pass a staff or applicant type, a user reference or an unknown policy.
+OWNER_COMMAND_ACTORS = frozenset(
+    {
+        "owner_command:correspondence_retrust",
+        "owner_command:provisioning_setup_resume",
+        "owner_command:correspondence_offer_address_change",
+        "settle_reviewed_reply",
+    }
+)
+AGENT_POLICIES = frozenset(
+    {
+        "address_change",
+        "coordinator",
+        "correspondence",
+        "execute_recorded_admission",
+        "held_release",
+        "item_resolver",
+        "lifecycle",
+        "materiality",
+        "standing_backfill",
+        "issue_nda",
+        "issue_user_agreement",
+        "countersign",
+        "auto_release",
+        "password_welcome",
+    }
+)
+SYSTEM_TYPE = "system"
+AGENT_TYPE = "agent"
+
+
+def registered_actor(ref: str, actor_type) -> tuple[str, str]:
+    """The (reference, actor type) pair a backfill service may write, or ValueError. Accepted: the owner command's own
+    pair (an `OWNER_COMMAND_ACTORS` reference with actor type system) and Bob's (actor type agent with a registered
+    `agent:bob:<policy>` reference). An empty reference, a staff, applicant or user pair, an unregistered agent policy and
+    an agent reference carried with the wrong type are all refused, so a caller cannot write an event or a resolution
+    in someone else's name."""
+    kind = getattr(actor_type, "value", actor_type)
+    if isinstance(ref, str) and ref:
+        if kind == SYSTEM_TYPE and ref in OWNER_COMMAND_ACTORS:
+            return ref, kind
+        if kind == AGENT_TYPE and ref in {actor_ref(p) for p in AGENT_POLICIES}:
+            return ref, kind
+    raise ValueError("actor is not registered for this service")
 
 
 def issue_action(agreement_type_key: str) -> str:

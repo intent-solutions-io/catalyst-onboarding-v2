@@ -622,7 +622,11 @@ def test_a289_the_decision_record_names_the_standing_backfill_and_slice_n():
     assert "as autonomous as possible in regards to bob" in text
     row = next(line for line in text.splitlines() if line.startswith("| N · 1 |"))
     assert "a28.9" in row and "class 2" in row
-    assert "CATALYST_STANDING_BACKFILL_ENABLED" in row
+    assert "CATALYST_STANDING_BACKFILL_COMMANDS" in row
+    assert "CATALYST_STANDING_BACKFILL_ENABLED" not in text
+    assert "registered_actor" in row and "address_change_started" in row
+    assert "credential_mode_under_review" in row and "older_than_window" in row
+    assert "adoption of it under section 10.2 row 3" in row
     assert standing_backfill.STANDING_APPROVAL in row
     for name in standing_backfill.COMMANDS:
         assert f"`{name}`" in row
