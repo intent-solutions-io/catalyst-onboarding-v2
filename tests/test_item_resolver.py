@@ -169,6 +169,100 @@ def test_a283_application_closed_resolves_only_on_a_terminal_case(env):
     assert not StaffItemResolution.objects.filter(item=stays).exists()
 
 
+def declined_case(email="declined@example.test"):
+    """The database lets a case enter `declined` only with a qualification decision recorded in the same transaction, so
+    the test records one (a human-only decline) beside the stage change."""
+    from django.db import connection
+
+    app = verified_application(email)
+    version = app.versions.first()
+    with transaction.atomic():
+        connection.cursor().execute(
+            "INSERT INTO assessments_qualificationdecision (public_id, application_id, adopted_version_id, outcome,"
+            " basis, human_only_reason, human_only_code, reason_code, reason_text, rationale, snapshot_sha256,"
+            " decision_digest, policy_ref, actor_ref, second_actor_ref) VALUES (gen_random_uuid(), %s, %s, 'decline',"
+            " 'human_only', 'synthetic', 'run_failed', 'synthetic', '', '{}', 'x', 'x', 'x', 'test', '')",
+            [app.pk, version.pk],
+        )
+        transition(
+            app.pk,
+            (app.stage,),
+            "declined",
+            event_kind="synthetic_stage",
+            actor_ref="test",
+        )
+    return Application.objects.get(pk=app.pk)
+
+
+def inbound(app, classification):
+    from correspondence.models import InboundMessage
+
+    return InboundMessage.objects.create(
+        mailbox_ref="synthetic-mailbox",
+        message_id_header=f"<{uuid.uuid4()}@applicant.example.test>",
+        from_address="Ada <ada@applicant.example.test>",
+        from_normalized="ada@applicant.example.test",
+        auto_markers={},
+        date_header="Mon, 1 Jan 2026 10:00:00 +0000",
+        internal_date="01-Jan-2026",
+        size=10,
+        original_sha256=uuid.uuid4().hex * 2,
+        derived_text="Synthetic text.",
+        application=app,
+        classification=classification,
+    )
+
+
+def test_a283_a_human_reply_on_a_declined_case_stays_open_for_a_person(env):
+    declined = declined_case()
+    human = item(
+        "application_closed",
+        f"inbound:{inbound(declined, 'human').public_id}",
+        declined,
+    )
+    unclassified = item(
+        "application_closed",
+        f"inbound:{inbound(declined, '').public_id}",
+        declined,
+    )
+    unreadable = item("application_closed", f"inbound:{uuid.uuid4()}", declined)
+    counts = sweep_counts()
+    assert not any(resolved(i) for i in (human, unclassified, unreadable))
+    assert counts["application_closed:declined_human_reply"] == 3
+    assert item_resolver.census()["application_closed:declined_human_reply"] == 3
+    assert not StaffItemResolution.objects.exists()
+
+
+def test_a283_automated_mail_on_a_declined_case_resolves(env):
+    declined = declined_case()
+    items = [
+        item(
+            "application_closed",
+            f"inbound:{inbound(declined, kind).public_id}",
+            declined,
+        )
+        for kind in ("automatic", "bounce", "own_copy")
+    ]
+    sweep_counts()
+    assert all(resolved(i) for i in items)
+    assert (
+        StaffItemResolution.objects.get(item=items[0]).resolution_code
+        == "moot_case_terminal"
+    )
+
+
+@pytest.mark.parametrize("stage", ["closed", "withdrawn"])
+def test_a283_a_human_reply_on_a_non_adverse_terminal_case_resolves(env, stage):
+    # `active` (an admitted member) is not a terminal stage, so no application_closed item exists for it; the terminal
+    # stages that are not adverse are a withdrawn and an administratively closed case
+    case_ = case(stage=stage)
+    goes = item(
+        "application_closed", f"inbound:{inbound(case_, 'human').public_id}", case_
+    )
+    sweep_counts()
+    assert resolved(goes)
+
+
 def test_a283_a_resolution_is_the_immutable_record_an_event_and_a_journal_entry(env):
     closed = case(stage="withdrawn")
     goes = item("application_closed", f"inbound:{uuid.uuid4()}", closed)

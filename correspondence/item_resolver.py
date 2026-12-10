@@ -33,6 +33,7 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Callable
 
+from django.core.exceptions import ValidationError
 from django.db import transaction
 
 from accounts import principals
@@ -126,9 +127,33 @@ def _terminal(item, application) -> Result:
     return Result(False, "case_not_terminal")
 
 
+DECLINED_HUMAN = "declined_human_reply"
+AUTOMATED = (
+    "automatic",
+    "bounce",
+    "own_copy",
+)  # InboundMessage.classification values the header rule sets for non-human mail
+
+
 def _closed_reply(item, application) -> Result:
-    """`application_closed`: a reply arrived for a closed case. Moot while the case is still terminal."""
-    return _terminal(item, application)
+    """`application_closed`: a reply arrived for a closed case. Moot while the case is still terminal, except on a
+    declined case when the message is a person's (or cannot be read): an adverse decision is class 4 and the person may
+    be appealing, so it stays open. Automatic mail (the existing header rule, `classification != "human"`) on a declined
+    case, and any mail on a withdrawn or closed case, resolves."""
+    from .models import InboundMessage
+
+    result = _terminal(item, application)
+    if not result.resolve or application.stage != Stage.DECLINED:
+        return result
+    try:
+        message = InboundMessage.objects.filter(public_id=_ref(item)).first()
+    except ValueError, ValidationError:
+        message = None
+    if message is None or message.classification not in AUTOMATED:
+        return Result(
+            False, DECLINED_HUMAN
+        )  # a person's mail, an unclassified one or one that cannot be read
+    return result
 
 
 def _contact_verified_existing(item, application) -> Result:

@@ -3253,6 +3253,9 @@ P6_SUPPORTING = {
     "a28.3 S1 Bob resolves moot routine staff items through a delegated allow-listed resolver": [
         "test_item_resolver::test_a283_application_closed_resolves_only_on_a_terminal_case",
         "test_item_resolver::test_a283_a_resolution_is_the_immutable_record_an_event_and_a_journal_entry",
+        "test_item_resolver::test_a283_a_human_reply_on_a_declined_case_stays_open_for_a_person",
+        "test_item_resolver::test_a283_automated_mail_on_a_declined_case_resolves",
+        "test_item_resolver::test_a283_a_human_reply_on_a_non_adverse_terminal_case_resolves",
         "test_item_resolver::test_a283_contact_verified_existing_workflow_resolves_on_terminal_cases_only",
         "test_item_resolver::test_a283_agreement_address_quality_resolves_when_corrected_or_the_case_is_terminal",
         "test_item_resolver::test_a283_a_signing_reminder_item_is_moot_only_once_the_agreement_moved",
