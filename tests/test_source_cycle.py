@@ -783,3 +783,287 @@ def test_dy7102_the_cycle_runs_one_serial_oneshot_and_installs_nothing():
         path.read_text()
         for path in UNITS.glob("catalyst-onboarding-source@*.service.d/*")
     )
+
+
+# --- dy7.21: every onboarding-history role has its own least-privilege unit definition ----------------------------
+
+TEMPLATE = UNITS / "catalyst-onboarding-source@.service"
+ROOT_ROLES = {
+    "discover",
+    "assemble",
+}  # README: "Use `User=root` for discover and assemble"
+DATABASE_ROLES = {
+    "discover",
+    "django_history",
+}  # README: "Give only discover and django_history database settings"
+CAPTURE_ROOT = "/srv/catalyst/onboarding-capture"
+HISTORY_ROOT = "/var/lib/catalyst/onboarding-history"
+BATCH = f"{HISTORY_ROOT}/batch"
+SOURCES = f"{HISTORY_ROOT}/sources"
+PUBLICATION = f"{HISTORY_ROOT}/publication"
+
+
+def _code_roles():
+    """Every role the code runs, from the registry the publishers use plus the two roles that are not sources."""
+    return set(receipts.SOURCES) | ROOT_ROLES
+
+
+def _entries(path):
+    """The unit file as a list of (key, value) pairs; comments and blanks dropped, repeated keys kept."""
+    pairs = []
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if line and not line.startswith(("#", "[")):
+            key, _, value = line.partition("=")
+            pairs.append((key, value))
+    return pairs
+
+
+def _values(pairs, key):
+    return [value for k, value in pairs if k == key]
+
+
+def _words(pairs, key):
+    return [word for value in _values(pairs, key) for word in value.split()]
+
+
+def _drop_in_path(role):
+    return UNITS / f"catalyst-onboarding-source@{role}.service.d" / DROP_IN
+
+
+def _effective_user(role, pairs):
+    users = _values(pairs, "User")
+    assert len(users) <= 1, role
+    if users:
+        return users[0]
+    if role in ROOT_ROLES:
+        return "root"  # discover: the enrollment drop-in supplies User=root (README)
+    template = [v for k, v in _entries(TEMPLATE) if k == "User"]
+    assert template == ["catalyst-source-%i"]
+    return template[0].replace("%i", role)
+
+
+def _clashes(users):
+    """Roles that share a user, other than the documented root roles."""
+    seen = {}
+    for role, user in sorted(users.items()):
+        if role not in ROOT_ROLES:
+            seen.setdefault(user, []).append(role)
+    return {user: roles for user, roles in seen.items() if len(roles) > 1}
+
+
+def _problems(role, pairs):
+    """Every way one role's drop-in exceeds its own paths, identity or network; empty when it is least-privilege."""
+    problems = []
+    own_publication = PUBLICATION if role == "assemble" else f"{SOURCES}/{role}"
+    writable = _words(pairs, "ReadWritePaths") + _words(pairs, "BindPaths")
+    if any(path != own_publication for path in writable) or not writable:
+        problems.append("write")
+    if role in DATABASE_ROLES:
+        return problems
+    if _values(pairs, "PrivateNetwork") != ["yes"]:
+        problems.append("network")
+    if _values(pairs, "RestrictAddressFamilies") != ["AF_UNIX"]:
+        problems.append("sockets")
+    if _values(pairs, "LoadCredential") or any(
+        value.startswith("CATALYST_") for value in _values(pairs, "Environment")
+    ):
+        problems.append("secret")
+    read_only = _words(pairs, "BindReadOnlyPaths")
+    if role == "assemble":
+        own_reads = {SOURCES, BATCH}
+        groups = []
+        capabilities = ["CAP_DAC_READ_SEARCH"]
+    else:
+        own_reads = {
+            f"{CAPTURE_ROOT}/{role}/pins",
+            f"{CAPTURE_ROOT}/{role}/captures",
+            BATCH,
+        }
+        groups = {
+            "catalyst-onboarding-config",
+            "catalyst-onboarding-batch",
+            f"catalyst-capture-{role}",
+        }
+        capabilities = []
+    if set(read_only) != own_reads or len(read_only) != len(own_reads):
+        problems.append("read")
+    if role != "assemble":
+        hidden = _words(pairs, "TemporaryFileSystem")
+        if hidden != [f"{CAPTURE_ROOT}:ro", f"{HISTORY_ROOT}:ro"]:
+            problems.append("hide")
+        if set(_words(pairs, "SupplementaryGroups")) != groups:
+            problems.append("groups")
+    if _words(pairs, "CapabilityBoundingSet") != capabilities:
+        problems.append("capabilities")
+    for key in ("NoNewPrivileges", "PrivateTmp", "ProtectSystem", "ProtectHome"):
+        if _values(pairs, key):
+            problems.append(
+                "weakens " + key
+            )  # the template's sandbox is inherited, never restated or relaxed
+    if _values(pairs, "AmbientCapabilities") != [""]:
+        problems.append("ambient")
+    return problems
+
+
+def test_dy721_every_onboarding_history_role_in_the_code_has_exactly_one_drop_in():
+    roles = _code_roles()
+    assert len(roles) == 9
+    # The role names are the code's: the launcher's case arms, the cycle's order and the health report agree with it.
+    launcher = (UNITS / "onboarding-source-role").read_text()
+    arms = {
+        role
+        for arm in re.findall(r"^\s+([a-z_|]+)\)", launcher, re.M)
+        for role in arm.split("|")
+    }
+    assert arms == roles
+    cycle_script = (UNITS / "onboarding-source-cycle").read_text()
+    in_loop = set(re.search(r"for role in ([a-z_ ]+)\n", cycle_script)[1].split())
+    assert in_loop == set(
+        receipts.SOURCES
+    )  # discover first and assemble last, outside the loop
+    health = (UNITS / "app-health-report.sh").read_text()
+    health_roles = set(re.search(r"for role in ([a-z_ ]+); do", health)[1].split())
+    assert health_roles == roles
+    # One drop-in file per role directory, and no directory for a role the code does not run.
+    directories = {
+        path.name.removeprefix("catalyst-onboarding-source@").removesuffix(".service.d")
+        for path in UNITS.glob("catalyst-onboarding-source@*.service.d")
+    }
+    assert directories == roles
+    for role in roles:
+        files = [path.name for path in _drop_in_path(role).parent.iterdir()]
+        assert files == [DROP_IN], role
+
+
+def test_dy721_every_drop_in_runs_as_a_distinct_user_except_the_documented_root_roles():
+    readme = (UNITS / "README.md").read_text()
+    assert "Use `User=root` for discover and assemble" in readme
+    users = {
+        role: _effective_user(role, _entries(_drop_in_path(role)))
+        for role in sorted(_code_roles())
+    }
+    assert {role for role, user in users.items() if user == "root"} == ROOT_ROLES
+    others = {role: user for role, user in users.items() if role not in ROOT_ROLES}
+    assert len(others) == 7 and _clashes(users) == {}
+    for role, user in others.items():
+        assert user == f"catalyst-source-{role}"
+    # The assembler's root identity is explicit, because it is the one place a reader would otherwise assume a default.
+    assert _values(_entries(_drop_in_path("assemble")), "User") == ["root"]
+
+
+def test_dy721_no_drop_in_grants_write_outside_its_own_publication_path():
+    for role in sorted(_code_roles() - DATABASE_ROLES):
+        pairs = _entries(_drop_in_path(role))
+        own = PUBLICATION if role == "assemble" else f"{SOURCES}/{role}"
+        assert _words(pairs, "ReadWritePaths") == [own], role
+        assert _words(pairs, "BindPaths") == [own], role
+        # Nothing makes a read path writable and no other directive widens the filesystem view.
+        assert not _values(pairs, "BindReadOnlyPaths") or all(
+            path != own for path in _words(pairs, "BindReadOnlyPaths")
+        )
+        assert not _values(pairs, "InaccessiblePaths") or own not in _words(
+            pairs, "InaccessiblePaths"
+        )
+    for role in sorted(DATABASE_ROLES):
+        # The two database roles were defined earlier and grant no path at all (the enrollment drop-in owns them).
+        assert not _words(_entries(_drop_in_path(role)), "ReadWritePaths"), role
+
+
+def test_dy721_no_drop_in_has_network_unless_documented():
+    for role in sorted(_code_roles() - DATABASE_ROLES):
+        pairs = _entries(_drop_in_path(role))
+        assert _values(pairs, "PrivateNetwork") == ["yes"], role
+        assert _values(pairs, "RestrictAddressFamilies") == ["AF_UNIX"], role
+    # The documented exceptions connect to the database as the source login, and nothing else does.
+    readme = " ".join((UNITS / "README.md").read_text().split())
+    assert "Give only discover and django_history database settings" in readme
+    for role in sorted(DATABASE_ROLES):
+        assert (
+            f"Environment=CATALYST_DB_USER={ROLES['source']}"
+            in _drop_in_path(role).read_text()
+        )
+    for role in sorted(_code_roles() - DATABASE_ROLES):
+        assert "CATALYST_DB" not in _drop_in_path(role).read_text(), role
+
+
+def test_dy721_each_drop_in_holds_only_its_own_access_and_no_secret():
+    for role in sorted(_code_roles() - DATABASE_ROLES):
+        pairs = _entries(_drop_in_path(role))
+        assert _problems(role, pairs) == [], role
+        # It reads files from custodians and carries no credential, database login or provider secret.
+        text = _drop_in_path(role).read_text()
+        assert "LoadCredential" not in "\n".join(
+            line for line in text.splitlines() if not line.startswith("#")
+        )
+        assert _values(pairs, "UnsetEnvironment") == [], role
+    # The template's sandbox, inherited by every role, is what the drop-ins must not restate or relax.
+    template = dict(_entries(TEMPLATE))
+    assert (
+        template["NoNewPrivileges"] == "yes" and template["ProtectSystem"] == "strict"
+    )
+    assert template["PrivateTmp"] == "yes" and template["ProtectHome"] == "yes"
+    assert "WantedBy" not in "".join(
+        _drop_in_path(role).read_text() for role in _code_roles()
+    )
+
+
+def test_dy721_the_checks_can_fire_on_a_drop_in_that_exceeds_its_role():
+    role = "identity"
+    good = _entries(_drop_in_path(role))
+    assert _problems(role, good) == []
+
+    def replaced(key, value):
+        return [(k, v) for k, v in good if k != key] + [(key, value)]
+
+    # Another source's directory, the publication directory, or a second writable path.
+    assert "write" in _problems(
+        role, replaced("ReadWritePaths", f"{SOURCES}/membership")
+    )
+    assert "write" in _problems(role, good + [("ReadWritePaths", PUBLICATION)])
+    assert "write" in _problems(
+        role,
+        [(k, v) for k, v in good if k != "BindPaths"] + [("BindPaths", PUBLICATION)],
+    )
+    # A network or a wider socket family.
+    assert "network" in _problems(role, replaced("PrivateNetwork", "no"))
+    assert "sockets" in _problems(role, replaced("RestrictAddressFamilies", "AF_INET"))
+    # A secret, a database login, or another source's capture.
+    assert "secret" in _problems(
+        role,
+        good
+        + [
+            (
+                "LoadCredential",
+                "db_password:/etc/catalyst/onboarding-source/secrets/source_password",
+            )
+        ],
+    )
+    assert "secret" in _problems(
+        role, good + [("Environment", f"CATALYST_DB_USER={ROLES['source']}")]
+    )
+    assert "read" in _problems(
+        role, good + [("BindReadOnlyPaths", f"{CAPTURE_ROOT}/membership/pins")]
+    )
+    assert "hide" in _problems(
+        role, [(k, v) for k, v in good if k != "TemporaryFileSystem"]
+    )
+    # Extra groups, capabilities or a relaxed template sandbox.
+    assert "groups" in _problems(
+        role,
+        replaced(
+            "SupplementaryGroups",
+            "catalyst-capture-identity catalyst-capture-membership catalyst-onboarding-config catalyst-onboarding-batch",
+        ),
+    )
+    assert "capabilities" in _problems(
+        role, replaced("CapabilityBoundingSet", "CAP_CHOWN")
+    )
+    assert "weakens ProtectSystem" in _problems(
+        role, good + [("ProtectSystem", "full")]
+    )
+    # Two roles that share a user, or a non-root role that runs as root, are what the user test refuses.
+    users = {r: _effective_user(r, _entries(_drop_in_path(r))) for r in _code_roles()}
+    shared = {**users, "membership": users["identity"]}
+    assert _clashes(shared) == {"catalyst-source-identity": ["identity", "membership"]}
+    assert _effective_user(role, replaced("User", "root")) == "root"

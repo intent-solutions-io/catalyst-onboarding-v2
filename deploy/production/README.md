@@ -573,7 +573,13 @@ and use group-read access only for approved readers. Use dedicated service crede
 
 For each role install its restricted group memberships and its systemd instance drop-in.
 Use `User=root` for discover and assemble; keep the seven publisher UIDs distinct and
-unprivileged. Set `ReadWritePaths` only for its designated output. Give only discover and
+unprivileged. Set `ReadWritePaths` only for its designated output. The repository carries
+one `catalyst-onboarding-source@<role>.service.d/source-role.conf` for every role (dy7.21):
+the six external publishers and the assembler have no database, no secret and no network
+(`PrivateNetwork=yes`), see only their own pins, captures and publication directory, and
+drop every capability; only discover and django_history reach the database. Their layout,
+ownership and commissioning order are in
+[the host request](../../000-docs/141-OD-CHNG-commissioning-the-seven-onboarding-history-sources.md). Give only discover and
 django_history database settings. Discover and django_history each connect only as `catalyst_source`
 (provisioned by `scripts/provision_db_roles.py` from `source_password`, SELECT on the
 observed columns only, read-only by default, a member of no role) with its password and
