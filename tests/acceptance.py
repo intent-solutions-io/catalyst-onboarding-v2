@@ -3090,6 +3090,13 @@ P6_SUPPORTING = {
         "test_address_change::test_dy7126_a_later_trusted_reply_from_the_applicant_is_not_offered",
         "test_address_change::test_dy7126_a_question_answered_elsewhere_is_not_offered",
         "test_address_change::test_dy7126_a_late_stage_case_is_reported_and_opens_nothing",
+        "test_address_change::test_dy7126_an_address_another_case_holds_is_reported_and_never_opens_a_hold",
+        "test_address_change::test_dy7126_a_pending_change_on_the_case_blocks_the_offer",
+        "test_address_change::test_dy7126_the_change_limit_blocks_the_offer",
+        "test_address_change::test_dy7126_a_reply_that_start_would_never_act_on_is_not_eligible",
+        "test_address_change::test_dy7126_a_lapse_from_a_late_stage_is_late_but_one_from_questions_is_not",
+        "test_address_change::test_dy7126_a_terminal_case_is_closed_and_a_case_without_a_verified_address_is_not_offered",
+        "test_address_change::test_dy7126_a_failure_on_one_message_is_counted_by_class_name_and_fails_the_run",
     ],
 }
 

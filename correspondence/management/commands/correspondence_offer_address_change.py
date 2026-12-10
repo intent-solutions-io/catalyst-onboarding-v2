@@ -38,10 +38,15 @@ class Command(BaseCommand):
             application__isnull=False,
         )
         candidates = list(held.values_list("pk", flat=True).order_by("pk"))
-        outcomes = Counter(
-            offer_for_held(pk, apply=apply, approval_ref=approval_ref.strip())
-            for pk in candidates
-        )
+        outcomes = Counter()
+        for pk in candidates:
+            try:
+                outcomes[
+                    offer_for_held(pk, apply=apply, approval_ref=approval_ref.strip())
+                ] += 1
+            except Exception as exc:  # one message never stops the run; its text could carry an address
+                outcomes[f"error:{type(exc).__name__}"] += 1
+        errors = sum(n for code, n in outcomes.items() if code.startswith("error:"))
         self.stdout.write(
             json.dumps(
                 {
@@ -52,3 +57,5 @@ class Command(BaseCommand):
                 sort_keys=True,
             )
         )
+        if errors:
+            raise CommandError(f"{errors} message(s) failed; see the error: counts")

@@ -832,3 +832,146 @@ def test_dy7126_a_late_stage_case_is_reported_and_opens_nothing(mailbox, monkeyp
     )
     assert counts() == before
     assert not StaffItem.objects.filter(reason_code="identity_conflict").exists()
+
+
+def set_column(env, column, value):
+    env.committed.connect("owner", autocommit=True).execute(
+        f"UPDATE applications_application SET {column} = %s WHERE id = %s",
+        [value, env.app.pk],
+    )
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_dy7126_an_address_another_case_holds_is_reported_and_never_opens_a_hold(
+    mailbox, monkeypatch
+):
+    from applications.models import Application
+
+    held = hold_before_g(mailbox, monkeypatch)
+    Application.objects.create(
+        email=NEW,
+        email_key=NEW,
+        display_name="Synthetic Other",
+        stage="contact_verified",
+    )
+    before = counts()
+    assert (
+        address_change.offer_for_held(held.pk, apply=True, approval_ref="ref-1")
+        == "address_taken"
+    )
+    assert counts() == before
+    assert not StaffItem.objects.filter(reason_code="identity_conflict").exists()
+    assert not address_change.identity_held(mailbox.app)
+    assert offer("--apply", "--approval-ref", "ref-1")["outcomes"] == {
+        "address_taken": 1
+    }
+    assert not StaffItem.objects.filter(reason_code="identity_conflict").exists()
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_dy7126_a_pending_change_on_the_case_blocks_the_offer(mailbox, monkeypatch):
+    held = hold_before_g(mailbox, monkeypatch)
+    mailbox.imap.deliver(
+        reply(
+            held.approved_message,
+            sender="third@example.test",
+            body="Another address.",
+        )
+    )
+    collect()  # slice G is live again: this reply starts a pending change
+    assert AddressChange.objects.filter(state="pending").count() == 1
+    before = counts()
+    assert (
+        address_change.offer_for_held(held.pk, apply=True, approval_ref="ref-1")
+        == "change_pending"
+    )
+    assert counts() == before
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_dy7126_the_change_limit_blocks_the_offer(mailbox, monkeypatch):
+    held = hold_before_g(mailbox, monkeypatch)
+    monkeypatch.setattr(address_change, "MAX_CHANGES", 0)
+    before = counts()
+    assert (
+        address_change.offer_for_held(held.pk, apply=True, approval_ref="ref-1")
+        == "change_limit"
+    )
+    assert counts() == before
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_dy7126_a_reply_that_start_would_never_act_on_is_not_eligible(
+    mailbox, monkeypatch
+):
+    held = hold_before_g(mailbox, monkeypatch)
+    InboundMessage.objects.filter(pk=held.pk).update(auth_evidence="fail")
+    before = counts()
+    assert (
+        address_change.offer_for_held(held.pk, apply=True, approval_ref="ref-1")
+        == "not_eligible"
+    )
+    assert counts() == before
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_dy7126_a_lapse_from_a_late_stage_is_late_but_one_from_questions_is_not(
+    mailbox, monkeypatch
+):
+    held = hold_before_g(mailbox, monkeypatch)
+    set_column(mailbox, "stage", "lapsed")
+    event(mailbox.app, "application_lapsed", {"from": "awaiting_answers"})
+    assert (
+        address_change.offer_for_held(held.pk, apply=False) == "would_offer"
+    )  # an unanswered question lapsed: the offer is still the right step
+    event(mailbox.app, "application_lapsed", {"from": "agreements"})
+    before = counts()
+    assert (
+        address_change.offer_for_held(held.pk, apply=True, approval_ref="ref-1")
+        == "late_stage"
+    )
+    assert counts() == before
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_dy7126_a_terminal_case_is_closed_and_a_case_without_a_verified_address_is_not_offered(
+    mailbox, monkeypatch
+):
+    held = hold_before_g(mailbox, monkeypatch)
+    before = counts()
+    set_column(mailbox, "contact_verified_at", None)
+    assert (
+        address_change.offer_for_held(held.pk, apply=True, approval_ref="ref-1")
+        == "no_verified_address"
+    )
+    set_column(mailbox, "stage", "closed")
+    assert (
+        address_change.offer_for_held(held.pk, apply=True, approval_ref="ref-1")
+        == "case_closed"
+    )
+    assert counts() == before
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_dy7126_a_failure_on_one_message_is_counted_by_class_name_and_fails_the_run(
+    mailbox, monkeypatch
+):
+    hold_before_g(mailbox, monkeypatch)
+
+    def boom(application):
+        raise RuntimeError("synthetic failure naming secret@example.test")
+
+    monkeypatch.setattr(address_change, "late_stage", boom)
+    before = counts()
+    out = StringIO()
+    with pytest.raises(CommandError):
+        call_command(
+            "correspondence_offer_address_change",
+            "--apply",
+            "--approval-ref",
+            "ref-1",
+            stdout=out,
+        )
+    assert json.loads(out.getvalue())["outcomes"] == {"error:RuntimeError": 1}
+    assert "secret@example.test" not in out.getvalue()
+    assert counts() == before
