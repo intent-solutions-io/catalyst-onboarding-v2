@@ -582,3 +582,22 @@ def test_a285_the_decision_record_names_every_system_run_action():
     for action in authority.SYSTEM_RUNS:
         assert f"`{action}`" in text
     assert "slice k" in text.lower() or "| K |" in text
+
+
+def test_a283_the_decision_record_names_the_item_resolver_and_slice_m():
+    """039 records Bob's resolver for moot staff items as slice M, class 2, on the owner direction of 2026-12-10 (this
+    module runs in the docs lane, so a documentation-only edit cannot drop the amendment unnoticed)."""
+    from config import authority
+
+    text = next(
+        (Path(__file__).resolve().parent.parent / "000-docs").glob("039-*.md")
+    ).read_text()
+    assert authority.ACTIONS["resolve_delegated_item"] == (
+        authority.Tier.ADMINISTRATIVE,
+        "M",
+    )
+    assert "`resolve_delegated_item`" in text and "| M |" in text
+    assert "agent:bob:item_resolver" in text
+    assert "as autonomous as possible in regards to bob" in text
+    row = next(line for line in text.splitlines() if line.startswith("| M · 1 |"))
+    assert "a28.3" in row and "class 2" in row

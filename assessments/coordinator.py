@@ -31,6 +31,7 @@ from django.db.models.functions import Now, TruncDate
 from applications.models import TERMINAL_STAGES, Application, ApplicationEvent, Stage
 from accounts import principals
 from config import authority
+from correspondence import item_resolver
 from correspondence.models import MailboxCursor, Question, StaffItem
 from correspondence.staff_items import (
     INTERNAL_ONLY,
@@ -1059,6 +1060,15 @@ class ReconcileSweep:
                 logger.error(
                     "reconcile sweep: held release failed: %s", type(exc).__name__
                 )
+            # a28.3 S1: Bob resolves the staff items that are moot (allow-listed kinds only), in the same fenced finish.
+            try:
+                with transaction.atomic():
+                    moot = item_resolver.sweep()
+                logger.info("reconcile sweep: items %s", dict(sorted(moot.items())))
+            except Exception as exc:
+                logger.error(
+                    "reconcile sweep: item resolver failed: %s", type(exc).__name__
+                )
             schedule_sweep(n + 1, settings.CATALYST_RECONCILE_SECONDS)
 
         ledger.finish(claim, self, status=Status.DONE, write=settle)
@@ -1156,8 +1166,22 @@ def digest() -> str:
     for item in tier3:
         ref = item.application.reference if item.application else "-"
         lines.append(f"  {ref}  {item.reason_code}  since {item.opened_at:%Y-%m-%d}")
+    lines.extend(_resolver_lines())
     lines.extend(_health_lines())
     return "\n".join(lines)
+
+
+def _resolver_lines() -> list[str]:
+    """a28.3 S1: the allow-listed staff items still open, with why each stays open (`<reason>:<why_open>`), or that the
+    next sweep resolves it. Codes and counts only. A failure is printed as a defect: the digest always goes out."""
+    try:
+        with transaction.atomic():  # a savepoint: a failed check cannot poison the digest's read-only transaction
+            counts = item_resolver.census()
+        lines = [f"Bob's moot-item resolver, items still open: {sum(counts.values())}"]
+        lines.extend(f"  {name}  {n}" for name, n in sorted(counts.items()))
+        return lines
+    except Exception as exc:
+        return [f"Item resolver check failed (defect): {type(exc).__name__}"]
 
 
 def _health_lines() -> list[str]:

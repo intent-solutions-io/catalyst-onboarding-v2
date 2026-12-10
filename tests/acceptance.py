@@ -3250,6 +3250,28 @@ P6_SUPPORTING = {
         "test_system_authority::test_a285_each_system_action_resolves_to_bob_at_its_039_tier",
         "test_staff_roles::test_a285_the_decision_record_names_every_system_run_action",
     ],
+    "a28.3 S1 Bob resolves moot routine staff items through a delegated allow-listed resolver": [
+        "test_item_resolver::test_a283_application_closed_resolves_only_on_a_terminal_case",
+        "test_item_resolver::test_a283_a_resolution_is_the_immutable_record_an_event_and_a_journal_entry",
+        "test_item_resolver::test_a283_contact_verified_existing_workflow_resolves_on_terminal_cases_only",
+        "test_item_resolver::test_a283_agreement_address_quality_resolves_when_corrected_or_the_case_is_terminal",
+        "test_item_resolver::test_a283_a_signing_reminder_item_is_moot_only_once_the_agreement_moved",
+        "test_item_resolver::test_a283_a_signing_reminder_item_on_a_terminal_case_is_moot",
+        "test_item_resolver::test_a283_an_operational_blocker_resolves_only_when_its_blocker_predicate_is_false",
+        "test_item_resolver::test_a283_an_active_case_makes_the_coordinators_blocker_moot",
+        "test_item_resolver::test_a283_the_allow_list_is_disjoint_from_every_protected_set",
+        "test_item_resolver::test_a283_a_reserved_kind_that_entered_the_allow_list_is_still_refused",
+        "test_item_resolver::test_a283_an_unknown_kind_or_key_family_is_refused_and_stays_open",
+        "test_item_resolver::test_a283_an_item_with_no_case_stays_open",
+        "test_item_resolver::test_a283_the_sweep_sends_nothing_resumes_nothing_and_queues_nothing",
+        "test_item_resolver::test_a283_the_matrix_makes_it_bobs_class_2_action_on_a_delegated_group",
+        "test_item_resolver::test_a283_the_deny_switch_stops_it_and_lifting_it_resolves",
+        "test_item_resolver::test_a283_a_retry_resolves_nothing_twice",
+        "test_item_resolver::test_a283_the_reconcile_sweep_resolves_moot_items_as_bob_and_leaves_the_rest",
+        "test_item_resolver::test_a283_a_sweep_that_lost_its_lease_resolves_nothing",
+        "test_item_resolver::test_a283_the_digest_reports_why_items_stay_open_as_counts_and_codes",
+        "test_staff_roles::test_a283_the_decision_record_names_the_item_resolver_and_slice_m",
+    ],
 }
 
 # Cases with no pytest evidence of their own: shown only by a live script (026 section 16).
