@@ -3312,6 +3312,7 @@ P6_SUPPORTING = {
         "test_standing_backfill::test_a289_a_sweep_that_lost_its_lease_runs_nothing",
         "test_standing_backfill::test_a289_the_census_command_and_the_digest_print_the_state_beside_the_counts",
         "test_standing_backfill::test_a289_the_owner_commands_still_select_and_record_as_the_owner",
+        "test_standing_backfill::test_a289_the_refusal_memory_is_purged_of_expired_entries_when_it_grows",
         "test_standing_backfill::test_a289_the_list_is_empty_by_default_and_the_guard_refuses_any_unlisted_name",
         "test_standing_backfill::test_a289_nothing_runs_while_no_command_is_named_even_when_the_action_is_delegated",
         "test_standing_backfill::test_a289_each_command_runs_only_when_it_is_named",

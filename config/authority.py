@@ -216,8 +216,7 @@ STANDING_BACKFILL_COMMANDS = (
 )
 
 # The actors a backfill service accepts (`registered_actor`). The owner commands record these strings as system
-# actors: they are the services' own defaults and nothing else may claim them. An agent actor is `agent:bob:<policy>`
-# for a policy registered below; a caller cannot pass a staff or applicant type, a user reference or an unknown policy.
+# actors: they are the services' own defaults and nothing else may claim them.
 OWNER_COMMAND_ACTORS = frozenset(
     {
         "owner_command:correspondence_retrust",
@@ -226,39 +225,24 @@ OWNER_COMMAND_ACTORS = frozenset(
         "settle_reviewed_reply",
     }
 )
-AGENT_POLICIES = frozenset(
-    {
-        "address_change",
-        "coordinator",
-        "correspondence",
-        "execute_recorded_admission",
-        "held_release",
-        "item_resolver",
-        "lifecycle",
-        "materiality",
-        "standing_backfill",
-        "issue_nda",
-        "issue_user_agreement",
-        "countersign",
-        "auto_release",
-        "password_welcome",
-    }
-)
 SYSTEM_TYPE = "system"
 AGENT_TYPE = "agent"
 
 
-def registered_actor(ref: str, actor_type) -> tuple[str, str]:
+def registered_actor(
+    ref: str, actor_type, allowed_agent: str = actor_ref("standing_backfill")
+) -> tuple[str, str]:
     """The (reference, actor type) pair a backfill service may write, or ValueError. Accepted: the owner command's own
-    pair (an `OWNER_COMMAND_ACTORS` reference with actor type system) and Bob's (actor type agent with a registered
-    `agent:bob:<policy>` reference). An empty reference, a staff, applicant or user pair, an unregistered agent policy and
-    an agent reference carried with the wrong type are all refused, so a caller cannot write an event or a resolution
-    in someone else's name."""
+    pair (an `OWNER_COMMAND_ACTORS` reference with actor type system) and exactly one agent, `allowed_agent`, which
+    defaults to Bob's standing backfill (`agent:bob:standing_backfill`, actor type agent). Every other Bob policy (the
+    countersign, the agreement issues, the recorded admission, the correspondence agent), an empty reference, a staff,
+    applicant or user pair and an agent reference carried with the wrong type are refused, so a caller cannot write an
+    event or a resolution in someone else's name."""
     kind = getattr(actor_type, "value", actor_type)
     if isinstance(ref, str) and ref:
         if kind == SYSTEM_TYPE and ref in OWNER_COMMAND_ACTORS:
             return ref, kind
-        if kind == AGENT_TYPE and ref in {actor_ref(p) for p in AGENT_POLICIES}:
+        if kind == AGENT_TYPE and ref == allowed_agent:
             return ref, kind
     raise ValueError("actor is not registered for this service")
 

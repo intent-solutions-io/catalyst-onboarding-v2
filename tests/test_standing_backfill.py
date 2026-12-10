@@ -698,6 +698,14 @@ def test_a289_registered_actor_accepts_only_the_owner_pair_and_bobs_registered_a
         ("", "system"),
         ("", "agent"),
         (None, "agent"),
+        (
+            "agent:bob:countersign",
+            "agent",
+        ),  # another registered Bob policy is not this service's
+        ("agent:bob:issue_nda", "agent"),
+        ("agent:bob:execute_recorded_admission", "agent"),
+        ("agent:bob:correspondence", "agent"),
+        ("agent:bob:address_change", "agent"),
     ]
     for ref, kind in forged:
         with pytest.raises(ValueError):
@@ -709,6 +717,7 @@ def test_a289_each_of_the_four_services_refuses_a_forged_actor_before_any_work()
     from provisioning import password_welcome
 
     bad = [
+        {"actor_ref": authority.actor_ref("countersign"), "actor_type": "agent"},
         {"actor_ref": "user:ada", "actor_type": "staff"},
         {"actor_ref": "agent:bob:not_a_policy", "actor_type": "agent"},
         {"actor_ref": "", "actor_type": "agent"},
@@ -1026,3 +1035,22 @@ def test_a289_the_owner_commands_still_select_and_record_as_the_owner(
     assert event.actor_ref == processing.RETRUST_ACTOR and event.actor_type == "system"
     assert event.data["approval_ref"] == "owner-go-synthetic"
     assert not bob_events("inbound_retrusted_by_rule").exists()
+
+
+def test_a289_the_refusal_memory_is_purged_of_expired_entries_when_it_grows(
+    monkeypatch,
+):
+    standing_backfill.reset_memory()
+    base = timezone.now()
+    monkeypatch.setattr(
+        standing_backfill, "timezone", SimpleNamespace(now=lambda: base)
+    )
+    for key in range(50):
+        standing_backfill._remember("correspondence_retrust", key)
+    assert len(standing_backfill._refused) == 50
+    later = base + standing_backfill.REFUSAL_BACKOFF + timedelta(seconds=1)
+    monkeypatch.setattr(
+        standing_backfill, "timezone", SimpleNamespace(now=lambda: later)
+    )
+    standing_backfill._remember("correspondence_retrust", 999)
+    assert list(standing_backfill._refused) == [("correspondence_retrust", 999)]

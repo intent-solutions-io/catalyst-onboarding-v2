@@ -31,8 +31,8 @@ Enablement and attribution:
   the deny-only `CATALYST_AGENT_DISABLED_ACTIONS` can enable a command, and with a command on the list the deny list still
   denies the action (`denied`);
 - every write is attributed to `agent:bob:standing_backfill` (actor type agent) with the standing reference. The services
-  accept an actor only through `config.authority.registered_actor`, so a caller cannot write in a person's or another
-  policy's name.
+  accept an actor only through `config.authority.registered_actor`: the owner command's own pair or exactly
+  `agent:bob:standing_backfill`, so a caller cannot write in a person's or another Bob policy's name.
 
 Locks (the sweep runs in the coordinator's fenced finish, so it must never wait on a case another writer holds):
 
@@ -434,7 +434,12 @@ def _backed_off(name: str, key) -> bool:
 
 
 def _remember(name: str, key) -> None:
-    _refused[(name, key)] = timezone.now() + REFUSAL_BACKOFF
+    now = timezone.now()
+    for stale in [k for k, until in _refused.items() if until <= now]:
+        del _refused[
+            stale
+        ]  # bounded: an entry past its backoff is dropped on the next insert
+    _refused[(name, key)] = now + REFUSAL_BACKOFF
 
 
 def _fence() -> str:
