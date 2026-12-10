@@ -764,6 +764,24 @@ def decision_problems(settings, environ: Mapping[str, str]) -> list[str]:
         problems.append(
             "CATALYST_ITEM_RESOLVER_ENABLED must be true or false"
         )  # a28.3: a typo never enables it
+    from config.authority import STANDING_BACKFILL_COMMANDS
+
+    unknown = sorted(
+        {
+            name.strip()
+            for name in environ.get("CATALYST_STANDING_BACKFILL_COMMANDS", "").split(
+                ","
+            )
+            if name.strip() and name.strip() not in STANDING_BACKFILL_COMMANDS
+        }
+    )
+    if (
+        unknown
+    ):  # a28.9: a typo never enables a command, and no unlisted command can be named
+        problems.append(
+            "CATALYST_STANDING_BACKFILL_COMMANDS names a command that is not allow-listed: "
+            + ", ".join(unknown)
+        )
     policy = getattr(settings, "CATALYST_SELECTION_POLICY", "")
     if policy and not re.fullmatch(r"SP-[A-Z0-9]{1,8}-[0-9]{1,4}", policy):
         problems.append(

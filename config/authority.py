@@ -34,6 +34,15 @@ inside the coordinator sweep. It never resends, resumes a pause or touches an id
 CATALYST_ITEM_RESOLVER_ENABLED is exactly "true" (default off), which the acting CTO sets after a census dry run;
 CATALYST_AGENT_DISABLED_ACTIONS stays a deny-only kill switch on top.
 
+Slice N (a28.9; the owner directive of 2026-12-10, "as autonomous as possible in regards to bob", is generic, and the
+acting CTO adopted the four-command allow-list under 039 section 10.2 row 3) adds `run_standing_backfill`, class 2
+(Tier 1): Bob runs four existing owner backfills (`STANDING_BACKFILL_COMMANDS`) from the coordinator sweep, through the
+same service functions the owner commands call, under a standing approval reference (`workflow/standing_backfill.py`).
+It is a delegated call like slice M and runs as `agent:bob:standing_backfill`. A command runs only when it is named in
+CATALYST_STANDING_BACKFILL_COMMANDS (a positive list, default empty, exact names), which the acting CTO sets per command
+after a census dry run; CATALYST_AGENT_DISABLED_ACTIONS stays a deny-only kill switch on top. Bob never runs an
+`activate_*` command, erasure, restore, roles and grants, or anything in class 4.
+
 An action goes live only when the slice that implements it has shipped with its tests (`LIVE`). An action missing
 from the map is Tier 3: the default is a person, never silence.
 """
@@ -74,6 +83,9 @@ ACTIONS = {
     # a28.3 S1 (slice M, owner decision 2026-12-10): a moot staff item is resolved by Bob through the allow-list in
     # `correspondence.item_resolver`; a kind outside the list, and every identity-class kind, stays with a person.
     "resolve_delegated_item": (Tier.ADMINISTRATIVE, "M"),
+    # a28.9 (slice N, owner decision 2026-12-10, 039 section 10.2 row 3): Bob runs the four allow-listed owner backfills
+    # (`workflow.standing_backfill`) under a standing approval reference recorded in code, never one an agent minted.
+    "run_standing_backfill": (Tier.ADMINISTRATIVE, "N"),
     # 9kg.105 and 9kg.106 (slice J): an application with no claim fields goes to assessment with no evidence items, so the
     # routine policy asks for a work example instead of the case parking; unmatched mail is filed by rule.
     "proceed_without_claims": (Tier.ADMINISTRATIVE, "J"),
@@ -114,7 +126,7 @@ ACTIONS = {
 RETIRED_ACTIONS = frozenset({"acknowledge_correspondence", "ask_follow_up_question"})
 
 # Slices that have shipped with tests. An action whose slice is not here stays with a person until it ships.
-LIVE = frozenset({"A", "D", "E", "F", "G", "H", "J", "K", "L", "M"})
+LIVE = frozenset({"A", "D", "E", "F", "G", "H", "J", "K", "L", "M", "N"})
 
 # Reason codes the agent uses when it hands a case to a person (039 section 4), from the first generation's
 # exception summary plus technical codes.
@@ -193,6 +205,46 @@ SYSTEM_RUNS = {
 }
 ISSUE_ACTIONS = {"nda": "issue_nda", "user_agreement": "issue_user_agreement"}
 LEGACY_RELEASE_ACTOR = "auto-release"
+
+# a28.9: the four owner backfills Bob may run (slice N). Named here, not in `workflow.standing_backfill`, because the
+# settings and the start-up guard validate CATALYST_STANDING_BACKFILL_COMMANDS against it and must not import the app.
+STANDING_BACKFILL_COMMANDS = (
+    "correspondence_retrust",
+    "settle_reviewed_replies",
+    "provisioning_setup_resume",
+    "correspondence_offer_address_change",
+)
+
+# The actors a backfill service accepts (`registered_actor`). The owner commands record these strings as system
+# actors: they are the services' own defaults and nothing else may claim them.
+OWNER_COMMAND_ACTORS = frozenset(
+    {
+        "owner_command:correspondence_retrust",
+        "owner_command:provisioning_setup_resume",
+        "owner_command:correspondence_offer_address_change",
+        "settle_reviewed_reply",
+    }
+)
+SYSTEM_TYPE = "system"
+AGENT_TYPE = "agent"
+
+
+def registered_actor(
+    ref: str, actor_type, allowed_agent: str = actor_ref("standing_backfill")
+) -> tuple[str, str]:
+    """The (reference, actor type) pair a backfill service may write, or ValueError. Accepted: the owner command's own
+    pair (an `OWNER_COMMAND_ACTORS` reference with actor type system) and exactly one agent, `allowed_agent`, which
+    defaults to Bob's standing backfill (`agent:bob:standing_backfill`, actor type agent). Every other Bob policy (the
+    countersign, the agreement issues, the recorded admission, the correspondence agent), an empty reference, a staff,
+    applicant or user pair and an agent reference carried with the wrong type are refused, so a caller cannot write an
+    event or a resolution in someone else's name."""
+    kind = getattr(actor_type, "value", actor_type)
+    if isinstance(ref, str) and ref:
+        if kind == SYSTEM_TYPE and ref in OWNER_COMMAND_ACTORS:
+            return ref, kind
+        if kind == AGENT_TYPE and ref == allowed_agent:
+            return ref, kind
+    raise ValueError("actor is not registered for this service")
 
 
 def issue_action(agreement_type_key: str) -> str:

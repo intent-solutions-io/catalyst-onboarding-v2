@@ -45,7 +45,7 @@ from correspondence.staff_items import (
     open_item,
     resolve_item,
 )
-from workflow import ledger
+from workflow import ledger, standing_backfill
 from workflow.models import AutomationPause, PendingAction
 
 logger = logging.getLogger(__name__)
@@ -1076,6 +1076,18 @@ class ReconcileSweep:
                 logger.error(
                     "reconcile sweep: item resolver failed: %s", type(exc).__name__
                 )
+            # a28.9: Bob runs the allow-listed owner backfills the acting CTO has named, under the standing reference (none
+            # until then), in the same fenced finish, each item in its own savepoint and none waiting on a held case.
+            try:
+                with transaction.atomic():
+                    ran = standing_backfill.sweep()
+                logger.info(
+                    "reconcile sweep: standing backfill %s", dict(sorted(ran.items()))
+                )
+            except Exception as exc:
+                logger.error(
+                    "reconcile sweep: standing backfill failed: %s", type(exc).__name__
+                )
             schedule_sweep(n + 1, settings.CATALYST_RECONCILE_SECONDS)
 
         ledger.finish(claim, self, status=Status.DONE, write=settle)
@@ -1174,6 +1186,7 @@ def digest() -> str:
         ref = item.application.reference if item.application else "-"
         lines.append(f"  {ref}  {item.reason_code}  since {item.opened_at:%Y-%m-%d}")
     lines.extend(_resolver_lines())
+    lines.extend(_standing_backfill_lines())
     lines.extend(_health_lines())
     return "\n".join(lines)
 
@@ -1196,6 +1209,26 @@ def _resolver_lines() -> list[str]:
         return lines
     except Exception as exc:
         return [f"Item resolver check failed (defect): {type(exc).__name__}"]
+
+
+def _standing_backfill_lines() -> list[str]:
+    """a28.9: which of Bob's standing backfills are enabled (the commands named, or none), what Bob ran in the last day per command, and how many candidates
+    each command has now (a candidate is not yet a verdict: `catalyst_standing_backfill_census` gives those). Command names
+    and counts only. A failure is printed as a defect: the digest always goes out."""
+    try:
+        with transaction.atomic():  # a savepoint: a failed check cannot poison the digest's read-only transaction
+            ran = standing_backfill.ran_recently()
+            waiting = standing_backfill.waiting()
+        lines = [
+            f"Bob's standing backfills ({standing_backfill.state()}), run (24 h): {sum(ran.values())}"
+        ]
+        lines.extend(
+            f"  {name}  ran {ran.get(name, 0)}, candidates now {waiting.get(name, 0)}"
+            for name in standing_backfill.COMMANDS
+        )
+        return lines
+    except Exception as exc:
+        return [f"Standing backfill check failed (defect): {type(exc).__name__}"]
 
 
 def _health_lines() -> list[str]:

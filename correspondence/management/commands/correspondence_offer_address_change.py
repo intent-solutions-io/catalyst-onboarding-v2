@@ -4,9 +4,11 @@ held before the slice was live was never offered it. This owner-run command offe
 
 A dry run by default: it changes nothing and prints what `--apply` would do. `--apply` needs `--approval-ref` (the
 owner's go for this run). Idempotent: a held reply that already has a change is reported as `already_offered`, so a
-second `--apply` writes nothing. It is deliberately in no automatic sweep (a finite backlog, and the rule that
-onboarding never blindly replays history). Reads stored columns only (no mailbox access). Prints counts only: never an
-address, a subject or a name."""
+second `--apply` writes nothing. Reads stored columns only (no mailbox access). Prints counts only: never an
+address, a subject or a name. It was deliberately owner-run only (a finite backlog, and the rule that onboarding never
+blindly replays history); the owner directive of 2026-12-10 (039 section 10.2 row 3) moved it into Bob's standing
+backfill in the coordinator sweep (a28.9, `workflow.standing_backfill`), which runs the same function over the same
+candidates and rechecks every predicate from the case as it stands. This command is unchanged."""
 
 import json
 import re
@@ -15,7 +17,7 @@ from collections import Counter
 from django.core.management.base import BaseCommand, CommandError
 
 from correspondence.address_change import offer_for_held
-from correspondence.models import InboundMessage
+from workflow import standing_backfill
 
 
 class Command(BaseCommand):
@@ -32,12 +34,8 @@ class Command(BaseCommand):
             raise CommandError(
                 "--apply needs --approval-ref: a short reference (letters, digits, . _ : # / -)"
             )
-        held = InboundMessage.objects.filter(
-            status=InboundMessage.Status.EXCEPTION,
-            exception_reason="sender_mismatch",
-            application__isnull=False,
-        )
-        candidates = list(held.values_list("pk", flat=True).order_by("pk"))
+        # The selection is shared with Bob's standing backfill (a28.9), so the two never disagree about a candidate.
+        candidates = standing_backfill.offer_candidates()
         outcomes = Counter()
         for pk in candidates:
             try:

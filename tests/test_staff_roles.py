@@ -601,3 +601,44 @@ def test_a283_the_decision_record_names_the_item_resolver_and_slice_m():
     assert "as autonomous as possible in regards to bob" in text
     row = next(line for line in text.splitlines() if line.startswith("| M · 1 |"))
     assert "a28.3" in row and "class 2" in row
+
+
+def test_a289_the_decision_record_names_the_standing_backfill_and_slice_n():
+    """039 records Bob's standing run of four owner backfills as slice N, class 2, on the owner directive of 2026-12-10,
+    and marks section 10.2 row 3 implemented for exactly those four (this module runs in the docs lane, so a
+    documentation-only edit cannot drop the amendment unnoticed)."""
+    from config import authority
+    from workflow import standing_backfill
+
+    text = next(
+        (Path(__file__).resolve().parent.parent / "000-docs").glob("039-*.md")
+    ).read_text()
+    assert authority.ACTIONS["run_standing_backfill"] == (
+        authority.Tier.ADMINISTRATIVE,
+        "N",
+    )
+    assert "`run_standing_backfill`" in text and "| N |" in text
+    assert "agent:bob:standing_backfill" in text
+    assert "as autonomous as possible in regards to bob" in text
+    row = next(line for line in text.splitlines() if line.startswith("| N · 1 |"))
+    assert "a28.9" in row and "class 2" in row
+    assert "CATALYST_STANDING_BACKFILL_COMMANDS" in row
+    assert "CATALYST_STANDING_BACKFILL_ENABLED" not in text
+    assert "registered_actor" in row and "address_change_started" in row
+    assert "credential_mode_under_review" in row and "older_than_window" in row
+    assert "adoption of it under section 10.2 row 3" in row
+    assert standing_backfill.STANDING_APPROVAL in row
+    for name in standing_backfill.COMMANDS:
+        assert f"`{name}`" in row
+    assert "activate_*" in row  # the exclusions are stated
+    backlog = next(
+        line
+        for line in text.splitlines()
+        if line.startswith("| 3 | Run the existing owner backfill commands")
+    )
+    assert "Implemented for all four as slice N" in backlog
+    assert backlog.split(" | ")[2] == "2"  # class 2, as the matrix has it
+    for name in standing_backfill.COMMANDS:
+        assert f"`{name}`" in backlog
+    slices = text.split("## 5. Slices")[1].split("## 6.")[0]
+    assert any(line.startswith("| N | 2 |") for line in slices.splitlines())

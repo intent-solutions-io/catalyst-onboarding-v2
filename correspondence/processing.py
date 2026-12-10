@@ -37,6 +37,7 @@ from django.db.models.functions import Now
 from django.utils.module_loading import import_string
 
 from applications.models import TERMINAL_STAGES, Application, ApplicationEvent
+from config import authority
 from workflow import journal, ledger, provider_retry
 from workflow.keeper import LeaseKeeper
 from workflow.models import AutomationPause, PendingAction
@@ -1796,14 +1797,23 @@ def _associate_by_staff(message, item, target_application_id, actor) -> dict:
     }
 
 
-def retrust_held_reply(message_pk: int, *, apply: bool, approval_ref: str = "") -> str:
+def retrust_held_reply(
+    message_pk: int,
+    *,
+    apply: bool,
+    approval_ref: str = "",
+    actor_ref: str = RETRUST_ACTOR,
+    actor_type: str = ApplicationEvent.ActorType.SYSTEM,
+) -> str:
     """9kg.100 (owner decision 2026-12-01, 037): re-check one reply held as `reply_unverified` under the trust rule in
     force, from stored columns only (no mailbox access). Returns "released" (or "would_release" without `apply`), or
     the reason it stays held. A released reply goes through `admit_trusted_reply`, the collector's own step: a lapsed
     case reopens, the questions of the answered message are linked, processing is queued. Its staff item is resolved
     as `retrusted_by_rule` and the application gets an event. Like every decision here it never changes the verified
     identity, the recipient, an adoption or (beyond reopening a lapse) the stage. Lock order: application, questions,
-    message (016 section 5)."""
+    message (016 section 5). Two callers: the owner command (the defaults record `RETRUST_ACTOR` as a system actor) and
+    Bob's standing backfill (a28.9, `workflow.standing_backfill`), which passes its own actor and its standing reference."""
+    actor_ref, actor_type = authority.registered_actor(actor_ref, actor_type)
     seen = (
         InboundMessage.objects.filter(pk=message_pk)
         .values("application_id", "approved_message_id")
@@ -1894,11 +1904,15 @@ def retrust_held_reply(message_pk: int, *, apply: bool, approval_ref: str = "") 
             resolve_item(
                 item,
                 code=RETRUSTED,
-                actor_ref=RETRUST_ACTOR,
+                actor_ref=actor_ref,
                 effects=effects,
-                actor_type=ApplicationEvent.ActorType.SYSTEM,
+                actor_type=actor_type,
             )
         event(
-            application, association.RETRUSTED_EVENT, effects, actor_ref=RETRUST_ACTOR
+            application,
+            association.RETRUSTED_EVENT,
+            effects,
+            actor_type=actor_type,
+            actor_ref=actor_ref,
         )
     return "released"

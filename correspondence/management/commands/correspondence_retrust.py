@@ -7,7 +7,8 @@ released reply is processed exactly like one collected today.
 
 A dry run by default: it changes nothing and prints what `--apply` would do. `--apply` needs `--approval-ref` (the
 owner's go for this run). It refuses while `CATALYST_REPLY_TRUST` is not `sender_and_thread`. Prints counts only:
-never an address, a subject or a name."""
+never an address, a subject or a name. Bob runs the same function over the same candidates in the coordinator sweep
+under a standing reference (a28.9, `workflow.standing_backfill`); this command is unchanged."""
 
 import json
 import re
@@ -15,10 +16,9 @@ from collections import Counter
 
 from django.core.management.base import BaseCommand, CommandError
 
-from applications.models import TERMINAL_STAGES
 from correspondence import association
-from correspondence.models import InboundMessage
 from correspondence.processing import retrust_held_reply
+from workflow import standing_backfill
 
 
 class Command(BaseCommand):
@@ -39,19 +39,9 @@ class Command(BaseCommand):
             raise CommandError(
                 "--apply needs --approval-ref: a short reference (letters, digits, . _ : # / -)"
             )
-        held = InboundMessage.objects.filter(
-            status=InboundMessage.Status.EXCEPTION, exception_reason="reply_unverified"
-        )
-        candidates = list(
-            held.filter(
-                application__isnull=False,
-                classification="human",
-                from_matches_verified_address=True,
-            )
-            .exclude(application__stage__in=TERMINAL_STAGES)
-            .values_list("pk", flat=True)
-            .order_by("pk")
-        )
+        # The selection is shared with Bob's standing backfill (a28.9), so the two never disagree about a candidate.
+        held = standing_backfill.retrust_held()
+        candidates = standing_backfill.retrust_candidates()
         held_before = held.count()
         outcomes = Counter(
             retrust_held_reply(pk, apply=apply, approval_ref=approval_ref.strip())
