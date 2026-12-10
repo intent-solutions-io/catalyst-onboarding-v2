@@ -30,8 +30,9 @@ Slice M (a28.3 S1; same owner decision) adds `resolve_delegated_item`, class 2 (
 underlying condition has cleared or whose case is terminal, through an explicit allow-list of item kinds
 (`correspondence/item_resolver.py`). It is a delegated call (`principals.delegated`: Bob's account holds the correspondence
 decision-maker role, and the action is not named in CATALYST_AGENT_DISABLED_ACTIONS), run as `agent:bob:item_resolver`
-inside the coordinator sweep. It never resends, resumes a pause or touches an identity-class item. It ships in the default of
-CATALYST_AGENT_DISABLED_ACTIONS, so it resolves nothing until the acting CTO lifts the deny after a census dry run.
+inside the coordinator sweep. It never resends, resumes a pause or touches an identity-class item. It resolves nothing unless
+CATALYST_ITEM_RESOLVER_ENABLED is exactly "true" (default off), which the acting CTO sets after a census dry run;
+CATALYST_AGENT_DISABLED_ACTIONS stays a deny-only kill switch on top.
 
 An action goes live only when the slice that implements it has shipped with its tests (`LIVE`). An action missing
 from the map is Tier 3: the default is a person, never silence.

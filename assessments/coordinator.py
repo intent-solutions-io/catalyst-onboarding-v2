@@ -1180,8 +1180,8 @@ def digest() -> str:
 
 def _resolver_lines() -> list[str]:
     """a28.3 S1: what Bob resolved in the last day, by reason code, then the allow-listed staff items still open, with
-    why each stays open (`<reason>:<why_open>`), or that the next sweep would resolve it (`resolvable`; while the deny
-    switch holds, nothing is resolved). Codes and counts only. A failure is printed as a defect: the digest always goes
+    why each stays open (`<reason>:<why_open>`), or that the next sweep would resolve it (`resolvable`; while the resolver is
+    disabled, nothing is resolved). Codes and counts only. A failure is printed as a defect: the digest always goes
     out."""
     try:
         with transaction.atomic():  # a savepoint: a failed check cannot poison the digest's read-only transaction
@@ -1190,7 +1190,7 @@ def _resolver_lines() -> list[str]:
         lines = [f"Bob resolved (24 h): {sum(done.values())}"]
         lines.extend(f"  {name}  {n}" for name, n in sorted(done.items()))
         lines.append(
-            f"Bob's moot-item resolver, items still open: {sum(counts.values())}"
+            f"Bob's moot-item resolver ({item_resolver.state()}), items still open: {sum(counts.values())}"
         )
         lines.extend(f"  {name}  {n}" for name, n in sorted(counts.items()))
         return lines

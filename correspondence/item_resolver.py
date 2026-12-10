@@ -30,9 +30,11 @@ compares and sets on open, so a retry or a concurrent resolver adds nothing. Eve
 locks (as `census` does); only a resolvable one is locked, with `skip_locked`, so the sweep never waits on a case another
 writer holds and a skipped item waits for the next sweep.
 
-Activation: `resolve_delegated_item` ships in the default `CATALYST_AGENT_DISABLED_ACTIONS`, so the first deploy resolves
-nothing. The census (`sweep(dry_run=True)`, the `catalyst_item_resolver_census` command and the daily digest) shows what
-it would resolve; lifting the deny is a class 2 enablement the acting CTO performs after reviewing it.
+Activation: `CATALYST_ITEM_RESOLVER_ENABLED` is a positive, fail-closed switch (default off; only the exact value "true"
+turns it on). `sweep` checks it before `principals.delegated`, so no value of the deny-only list can enable the
+resolver, and with it on the list still denies. The census (`sweep(dry_run=True)`, the `catalyst_item_resolver_census`
+command and the daily digest) shows the state and what it would resolve; setting the switch is a class 2 enablement the
+acting CTO performs after reviewing it.
 
 Outputs carry reason codes and counts only: never an address, a subject or message text.
 """
@@ -43,6 +45,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Callable
 
+from django.conf import settings
 from django.db import transaction
 from django.db.models.functions import Now
 
@@ -75,6 +78,7 @@ NO_RULE = "no_rule_for_key_family"
 KEY_SHAPE = "key_shape_refused"
 RESERVED_KIND = "reserved_kind"
 DENIED = "denied"
+DISABLED = "disabled"
 CHECK_FAILED = "check_failed"
 LOCK_SKIPPED = "lock_skipped"
 HUMAN_REPLY = "human_reply_on_terminal_case"
@@ -366,13 +370,27 @@ def _resolve_one(pk: int) -> str:
     return f"resolved:{result.code}" if resolved else "already_resolved"
 
 
+def enabled() -> bool:
+    """The positive switch `CATALYST_ITEM_RESOLVER_ENABLED`: only an explicit True enables the resolver."""
+    return getattr(settings, "CATALYST_ITEM_RESOLVER_ENABLED", False) is True
+
+
+def state() -> str:
+    """`enabled` or `disabled`, as the census and the digest print it."""
+    return "enabled" if enabled() else "disabled"
+
+
 def sweep(*, dry_run: bool = False) -> Counter:
     """Bob's step in the reconcile sweep: resolve every allow-listed open item whose predicate holds, leave the rest open.
     Returns counts keyed `resolved:<reason>:<because>`, `<reason>:<why_open>`, `already_resolved` and `lock_skipped`;
-    `denied` (and nothing else) when the matrix, Bob's role or the deny switch refuses. Each candidate is evaluated
+    `disabled` (and nothing else) while `CATALYST_ITEM_RESOLVER_ENABLED` is off, checked before anything else;
+    `denied` (and nothing else) when the matrix, Bob's role or the deny list refuses. Each candidate is evaluated
     unlocked first; only a resolvable one is locked and rechecked. `dry_run` writes nothing, needs no delegation and
     counts `would_resolve:<reason>:<because>` instead. A failure on one item is counted and the others go on."""
     counts: Counter = Counter()
+    if not dry_run and not enabled():
+        counts[DISABLED] += 1
+        return counts
     if not dry_run and not principals.delegated(ACTION):
         counts[DENIED] += 1
         return counts

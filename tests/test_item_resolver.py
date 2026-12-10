@@ -47,7 +47,8 @@ BAD_ADDRESS = {"address_line1": "1 A", "country": "United States", "postal_code"
 
 @pytest.fixture
 def env(p2, runtime_agent, settings):
-    settings.CATALYST_AGENT_DISABLED_ACTIONS = ()  # the shipped default denies resolve_delegated_item
+    settings.CATALYST_ITEM_RESOLVER_ENABLED = True  # the shipped default is off
+    settings.CATALYST_AGENT_DISABLED_ACTIONS = ()
     return p2
 
 
@@ -722,7 +723,7 @@ def test_a283_the_digest_reports_why_items_stay_open_as_counts_and_codes(env):
     item("agent_operational_blocker", f"coordinator:{open_case.public_ref}", open_case)
     text = coordinator.digest()
     assert "Bob resolved (24 h): 0" in text
-    assert "Bob's moot-item resolver, items still open: 2" in text
+    assert "Bob's moot-item resolver (enabled), items still open: 2" in text
     assert "application_closed:case_not_terminal  1" in text
     assert "agent_operational_blocker:case_still_open  1" in text
     block = text.split("Bob's moot-item resolver")[1].split("\n")[1:]
@@ -737,50 +738,79 @@ def test_a283_the_digest_reports_why_items_stay_open_as_counts_and_codes(env):
     assert "application_closed:resolvable  1" in coordinator.digest()
 
 
-# --- activation: denied by default, a dry run first -------------------------------------------------------------------------
+# --- activation: off by default (a positive switch), a dry run first --------------------------------------------------------
 
 
-def test_a283_the_shipped_default_denies_the_resolver_until_the_host_lifts_it():
+def configured(**extra):
+    """The settings a fresh process computes from the environment, with the two switches removed first."""
     import os
 
-    def configured(**extra):
-        env_ = {
-            k: v
-            for k, v in os.environ.items()
-            if k != "CATALYST_AGENT_DISABLED_ACTIONS"
-        }
-        return subprocess.run(
-            [
-                sys.executable,
-                "-c",
-                "import config.settings as s; print(','.join(s.CATALYST_AGENT_DISABLED_ACTIONS))",
-            ],
-            cwd=ROOT,
-            env={**env_, **extra},
-            capture_output=True,
-            text=True,
-        )
+    env_ = {
+        k: v
+        for k, v in os.environ.items()
+        if k
+        not in ("CATALYST_AGENT_DISABLED_ACTIONS", "CATALYST_ITEM_RESOLVER_ENABLED")
+    }
+    return subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import config.settings as s; "
+            "print(s.CATALYST_ITEM_RESOLVER_ENABLED, ','.join(s.CATALYST_AGENT_DISABLED_ACTIONS))",
+        ],
+        cwd=ROOT,
+        env={**env_, **extra},
+        capture_output=True,
+        text=True,
+    )
 
+
+def test_a283_the_switch_is_off_by_default_and_only_the_exact_value_true_enables_it():
     default = configured()
     assert default.returncode == 0, default.stderr
-    assert default.stdout.strip() == "resolve_delegated_item"
-    lifted = configured(CATALYST_AGENT_DISABLED_ACTIONS="")
-    assert lifted.returncode == 0 and lifted.stdout.strip() == ""
+    assert default.stdout.split() == [
+        "False"
+    ]  # off, and the deny list is back to empty
+    assert configured(CATALYST_ITEM_RESOLVER_ENABLED="true").stdout.split() == ["True"]
+    for typo in ("True", "TRUE", "1", "yes", "on", " true", ""):
+        shipped = configured(CATALYST_ITEM_RESOLVER_ENABLED=typo)
+        assert shipped.returncode == 0 and shipped.stdout.split()[0] == "False", typo
+    # a host that sets any deny list, even an empty one, enables nothing by it
+    for deny in ("", "issue_nda", "resolve_delegated_item"):
+        out = configured(CATALYST_AGENT_DISABLED_ACTIONS=deny)
+        assert out.returncode == 0 and out.stdout.split()[0] == "False", deny
+    from types import SimpleNamespace
+
+    from config import guards
+
+    shipped = SimpleNamespace(CATALYST_QUALIFICATION_AUTHORITY=None)
+    problem = "CATALYST_ITEM_RESOLVER_ENABLED must be true or false"
+    for typo in ("on", "True", "1", "yes", ""):
+        assert problem in guards.decision_problems(
+            shipped, {"CATALYST_ITEM_RESOLVER_ENABLED": typo}
+        ), typo
+    for value in ("true", "false"):
+        assert (
+            guards.decision_problems(shipped, {"CATALYST_ITEM_RESOLVER_ENABLED": value})
+            == []
+        )
 
 
-def test_a283_with_the_default_deny_the_first_sweep_resolves_nothing_and_the_dry_run_shows_what_it_would(
+def test_a283_the_switch_off_resolves_nothing_even_when_the_action_is_delegated(
     p2, runtime_agent, settings
 ):
-    settings.CATALYST_AGENT_DISABLED_ACTIONS = (
-        "resolve_delegated_item",
-    )  # the default
+    from accounts.principals import delegated
+
+    settings.CATALYST_ITEM_RESOLVER_ENABLED = False  # the shipped default
+    settings.CATALYST_AGENT_DISABLED_ACTIONS = ()
+    assert delegated(item_resolver.ACTION)  # Bob holds the role and nothing denies it
     closed = case(stage="closed")
     goes = closed_item(closed)
     stays = closed_item(closed, "human")
-    assert sweep_counts() == {item_resolver.DENIED: 1}
-    assert not resolved(goes)
+    assert sweep_counts() == {item_resolver.DISABLED: 1}
+    assert not resolved(goes) and not StaffItemResolution.objects.exists()
     before = (StaffItemResolution.objects.count(), ApplicationEvent.objects.count())
-    dry = item_resolver.sweep(dry_run=True)  # a dry run reads and needs no delegation
+    dry = item_resolver.sweep(dry_run=True)  # a dry run reads, and needs no switch
     assert dry["would_resolve:application_closed:case_terminal"] == 1
     assert dry["application_closed:human_reply_on_terminal_case"] == 1
     assert (
@@ -790,7 +820,43 @@ def test_a283_with_the_default_deny_the_first_sweep_resolves_nothing_and_the_dry
     assert not resolved(goes) and not resolved(stays)
 
 
-def test_a283_the_census_command_prints_counts_and_codes_only(
+def test_a283_a_deny_list_naming_another_action_with_the_switch_off_resolves_nothing(
+    p2, runtime_agent, settings
+):
+    settings.CATALYST_ITEM_RESOLVER_ENABLED = False
+    for deny in (("issue_nda",), ("answer_from_knowledge_base", "issue_nda"), ()):
+        settings.CATALYST_AGENT_DISABLED_ACTIONS = deny
+        closed = case(f"deny{len(deny)}@example.test", stage="closed")
+        goes = closed_item(closed)
+        assert sweep_counts() == {item_resolver.DISABLED: 1}, deny
+        assert not resolved(goes)
+    assert not StaffItemResolution.objects.exists()
+
+
+def test_a283_the_switch_on_with_the_action_denied_resolves_nothing(
+    p2, runtime_agent, settings
+):
+    settings.CATALYST_ITEM_RESOLVER_ENABLED = True
+    settings.CATALYST_AGENT_DISABLED_ACTIONS = ("resolve_delegated_item",)
+    closed = case(stage="closed")
+    goes = closed_item(closed)
+    assert sweep_counts() == {item_resolver.DENIED: 1}
+    assert not resolved(goes) and not StaffItemResolution.objects.exists()
+
+
+def test_a283_the_switch_on_and_the_action_not_denied_resolves_as_bob(
+    p2, runtime_agent, settings
+):
+    settings.CATALYST_ITEM_RESOLVER_ENABLED = True
+    settings.CATALYST_AGENT_DISABLED_ACTIONS = ("issue_nda",)  # another action
+    closed = case(stage="closed")
+    goes = closed_item(closed)
+    assert sweep_counts()["resolved:application_closed:case_terminal"] == 1
+    assert resolved(goes)
+    assert StaffItemResolution.objects.get(item=goes).resolved_by == BOB
+
+
+def test_a283_the_census_command_and_the_digest_print_the_state_beside_the_counts(
     p2, runtime_agent, settings
 ):
     import json
@@ -798,7 +864,8 @@ def test_a283_the_census_command_prints_counts_and_codes_only(
 
     from django.core.management import call_command
 
-    settings.CATALYST_AGENT_DISABLED_ACTIONS = ("resolve_delegated_item",)
+    settings.CATALYST_AGENT_DISABLED_ACTIONS = ()
+    settings.CATALYST_ITEM_RESOLVER_ENABLED = False
     closed = case(stage="closed")
     goes = closed_item(closed)
     closed_item(closed, "human")
@@ -806,7 +873,8 @@ def test_a283_the_census_command_prints_counts_and_codes_only(
     call_command("catalyst_item_resolver_census", stdout=out)
     report = json.loads(out.getvalue())
     assert report == {
-        "delegated": False,
+        "state": "disabled",
+        "delegated": True,
         "would_resolve": {"application_closed:case_terminal": 1},
         "stay_open": {"application_closed:human_reply_on_terminal_case": 1},
     }
@@ -814,12 +882,18 @@ def test_a283_the_census_command_prints_counts_and_codes_only(
         "example.test" not in out.getvalue()
         and str(closed.public_ref) not in out.getvalue()
     )
-    assert not resolved(goes)  # the command writes nothing, even with the deny lifted
-    settings.CATALYST_AGENT_DISABLED_ACTIONS = ()
+    assert "Bob's moot-item resolver (disabled), items still open: 2" in (
+        coordinator.digest()
+    )
+    assert not resolved(goes)  # the command and the digest write nothing
+    settings.CATALYST_ITEM_RESOLVER_ENABLED = True
     out = StringIO()
     call_command("catalyst_item_resolver_census", stdout=out)
-    assert json.loads(out.getvalue())["delegated"] is True
-    assert not resolved(goes)
+    assert json.loads(out.getvalue())["state"] == "enabled"
+    assert "Bob's moot-item resolver (enabled), items still open: 2" in (
+        coordinator.digest()
+    )
+    assert item_resolver.state() == "enabled" and not resolved(goes)
 
 
 # --- locks ------------------------------------------------------------------------------------------------------------------
