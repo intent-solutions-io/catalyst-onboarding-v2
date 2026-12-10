@@ -11,9 +11,13 @@ Two holds, each with its own selector and refusal codes, never mixed:
   guard's read-only receipt lookup (`onboarding_guard.receipt_disposition`) now finds a current receipt for that row's
   own scope (the scope the cycle requests and the worker's guard asks about). A missing receipt never establishes
   absence and an aged-out one never authorizes: both are `receipt_still_absent`.
-- `outside_authority`: held by the a28.5 services (`advance_agreements` issuing the User Agreement, `countersign_agreement`,
+- `outside_authority`: held by the a28.5 services (`issue_nda`, `advance_agreements` issuing the User Agreement, `countersign_agreement`,
   `provision_welcome_password`) while `authority.system_permitted` refused. Released only when it passes again. The
   automatic mailbox release (`auto_release`) is queued for a recheck rather than held, so it needs no release.
+
+A stopped case, an open identity hold and a live sibling (another queued, running or older releasable row for the same
+obligation, as `enqueue_advance`, `countersign.enqueue` and the NDA's one-per-case key identify it) refuse as well. A hold
+path that already gave the dispatch's attempt back (the first NDA, the password welcome) is not refunded a second time.
 
 The release locks the application, then the row, re-reads every precondition under both locks and writes with a
 compare-and-set on `held` plus the expected `last_error`. It never writes DONE or FAILED, never replays an effect and
@@ -31,13 +35,14 @@ from django.core.exceptions import (
     ValidationError,
 )
 from django.db import transaction
-from django.db.models import F
+from django.db.models import F, Q
 from django.db.models.functions import Greatest, Now
 
+from agreements.completion import stopped
 from applications.models import TERMINAL_STAGES, Application, ApplicationEvent
 from config import authority
 from correspondence.models import StaffItem
-from correspondence.staff_items import resolve_item
+from correspondence.staff_items import HELD_WAIT_REASON, identity_held, resolve_item
 
 from . import ledger
 from . import onboarding_guard as guard
@@ -65,11 +70,11 @@ BOB_ACTOR = authority.system_actor(ACTION)
 STANDING_APPROVAL = "owner-decision-2026-12-10-bob-releases-held-rows"
 # The case-level item: one per case while a wait-exceeded row is held. Bob owns the first (it is `technical` to the
 # coordinator and stays out of the owner's list); the second is the owner's, opened only on escalation.
-ITEM_REASON = "agent_wait_exceeded"
+ITEM_REASON = HELD_WAIT_REASON
 ITEM_KEY = "held_wait:"
 ESCALATED_KEY = "held_wait_escalated:"
 # The refusals a later sweep resolves by itself, so they never hand the case to the owner.
-TRANSIENT = frozenset({"receipt_still_absent", "changed", "not_held"})
+TRANSIENT = frozenset({"receipt_still_absent", "changed", "not_held", "live_sibling"})
 
 
 @dataclass(frozen=True)
@@ -95,10 +100,51 @@ def authority_kinds() -> dict:
     """The ledger kinds that hold as `outside_authority`, and the matrix action each consults."""
     runs = authority.SYSTEM_RUNS
     return {
+        runs["issue_nda"].kind: "issue_nda",
         runs["issue_user_agreement"].kind: "issue_user_agreement",
         runs["countersign_agreement"].kind: "countersign_agreement",
         runs["deliver_one_time_password"].kind: "deliver_one_time_password",
     }
+
+
+# The hold paths that already gave the dispatch's attempt back when they held the row. A release gives an attempt back
+# only for the others (`advance_agreements` and `countersign_agreement` hold through a plain HELD finish), so a hold
+# followed by a release leaves the attempt count where it was before the claim, never one lower.
+REFUNDED_AT_HOLD = frozenset(
+    {
+        authority.SYSTEM_RUNS["issue_nda"].kind,
+        authority.SYSTEM_RUNS["deliver_one_time_password"].kind,
+    }
+)
+
+
+def _identity(row):
+    """The filter that names one obligation of the case, as the code that enqueues the kind dedupes it: the agreement
+    advance by case (`completion.enqueue_advance`), the countersign by its instance (`countersign.enqueue`), the first
+    NDA by case (one per case), and any other kind by its own input."""
+    base = {
+        "kind": row.kind,
+        "subject_type": "application",
+        "subject_id": row.subject_id,
+    }
+    if row.kind == authority.SYSTEM_RUNS["countersign_agreement"].kind:
+        return {"kind": row.kind, "input_ref": row.input_ref}
+    if row.kind in (
+        authority.SYSTEM_RUNS["issue_user_agreement"].kind,
+        authority.SYSTEM_RUNS["issue_nda"].kind,
+    ):
+        return base
+    return {**base, "input_ref": row.input_ref}
+
+
+def _live_sibling(row) -> bool:
+    """Another row for the same obligation that is queued, running or itself releasable and older: releasing this one
+    could run the obligation twice. Of two held siblings the older answers first, so the pair never blocks each other."""
+    siblings = PendingAction.objects.filter(**_identity(row)).exclude(pk=row.pk)
+    releasable = Q(status=Status.HELD, last_error__in=HOLDS.values(), pk__lt=row.pk)
+    return siblings.filter(
+        Q(status__in=(Status.QUEUED, Status.RUNNING)) | releasable
+    ).exists()
 
 
 def _authority_action(row, application) -> str:
@@ -149,10 +195,16 @@ def _refusal(application, row, hold: str) -> Outcome | None:
         subject_type="application", subject_id=application.public_ref
     ).exists():
         return Outcome("paused")
+    if stopped(application):
+        return Outcome("paused")  # a stop holds until a decision-maker resumes it
+    if identity_held(application):
+        return Outcome("identity_held")
     if guard.hold_active():
         return Outcome("immediate_hold")
     if row.kind not in settings.CATALYST_ACTION_HANDLERS:
         return Outcome("no_handler")  # a kind without a handler is never claimed
+    if _live_sibling(row):
+        return Outcome("live_sibling")
     if hold == WAIT_EXCEEDED:
         return _scope_refusal(row)
     action = _authority_action(row, application)
@@ -206,9 +258,10 @@ def release(
             "source_waits": 0,  # a release backs off from the base again (dy7.10.1)
             "source_wait_since": None,
         }
-        if hold == OUTSIDE_AUTHORITY:
+        if hold == OUTSIDE_AUTHORITY and row.kind not in REFUNDED_AT_HOLD:
             # The hold did not spend a dispatch (the refusal is before any effect), so give back the attempt it
-            # counted: repeated holds must not walk a row to the attempt bound, where the claim ends it unrun.
+            # counted: repeated holds must not walk a row to the attempt bound, where the claim ends it unrun. A kind
+            # whose hold already refunded it (REFUNDED_AT_HOLD) is not refunded twice.
             fields["attempts"] = Greatest(F("attempts") - 1, 0)
         if (
             PendingAction.objects.filter(

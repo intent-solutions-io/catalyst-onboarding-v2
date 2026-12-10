@@ -25,6 +25,7 @@ from config import authority, system_health
 from correspondence.models import StaffItem
 from correspondence.staff_items import blocking_items, open_item
 from tests.test_outbound import p2, verified_application  # noqa: F401  (fixtures and helpers)
+from tests.held_wait_support import publish
 from workflow import ledger, release_held
 from workflow import onboarding_guard as guard
 from workflow import onboarding_receipts as receipts
@@ -44,13 +45,13 @@ def case(email="ada@example.test"):
     return verified_application(email)
 
 
-def held(app, *, kind=KIND, error=WAIT, **fields):
+def held(app, *, kind=KIND, error=WAIT, input_ref=None, **fields):
     """A held row for the case, as the ledger leaves it after the limit (counters kept as the record)."""
     return PendingAction.objects.create(
         kind=kind,
         subject_type="application",
         subject_id=app.public_ref,
-        input_ref=f"synthetic-{uuid.uuid4()}",
+        input_ref=input_ref or f"synthetic-{uuid.uuid4()}",
         idempotency_key=f"bbl12:{uuid.uuid4()}",
         status="held",
         last_error=error,
@@ -59,27 +60,6 @@ def held(app, *, kind=KIND, error=WAIT, **fields):
         source_wait_since=Now() - timedelta(hours=80),
         **fields,
     )
-
-
-def publish(monkeypatch, *rows):
-    """A current receipt for each row's own scope, through the guard's reader (the one seam a test has to the mount)."""
-    stamp = int(time.time())
-    published = {}
-    for row in rows:
-        request = cycle._request(row)
-        published[request["scope"]] = {
-            source: {
-                "scope": request["scope"],
-                "finding": finding,
-                "receipt_sha256": receipts.digest(source),
-                "observed_at": stamp,
-                "expires_at": stamp + 180,
-            }
-            for source, finding in receipts.required_findings(request["effect"]).items()
-        }
-    monkeypatch.setattr(guard, "_isolated_recipient", lambda aliases: False)
-    monkeypatch.setattr(guard, "read_receipt", lambda key: published.get(key))
-    return published
 
 
 def no_receipts(monkeypatch):
@@ -493,6 +473,196 @@ def test_bbl12_the_advance_resolves_its_authority_action_by_the_next_agreement_t
     ).released
     row.refresh_from_db()
     assert (row.status, row.last_error, row.attempts) == ("queued", "", 0)
+
+
+def owner_release(row, hold="outside_authority"):
+    return release_held.release(
+        row.pk, hold=hold, by=release_held.OWNER, apply=True, approval_ref="r1"
+    )
+
+
+def test_bbl12_the_first_nda_is_released_when_the_matrix_permits_and_stays_held_when_it_does_not(
+    env, settings
+):
+    """`issue_nda` holds as `outside_authority` (agreements/handlers.py), so it is a kind the release knows. Its hold
+    path already gave the attempt back, so the release gives none back a second time."""
+    assert "issue_nda" in release_held.authority_kinds().values()
+    app = case()
+    row = held(app, kind="issue_nda", error="outside_authority", attempts=1)
+    assert release_held._authority_action(row, app) == "issue_nda"
+    settings.CATALYST_AGENT_DISABLED_ACTIONS = ("issue_nda",)
+    assert owner_release(row).code == "still_outside_authority"
+    assert state(row) == ("held", "outside_authority")
+    settings.CATALYST_AGENT_DISABLED_ACTIONS = ()
+    assert owner_release(row).released
+    row.refresh_from_db()
+    assert (row.status, row.last_error, row.attempts) == ("queued", "", 1)
+
+
+@pytest.mark.parametrize(
+    "kind, expected",
+    [
+        ("issue_nda", 3),  # the hold path refunded: nothing more is given back
+        ("provision_welcome_password", 3),  # likewise
+        (
+            "advance_agreements",
+            2,
+        ),  # a plain HELD finish: the release gives the attempt back
+        ("countersign_agreement", 2),  # likewise
+    ],
+)
+def test_bbl12_a_release_gives_back_an_attempt_only_where_the_hold_did_not(
+    env, kind, expected
+):
+    app = case()
+    row = held(app, kind=kind, error="outside_authority", attempts=3)
+    assert owner_release(row).released
+    row.refresh_from_db()
+    assert row.attempts == expected
+
+
+@pytest.mark.parametrize(
+    "sibling", ["queued", "running", "older_held_wait", "older_held_authority"]
+)
+def test_bbl12_a_live_sibling_for_the_same_obligation_refuses_the_release(
+    env, monkeypatch, sibling
+):
+    app = case()
+    ref = f"synthetic-{uuid.uuid4()}"  # the one obligation both rows carry
+    if sibling.startswith("older"):
+        twin = held(
+            app,
+            error=WAIT if sibling.endswith("wait") else "outside_authority",
+            input_ref=ref,
+        )
+    else:
+        live = (
+            {
+                "lease_token": uuid.uuid4(),
+                "lease_expires_at": Now() + timedelta(hours=1),
+            }
+            if sibling == "running"
+            else {}
+        )
+        twin = PendingAction.objects.create(
+            kind=KIND,
+            subject_type="application",
+            subject_id=app.public_ref,
+            input_ref=ref,
+            idempotency_key=f"bbl12:{uuid.uuid4()}",
+            status=sibling,
+            **live,
+        )
+    row = held(app, input_ref=ref)
+    publish(monkeypatch, row)
+    outcome = release_held.release(
+        row.pk,
+        hold="wait_exceeded",
+        by=release_held.OWNER,
+        apply=True,
+        approval_ref="r1",
+    )
+    assert outcome.code == "live_sibling" and state(row) == ("held", WAIT)
+    assert (
+        "live_sibling" in release_held.TRANSIENT
+    )  # a sibling settles by itself: not an owner item
+    # It is a refusal that can end: once the twin is no longer live the same row is released.
+    PendingAction.objects.filter(pk=twin.pk).update(status="done")
+    assert release_held.release(
+        row.pk,
+        hold="wait_exceeded",
+        by=release_held.OWNER,
+        apply=True,
+        approval_ref="r1",
+    ).released
+
+
+def test_bbl12_another_obligation_or_a_younger_held_row_is_not_a_sibling(
+    env, monkeypatch
+):
+    app = case()
+    row = held(app)
+    other = held(app)  # a different input: a different obligation
+    queued = PendingAction.objects.create(
+        kind=row.kind,
+        subject_type="application",
+        subject_id=app.public_ref,
+        input_ref="another-input",
+        idempotency_key=f"bbl12:{uuid.uuid4()}",
+    )
+    publish(monkeypatch, row)
+    assert owner_release(row, "wait_exceeded").released
+    assert state(queued) == ("queued", "") and state(other) == ("held", WAIT)
+    # Two held rows of one obligation: the older answers first, and the younger is refused until it has settled.
+    younger = held(app, input_ref=other.input_ref)
+    publish(monkeypatch, other, younger)
+    assert owner_release(younger, "wait_exceeded").code == "live_sibling"
+    assert owner_release(other, "wait_exceeded").released
+    assert (
+        owner_release(younger, "wait_exceeded").code == "live_sibling"
+    )  # the older is queued now
+
+
+def test_bbl12_the_countersign_and_advance_identities_are_the_instance_and_the_case(
+    env,
+):
+    app, other = case(), case("grace@example.test")
+    sign = held(app, kind="countersign_agreement", error="outside_authority")
+    same_instance_elsewhere = PendingAction.objects.create(
+        kind="countersign_agreement",
+        subject_type="application",
+        subject_id=other.public_ref,
+        input_ref=sign.input_ref,
+        idempotency_key=f"bbl12:{uuid.uuid4()}",
+    )
+    assert release_held._live_sibling(
+        sign
+    )  # the instance is the identity, whichever case row carries it
+    PendingAction.objects.filter(pk=same_instance_elsewhere.pk).update(status="done")
+    assert not release_held._live_sibling(sign)
+    advance = held(app, kind="advance_agreements", error="outside_authority")
+    PendingAction.objects.create(
+        kind="advance_agreements",
+        subject_type="application",
+        subject_id=app.public_ref,
+        input_ref="resume:7",  # `enqueue_advance` dedupes by case, whatever authorization it carries
+        idempotency_key=f"bbl12:{uuid.uuid4()}",
+    )
+    assert release_held._live_sibling(advance)
+
+
+@pytest.mark.parametrize("why", ["stopped", "identity"])
+def test_bbl12_a_stopped_case_or_an_open_identity_hold_refuses_the_release_even_with_a_receipt(
+    env, monkeypatch, why
+):
+    app = case()
+    row = held(app)
+    publish(monkeypatch, row)
+    if why == "stopped":
+        ApplicationEvent.objects.create(
+            application=app,
+            kind="agreements_stopped",
+            actor_type="system",
+            actor_ref="synthetic",
+        )
+        code = "paused"
+    else:
+        open_item("identity_conflict", f"identity:{app.public_ref}", application=app)
+        code = "identity_held"
+    assert owner_release(row, "wait_exceeded").code == code
+    assert state(row) == ("held", WAIT)
+    if why == "stopped":
+        ApplicationEvent.objects.create(
+            application=app,
+            kind="agreements_resumed",
+            actor_type="system",
+            actor_ref="synthetic",
+        )
+    else:
+        StaffItem.objects.filter(
+            application=app, reason_code="identity_conflict"
+        ).update(status="resolved")
+    assert owner_release(row, "wait_exceeded").released
 
 
 # --- Bob's step in the coordinator sweep ----------------------------------------------------------------------------

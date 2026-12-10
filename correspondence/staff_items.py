@@ -54,6 +54,10 @@ def event(
 # because of an address note whose own wording says nothing is blocked. They still show on the staff screen; they
 # only stop counting as a reason to hold the case (`blocking_items`). A test keeps the CRM codes equal to
 # `crm.projection.REVIEW_REASONS`.
+#
+# Bob's own wait item is the one the history evidence checks also disregard (`holding_items`): the receipt that frees
+# the held row is published through exactly those checks, so counting the item would block its own cure.
+HELD_WAIT_REASON = "agent_wait_exceeded"
 INTERNAL_ONLY = frozenset(
     {
         "twenty_ambiguous_match",
@@ -66,9 +70,9 @@ INTERNAL_ONLY = frozenset(
         "collector_stale",
         "collector_pass_failed",
         "agreement_address_quality",
-        # bbl.12: a row held after the history-wait limit has Bob as its owner and never holds a person's step or a mail
-        # release; the item makes the stall visible on the staff screen and the digest until the row moves.
-        "agent_wait_exceeded",
+        # bbl.12: a row held after the history-wait limit has Bob as its owner; the item makes the stall visible on the
+        # staff screen and the digest until the row moves, and is not a reason to hold the case (`blocking_items`).
+        HELD_WAIT_REASON,
     }
 )
 
@@ -78,6 +82,14 @@ def blocking_items(application):
     return StaffItem.objects.filter(
         application=application, status=StaffItem.Status.OPEN
     ).exclude(reason_code__in=INTERNAL_ONLY)
+
+
+def holding_items(application):
+    """The open items the onboarding evidence checks treat as a hold: every open item except Bob's own wait item. Stricter
+    than `blocking_items` on purpose: the other internal-only items still stop these checks, as before bbl.12."""
+    return StaffItem.objects.filter(
+        application=application, status=StaffItem.Status.OPEN
+    ).exclude(reason_code=HELD_WAIT_REASON)
 
 
 # Case-linked identity and delivery disputes requiring a human disposition.

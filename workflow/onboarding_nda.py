@@ -27,8 +27,8 @@ from correspondence.models import (
     AddressChange,
     InboundMessage,
     OutboundMessage,
-    StaffItem,
 )
+from correspondence.staff_items import holding_items
 from firstgen.agreements import unadopted
 from workflow.models import AutomationPause, PendingAction
 from workflow.onboarding_receipts import digest
@@ -56,7 +56,7 @@ def protected(app):
         or app.withdrawals.filter(
             state__in=("pending", "sent", "used", "uncertain")
         ).exists()
-        or StaffItem.objects.filter(application=app, status="open").exists()
+        or holding_items(app).exists()
         or AddressChange.objects.filter(
             Q(application=app) | Q(new_address__iexact=app.email_key)
         ).exists()

@@ -1163,6 +1163,53 @@ def test_first_nda_provider_binding_carries_no_continuation_fields(
         cycle.native({**request, "provider": {**binding, "history": []}})
 
 
+def _nda_case(otp, monkeypatch, settings):
+    from tests.test_agreements import admitted, activate as activate_nda, approve
+    from workflow import onboarding_nda
+
+    settings.CATALYST_AGREEMENT_DISTRIBUTION = "service"
+    settings.CATALYST_AGREEMENT_TENANT_SHA256 = "1" * 64
+    settings.CATALYST_AGREEMENT_WRITER_SHA256 = onboarding_nda.writer_tag("1" * 64)
+    app = admitted(otp, monkeypatch)
+    approve(otp)
+    activate_nda()
+    return app, PendingAction.objects.get(kind="issue_nda", subject_id=app.public_ref)
+
+
+def test_bbl12_bobs_wait_item_never_blocks_the_first_nda_receipt_or_its_release(
+    otp, monkeypatch, settings
+):
+    from tests.held_wait_support import assert_wait_item_never_blocks_the_release
+
+    app, handoff = _nda_case(otp, monkeypatch, settings)
+    assert_wait_item_never_blocks_the_release(handoff, app, monkeypatch)
+
+
+def test_bbl12_bobs_wait_item_never_blocks_an_nda_step_receipt_or_its_release(
+    otp, monkeypatch, settings
+):
+    from tests.held_wait_support import assert_wait_item_never_blocks_the_release
+    from workflow import ledger
+
+    app, handoff = _nda_case(otp, monkeypatch, settings)
+    assert ledger.run_one({handoff.kind: ledger.handlers()[handoff.kind]})
+    step = PendingAction.objects.get(kind="create_agreement", subject_id=app.public_ref)
+    assert_wait_item_never_blocks_the_release(step, app, monkeypatch)
+
+
+def test_bbl12_bobs_wait_item_never_blocks_a_continuation_receipt_or_its_release(
+    otp, monkeypatch
+):
+    from tests.held_wait_support import assert_wait_item_never_blocks_the_release
+    from tests.test_provisioning import approved
+
+    app, _ = approved(otp, monkeypatch)
+    action = PendingAction.objects.get(
+        kind="provision_create", subject_id=app.public_ref
+    )
+    assert_wait_item_never_blocks_the_release(action, app, monkeypatch)
+
+
 @pytest.mark.parametrize("mode", ["one_time_password", "set_your_own"])
 def test_in_progress_applicant_reaches_activation_one_published_receipt_at_a_time(
     otp, settings, monkeypatch, publisher_estate, mode

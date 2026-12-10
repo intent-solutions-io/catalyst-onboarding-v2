@@ -845,6 +845,20 @@ def test_recheck_an_open_sent_question_blocks_the_decision(d, monkeypatch):
         decide(d, app, "hold")
 
 
+def test_bbl12_bobs_wait_item_never_blocks_a_question_receipt_or_its_release(
+    d, monkeypatch
+):
+    from correspondence import outbound
+    from correspondence.models import Question
+    from tests.held_wait_support import assert_wait_item_never_blocks_the_release
+
+    app, _ = assessed_with(d, monkeypatch, valid(proposed_questions=[proposal()]))
+    question = Question.objects.get(application=app)
+    frozen = outbound.approve_question(question.pk, d.author)
+    action = PendingAction.objects.get(kind="send_message", input_ref=frozen.send_ref)
+    assert_wait_item_never_blocks_the_release(action, app, monkeypatch)
+
+
 @pytest.mark.parametrize("suspended", (False, True))
 def test_collected_material_answer_survives_invalid_advice_and_reaches_one_nda(
     d,
