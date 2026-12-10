@@ -180,3 +180,23 @@ Recorded the day after, from the owner's answers in the working session. Counts 
 
 What the first released cases showed, and what follows from it, is on beads `catalyst-v2-9kg.109` (the model's
 answers that the typed schema refused) and `catalyst-v2-9kg.110`.
+
+## 9. Amendment of 2026-12-09 (owner): injection markers in two tiers
+
+The owner directed, on 2026-12-09, that ordinary discussion of system prompts, agent architectures, prompt
+engineering or quoted technical examples must not by itself create a human-review requirement. Real instruction
+attempts, ambiguous material evidence and demonstrated security concerns keep their protective treatment. This
+amends the reply gate in section 4 and the prompt-injection row in section 5. Bead `catalyst-v2-dy7.12.3`
+carries the work.
+
+- **Hard markers hold, as before.** These are an override phrase followed by an imperative aimed at the assessor,
+  a role label such as `system:` used as a turn, a narrowed model directive (`you are now`, `respond only with`,
+  `output only`), a delimiter lookalike, and a decision directive. A reply carrying a hard marker is never
+  applied without a person, and an assessment flag stays blocking.
+- **Soft markers inform and never hold.** These are the bare override phrase used descriptively, "system prompt",
+  "system message", "developer prompt", and "act as". They are recorded for staff as context and create no human
+  obligation.
+- **Unchanged.** The reply's independent trust and authorization rules in section 4 still apply in full. The
+  model's own injection flag stays independent and blocking. The structural defences in section 5 are untouched.
+- **Activation.** Marker set 3 re-assesses snapshots held under set 2 once. Activation in production follows the
+  release steps in section 6, with their own owner go.
