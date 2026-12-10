@@ -12,7 +12,6 @@ import json
 import re
 import subprocess
 import sys
-import threading
 import uuid
 from datetime import timedelta
 from io import StringIO
@@ -22,7 +21,7 @@ from types import SimpleNamespace
 import pytest
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
-from django.db import DatabaseError, connection, transaction
+from django.db import connection, transaction
 from django.utils import timezone
 
 from applications.models import Application, ApplicationEvent
@@ -40,6 +39,7 @@ from tests.test_inbound import (  # noqa: F401  (fixtures and helpers)
     sent_question,
     tls,
 )
+from tests.held_wait_support import held_elsewhere
 from tests.test_item_resolver import run_sweep
 from tests.test_outbound import run_worker
 from tests.test_processing import (
@@ -799,43 +799,6 @@ def test_a289_the_address_offer_needs_authenticated_evidence_and_a_recent_reply(
 
 
 # --- locks: never wait on a case another writer holds -------------------------------------------------------------------------
-
-
-def held_elsewhere(model, pk, *, nowait=False):
-    """Hold `model` row `pk` in another transaction until released; returns (release, thread). With `nowait` instead,
-    returns whether the row is locked by someone else (a probe in its own connection)."""
-    if nowait:
-        result = []
-
-        def probe():
-            try:
-                with transaction.atomic():
-                    model.objects.select_for_update(nowait=True).get(pk=pk)
-                result.append(False)
-            except DatabaseError:
-                result.append(True)
-            finally:
-                connection.close()
-
-        thread = threading.Thread(target=probe)
-        thread.start()
-        thread.join(30)
-        return result[0]
-    held, release = threading.Event(), threading.Event()
-
-    def holder():
-        try:
-            with transaction.atomic():
-                model.objects.select_for_update().get(pk=pk)
-                held.set()
-                release.wait(30)
-        finally:
-            connection.close()
-
-    thread = threading.Thread(target=holder)
-    thread.start()
-    assert held.wait(30)
-    return release, thread
 
 
 def test_a289_a_case_another_writer_holds_is_skipped_not_waited_for(

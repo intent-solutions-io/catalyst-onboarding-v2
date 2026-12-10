@@ -382,12 +382,15 @@ def _apply(name: str, key) -> str:
 
 
 @contextmanager
-def _lock_timeout():
-    """`lock_timeout` for this transaction only, then the earlier value (the finish that follows is not bound by it)."""
+def _lock_timeout(timeout: str | None = None):
+    """`lock_timeout` for this transaction only, then the earlier value (the finish that follows is not bound by it).
+    `timeout` defaults to this module's `LOCK_TIMEOUT`; `workflow.release_held` passes its own (bead a28.16)."""
     with connection.cursor() as cursor:
         cursor.execute("SELECT current_setting('lock_timeout')")
         previous = cursor.fetchone()[0]
-        cursor.execute("SELECT set_config('lock_timeout', %s, true)", [LOCK_TIMEOUT])
+        cursor.execute(
+            "SELECT set_config('lock_timeout', %s, true)", [timeout or LOCK_TIMEOUT]
+        )
     try:
         yield
     finally:

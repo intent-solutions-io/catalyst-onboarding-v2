@@ -24,6 +24,20 @@ compare-and-set on `held` plus the expected `last_error`. It never writes DONE o
 never resolves a wait by deciding nothing was owed: it only makes the row claimable again. The audit is an
 `ApplicationEvent` (`source_wait_released` or `authority_hold_released`) written in the same transaction, which also
 resolves the case's `agent_wait_exceeded` item when no wait-exceeded row of the case remains. Codes and counts only.
+
+Locks (bead a28.16). The two callers differ on purpose:
+
+- the owner's command is interactive and owner-run, so it keeps the blocking `select_for_update` on the application and
+  then the row (`_release_blocking`): it waits for a case another writer holds, and answers when it has the locks;
+- Bob's step runs inside the coordinator sweep's fenced finish, where a wait would stall the whole sweep behind one
+  contended case while it holds every application it already locked. So `_release_without_waiting` evaluates every
+  precondition first with no lock (a refusal never locks anything), then takes the application and then the row with
+  `skip_locked` (the order `ledger.finish` uses) and re-reads every precondition under them with the same
+  compare-and-set. A case or row another transaction holds answers `lock_skipped`: transient, never a refusal, so it
+  opens no item and escalates nothing, and it waits for the next sweep. A lock the write needs after those two (the case
+  item) that does not come within the transaction's `lock_timeout` answers `lock_unavailable`, also transient.
+  `assessments.coordinator.release_held_rows` (the step) sets that timeout (`step_lock_timeout`) and caps the rows it
+  examines per sweep (`MAX_EXAMINED`).
 """
 
 from dataclasses import dataclass
@@ -34,7 +48,7 @@ from django.core.exceptions import (
     ObjectDoesNotExist,
     ValidationError,
 )
-from django.db import transaction
+from django.db import OperationalError, transaction
 from django.db.models import F, Q
 from django.db.models.functions import Greatest, Now
 
@@ -47,6 +61,7 @@ from correspondence.staff_items import HELD_WAIT_REASON, identity_held, resolve_
 from . import ledger
 from . import onboarding_guard as guard
 from .models import AutomationPause, PendingAction
+from .standing_backfill import _lock_timeout
 
 Status = PendingAction.Status
 
@@ -74,7 +89,24 @@ ITEM_REASON = HELD_WAIT_REASON
 ITEM_KEY = "held_wait:"
 ESCALATED_KEY = "held_wait_escalated:"
 # The refusals a later sweep resolves by itself, so they never hand the case to the owner.
-TRANSIENT = frozenset({"receipt_still_absent", "changed", "not_held", "live_sibling"})
+TRANSIENT = frozenset(
+    {
+        "receipt_still_absent",
+        "changed",
+        "not_held",
+        "live_sibling",
+        "lock_skipped",
+        "lock_unavailable",
+    }
+)
+# Bob's two outcomes for a case or row another writer holds (bead a28.16): neither is a refusal and neither is remembered.
+LOCK_SKIPPED = "lock_skipped"
+LOCK_UNAVAILABLE = "lock_unavailable"
+LOCK_OUTCOMES = frozenset({LOCK_SKIPPED, LOCK_UNAVAILABLE})
+LOCK_TIMEOUT = (
+    "2s"  # the backstop for a lock Bob's write takes after the application and the row
+)
+MAX_EXAMINED = 200  # held rows Bob examines per sweep; the rest wait for the next one, which starts after the last case
 
 
 @dataclass(frozen=True)
@@ -223,7 +255,8 @@ def release(
     action_id: int, *, hold: str, by: str, apply: bool, approval_ref: str = ""
 ) -> Outcome:
     """Release one held row, or say why not. With `apply` false nothing is changed and a releasable row answers
-    `would_release`. `by` is OWNER (the command) or BOB (the sweep): Bob also needs `release_held_wait` permitted."""
+    `would_release`. `by` is OWNER (the command) or BOB (the sweep): Bob also needs `release_held_wait` permitted.
+    The owner's path waits for its locks; Bob's never does (see the module docstring)."""
     if hold not in HOLDS or by not in (OWNER, BOB):
         raise ValueError("unknown hold or releaser")
     if by == BOB and not authority.system_permitted(ACTION):
@@ -235,6 +268,14 @@ def release(
         return Outcome("not_found")
     if found.subject_type != "application":
         return Outcome("subject_not_application")
+    if by == BOB:
+        return _release_without_waiting(found, hold, apply, approval_ref)
+    return _release_blocking(found, hold, apply, approval_ref)
+
+
+def _release_blocking(found, hold: str, apply: bool, approval_ref: str) -> Outcome:
+    """The owner command's path: interactive and owner-run, so it takes its locks blocking and waits for a case another
+    writer holds. Unchanged by bead a28.16: the skip behaviour is Bob's alone."""
     with transaction.atomic():
         # Lock order: the application, then the row (the order every handler's finish uses).
         application = (
@@ -245,60 +286,113 @@ def release(
         if application is None:
             return Outcome("application_not_found")
         row = PendingAction.objects.select_for_update(of=("self",)).get(pk=found.pk)
-        if refused := _refusal(application, row, hold):
-            return refused
-        if not apply:
-            return Outcome("would_release")
-        _before_write(row)
-        fields = {
-            "status": Status.QUEUED,
-            "due_at": Now(),
-            "updated_at": Now(),
-            "last_error": "",
-            "source_waits": 0,  # a release backs off from the base again (dy7.10.1)
-            "source_wait_since": None,
-        }
-        if hold == OUTSIDE_AUTHORITY and row.kind not in REFUNDED_AT_HOLD:
-            # The hold did not spend a dispatch (the refusal is before any effect), so give back the attempt it
-            # counted: repeated holds must not walk a row to the attempt bound, where the claim ends it unrun. A kind
-            # whose hold already refunded it (REFUNDED_AT_HOLD) is not refunded twice.
-            fields["attempts"] = Greatest(F("attempts") - 1, 0)
-        if (
-            PendingAction.objects.filter(
-                pk=row.pk, status=Status.HELD, last_error=HOLDS[hold]
-            ).update(**fields)
-            != 1
-        ):
-            return Outcome("changed")  # compare-and-set: nothing was written
-        bob = by == BOB
-        actor_ref = BOB_ACTOR if bob else OWNER_ACTOR
-        actor_type = (
-            ApplicationEvent.ActorType.AGENT
-            if bob
-            else ApplicationEvent.ActorType.SYSTEM
-        )
-        ApplicationEvent.objects.create(
-            application=application,
-            kind=EVENTS[hold],
-            actor_type=actor_type,
-            actor_ref=actor_ref,
-            data={
-                "action": row.pk,
-                "kind": row.kind,
-                "hold": hold,
-                "approval_ref": approval_ref,
-                "matrix_version": authority.VERSION,
-            },
-        )
-        if hold == WAIT_EXCEEDED:
-            settle_items(
-                application,
-                code="wait_released",
-                actor_ref=actor_ref,
-                actor_type=actor_type,
-                note=approval_ref,
+        return _release_locked(application, row, hold, OWNER, apply, approval_ref)
+
+
+def _release_without_waiting(
+    found, hold: str, apply: bool, approval_ref: str
+) -> Outcome:
+    """Bob's path, inside the coordinator sweep's fenced finish: evaluate unlocked, lock without waiting, recheck."""
+    application = Application.objects.filter(public_ref=found.subject_id).first()
+    if application is None:
+        return Outcome("application_not_found")
+    row = PendingAction.objects.filter(pk=found.pk).first()
+    if row is None:
+        return Outcome("not_found")
+    if refused := _refusal(application, row, hold):
+        return refused  # nothing was locked
+    if not apply:
+        return Outcome("would_release")  # a dry run keeps no lock
+    try:
+        with transaction.atomic():
+            # The same order, never waiting: the application, then the row. A case or row another writer holds is the
+            # next sweep's, not a refusal.
+            locked_application = (
+                Application.objects.select_for_update(skip_locked=True, of=("self",))
+                .filter(pk=application.pk)
+                .first()
             )
+            if locked_application is None:
+                return Outcome(LOCK_SKIPPED)
+            locked_row = (
+                PendingAction.objects.select_for_update(skip_locked=True, of=("self",))
+                .filter(pk=row.pk)
+                .first()
+            )
+            if locked_row is None:
+                return Outcome(LOCK_SKIPPED)
+            return _release_locked(
+                locked_application, locked_row, hold, BOB, apply, approval_ref
+            )
+    except OperationalError as exc:
+        if getattr(exc.__cause__, "sqlstate", "") == "55P03":
+            return Outcome(
+                LOCK_UNAVAILABLE
+            )  # the savepoint is rolled back: nothing was written
+        raise
+
+
+def _release_locked(
+    application, row, hold: str, by: str, apply: bool, approval_ref: str
+) -> Outcome:
+    """Under both locks: re-read every precondition, then write with a compare-and-set. Shared by both callers."""
+    if refused := _refusal(application, row, hold):
+        return refused
+    if not apply:
+        return Outcome("would_release")
+    _before_write(row)
+    fields = {
+        "status": Status.QUEUED,
+        "due_at": Now(),
+        "updated_at": Now(),
+        "last_error": "",
+        "source_waits": 0,  # a release backs off from the base again (dy7.10.1)
+        "source_wait_since": None,
+    }
+    if hold == OUTSIDE_AUTHORITY and row.kind not in REFUNDED_AT_HOLD:
+        # The hold did not spend a dispatch (the refusal is before any effect), so give back the attempt it
+        # counted: repeated holds must not walk a row to the attempt bound, where the claim ends it unrun. A kind
+        # whose hold already refunded it (REFUNDED_AT_HOLD) is not refunded twice.
+        fields["attempts"] = Greatest(F("attempts") - 1, 0)
+    if (
+        PendingAction.objects.filter(
+            pk=row.pk, status=Status.HELD, last_error=HOLDS[hold]
+        ).update(**fields)
+        != 1
+    ):
+        return Outcome("changed")  # compare-and-set: nothing was written
+    bob = by == BOB
+    actor_ref = BOB_ACTOR if bob else OWNER_ACTOR
+    actor_type = (
+        ApplicationEvent.ActorType.AGENT if bob else ApplicationEvent.ActorType.SYSTEM
+    )
+    ApplicationEvent.objects.create(
+        application=application,
+        kind=EVENTS[hold],
+        actor_type=actor_type,
+        actor_ref=actor_ref,
+        data={
+            "action": row.pk,
+            "kind": row.kind,
+            "hold": hold,
+            "approval_ref": approval_ref,
+            "matrix_version": authority.VERSION,
+        },
+    )
+    if hold == WAIT_EXCEEDED:
+        settle_items(
+            application,
+            code="wait_released",
+            actor_ref=actor_ref,
+            actor_type=actor_type,
+            note=approval_ref,
+        )
     return Outcome("released")
+
+
+def step_lock_timeout():
+    """Bob's step sets this for its transaction only (`standing_backfill._lock_timeout`, then the earlier value)."""
+    return _lock_timeout(LOCK_TIMEOUT)
 
 
 def settle_items(
