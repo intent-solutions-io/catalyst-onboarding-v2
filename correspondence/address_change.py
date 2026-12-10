@@ -611,3 +611,107 @@ def expire_due(limit: int = 100) -> int:
                 conflict(change, reason)
                 n += 1
     return n
+
+
+BACKFILL_EVENT = "address_change_offered_backfill"
+BACKFILL_ACTOR = "owner_command:correspondence_offer_address_change"
+
+
+def offer_for_held(message_pk: int, *, apply: bool, approval_ref: str = "") -> str:
+    """dy7.12.6: offer the two-sided confirmation to one `sender_mismatch` reply held before slice G went live (`start`
+    runs only at collection time, so those replies were never offered it). Owner-run through
+    `correspondence_offer_address_change`, never from a sweep: the backlog is finite and replaying history without a
+    person's go is the one thing onboarding must not do. Reads stored columns only. Calls `start` unchanged, so every
+    guard slice G has (delegation, threading, evidence, collision, the change limit) still applies. Returns "offered"
+    (or "would_offer" without `apply`), or the reason nothing was written: already_offered, not_held, item_resolved,
+    case_closed, no_verified_address, later_verified_reply, question_answered_elsewhere, late_stage (reported only:
+    `start` would open an identity_conflict item) or start_refused (known only on `apply`). Lock order: application,
+    questions, message (016 section 5)."""
+    from workflow.models import AutomationPause
+
+    from config.backup import RESTORE_HOLD
+
+    from .inbound import ANSWERABLE
+    from .lapse import heard_from_since
+    from .messages import verified_address
+
+    seen = (
+        InboundMessage.objects.filter(pk=message_pk)
+        .values("application_id", "approved_message_id")
+        .first()
+    )
+    if seen is None or seen["application_id"] is None:
+        return "not_held"
+    with transaction.atomic():
+        application = Application.objects.select_for_update(of=("self",)).get(
+            pk=seen["application_id"]
+        )
+        questions = (
+            list(
+                Question.objects.select_for_update(of=("self",))
+                .filter(message_links__approved_message_id=seen["approved_message_id"])
+                .order_by("id")
+            )
+            if seen["approved_message_id"]
+            else []
+        )
+        message = InboundMessage.objects.select_for_update(of=("self",)).get(
+            pk=message_pk
+        )
+        if AddressChange.objects.filter(held_message=message).exists():
+            return "already_offered"
+        if (
+            (message.status, message.exception_reason)
+            != (InboundMessage.Status.EXCEPTION, "sender_mismatch")
+            or message.application_id != application.pk
+            or (message.application_id, message.approved_message_id)
+            != (seen["application_id"], seen["approved_message_id"])
+        ):
+            return "not_held"
+        if not StaffItem.objects.filter(
+            status=StaffItem.Status.OPEN,
+            reason_code="sender_mismatch",
+            dedupe_key=f"inbound:{message.public_id}",
+        ).exists():
+            return "item_resolved"
+        if (
+            application.stage in TERMINAL_STAGES
+            or identity_held(application)
+            or hard_bounce_open(application)
+            or AutomationPause.objects.filter(
+                subject_type="application", subject_id=application.public_ref
+            ).exists()
+            or AutomationPause.objects.filter(
+                subject_type=RESTORE_HOLD[0], subject_id=RESTORE_HOLD[1]
+            ).exists()
+        ):
+            return "case_closed"
+        if verified_address(application) is None:
+            return "no_verified_address"
+        if heard_from_since(application, message.received_at):
+            return "later_verified_reply"
+        if not message.approved_message_id:
+            return (
+                "start_refused"  # a first-generation thread: `start` never acts on it
+            )
+        if not any(question.status in ANSWERABLE for question in questions):
+            return "question_answered_elsewhere"
+        if late_stage(application):
+            return "late_stage"
+        if not apply:
+            return "would_offer"
+        change = start(message, application)
+        if change is None:
+            return "start_refused"
+        event(
+            application,
+            BACKFILL_EVENT,
+            {
+                "change": str(change.public_id),
+                "message": str(message.public_id),
+                "approval_ref": approval_ref,
+                "authority_version": authority.VERSION,
+            },
+            actor_ref=BACKFILL_ACTOR,
+        )
+    return "offered"

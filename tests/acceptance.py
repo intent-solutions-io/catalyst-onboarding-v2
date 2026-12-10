@@ -3078,6 +3078,19 @@ P6_SUPPORTING = {
         "test_pydanticai_boundary::test_nyf3_guard_3_ordinary_code_is_not_a_reference",
         "test_pydanticai_boundary::test_nyf3_guard_3_the_allowed_file_is_exempt_and_nothing_else_is",
     ],
+    "dy7.12.6 held mismatch replies held before slice G are offered the two-sided confirmation once, by an owner-run dry-run-first command (039 §3 Tier 1, §5 G)": [
+        "test_address_change::test_dy7126_a_dry_run_writes_nothing_and_reports_the_candidate",
+        "test_address_change::test_dy7126_apply_needs_an_approval_reference",
+        "test_address_change::test_dy7126_a_held_pre_g_reply_gets_exactly_one_offer_and_a_second_apply_is_a_no_op",
+        "test_address_change::test_dy7126_the_backfill_event_carries_the_approval_reference_and_actor",
+        "test_address_change::test_dy7126_a_change_already_started_for_the_message_is_never_offered_twice",
+        "test_address_change::test_dy7126_a_reply_no_longer_held_as_a_mismatch_is_not_offered",
+        "test_address_change::test_dy7126_a_resolved_staff_item_is_not_offered",
+        "test_address_change::test_dy7126_a_paused_case_is_not_offered",
+        "test_address_change::test_dy7126_a_later_trusted_reply_from_the_applicant_is_not_offered",
+        "test_address_change::test_dy7126_a_question_answered_elsewhere_is_not_offered",
+        "test_address_change::test_dy7126_a_late_stage_case_is_reported_and_opens_nothing",
+    ],
 }
 
 # Cases with no pytest evidence of their own: shown only by a live script (026 section 16).
