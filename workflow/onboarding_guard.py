@@ -141,7 +141,14 @@ def independent_disposition(scope, *, service_reply=False):
     data = read_receipt(key)
     if data is None:
         return HISTORY
-    if not receipts.verified(data, key, effect, timezone.now().timestamp()):
+    state = receipts.assess(data, key, effect, timezone.now().timestamp())
+    if state == receipts.EXPIRED:
+        # dy7.10.2: a well-formed positive that only aged out is an absence of current evidence, exactly as a
+        # missing receipt is. The row waits through the ledger's bounded source wait and resumes under the next
+        # scheduled publication. It never dispatches on the expired positive. A malformed, forged or contradicting
+        # receipt, or an operator hold, stays INVALID and is held.
+        return HISTORY
+    if state != receipts.OK:
         return INVALID
     return ""
 
