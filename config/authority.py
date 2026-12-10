@@ -34,6 +34,15 @@ inside the coordinator sweep. It never resends, resumes a pause or touches an id
 CATALYST_ITEM_RESOLVER_ENABLED is exactly "true" (default off), which the acting CTO sets after a census dry run;
 CATALYST_AGENT_DISABLED_ACTIONS stays a deny-only kill switch on top.
 
+Slice N (a28.9; same owner decision, 039 section 10.2 row 3) adds `run_standing_backfill`, class 2 (Tier 1): Bob runs the
+four existing owner backfills (`correspondence_retrust`, `settle_reviewed_replies`, `provisioning_setup_resume`,
+`correspondence_offer_address_change`) from the coordinator sweep, through the same service functions the owner commands
+call, under a standing approval reference that cites the owner directive (`workflow/standing_backfill.py`). It is a
+delegated call like slice M and runs as `agent:bob:standing_backfill`. It runs nothing unless
+CATALYST_STANDING_BACKFILL_ENABLED is exactly "true" (default off), which the acting CTO sets after a census dry run;
+CATALYST_AGENT_DISABLED_ACTIONS stays a deny-only kill switch on top. Bob never runs an `activate_*` command, erasure,
+restore, roles and grants, or anything in class 4.
+
 An action goes live only when the slice that implements it has shipped with its tests (`LIVE`). An action missing
 from the map is Tier 3: the default is a person, never silence.
 """
@@ -74,6 +83,9 @@ ACTIONS = {
     # a28.3 S1 (slice M, owner decision 2026-12-10): a moot staff item is resolved by Bob through the allow-list in
     # `correspondence.item_resolver`; a kind outside the list, and every identity-class kind, stays with a person.
     "resolve_delegated_item": (Tier.ADMINISTRATIVE, "M"),
+    # a28.9 (slice N, owner decision 2026-12-10, 039 section 10.2 row 3): Bob runs the four allow-listed owner backfills
+    # (`workflow.standing_backfill`) under a standing approval reference recorded in code, never one an agent minted.
+    "run_standing_backfill": (Tier.ADMINISTRATIVE, "N"),
     # 9kg.105 and 9kg.106 (slice J): an application with no claim fields goes to assessment with no evidence items, so the
     # routine policy asks for a work example instead of the case parking; unmatched mail is filed by rule.
     "proceed_without_claims": (Tier.ADMINISTRATIVE, "J"),
@@ -114,7 +126,7 @@ ACTIONS = {
 RETIRED_ACTIONS = frozenset({"acknowledge_correspondence", "ask_follow_up_question"})
 
 # Slices that have shipped with tests. An action whose slice is not here stays with a person until it ships.
-LIVE = frozenset({"A", "D", "E", "F", "G", "H", "J", "K", "L", "M"})
+LIVE = frozenset({"A", "D", "E", "F", "G", "H", "J", "K", "L", "M", "N"})
 
 # Reason codes the agent uses when it hands a case to a person (039 section 4), from the first generation's
 # exception summary plus technical codes.

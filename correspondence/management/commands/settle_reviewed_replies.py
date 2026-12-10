@@ -10,22 +10,17 @@ holds it, and unless `response_evidence_for` shows an accepted bound response or
 counted as `no_response_evidence`, apart from `still_owned`. It sends nothing.
 
 A dry run by default: it changes nothing and prints what `--apply` would do. `--apply` needs `--approval-ref`.
-Prints counts only, never an address, a subject or a name."""
+Prints counts only, never an address, a subject or a name. Bob runs the same step over the same candidates in the
+coordinator sweep under a standing reference (a28.9, `workflow.standing_backfill`); this command is unchanged."""
 
 import json
 import re
 from collections import Counter
 
 from django.core.management.base import BaseCommand, CommandError
-from django.db import transaction
 
-from applications.models import Application
-from correspondence.models import InboundMessage, StaffItem
-from correspondence.staff_items import REPLY_REVIEW_REASONS, settle_outcome
-
-
-class _DryRun(Exception):
-    pass
+from correspondence.staff_items import settle_waiting_reply
+from workflow import standing_backfill
 
 
 class Command(BaseCommand):
@@ -42,47 +37,13 @@ class Command(BaseCommand):
             raise CommandError(
                 "--apply needs --approval-ref: a short reference (letters, digits, . _ : # / -)"
             )
-        # The count before any change, the same in a dry run and in apply mode.
-        # Ids only: the derived text of each reply is never loaded here.
-        waiting = list(
-            InboundMessage.objects.filter(
-                status=InboundMessage.Status.AWAITING_PROCESSING
-            )
-            .order_by("pk")
-            .values_list("public_id", "application_id")
+        # The count before any change, the same in a dry run and in apply mode. Ids only: the derived text of each
+        # reply is never loaded here. The selection and the step are shared with Bob's standing backfill (a28.9).
+        waiting = standing_backfill.settle_waiting()
+        outcomes = Counter(
+            settle_waiting_reply(public_id, application_id, apply=apply)
+            for public_id, application_id in waiting
         )
-        outcomes = Counter()
-        for public_id, application_id in waiting:
-            key = f"inbound:{public_id}"
-            item = (
-                StaffItem.objects.filter(
-                    dedupe_key=key,
-                    reason_code__in=REPLY_REVIEW_REASONS,
-                    status=StaffItem.Status.RESOLVED,
-                )
-                .order_by("-pk")
-                .first()
-            )
-            if item is None:
-                outcomes["no_resolved_review"] += 1
-                continue
-            try:
-                with transaction.atomic():
-                    # Lock order: the application, then the message (settle_outcome locks the message). A running
-                    # agent_reply or process_reply takes them in that order, and the settle event insert needs the
-                    # application's key-share lock, so message-first here could deadlock with it.
-                    if application_id is not None:
-                        list(
-                            Application.objects.select_for_update()
-                            .filter(pk=application_id)
-                            .values_list("pk", flat=True)
-                        )
-                    outcome = settle_outcome(item)
-                    if not apply:
-                        raise _DryRun
-            except _DryRun:
-                pass
-            outcomes[outcome if outcome != "not_applicable" else "not_awaiting"] += 1
         self.stdout.write(
             json.dumps(
                 {

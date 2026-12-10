@@ -533,14 +533,23 @@ def stopped_by_outage(request) -> bool:
     return ended is not None and ended.data.get(field) == value
 
 
-def resume_after_outage(request_pk: int, *, apply: bool, approval_ref: str = "") -> str:
+def resume_after_outage(
+    request_pk: int,
+    *,
+    apply: bool,
+    approval_ref: str = "",
+    actor_ref: str = RESUME_ACTOR,
+    actor_type: str = ApplicationEvent.ActorType.SYSTEM,
+) -> str:
     """One request the mail-host outage stopped at `provisioning_setup_needs_staff`: open one new round and resolve
     the item, or say why not. The new round is an ordinary one (a new password, the login check, the welcome to the
     verified address); it waits by itself while the host is still down. Nothing is opened for a request that staff
     stopped, that has a round in progress, whose item is closed, or that stopped for any other reason. Returns the
     outcome as a code; with `apply` false it changes nothing. Applying needs the approval reference (a plain label):
     it is stored as the resolution's note and on the event. The round opened here is one beyond
-    `CATALYST_SETUP_INVITE_MAX_SERIES`, once per owner run: that bound counts rounds the system opens by itself."""
+    `CATALYST_SETUP_INVITE_MAX_SERIES`, once per owner run: that bound counts rounds the system opens by itself.
+    Two callers: the owner command (the defaults) and Bob's standing backfill (a28.9, `workflow.standing_backfill`), which
+    passes its own actor and its standing reference and adds its own limit of one resume per request."""
     from correspondence.models import StaffItem
     from correspondence.staff_items import resolve_item
 
@@ -577,16 +586,16 @@ def resume_after_outage(request_pk: int, *, apply: bool, approval_ref: str = "")
             return f"held_{problem}"
         if not apply:
             return "would_resume"
-        setup = open_setup(request, RESUME_ACTOR)
+        setup = open_setup(request, actor_ref)
         if setup is None:
             return "recipient_not_usable"
         for item in items:
             resolve_item(
                 item,
                 code=RESUMED,
-                actor_ref=RESUME_ACTOR,
+                actor_ref=actor_ref,
                 note=approval_ref,
-                actor_type=ApplicationEvent.ActorType.SYSTEM,
+                actor_type=actor_type,
             )
         core.record(
             application,
@@ -596,6 +605,7 @@ def resume_after_outage(request_pk: int, *, apply: bool, approval_ref: str = "")
                 "series": setup.series,
                 "approval_ref": approval_ref,
             },
-            RESUME_ACTOR,
+            actor_ref,
+            actor_type=actor_type,
         )
         return "resumed"

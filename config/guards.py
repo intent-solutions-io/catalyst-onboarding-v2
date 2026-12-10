@@ -764,6 +764,13 @@ def decision_problems(settings, environ: Mapping[str, str]) -> list[str]:
         problems.append(
             "CATALYST_ITEM_RESOLVER_ENABLED must be true or false"
         )  # a28.3: a typo never enables it
+    if environ.get("CATALYST_STANDING_BACKFILL_ENABLED", "false") not in (
+        "true",
+        "false",
+    ):
+        problems.append(
+            "CATALYST_STANDING_BACKFILL_ENABLED must be true or false"
+        )  # a28.9: a typo never enables it
     policy = getattr(settings, "CATALYST_SELECTION_POLICY", "")
     if policy and not re.fullmatch(r"SP-[A-Z0-9]{1,8}-[0-9]{1,4}", policy):
         problems.append(

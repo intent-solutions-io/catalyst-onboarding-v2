@@ -240,7 +240,13 @@ def _owned_by_pending_work(message) -> bool:
     ).exists()
 
 
-def settle_outcome(item) -> str:
+def settle_outcome(
+    item,
+    *,
+    actor_ref: str = "settle_reviewed_reply",
+    actor_type=ApplicationEvent.ActorType.SYSTEM,
+    approval_ref: str = "",
+) -> str:
     """Settle a reply to `processed` once its last review duty is resolved, and say what happened (bbl.1).
 
     Returns `settled`, `not_applicable` (not a reply review item, or the reply no longer awaits processing),
@@ -249,7 +255,8 @@ def settle_outcome(item) -> str:
     and unless `reply_review.response_evidence_for` shows an accepted bound response or a staff-recorded
     `informational_no_response`: a review resolved as "answered" with no accepted send behind it must stay
     visible as actionable. Sends nothing. Runs in its own atomic block (a savepoint inside the caller's), with
-    the message row locked before any check."""
+    the message row locked before any check. The defaults record the system actor the step always had; Bob's standing
+    backfill (a28.9) passes its own actor and its standing reference, which the event then carries."""
     from django.db.models.functions import Now
 
     from . import reply_review
@@ -289,13 +296,75 @@ def settle_outcome(item) -> str:
             event(
                 message.application,
                 "reply_settled_after_review",
-                {"message": str(message.public_id), "item": str(item.public_id)},
-                actor_type=ApplicationEvent.ActorType.SYSTEM,
-                actor_ref="settle_reviewed_reply",
+                {
+                    "message": str(message.public_id),
+                    "item": str(item.public_id),
+                    **({"approval_ref": approval_ref} if approval_ref else {}),
+                },
+                actor_type=actor_type,
+                actor_ref=actor_ref,
             )
     # No journal entry of its own: a restore replays `staff_item_resolved` through `resolve_item`, which
     # settles the reply again from the same conditions.
     return "settled"
+
+
+class _DryRun(Exception):
+    """Rolls the dry run's savepoint back after the outcome is known."""
+
+
+def settle_waiting_reply(
+    public_id,
+    application_id,
+    *,
+    apply: bool,
+    actor_ref: str = "settle_reviewed_reply",
+    actor_type=ApplicationEvent.ActorType.SYSTEM,
+    approval_ref: str = "",
+) -> str:
+    """One reply still `awaiting_processing`: settle it when its review item is resolved and nothing else owns it
+    (`settle_outcome`), or say why not. The one step the owner's `settle_reviewed_replies` command and Bob's standing
+    backfill (a28.9) both run. Returns `settled`, `still_owned`, `no_response_evidence`, `not_awaiting` (the reply no
+    longer awaits processing) or `no_resolved_review`. Without `apply` it computes the same outcome and writes nothing
+    (the savepoint is rolled back). Sends nothing."""
+    from django.db import transaction
+
+    from applications.models import Application
+
+    key = f"inbound:{public_id}"
+    item = (
+        StaffItem.objects.filter(
+            dedupe_key=key,
+            reason_code__in=REPLY_REVIEW_REASONS,
+            status=StaffItem.Status.RESOLVED,
+        )
+        .order_by("-pk")
+        .first()
+    )
+    if item is None:
+        return "no_resolved_review"
+    try:
+        with transaction.atomic():
+            # Lock order: the application, then the message (settle_outcome locks the message). A running
+            # agent_reply or process_reply takes them in that order, and the settle event insert needs the
+            # application's key-share lock, so message-first here could deadlock with it.
+            if application_id is not None:
+                list(
+                    Application.objects.select_for_update()
+                    .filter(pk=application_id)
+                    .values_list("pk", flat=True)
+                )
+            outcome = settle_outcome(
+                item,
+                actor_ref=actor_ref,
+                actor_type=actor_type,
+                approval_ref=approval_ref,
+            )
+            if not apply:
+                raise _DryRun
+    except _DryRun:
+        pass
+    return outcome if outcome != "not_applicable" else "not_awaiting"
 
 
 def settle_reviewed_reply(item) -> bool:

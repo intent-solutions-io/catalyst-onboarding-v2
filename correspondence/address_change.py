@@ -637,11 +637,20 @@ BACKFILL_EVENT = "address_change_offered_backfill"
 BACKFILL_ACTOR = "owner_command:correspondence_offer_address_change"
 
 
-def offer_for_held(message_pk: int, *, apply: bool, approval_ref: str = "") -> str:
+def offer_for_held(
+    message_pk: int,
+    *,
+    apply: bool,
+    approval_ref: str = "",
+    actor_ref: str = BACKFILL_ACTOR,
+    actor_type: str = ApplicationEvent.ActorType.SYSTEM,
+) -> str:
     """dy7.12.6: offer the two-sided confirmation to one `sender_mismatch` reply held before slice G went live (`start`
-    runs only at collection time, so those replies were never offered it). Owner-run through
-    `correspondence_offer_address_change`, never from a sweep: the backlog is finite and replaying history without a
-    person's go is the one thing onboarding must not do. Reads stored columns only. Calls `start` unchanged, so every
+    runs only at collection time, so those replies were never offered it). Run by the owner through
+    `correspondence_offer_address_change` and, since a28.9 (the owner directive of 2026-12-10, 039 section 10.2 row 3),
+    by Bob's standing backfill in the coordinator sweep (`workflow.standing_backfill`), which passes its own actor and
+    its standing reference. Replaying history without a recheck is the one thing onboarding must not do, so every
+    predicate below is read again from the case as it stands now, under the locks. Reads stored columns only. Calls `start` unchanged, so every
     guard slice G has (delegation, threading, evidence, collision, the change limit) still applies. Returns "offered"
     (or "would_offer" without `apply`), or the reason nothing was written: already_offered, not_held, item_resolved,
     case_closed, no_verified_address, later_verified_reply, not_eligible, question_answered_elsewhere, late_stage and
@@ -740,6 +749,7 @@ def offer_for_held(message_pk: int, *, apply: bool, approval_ref: str = "") -> s
                 "approval_ref": approval_ref,
                 "authority_version": authority.VERSION,
             },
-            actor_ref=BACKFILL_ACTOR,
+            actor_type=actor_type,
+            actor_ref=actor_ref,
         )
     return "offered"

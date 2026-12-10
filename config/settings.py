@@ -796,6 +796,13 @@ if set(CATALYST_AGENT_DISABLED_ACTIONS) - DELEGATION_ACTIONS.keys() - RETIRED_AC
 CATALYST_ITEM_RESOLVER_ENABLED = (
     os.environ.get("CATALYST_ITEM_RESOLVER_ENABLED", "false") == "true"
 )
+# a28.9: Bob's standing backfill step (workflow.standing_backfill, action `run_standing_backfill`) runs nothing unless this
+# positive switch is exactly "true" (anything else, or unset, is off; config.guards refuses a value that is not "true" or
+# "false"). It is checked before the matrix and the deny-only list above, which stay a kill switch on top. The acting CTO
+# sets it after reviewing the dry-run census (`catalyst_standing_backfill_census`) and records it on the bead.
+CATALYST_STANDING_BACKFILL_ENABLED = (
+    os.environ.get("CATALYST_STANDING_BACKFILL_ENABLED", "false") == "true"
+)
 CATALYST_QUALIFICATION_AUTHORITY = (
     os.environ.get("CATALYST_QUALIFICATION_AUTHORITY", "").strip() or None
 )

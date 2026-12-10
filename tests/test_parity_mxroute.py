@@ -1514,3 +1514,110 @@ def test_mailbox_hold_after_login_prevents_welcome_and_recovers(
     run_worker()
     assert len(mail.outbox) == before + 1
     assert Application.objects.get(pk=app.pk).stage == "active"
+
+
+# --- a28.9: Bob runs `provisioning_setup_resume` from the coordinator sweep, once per request -------------------------------
+
+
+def bob_sweep(settings):
+    """One standing-backfill sweep with the switch on and nothing denied, as the reconcile sweep runs it."""
+    from workflow import standing_backfill
+
+    settings.CATALYST_STANDING_BACKFILL_ENABLED = True
+    settings.CATALYST_AGENT_DISABLED_ACTIONS = ()
+    return dict(standing_backfill.sweep())
+
+
+def test_a289_bob_resumes_a_setup_the_outage_stopped_as_bob_and_the_round_is_a_ledger_row(
+    otp, runtime_agent, monkeypatch, settings
+):
+    from workflow import standing_backfill
+
+    app, request = stopped(otp, monkeypatch, settings, "imap_unreachable")
+    sent_before = len(mail.outbox)
+    calls_before = len(otp.stub.calls)
+    assert (
+        standing_backfill.sweep(dry_run=True)["provisioning_setup_resume:would_resume"]
+        == 1
+    )
+    assert (
+        setups(request) == [("one_time_password", "superseded")] * 2
+    )  # a dry run writes nothing
+    result = bob_sweep(settings)
+    assert result["provisioning_setup_resume:resumed"] == 1
+    item = StaffItem.objects.get(application=app, reason_code=credentials.ITEM_SETUP)
+    assert (
+        item.status == "resolved"
+        and item.resolution.resolution_code == "resumed_after_outage"
+        and item.resolution.resolved_by == standing_backfill.ACTOR
+    )
+    resumed = app.events.get(kind="provisioning_setup_resumed")
+    assert (
+        resumed.actor_ref == standing_backfill.ACTOR and resumed.actor_type == "agent"
+    )
+    assert resumed.data["approval_ref"] == standing_backfill.STANDING_APPROVAL
+    # the sweep enqueued the round on the ledger; it sent and called nothing itself
+    assert len(mail.outbox) == sent_before and len(otp.stub.calls) == calls_before
+    assert welcome_action().status == "queued"
+    assert setups(request)[-1][0] == "one_time_password" and len(setups(request)) == 3
+    # nothing twice: the item is resolved and a round is live
+    again = bob_sweep(settings)
+    assert not any(key.startswith("provisioning_setup_resume:") for key in again)
+    assert len(setups(request)) == 3
+    run_worker()  # the ordinary round: a new password, the login check, the welcome, through the worker's own gates
+    assert (
+        setups(request)[-1] == ("one_time_password", "completed")
+        and len(mail.outbox) == sent_before + 1
+    )
+    assert Application.objects.get(pk=app.pk).stage == "active"
+
+
+def test_a289_bob_leaves_a_setup_stopped_for_another_reason_to_a_person(
+    otp, runtime_agent, monkeypatch, settings
+):
+    app, request = stopped(otp, monkeypatch, settings, "failed")
+    assert bob_sweep(settings)["provisioning_setup_resume:not_stopped_by_outage"] == 1
+    assert setups(request) == [("one_time_password", "superseded")] * 2
+    assert not app.events.filter(kind="provisioning_setup_resumed").exists()
+    assert (
+        StaffItem.objects.filter(
+            application=app, reason_code=credentials.ITEM_SETUP, status="open"
+        ).count()
+        == 1
+    )
+
+
+def test_a289_bob_resumes_a_request_at_most_once_while_the_owner_still_can(
+    otp, runtime_agent, monkeypatch, settings
+):
+    from django.db import transaction
+
+    app, request = stopped(otp, monkeypatch, settings, "imap_unreachable")
+    assert bob_sweep(settings)["provisioning_setup_resume:resumed"] == 1
+    # the resumed round ends in another outage stop: superseded for the outage, bounded rounds spent, the item opens again
+    with transaction.atomic():
+        application, locked = core.lock(app.pk, request.pk)
+        live = locked.setups.order_by("-series").first()
+        credentials._supersede_and_reopen(live, locked, "test", password_welcome.OUTAGE)
+    assert (
+        StaffItem.objects.filter(
+            application=app, reason_code=credentials.ITEM_SETUP, status="open"
+        ).count()
+        == 1
+    )
+    rounds = len(setups(request))
+    second = bob_sweep(settings)
+    assert second["provisioning_setup_resume:already_resumed_once"] == 1
+    assert "provisioning_setup_resume:resumed" not in second
+    assert len(setups(request)) == rounds
+    assert app.events.filter(kind="provisioning_setup_resumed").count() == 1
+    assert (
+        StaffItem.objects.filter(
+            application=app, reason_code=credentials.ITEM_SETUP, status="open"
+        ).count()
+        == 1
+    )  # a second outage stop is a person's
+    # the owner's own command is unchanged: it can still resume this request on its own go
+    assert (
+        password_welcome.resume_after_outage(request.pk, apply=False) == "would_resume"
+    )

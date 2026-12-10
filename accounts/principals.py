@@ -84,6 +84,7 @@ def delegated(action):
         "confirm_question_outcome",
         "accept_confirmed_address_change",
         "resolve_delegated_item",
+        "run_standing_backfill",
     }:
         return agents.filter(groups__name="Correspondence decision-maker").exists()
     return False
