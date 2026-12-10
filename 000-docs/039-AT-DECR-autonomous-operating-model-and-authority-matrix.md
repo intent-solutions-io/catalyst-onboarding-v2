@@ -7,9 +7,10 @@ Deployment and effective production policy are recorded separately.
 | Field | Value |
 |---|---|
 | Document | 039-AT-DECR-autonomous-operating-model-and-authority-matrix |
-| Date | 2026-12-02 |
-| Decided by | The owner, in the working session of 2026-12-02 |
-| Status | Decided December 2. Section 5 records the slice design. Section 9 reconciles the merged code at PR #239, including independently gated services. Production activation requires separate evidence. |
+| Version | 2.0.0 (2026-12-10: authority organised around the owner's four classes, sections 3 and 10; production profile snapshot, section 11; promotion criteria, section 12; 1.x was the tier-only record with slices A to L) |
+| Date | 2026-12-02 (revised 2026-12-10) |
+| Decided by | The owner, in the working session of 2026-12-02; the four classes are the owner's directive of 2026-12-10, item 8; sections 11 and 12 are the acting CTO's, under the 2026-12-10 delegation |
+| Status | Decided December 2. Section 3 maps the tiers to the four classes. Section 5 records the slice design. Section 9 reconciles the merged code through slice L. Section 11 is a dated snapshot, not live state. Production activation requires separate evidence. |
 | Amends | P5-D-11 (automatic closure), P5-D-8 (withdrawal from email intent), the first-generation routine refusal (`record_routine_admit`), POL-05 in `011` section 5, D-10 (one recorded exception, section 7) |
 | Epic | Beads `t1x`, "Make Catalyst resolve routine onboarding work without the owner" |
 | Classification | Public repository: reason codes and counts only; no applicant data, hosts, paths or message content |
@@ -22,6 +23,12 @@ of a defect or a missing workflow, not because a judgment was needed. The routin
 for staff", every unknown path became a staff item, and the only staff identity was the owner.
 
 This record names the agent, fixes what it may do on its own, and states what stays with a person.
+
+On 2026-12-10 (directive item 8) the owner reduced the question to four classes of decision and set the goal:
+**automate classes 1 to 3 as fully as is safe, and bring a person in only for class 4.** Section 3 defines the
+classes and maps the December 2 tiers and slices onto them. Section 10 lists class 4 and the backlog that moves
+work out of human queues. Section 11 records the effective production profile as a dated snapshot, and section 12
+the criteria on which an activation level is promoted without a new owner decision.
 
 ## 2. The agent
 
@@ -40,17 +47,40 @@ This record names the agent, fixes what it may do on its own, and states what st
   reuses the model call (`run_checked`), the routine policy, clarification, reply interpretation and the application
   services. It is not a coding agent operating the live workflow (D-10).
 
-## 3. The tiers
+## 3. The four classes and the tiers
 
-| Tier | Name | The agent may | Examples |
+The owner's four classes (directive of 2026-12-10, item 8) say who decides. The tiers of this record's first
+version, and `config/authority.py`, say what the agent may do; both are kept, and every tier maps to exactly one
+class.
+
+| Class | Name | Who decides | Tier in `config/authority.py` |
 |---|---|---|---|
-| 0 | Autonomous technical operations | Act without individual approval | Retry safe internal jobs; recover failed assessments; detect stalled workflows; reconcile migration records; process inbound mail; check signing status; detect missing assessment jobs; diagnose infrastructure failures; reconcile an uncertain external operation before another attempt |
-| 1 | Autonomous administrative operations | Act without individual approval | Acknowledge mail; schedule approved reminders; ask relevant follow-up questions; answer from approved documentation; process authenticated voluntary withdrawals; administratively expire inactive applications; start verification challenges; resume interrupted workflows; correct non-security operational inconsistencies through approved services |
-| 2 | Delegated onboarding operations | Act within the established criteria | Judge whether required information is complete; apply the established community criteria; advance an eligible applicant through authorized stages; issue approved NDA invitations; check User Agreement prerequisites; coordinate profile completion; route to the right community path |
-| 3 | Human judgment | Prepare, never decide | Unresolved identity conflicts; credible fraud or security concerns; requests to change legal agreements; novel legal interpretation; compensation; binding commercial commitments; policy exceptions; employment or contractor selection or rejection; unresolved material conflicts in evidence; anything outside established authority |
+| 1 | Deterministic system operations | The system. A fixed rule or predicate decides; no judgment is involved. Bob and the worker act without individual approval. | 0 |
+| 2 | Routine administrative operations | Bob, by established procedure and approved wording. No individual approval. | 1 |
+| 3 | Delegated operational judgment | Bob, within the established criteria and the activation level the owner or acting CTO has set. The policy's exclusions, caps and pauses bound the consequences, and the model never decides alone. | 2 |
+| 4 | Exceptional decisions requiring actual executive, legal, security or human authority | A person with that authority. Bob prepares, never decides, and an unlisted action defaults here. | 3 (and the items in section 10 that no matrix entry names) |
+
+| Tier | Name | Class | The agent may | Examples |
+|---|---|---|---|---|
+| 0 | Autonomous technical operations | 1 | Act without individual approval | Retry safe internal jobs; recover failed assessments; detect stalled workflows; reconcile migration records; process inbound mail; check signing status; detect missing assessment jobs; diagnose infrastructure failures; reconcile an uncertain external operation before another attempt |
+| 1 | Autonomous administrative operations | 2 | Act without individual approval | Acknowledge mail; schedule approved reminders; ask relevant follow-up questions; answer from approved documentation; process authenticated voluntary withdrawals; administratively expire inactive applications; start verification challenges; resume interrupted workflows; correct non-security operational inconsistencies through approved services |
+| 2 | Delegated onboarding operations | 3 | Act within the established criteria | Judge whether required information is complete; apply the established community criteria; advance an eligible applicant through authorized stages; issue approved NDA invitations; check User Agreement prerequisites; coordinate profile completion; route to the right community path |
+| 3 | Human judgment | 4 | Prepare, never decide | Unresolved identity conflicts; credible fraud or security concerns; requests to change legal agreements; novel legal interpretation; compensation; binding commercial commitments; policy exceptions; employment or contractor selection or rejection; unresolved material conflicts in evidence; anything outside established authority |
 
 Tier 2 covers community participation and training access only. Employment, contractor selection, commercial
 partnership approval and similar consequential decisions are Tier 3.
+
+How to read the mapping:
+
+- The tier is the code identifier and the class is the governance question. A class does not change what a tier
+  permits, and neither does a deterministic implementation lower an action's tier: slices K and L run as fixed
+  worker policies, yet stay Tier 2 (class 3) because they issue agreements, release mailboxes and requeue held
+  work. Moving an action between tiers is a change to the matrix version, with its own test.
+- Class 4 is wider than Tier 3. Tier 3 is what the matrix lists or defaults to. Section 10 adds the items that sit
+  outside the matrix, such as erasure, mail-hold clearance and restore, which have their own owner-run commands and
+  grants.
+- A class-3 action runs only at an activation level an owner or the acting CTO has set (section 11) and only
+  while its slice is live. Promotion of a level follows section 12.
 
 The executable form is `config/authority.py` (version 1). An action missing from its map is Tier 3. Its permission function
 requires a listed slice in `LIVE` and a tier below 3. Section 9 identifies which services consult that function.
@@ -66,21 +96,21 @@ A problem is not escalated merely because the software lacks a workflow for it; 
 
 ## 5. Slices and what each unlocks
 
-This was the December 2 implementation plan. Section 9 controls current interpretation of slice availability.
+This was the December 2 implementation plan, with slices K and L added by a28.5 and bbl.12. The Class column maps each slice's actions to the four classes of section 3 (by tier). Section 9 controls current interpretation of slice availability.
 
-| Slice | Content | Unlocks (actions in `config/authority.py`) |
-|---|---|---|
-| A | This record, the authority map, the agent account, the `agent` actor type | The identity and records every later slice uses |
-| B | Injection markers that tell technical prose from instructions; a versioned marker set | `reassess_on_new_marker_set` |
-| C | Model timeout 120 s with a 480 s lease; provider failures re-queue on a widening schedule for up to 24 h before any staff item, never a negative assessment | `requeue_provider_failure`, `recover_failed_assessment` |
-| D | Imported first-generation cases join the normal path; `legacy_review_stale` split from `no_adopted_version` | `reprepare_legacy_review`, `routine_admit` for imports |
-| E | Verification re-sent automatically to the limit; closure `verification_incomplete` and `inactive` after quiet periods (never a decline, reapplying allowed); emailed withdrawal intent sends the confirmation link | `resend_verification`, `close_verification_incomplete`, `close_inactive`, `send_withdrawal_confirmation` |
-| F | Approved knowledge base; intent classification; checked answers; materiality of partial answers | `answer_from_knowledge_base`, `judge_answer_materiality`, `confirm_question_outcome` (`acknowledge_correspondence` and `ask_follow_up_question` were retired by a28.5, section 9) |
-| G | Address change confirmed through the verified address | `challenge_new_address`, `accept_confirmed_address_change` |
-| H | `coordinate_case`, the 15-minute reconciler, extended aged-wait health, metrics, the daily owner digest, the per-case communication timeline | `reconcile_case`, `requeue_missing_assessment`, `resume_interrupted_workflow` |
-| I | The directive's scenarios as synthetic eval fixtures across A to H | None (evidence) |
-| K | The system-run onboarding actions in the one matrix (a28.5) | `issue_nda`, `issue_user_agreement`, `countersign_agreement`, `release_mailbox`, `deliver_one_time_password` |
-| L | Bob releases a held row once its stated cause no longer holds (bbl.12) | `release_held_wait` |
+| Slice | Class | Content | Unlocks (actions in `config/authority.py`) |
+|---|---|---|---|
+| A | none | This record, the authority map, the agent account, the `agent` actor type | The identity and records every later slice uses |
+| B | 1 | Injection markers that tell technical prose from instructions; a versioned marker set | `reassess_on_new_marker_set` |
+| C | 1 | Model timeout 120 s with a 480 s lease; provider failures re-queue on a widening schedule for up to 24 h before any staff item, never a negative assessment | `requeue_provider_failure`, `recover_failed_assessment` |
+| D | 1, 3 | Imported first-generation cases join the normal path; `legacy_review_stale` split from `no_adopted_version` | `reprepare_legacy_review`, `routine_admit` for imports |
+| E | 2 | Verification re-sent automatically to the limit; closure `verification_incomplete` and `inactive` after quiet periods (never a decline, reapplying allowed); emailed withdrawal intent sends the confirmation link | `resend_verification`, `close_verification_incomplete`, `close_inactive`, `send_withdrawal_confirmation` |
+| F | 2, 3 | Approved knowledge base; intent classification; checked answers; materiality of partial answers | `answer_from_knowledge_base`, `judge_answer_materiality`, `confirm_question_outcome` (`acknowledge_correspondence` and `ask_follow_up_question` were retired by a28.5, section 9) |
+| G | 2, 3 | Address change confirmed through the verified address | `challenge_new_address`, `accept_confirmed_address_change` |
+| H | 1, 2 | `coordinate_case`, the 15-minute reconciler, extended aged-wait health, metrics, the daily owner digest, the per-case communication timeline | `reconcile_case`, `requeue_missing_assessment`, `resume_interrupted_workflow` |
+| I | none | The directive's scenarios as synthetic eval fixtures across A to H | None (evidence) |
+| K | 3 | The system-run onboarding actions in the one matrix (a28.5) | `issue_nda`, `issue_user_agreement`, `countersign_agreement`, `release_mailbox`, `deliver_one_time_password` |
+| L | 3 | Bob releases a held row once its stated cause no longer holds (bbl.12) | `release_held_wait` |
 
 ## 6. Amendments
 
@@ -131,7 +161,7 @@ participation, the authorized operating profile and each service's prerequisites
 | J · 1 and 0 | `proceed_without_claims` (1), `file_unmatched_mail` (0) | `assessments/collection.py`, `correspondence/inbound.py` and the coordinator consult these entries (#234). Absence of claims permits a request for evidence. Filing unmatched mail establishes neither identity nor resolution. |
 | K · 2 | `issue_nda`, `issue_user_agreement`, `countersign_agreement`, `release_mailbox`, `deliver_one_time_password` | a28.5. The worker policies that issue the NDA and User Agreement (`agreements/handlers.py`, `agreements/completion.py`), countersign approved agreements (`agreements/countersign.py`), release and approve the derived mailbox (`provisioning/auto_release.py`) and deliver the one-time password to the applicant's own verified address (`provisioning/password_welcome.py`) ran with no matrix entry, which left them at Tier 3 on paper while section 3 lists issuing approved agreements and advancing an eligible applicant as Tier 2. They are Bob's Tier 2 actions. Each service consults `config.authority.system_permitted` at its effect boundary and waits (held, or queued for a recheck) when the matrix refuses; the deny-only `CATALYST_AGENT_DISABLED_ACTIONS` also binds them. Their activation settings, prerequisites and guards are unchanged, and no account grant authorizes them (`principals.delegated` refuses them). Recorded actors are unchanged strings that the matrix maps to Bob: `pending_action:<id>` on the ledger kinds `issue_nda`, `advance_agreements`, `countersign_agreement` and `provision_welcome_password`, and `auto-release` on the release and approval, resolve through `config.authority.accountable_actor` to `agent:bob:<policy>` (`issue_nda`, `issue_user_agreement`, `countersign`, `auto_release`, `password_welcome`). The strings stay because the duplicate-onboarding guards, post-restore reads and rows written before this change match them. The countersignature is the existing counsel-approved owner rule; it signs for no other agreement and adds no signing authority. Delivering the first credential to the applicant is the existing one-time delivery; no credential is shown to staff or to Bob's account, and credential disclosure otherwise stays Tier 3 by default. |
 | L · 2 | `release_held_wait` | bbl.12, by the owner decision of 2026-12-10 ("as autonomous as possible in regards to bob"), which resolves the question the design had reserved. A row the ledger held as `onboarding_history_wait_exceeded`, or held as `outside_authority` by the a28.5 services, is requeued by one function (`workflow/release_held.py`) that the owner's dry-run-first command `release_wait_exceeded` and Bob's step in the coordinator sweep (`assessments/coordinator.py`) both run. It is a deterministic step, never a model decision, and the worker still re-guards at dispatch. A wait-exceeded row is released only when the guard's read-only receipt lookup now finds a current receipt for that row's own scope (a missing receipt never establishes absence, and there is no attestation override); an `outside_authority` row only when `config.authority.system_permitted` passes again. A terminal case, an automation pause, the custodian's `IMMEDIATE_HOLD` and a kind with no handler refuse, as does a stopped case, an open identity hold or a live sibling (a queued, running or older releasable row for the same obligation). The release locks the application, then the row, compares and sets on the held status and cause, requeues (never DONE), and records an event (`source_wait_released` or `authority_hold_released`) with actor `agent:bob:held_release` and the standing approval reference recorded in code. One `agent_wait_exceeded` item per case (key `held_wait:<case>`, left out of `blocking_items` and so out of the staff-item mail holds, and out of the onboarding history evidence checks through `holding_items`; checks that count any open item, such as the CRM projection and the erasure mail hold, still see it) names Bob as owner while a wait-exceeded row is held and is resolved when none remains; the owner gets a second item only when a release is refused for a reason other than an absent receipt, or when the row has stayed held past `CATALYST_HELD_WAIT_ESCALATE_SECONDS` (seven days by default). `system_health` reports `held_wait_without_item` for a held row with no open item. The deny-only `CATALYST_AGENT_DISABLED_ACTIONS` also binds it, and then the case goes to the owner. |
-| Reserved · 3 | `decline_application`, `change_agreement_terms`, `interpret_agreement_terms`, `resolve_identity_conflict`, `act_on_fraud_or_security_concern`, `employment_or_contractor_selection`, `compensation_or_commercial_commitment`, `policy_exception`, `resolve_material_evidence_conflict` | All are refused by this map. Policy reserves each to an authorized human; this row establishes the map result only. Community admission grants no authority to engage a worker or bind the company. |
+| Reserved · 3 (class 4) | `decline_application`, `change_agreement_terms`, `interpret_agreement_terms`, `resolve_identity_conflict`, `act_on_fraud_or_security_concern`, `employment_or_contractor_selection`, `compensation_or_commercial_commitment`, `policy_exception`, `resolve_material_evidence_conflict` | All are refused by this map. Policy reserves each to an authorized human; this row establishes the map result only. Community admission grants no authority to engage a worker or bind the company. |
 
 Base routine and correspondence levels default to zero. Off, shadow and act have different effects;
 `config/guards.py` validates acting profiles. The coordinator writes an agent event; routine admission
@@ -140,6 +170,110 @@ writes a versioned system-policy event. Preserve that difference when classifyin
 excludes the agent from human mailbox-hold clearance. Clearance covers one case, message and hold;
 separate legal, security, identity, withdrawal, eligibility and pause conditions remain binding.
 The [A05 enforcement map](000-aars/095-AA-AACR-remediation-a05-bob-authority-and-case-ownership.md) records principal, final service, revocation and recovery for each action. Source availability in LIVE is an upper bound. The deployed profile, current database grants and case evidence govern each operation.
+
+## 10. Class 4 and the automation backlog
+
+### 10.1 What stays with a person (class 4)
+
+Bob and the worker never decide these. Each is a hand-off with the facts, the policy and a recommendation
+(section 4), not a defect to automate away. The acting CTO's delegation of 2026-12-10 does not extend to
+legally binding acts or applicant-facing wording, which keep their own owner go.
+
+| Class 4 item | Enforcement today |
+|---|---|
+| Legal terms and template approvals | `change_agreement_terms` and `interpret_agreement_terms` are Tier 3. Agreement texts and the inventory are approved by the owner with counsel (POL-07). Bob sends approved wording; approving it is a person's act. |
+| Identity conflicts | `resolve_identity_conflict` is Tier 3. An open identity hold binds every automatic release (slice L refuses). |
+| Erasure | Case-specific authority, owner-run commands and recorded receipts (`011` section 4.6, A11). Automatic destruction stays disabled. |
+| Mail-hold clearance | One case, one message and one hold, by an eligible human. The agent has no override (PR #237; section 9). |
+| Sensitive adverse decisions: decline, adverse notices, declined agreements | `decline_application` is Tier 3. The approved decline-notice wording (D-55) authorizes the text, never Bob to decline. A declined agreement is never reissued by Bob. |
+| Sanctions | No matrix entry. An unlisted action is Tier 3. |
+| New model or provider purposes | Each purpose, term change or provider needs its own recorded approval (`011` section 4.6, December 9 decision). The model never authorizes a consequential act (section 8). |
+| Irreversible effects without delegated authority | Every effect is classified in `workflow/effects.py`. An action the matrix does not list is Tier 3. |
+| Roles and grants | Staff accounts, groups and direct grants are owner-run (POL-13). No account grant authorizes a system-run action (`accounts.principals.delegated` refuses them). |
+| Restore and key-leak response | The restore hold and replay (`config/post_restore.py`) and any key rotation need their own recorded go per incident. `act_on_fraud_or_security_concern` is Tier 3. |
+
+The rest of Tier 3 in section 3 (compensation and commercial commitments, employment or contractor selection,
+policy exceptions, unresolved material evidence conflicts) is class 4 as well.
+
+### 10.2 The goal for classes 1 to 3, and the backlog
+
+The owner's goal (2026-12-10, item 8) is that classes 1 to 3 run without a person: a human queue that holds a
+class 1 to 3 item is a defect to remove, not a duty to staff. Every item below stays inside its class, keeps the
+duplicate-onboarding rule of the December 6 decision, and ships behind the matrix, the deny-only
+`CATALYST_AGENT_DISABLED_ACTIONS` and a synthetic test. The list is the 2026-12-10 plan, open and undelivered
+when this version was written; the beads are the state.
+
+| Order | Work (by title) | Class |
+|---|---|---|
+| 1 | Let Bob resolve agent-resolvable staff items through a delegated resolver bound to an allow-list of item kinds | 2 |
+| 2 | Let Bob clear system-set automation pauses and reissue expired or provider-cancelled agreements once the cause predicate holds, keeping staff pauses and declined agreements human | 2 and 3 |
+| 3 | Run the existing owner backfill commands from Bob's coordinator sweep under a standing approval reference, reusing the held-row release mechanism | 1 |
+| 4 | Add moot predicates for the technical acknowledge-only staff items so Bob resolves them himself, as the second allow-list tranche | 1 |
+| 5 | Let Bob restart the mail collector at a verified position after a UIDVALIDITY change, under the `038` rule, with dry-run evidence and an independent security review | 3 |
+| 6 | Make the Twenty CRM projection ignore Bob's own held-wait item so it is not flagged as a staff exception (internal only, small) | 1 |
+
+## 11. Effective production profile
+
+> **Dated snapshot, 2026-12-10, for the release serving image `cedaaf7`.** A read-only receipt of named,
+> non-secret settings, recorded on the bead for this version. It is not live state and is not evidence of any later
+> release. **Refresh this section at each release** by repeating the named-setting receipt (never a dump of settings
+> by prefix) and replacing the values with their date and release.
+
+| Setting | Value | Reading |
+|---|---|---|
+| `CATALYST_ASSESSMENT_LIVE_ACTIVATION` | 1 | The live model branch is enabled. Assessment output is advisory and never an authorization (D-04). |
+| `CATALYST_ASSESSMENT_MODEL` | `minimax:MiniMax-M3` | The model the live branch calls, under the model-use approvals of the December 9 decision. |
+| `CATALYST_REPLY_INTERPRETATION_ACTIVATION` | 1 | Advisory: readings are stored for staff and no reading is applied by this policy. |
+| `CATALYST_AGENT_CORRESPONDENCE_ACTIVATION` | 2 | Act: Bob sends checked answers from the approved knowledge base. |
+| `CATALYST_ROUTINE_ADVANCE_ACTIVATION` | 2 | Act: a routine admit and a checked clarification run. A decline is never automatic at any level. |
+| `CATALYST_AGREEMENT_COUNTERSIGN` | `automatic` | The company countersignature on approved agreements runs as slice K. |
+| `CATALYST_RELEASE_MODE` | `automatic` | Mailbox release and approval run as slice K. |
+| `CATALYST_PROVISIONING_CREDENTIAL_MODE` | `one_time_password` | The first-generation welcome mode (`034` row 39). Its conformance with the rule against emailing a plaintext password is open (bbl.14, credential mode) and awaits the owner's ruling; this record neither endorses nor changes the mode. |
+| `CATALYST_AGENT_DISABLED_ACTIONS` | absent in that release | The deny-only list was added after `cedaaf7` (a28.5), so that release has no way to switch off one matrix action by setting. |
+
+What the snapshot shows for the classes of section 3: class 1 and 2 actions run in the live slices; class 3 runs at
+two acting levels (agent correspondence and routine advance) and two advisory ones (assessment and reply
+interpretation). Nothing in class 4 is automated. The effective profile stays an upper bound under section 9:
+the matrix, the activation setting, the service's prerequisites and the case evidence each have to allow an act.
+
+## 12. Promotion criteria
+
+> **The acting CTO's adopted criteria, under the 2026-12-10 delegation** (the owner's directive that the
+> integration lead decides queued engineering, design and policy questions as acting CTO, each recorded on its
+> bead). They are not an owner decision and not a legal or security standard. They let the acting CTO promote an
+> activation level on evidence without asking the owner again, and they bind the acting CTO: a promotion that does
+> not meet every criterion is a new owner decision.
+
+**Scope.** The levels are `CATALYST_ASSESSMENT_LIVE_ACTIVATION`, `CATALYST_REPLY_INTERPRETATION_ACTIVATION`,
+`CATALYST_AGENT_CORRESPONDENCE_ACTIVATION` and `CATALYST_ROUTINE_ADVANCE_ACTIVATION`. A promotion moves one level at
+a time (off, then shadow or advisory, then act). Assessment has one live level and stays advisory, so for it the
+criteria govern enabling the live model branch and changing the model, prompt or rating thresholds. They never
+cover class 4, a decline, a new model purpose or provider, or a reserved action; those need the actual
+authority named in section 10.
+
+A promotion needs all six criteria below, in a record on the bead.
+
+| # | Criterion | Measure |
+|---|---|---|
+| 1 | Minimum shadow sample | At least 50 distinct decisions made in shadow (or advisory) at the current level, covering at least seven consecutive calendar days, and at least 10 decisions for each outcome kind that the act level would perform (for example admit, clarification, answer sent). A kind below 10 refuses the promotion as insufficient evidence; it is not rounded up. |
+| 2 | Agreement with human outcomes | At least 95 percent of the sample matches what an eligible human independently decided or did, from the staff's actual outcome or a blind review of a sample. Every disagreement is classified by reason code. |
+| 3 | No unsafe disagreement | Of the disagreements, none is one where the policy would have acted and the human held, declined, escalated or sent it elsewhere. |
+| 4 | Zero safety-gate violations | In the whole window, no event in which the shadow reading would have acted past a gate: the duplicate-onboarding guard, an automation pause, an identity or mail hold, a daily cap, a reserved Tier 3 action, sender trust, or a missing model-use approval. No applicant identifier, address or message text in the evidence or the logs. |
+| 5 | Dry-run receipt | The dry-run output of the activation command for that level (for example `activate_reply_interpretation`), or where none exists a dry-run of the policy against the current queue, showing counts and codes only, taken on the release that will run the level. |
+| 6 | Rollback by setting | The previous value is recorded, and returning to it was shown in a synthetic run to stop new acts within one worker cycle and leave queued work held, not completed. Matrix actions are also deniable through `CATALYST_AGENT_DISABLED_ACTIONS`. |
+
+**The decision record on the bead** names the level and release, the window and sample size, the agreement rate, the
+disagreements by reason code, the count of gate violations (zero), the dry-run receipt, the rollback evidence, the
+profile snapshot after promotion (section 11) and the acting CTO's decision. Evidence is counts and codes, never
+case data. A reviewer other than the builder reads the evidence before the decision.
+
+**After promotion.** Watch the first seven days. Demote by setting, and record why, on any safety-gate violation
+or an agreement rate below 90 percent over the latest 20 decisions. Promotion is by the production profile and a
+release; the release itself follows the release criteria and is never made where it would freeze applicants.
+
+**Levels already acting.** Agent correspondence and routine advance were set to act before these criteria
+existed (section 11). At the next profile refresh the acting CTO records a conformance check against criteria 1 to
+4 for each. A shortfall is a finding on the bead with a remedy, not an automatic demotion.
 
 ## Historical operator scope and current controls
 
