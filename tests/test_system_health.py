@@ -727,3 +727,63 @@ def test_confirmed_changes_retry_in_sequence_and_skip_unchanged_samples(tmp_path
     with pytest.raises(KeyError):
         health_changes.poll(path, "test", 7, samples.__getitem__, accept)
     assert path.read_bytes() == before
+
+
+def test_bbl3_failed_rows_are_counted_as_superseded_internal_or_outstanding(p2):
+    import uuid
+
+    subject = uuid.uuid4()
+
+    def row(kind, status, key, subject_id=subject, input_ref=""):
+        return PendingAction.objects.create(
+            kind=kind,
+            subject_type="application",
+            subject_id=subject_id,
+            input_ref=input_ref,
+            status=status,
+            idempotency_key=f"bbl3-{key}",
+        )
+
+    failed, done = PendingAction.Status.FAILED, PendingAction.Status.DONE
+    row("run_assessment", failed, "a1")
+    row(
+        "run_assessment", done, "a2"
+    )  # a later row of the same kind and subject finished
+    row("send_message", done, "s1")
+    row(
+        "send_message", failed, "s2"
+    )  # a success BEFORE the failure does not supersede it
+    row("send_verification", failed, "v1")  # nothing later: still owes the applicant
+    row(
+        "run_assessment", failed, "a3", subject_id=uuid.uuid4()
+    )  # another subject's success never supersedes
+    row("read_agreement", failed, "r3", input_ref="agreement-c")
+    row(
+        "read_agreement", done, "r4", input_ref="agreement-c"
+    )  # same agreement read again
+    row("read_agreement", failed, "r1", input_ref="agreement-a")
+    row(
+        "read_agreement", done, "r2", input_ref="agreement-b"
+    )  # another agreement's read is different work
+    row("countersign_agreement", failed, "c1", input_ref="agreement-a")
+    row(
+        "countersign_agreement",
+        PendingAction.Status.CANCELLED,
+        "c2",
+        input_ref="agreement-a",
+    )  # not done
+    row("twenty_project", failed, "t1")
+    row("twenty_details_fill", failed, "d1")
+    row("file_copy", failed, "f1")
+    queue = system_health.queue_health()
+    assert queue["failed_superseded"] == 2
+    assert queue["failed_internal"] == 3
+    assert queue["failed_outstanding"] == 5
+    assert queue["failed_outstanding_by_kind"] == {
+        "countersign_agreement": 1,
+        "read_agreement": 1,
+        "run_assessment": 1,
+        "send_message": 1,
+        "send_verification": 1,
+    }
+    assert "failed_outstanding" not in queue["anomalies"]  # reported, never paging
