@@ -36,6 +36,7 @@ Before applicant-facing communication or automated onboarding, reconcile Flask v
 | Working agreement, publication policy and checks | `000-docs/009-DR-STND-developer-workflow-and-quality-contract.md` (section 2 is canonical) |
 | Hooks and memory responsibilities | `000-docs/010-DR-REFF-hook-and-memory-responsibility-register.md` |
 | Release and host evidence | `000-docs/032-OD-CHNG-release-control-and-host-requests.md` |
+| Who decides what: the four authority classes (class 4 stays with a person), production profile snapshot, promotion criteria | `000-docs/039-AT-DECR-autonomous-operating-model-and-authority-matrix.md` (sections 3, 10, 11 and 12) |
 | Launch decisions and their scope | `000-docs/033-AT-DECR-council-record-launch-decision-backlog-2026-10-28.md` |
 | First-generation parity work | `000-docs/034-RA-ANLY-first-generation-to-v2-drop-in-parity-inventory.md` |
 | Specialist rules and roster | `000-docs/007-DR-STND-agent-operating-charter.md`, `000-docs/008-RA-REPT-agent-registry-and-validation-report.md` |
