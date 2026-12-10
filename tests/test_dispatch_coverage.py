@@ -283,7 +283,8 @@ CLAIMLESS_EXCEPTIONS = {
         "no staff request: the automatic release row is discovered with the same scope (auto_release)"
     ),
     ("provisioning/services.py", "record_checklist_creation", "problem"): (
-        "provision_checklist_create is held pending security and owner sign-off; it has no worker re-guard"
+        "dy7.11.8 slice 2: exempt, only for an approved request that has its approval event (the approval passed "
+        "the strict guard); it has no claim because no worker action performs it"
     ),
     ("provisioning/credentials.py", "set_password", "problem"): (
         "the applicant's web redemption, not a staff request; held on the owner decision of dy7.11.1"
@@ -469,8 +470,12 @@ def test_dy7112_the_wrapper_allowlist_is_exact_and_each_wrapper_forwards_its_cal
             assert len(call.args) >= 2 and not isinstance(call.args[1], ast.Constant)
 
 
-def test_dy7112_the_exempt_set_is_exactly_the_two_privacy_and_identity_effects():
-    assert set(sources.EXEMPT) == {"withdrawal_confirmation", "identity_confirmation"}
+def test_dy7112_the_exempt_set_is_exactly_the_privacy_identity_and_approved_checklist_effects():
+    assert set(sources.EXEMPT) == {
+        "withdrawal_confirmation",
+        "identity_confirmation",
+        "provision_checklist_create",
+    }
 
 
 def test_dy7112_the_receipt_findings_for_a_service_effect_come_from_the_registry():
@@ -560,9 +565,9 @@ def test_dy7118_the_guard_refuses_a_staff_intent_for_a_claim_or_an_effect_that_i
             None, sources.CREATE, input_ref="r", claim=object(), staff_intent=True
         )
     # A held effect has no cycle request and no worker re-guard, so a missing receipt must never pass for it.
-    assert sources.category("provision_checklist_create") == "held"
+    assert sources.category("provision_set_password") == "held"
     with pytest.raises(ValueError):
-        guard.problem(None, "provision_checklist_create", staff_intent=True)
+        guard.problem(None, "provision_set_password", staff_intent=True)
     with pytest.raises(ValueError):
         guard.problem(None, "synthetic_unregistered_effect", staff_intent=True)
     # An exempt effect is not discovered either.

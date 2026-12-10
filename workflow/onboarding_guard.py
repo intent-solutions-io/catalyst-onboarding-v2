@@ -25,6 +25,7 @@ from provisioning.models import CredentialSetup, ProvisioningRequest
 from . import ledger
 from . import onboarding_receipts as receipts
 from .onboarding_sources import (
+    CHECKLIST_CREATE,
     CONTINUATION,
     MEMBER_SERVICE_REPLY,
     SERVICE_REPLY,
@@ -37,6 +38,8 @@ INVALID = "onboarding_source_evidence_invalid"
 # dy7.11.2: an effect in no registry category (onboarding_sources) is refused outright.
 UNCLASSIFIED = "onboarding_effect_unclassified"
 AMBIGUOUS = "onboarding_identity_ambiguous"
+# dy7.11.8 slice 2: the checklist record is exempt only for an approved request with its approval event.
+CHECKLIST_UNAPPROVED = "onboarding_checklist_approval_missing"
 # dy7.11.2: a staff message to an existing member or a prior mailbox owner is the registry's
 # held effect. The refusal names it, so it reads as a suppression, not a wait for evidence.
 MEMBER_SERVICE_HELD = f"onboarding_held_{MEMBER_SERVICE_REPLY}"
@@ -151,6 +154,40 @@ def independent_disposition(scope, *, service_reply=False):
     if state != receipts.OK:
         return INVALID
     return ""
+
+
+def _approved_checklist_request(application, input_ref):
+    """The approved checklist request a checklist record rests on, or None (dy7.11.8).
+
+    That approval passed the strict guard, so the record needs no receipt of its own; it never stands for a
+    request that was not approved. The request must be this case's own approved checklist request, its approver
+    set, with the approval event this case's approval service wrote for exactly that approver and request, at
+    or after the request's creation. Another case's event never counts: the lookup is through this case.
+    """
+    try:
+        ref = UUID(str(input_ref))
+    except ValueError:
+        return None
+    request = (
+        application.provisioning_requests.filter(
+            public_id=ref,
+            method=ProvisioningRequest.Method.CHECKLIST,
+            status="approved",
+        )
+        .exclude(approved_by="")
+        .first()
+    )
+    if (
+        request is None
+        or not application.events.filter(
+            kind="provisioning_approved",
+            actor_ref=request.approved_by,
+            data__request=str(ref),
+            occurred_at__gte=request.created_at,
+        ).exists()
+    ):
+        return None
+    return request
 
 
 def _new_mailbox(application, effect, input_ref):
@@ -438,6 +475,19 @@ def problem(
         # The seven-source receipt governs onboarding effects. An exempt effect keeps its
         # identity checks here, the operator's immediate hold, and its own local checks and
         # duplicate suppression.
+        if effect == CHECKLIST_CREATE:
+            request = _approved_checklist_request(application, input_ref)
+            if request is None:
+                return CHECKLIST_UNAPPROVED
+            # Exempt from the receipt only. The duplicate-onboarding rule still requires a recheck of the
+            # individual at provisioning (the checks the held effect ran): a member, or a mailbox this case
+            # already had, refuses the record even after the approval.
+            if reason := _member_problem(application, aliases, effect):
+                return reason
+            if _mailbox_evidence(
+                application.provisioning_requests.exclude(pk=request.pk)
+            ).exists():
+                return "onboarding_prior_mailbox"
         return INVALID if hold_active() else ""
     service_reply = False
     member_service = False
