@@ -446,8 +446,9 @@ def cancel_agreement(instance_id: int, user) -> AgreementInstance:
     return instance
 
 
-# dy7.11.8 slice 3: the code a replacement for a retired agreement instance is refused with while the independent
-# history check cannot attest a retired instance. The staff screen explains it (agreements/staff_views.py).
+# dy7.11.8 slice 3: the code a replacement for a retired agreement instance is refused with while no current
+# independent history check is available (pending, expired, or not yet possible for retired instances). The staff
+# screen explains it (agreements/staff_views.py).
 REISSUE_CLEARANCE_UNAVAILABLE = "reissue_history_clearance_unavailable"
 
 

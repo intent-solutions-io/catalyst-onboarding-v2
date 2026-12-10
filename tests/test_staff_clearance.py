@@ -7,6 +7,8 @@ waits for the receipt the cycle publishes for that exact scope. Synthetic only; 
 addresses.
 """
 
+from datetime import timedelta
+
 import pytest
 
 from applications.models import Application
@@ -548,7 +550,10 @@ def test_dy7118_the_exemption_is_only_for_the_record_credential_delivery_stays_g
     ref = str(request.public_id)
     for effect in ("provision_invite", "provision_welcome_password"):
         assert sources.category(effect) == "discovered"
-        assert guard.problem(app, effect, input_ref=ref) != ""
+        assert (
+            guard.problem(app, effect, input_ref=ref)
+            == "onboarding_mailbox_delivery_unverified"
+        )
     assert sources.category("provision_checklist_create") == "exempt"
 
 
@@ -565,3 +570,106 @@ def test_dy7118_an_approved_api_request_is_never_a_checklist_record(pv, monkeypa
         )
         == guard.CHECKLIST_UNAPPROVED
     )
+
+
+def test_dy7118_an_existing_member_still_refuses_a_checklist_record_after_approval(
+    pv, monkeypatch, settings
+):
+    from tests.support import on_file
+    from workflow import onboarding_guard as guard
+
+    app, request = _approved_checklist(pv, monkeypatch, settings)
+    ref = str(request.public_id)
+    assert guard.problem(app, "provision_checklist_create", input_ref=ref) == ""
+    on_file(
+        app.email,
+        "--nda",
+        "Verified first generation",
+        "--user-agreement",
+        "Verified first generation",
+    )
+    assert (
+        guard.problem(app, "provision_checklist_create", input_ref=ref)
+        == "onboarding_existing_member"
+    )
+    with pytest.raises(services.Refused) as caught:
+        services.record_checklist_creation(request.pk, pv.op1, CHECKLIST_NOTE)
+    assert str(caught.value) == "onboarding_existing_member"
+    request.refresh_from_db()
+    assert request.status == "approved"
+    assert not request.evidence.filter(kind="checklist_created").exists()
+    assert not app.events.filter(kind="provisioning_checklist_created").exists()
+
+
+def test_dy7118_a_prior_mailbox_owner_still_refuses_a_checklist_record_after_approval(
+    pv, monkeypatch, settings
+):
+    from workflow import onboarding_guard as guard
+
+    app, request = _approved_checklist(pv, monkeypatch, settings)
+    ref = str(request.public_id)
+    assert guard.problem(app, "provision_checklist_create", input_ref=ref) == ""
+    # A first-generation mailbox this case already had.
+    owner = pv.committed.connect("owner", autocommit=True)
+    owner.execute(
+        """INSERT INTO firstgen_importedrecord
+        (v1_table, v1_id, kind, message_id, target, data, run_ref, application_id)
+        VALUES ('mailbox_account', 'fixture', 'synthetic', '', '', '{}', %s, %s)""",
+        (app.public_ref, app.pk),
+    )
+    assert (
+        guard.problem(app, "provision_checklist_create", input_ref=ref)
+        == "onboarding_prior_mailbox"
+    )
+    with pytest.raises(services.Refused) as caught:
+        services.record_checklist_creation(request.pk, pv.op1, CHECKLIST_NOTE)
+    assert str(caught.value) == "onboarding_prior_mailbox"
+    request.refresh_from_db()
+    assert request.status == "approved"
+    assert not request.evidence.filter(kind="checklist_created").exists()
+
+
+def test_dy7118_another_cases_approval_event_never_satisfies_a_checklist_record(
+    pv, monkeypatch, settings
+):
+    from django.db.models.functions import Now
+
+    from applications.models import ApplicationEvent
+    from workflow import onboarding_guard as guard
+
+    settings.CATALYST_PROVISIONING_METHOD = "checklist"
+    app, request = _released_for_approval(pv, monkeypatch, receipts_required=False)
+    monkeypatch.setattr(guard, "_isolated_recipient", lambda aliases: False)
+    ref = str(request.public_id)
+    # Approved, with an approver, but this case has no approval event for it.
+    core.set_status(request, "approved", approved_by="user:0", approved_at=Now())
+    other = Application.objects.create(
+        email="other-applicant@example.test",
+        email_key="other-applicant@example.test",
+        display_name="Synthetic Other",
+    )
+    core.record(
+        other, "provisioning_approved", {"request": ref}, "user:0", actor_type="staff"
+    )
+    assert (
+        guard.problem(app, "provision_checklist_create", input_ref=ref)
+        == guard.CHECKLIST_UNAPPROVED
+    )
+    # An approval event dated before the request existed is not the approval of this request either.
+    ApplicationEvent.objects.create(
+        application=app,
+        kind="provisioning_approved",
+        actor_type="staff",
+        actor_ref="user:0",
+        data={"request": ref},
+        occurred_at=request.created_at - timedelta(days=1),
+    )
+    assert (
+        guard.problem(app, "provision_checklist_create", input_ref=ref)
+        == guard.CHECKLIST_UNAPPROVED
+    )
+    # This case's own event after the creation is.
+    core.record(
+        app, "provisioning_approved", {"request": ref}, "user:0", actor_type="staff"
+    )
+    assert guard.problem(app, "provision_checklist_create", input_ref=ref) == ""

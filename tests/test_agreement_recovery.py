@@ -1328,11 +1328,13 @@ def test_dy7118_a_reissue_with_no_receipt_refuses_by_name_and_supersedes_nothing
     old = AgreementInstance.objects.get(pk=instance.pk)
     assert old.signing_status == "declined" and old.issue_status == "issued"
     rows, count = _ledger_rows(), instances(app).count()
+    calls = len(r.fake.requests)
     with monkeypatch.context() as patch:
         _no_receipts(patch)
         with pytest.raises(services.Refused) as caught:
             services.reissue_agreement(instance.pk, r.agreement_decider)
     assert str(caught.value) == "reissue_history_clearance_unavailable"
+    assert len(r.fake.requests) == calls  # Documenso received nothing
     kept = AgreementInstance.objects.get(pk=instance.pk)
     assert (kept.issue_status, kept.signing_status) == ("issued", "declined")
     assert instances(app).count() == count and _ledger_rows() == rows
@@ -1370,6 +1372,7 @@ def test_dy7118_an_integrity_replacement_with_no_receipt_refuses_by_name_and_ret
     try:
         state = services.integrity_state(instance)
         rows, count = _ledger_rows(), instances(app).count()
+        calls = len(r.fake.requests)
         with monkeypatch.context() as patch:
             _no_receipts(patch)
             with pytest.raises(services.Refused) as caught:
@@ -1381,6 +1384,7 @@ def test_dy7118_an_integrity_replacement_with_no_receipt_refuses_by_name_and_ret
                     state["digest"],
                 )
         assert str(caught.value) == "reissue_history_clearance_unavailable"
+        assert len(r.fake.requests) == calls  # Documenso received nothing
         kept = AgreementInstance.objects.get(pk=instance.pk)
         assert kept.replaced_at is None and kept.replacement_reason == ""
         assert kept.signing_status == "signing_complete_verified"
@@ -1414,6 +1418,7 @@ def test_dy7118_the_screen_says_a_reissue_needs_the_history_check_and_that_nothi
     reads_now()
     assert AgreementInstance.objects.get(pk=instance.pk).signing_status == "declined"
     _no_receipts(monkeypatch)
+    calls = len(r.fake.requests)
     client = Client()
     client.force_login(type(r.agreement_decider).objects.get(pk=r.agreement_decider.pk))
     url = reverse("agreements_staff:act", args=[app.public_ref])
@@ -1423,11 +1428,10 @@ def test_dy7118_the_screen_says_a_reissue_needs_the_history_check_and_that_nothi
     assert response.status_code == 409
     page = response.content.decode()
     assert "reissue: refused (reissue_history_clearance_unavailable)" in page
-    assert (
-        "needs the independent history check, which cannot yet attest retired agreements"
-        in page
-    )
-    assert "nothing was changed" in page
+    assert "needs a current independent history check; none is available" in page
+    assert "pending, expired, or not yet possible for retired agreements" in page
+    assert "Nothing was changed" in page
+    assert len(r.fake.requests) == calls  # the screen refused before any provider call
     assert AgreementInstance.objects.get(pk=instance.pk).issue_status == "issued"
     assert not app.events.filter(kind="agreement_reissued").exists()
     # Another refusal keeps its own wording: the explanation belongs to this code alone.
