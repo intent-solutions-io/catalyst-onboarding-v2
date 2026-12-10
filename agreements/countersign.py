@@ -39,7 +39,7 @@ from django.db.models.functions import Coalesce, Now
 from applications.models import Application, Stage
 from correspondence.models import StaffItem
 from correspondence.staff_items import event, open_item, resolve_item
-from workflow import journal, ledger, onboarding_guard
+from workflow import journal, ledger
 from workflow.models import PendingAction
 
 from . import provider
@@ -496,9 +496,11 @@ class CountersignAgreement:
         except _DispatchHeld as exc:
             # The next worker first reads the envelope. A prior field write may
             # have been accepted while the final recipient completion is still due.
-            if str(exc) == onboarding_guard.HISTORY:
-                ledger.source_wait(claim, self, reason=str(exc))  # dy7.10.1
-                return
+            # dy7.10.1: deliberately NOT ledger.source_wait. This hold can fire between the provider writes
+            # (`before_write` runs before each field write and before the completion), after an earlier write was
+            # accepted, so the guard's HISTORY here is not an undispatched wait. The pre-dispatch check in `run`
+            # (undispatched=True) raises AwaitingSourceEvidence and does go through the ledger's bounded wait. Here the
+            # prior behaviour stays: the same row is queued again and the next worker reads the envelope first.
             ledger.finish(
                 claim,
                 self,

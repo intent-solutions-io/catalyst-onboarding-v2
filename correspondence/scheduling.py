@@ -23,6 +23,7 @@ from django.db.models import Q
 from django.db.models.functions import Greatest, Now
 
 from workflow import business_days
+from workflow.ledger import SOURCE_WAIT_EXCEEDED
 from workflow.models import PendingAction
 
 from .messages import only_duplicate_key
@@ -34,10 +35,17 @@ ESCALATE = "escalate_unanswered"
 LAPSE = "lapse"  # the handler is correspondence.lapse; agreements.signing_reminder schedules it for a signing wait
 REMIND_SIGNING = "remind_signing"  # agreements.signing_reminder's kind (named here so this leaf module imports no service)
 REMINDER_KINDS = (REMIND, ESCALATE)
-FOLLOW_UP_KINDS = REMINDER_KINDS + (LAPSE, REMIND_SIGNING)  # what a resume spreads (E4; bgl.7 adds the lapse and signing)
+FOLLOW_UP_KINDS = REMINDER_KINDS + (
+    LAPSE,
+    REMIND_SIGNING,
+)  # what a resume spreads (E4; bgl.7 adds the lapse and signing)
 SEND_MESSAGE = "send_message"  # the outbound kind (named here so this leaf module imports no service)
 LIVE = (Status.QUEUED, Status.HELD)
-STILL_ASKED = (Question.Status.OPEN, Question.Status.PARTIALLY_ANSWERED, Question.Status.REPLY_PENDING)
+STILL_ASKED = (
+    Question.Status.OPEN,
+    Question.Status.PARTIALLY_ANSWERED,
+    Question.Status.REPLY_PENDING,
+)
 
 
 def remind_key(question, n: int) -> str:
@@ -54,9 +62,11 @@ def lapse_key(question) -> str:
 
 def reminder_actions(question):
     """The question's reminder, escalation and lapse actions: what the E3 projection acts on."""
-    return PendingAction.objects.filter(Q(kind=REMIND, idempotency_key__startswith=f"remind:{question.public_id}:")
-                                        | Q(kind=ESCALATE, idempotency_key=escalate_key(question))
-                                        | Q(kind=LAPSE, idempotency_key=lapse_key(question)))
+    return PendingAction.objects.filter(
+        Q(kind=REMIND, idempotency_key__startswith=f"remind:{question.public_id}:")
+        | Q(kind=ESCALATE, idempotency_key=escalate_key(question))
+        | Q(kind=LAPSE, idempotency_key=lapse_key(question))
+    )
 
 
 def reminder_due():
@@ -76,12 +86,21 @@ def lapse_due():
 
 def reminder_number(message: ApprovedMessage, question) -> int:
     """The n of a reminder message: its position among the question's reminder messages."""
-    return ApprovedMessageQuestion.objects.filter(question=question, purpose=ApprovedMessageQuestion.Purpose.REMINDER,
-                                                  approved_message_id__lte=message.pk).count()
+    return ApprovedMessageQuestion.objects.filter(
+        question=question,
+        purpose=ApprovedMessageQuestion.Purpose.REMINDER,
+        approved_message_id__lte=message.pk,
+    ).count()
 
 
 def _create(kind: str, key: str, question, input_ref: str, due_at=None) -> None:
-    create_action(kind, key, question.application.public_ref, input_ref, due_at if due_at is not None else reminder_due())
+    create_action(
+        kind,
+        key,
+        question.application.public_ref,
+        input_ref,
+        due_at if due_at is not None else reminder_due(),
+    )
 
 
 def create_action(kind: str, key: str, application_ref, input_ref: str, due_at) -> None:
@@ -89,26 +108,43 @@ def create_action(kind: str, key: str, application_ref, input_ref: str, due_at) 
     try:
         with transaction.atomic():
             PendingAction.objects.create(
-                kind=kind, subject_type="application", subject_id=application_ref, input_ref=input_ref,
-                idempotency_key=key, due_at=due_at, max_attempts=settings.CATALYST_REMINDER_STALE_DEFERRALS)
+                kind=kind,
+                subject_type="application",
+                subject_id=application_ref,
+                input_ref=input_ref,
+                idempotency_key=key,
+                due_at=due_at,
+                max_attempts=settings.CATALYST_REMINDER_STALE_DEFERRALS,
+            )
     except IntegrityError as exc:
         only_duplicate_key(exc)  # already scheduled: creation is idempotent
 
 
 def schedule_after_acceptance(message: ApprovedMessage) -> None:
     """E1, inside the transaction that records the acceptance (by the server or by evidence)."""
-    if message.kind not in (ApprovedMessage.Kind.QUESTION, ApprovedMessage.Kind.REMINDER):
+    if message.kind not in (
+        ApprovedMessage.Kind.QUESTION,
+        ApprovedMessage.Kind.REMINDER,
+    ):
         return  # a staff message creates no reminder (016 3.4)
     for link in message.question_links.select_related("question__application"):
         question = link.question
         if question.status not in STILL_ASKED:
             continue
-        n = reminder_number(message, question) + 1 if message.kind == ApprovedMessage.Kind.REMINDER else 1
+        n = (
+            reminder_number(message, question) + 1
+            if message.kind == ApprovedMessage.Kind.REMINDER
+            else 1
+        )
         if n <= settings.CATALYST_REMINDER_MAX:
-            _create(REMIND, remind_key(question, n), question, f"{question.public_id}:{n}")
+            _create(
+                REMIND, remind_key(question, n), question, f"{question.public_id}:{n}"
+            )
         else:
             schedule_after_last(question)
-        sync_reminders(question, question.status)  # a reply already pending holds the new action at once
+        sync_reminders(
+            question, question.status
+        )  # a reply already pending holds the new action at once
 
 
 def schedule_after_last(question) -> None:
@@ -118,7 +154,13 @@ def schedule_after_last(question) -> None:
     _create(ESCALATE, escalate_key(question), question, str(question.public_id))
     due = lapse_due()
     if due is not None:
-        _create(LAPSE, lapse_key(question), question, f"question:{question.public_id}", due_at=due)
+        _create(
+            LAPSE,
+            lapse_key(question),
+            question,
+            f"question:{question.public_id}",
+            due_at=due,
+        )
 
 
 def sync_reminders(question, status: str) -> int:
@@ -126,34 +168,72 @@ def sync_reminders(question, status: str) -> int:
     actions = reminder_actions(question)
     if status in (Question.Status.OPEN, Question.Status.PARTIALLY_ANSWERED):
         # A reminder released after a reply is never sent at once: no sooner than the resume grace (2B.4 review).
-        released = Now() + timedelta(seconds=settings.CATALYST_REMINDER_RESUME_GRACE_SECONDS)
-        return actions.filter(status=Status.HELD).update(status=Status.QUEUED, last_error="", updated_at=Now(),
-                                                         due_at=Greatest("due_at", released))
+        released = Now() + timedelta(
+            seconds=settings.CATALYST_REMINDER_RESUME_GRACE_SECONDS
+        )
+        # dy7.10.1: this release is automatic, so it never requeues a row that waited past its source-evidence limit;
+        # only an explicit owner or authorized release does. A released row backs off from the base again.
+        return (
+            actions.filter(status=Status.HELD)
+            .exclude(last_error=SOURCE_WAIT_EXCEEDED)
+            .update(
+                status=Status.QUEUED,
+                last_error="",
+                updated_at=Now(),
+                due_at=Greatest("due_at", released),
+                source_waits=0,
+                source_wait_since=None,
+            )
+        )
     if status == Question.Status.REPLY_PENDING:
-        return actions.filter(status=Status.QUEUED).update(status=Status.HELD, last_error="reply_pending", updated_at=Now())
-    reason = "question_satisfied" if status == Question.Status.SATISFIED else "question_withdrawn"
-    return actions.filter(status__in=LIVE).update(status=Status.CANCELLED, last_error=reason, completed_at=Now(),
-                                                  updated_at=Now())
+        return actions.filter(status=Status.QUEUED).update(
+            status=Status.HELD, last_error="reply_pending", updated_at=Now()
+        )
+    reason = (
+        "question_satisfied"
+        if status == Question.Status.SATISFIED
+        else "question_withdrawn"
+    )
+    return actions.filter(status__in=LIVE).update(
+        status=Status.CANCELLED, last_error=reason, completed_at=Now(), updated_at=Now()
+    )
 
 
 def reschedule_on_resume(application) -> int:
     """E4: queued reminders that fell due during the pause get now + grace + rank x the minimum gap. Held
     reminders, counts and question statuses are untouched; no catch-up copies are made. Since bgl.7 the lapse and the
     signing reminder are spread the same way, so a resume never sends a closing note or a signing reminder at once."""
-    reminder_refs = [str(r) for r in ApprovedMessage.objects.filter(
-        application=application, kind__in=(ApprovedMessage.Kind.REMINDER, ApprovedMessage.Kind.LAPSE_NOTE),
-    ).values_list("send_ref", flat=True)]
+    reminder_refs = [
+        str(r)
+        for r in ApprovedMessage.objects.filter(
+            application=application,
+            kind__in=(ApprovedMessage.Kind.REMINDER, ApprovedMessage.Kind.LAPSE_NOTE),
+        ).values_list("send_ref", flat=True)
+    ]
     # Follow-ups that fell due, and frozen reminder or closing-note mails whose send waited behind the pause (2B.4 review).
-    due = list(PendingAction.objects.select_for_update(of=("self",)).filter(
-        Q(kind__in=FOLLOW_UP_KINDS) | Q(kind=SEND_MESSAGE, input_ref__in=reminder_refs),
-        subject_type="application", subject_id=application.public_ref,
-        status=Status.QUEUED, due_at__lte=Now()).order_by("due_at", "id"))
-    grace, gap = settings.CATALYST_REMINDER_RESUME_GRACE_SECONDS, settings.CATALYST_REMINDER_MIN_GAP_SECONDS
+    due = list(
+        PendingAction.objects.select_for_update(of=("self",))
+        .filter(
+            Q(kind__in=FOLLOW_UP_KINDS)
+            | Q(kind=SEND_MESSAGE, input_ref__in=reminder_refs),
+            subject_type="application",
+            subject_id=application.public_ref,
+            status=Status.QUEUED,
+            due_at__lte=Now(),
+        )
+        .order_by("due_at", "id")
+    )
+    grace, gap = (
+        settings.CATALYST_REMINDER_RESUME_GRACE_SECONDS,
+        settings.CATALYST_REMINDER_MIN_GAP_SECONDS,
+    )
     rank = 0
     for action in due:
         # Only mail is spread by the gap; an escalation opens a staff item and takes no rank.
         mail = action.kind != ESCALATE
         offset = grace + rank * gap if mail else grace
-        PendingAction.objects.filter(pk=action.pk).update(due_at=Now() + timedelta(seconds=offset), updated_at=Now())
+        PendingAction.objects.filter(pk=action.pk).update(
+            due_at=Now() + timedelta(seconds=offset), updated_at=Now()
+        )
         rank += mail
     return len(due)

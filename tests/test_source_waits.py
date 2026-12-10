@@ -36,12 +36,23 @@ class Waiting:
 
     def __init__(self):
         self.recorded = []
+        self.outcome = None  # None: wait; "done" or "other": finish that way instead
 
     def lock_subject(self, claim):
         pass
 
     def run(self, claim):
-        raise ledger.AwaitingSourceEvidence(HISTORY)
+        if self.outcome == "done":
+            ledger.finish(claim, self, status=PendingAction.Status.DONE)
+        elif self.outcome == "other":
+            ledger.finish(
+                claim,
+                self,
+                status=PendingAction.Status.QUEUED,
+                error="provider_unavailable",
+            )
+        else:
+            raise ledger.AwaitingSourceEvidence(HISTORY)
 
     def record(self, claim, kind, data):
         self.recorded.append((kind, data))
@@ -260,8 +271,8 @@ def stub_requests(monkeypatch, scope_of):
         return {
             "scope": receipts.digest(scope_of(action)),
             "effect": sources.VERIFY,
-            "case": str(action.subject_id),
-            "input": str(action.pk),
+            "case": receipts.digest(("case", scope_of(action))),
+            "input": str(scope_of(action)),
             "action": action.pk,
             "identities": receipts.digest("synthetic-identity"),
         }
@@ -344,11 +355,162 @@ def test_load_batch_still_refuses_a_duplicate_it_is_handed(batch, monkeypatch):
         sources.load_batch(batch)
 
 
+# --- review follow-ups: counters reset, no automatic requeue, the countersign and dedupe boundaries ---------------
+
+
+def counters(action):
+    action.refresh_from_db()
+    return action.source_waits, action.source_wait_since
+
+
+@pytest.mark.parametrize("outcome", ["done", "other"])
+def test_any_outcome_but_a_source_wait_resets_the_counters(waiting, outcome):
+    action = make_action()
+    wait_once(waiting, action)
+    wait_once(waiting, action)
+    assert counters(action)[0] == 2 and counters(action)[1] is not None
+    waiting.outcome = outcome
+    wait_once(waiting, action)
+    assert counters(action) == (0, None)
+    assert action.status == ("done" if outcome == "done" else "queued")
+    if outcome == "other":
+        waiting.outcome = (
+            None  # a later, unrelated wait starts from the base with a fresh clock
+        )
+        wait_once(waiting, action)
+        assert action.source_waits == 1
+        assert 570 < delay_seconds(action) <= 600
+
+
+@pytest.fixture
+def reminders(monkeypatch):
+    from correspondence import scheduling
+
+    def choose(*pks):
+        monkeypatch.setattr(
+            scheduling,
+            "reminder_actions",
+            lambda question: PendingAction.objects.filter(pk__in=pks),
+        )
+        return scheduling
+
+    return choose
+
+
+def test_a_release_resets_the_counters_and_the_next_wait_starts_at_the_base(
+    waiting, reminders
+):
+    from correspondence.models import Question
+
+    action = make_action()
+    for _ in range(3):
+        wait_once(waiting, action)
+    PendingAction.objects.filter(pk=action.pk).update(
+        status="held", last_error="reply_pending"
+    )
+    scheduling = reminders(action.pk)
+    assert scheduling.sync_reminders(None, Question.Status.OPEN) == 1
+    assert counters(action) == (0, None) and action.status == "queued"
+    wait_once(waiting, action)
+    assert action.source_waits == 1
+    assert (
+        570 < delay_seconds(action) <= 600
+    )  # the base again, not the fourth wait's 3600
+
+
+def test_the_automatic_reminder_release_never_requeues_a_wait_exceeded_row(
+    waiting, reminders, settings
+):
+    from correspondence.models import Question
+
+    action = make_action()
+    wait_once(waiting, action)
+    PendingAction.objects.filter(pk=action.pk).update(
+        source_wait_since=Now()
+        - timedelta(seconds=settings.CATALYST_SOURCE_WAIT_LIMIT_SECONDS)
+    )
+    wait_once(waiting, action)
+    assert (action.status, action.last_error) == ("held", ledger.SOURCE_WAIT_EXCEEDED)
+    scheduling = reminders(action.pk)
+    assert scheduling.sync_reminders(None, Question.Status.OPEN) == 0
+    action.refresh_from_db()
+    assert (action.status, action.last_error) == ("held", ledger.SOURCE_WAIT_EXCEEDED)
+    assert action.source_waits == 1  # the record stays until an explicit release
+
+
+def test_a_restore_keeps_a_note_of_the_rows_whose_wait_code_it_replaces(waiting):
+    from config import post_restore
+    from correspondence.outbound import SEND_KINDS
+
+    kind = next(k for k in sorted(post_restore.outward_kinds()) if k not in SEND_KINDS)
+    exceeded = make_action(kind=kind)
+    ordinary = make_action(kind=kind)
+    PendingAction.objects.filter(pk=exceeded.pk).update(
+        status="held", last_error=ledger.SOURCE_WAIT_EXCEEDED
+    )
+    PendingAction.objects.filter(pk=ordinary.pk).update(status="held", last_error="x")
+    report = {}
+    post_restore.uncertain_outward(report, lambda *args, **kwargs: None)
+    for row in (exceeded, ordinary):
+        row.refresh_from_db()
+        assert (row.status, row.last_error) == (
+            "uncertain",
+            "restore_outward_uncertain",
+        )
+    assert report["outward_actions_made_uncertain"] == 2
+    assert report["outward_history_wait_exceeded_made_uncertain"] == 1
+
+
+def test_the_countersign_hold_between_provider_writes_is_not_a_source_wait():
+    """`before_write` runs before each provider write, so a HISTORY hold there may follow an accepted write: that path
+    keeps the prior requeue and never calls source_wait. The pre-dispatch check is the one that waits."""
+    source = (ROOT / "agreements/countersign.py").read_text()
+    tree = ast.parse(source)
+    handlers = [
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, ast.ExceptHandler)
+        and isinstance(n.type, ast.Name)
+        and n.type.id == "_DispatchHeld"
+    ]
+    assert handlers
+    for handler in handlers:
+        assert "source_wait" not in ast.unparse(handler)
+    assert (
+        "undispatched=True" in source
+    )  # the pre-dispatch check raises AwaitingSourceEvidence into run_one
+
+
+def test_twins_that_differ_outside_the_digest_are_refused_alone_never_collapsed(
+    batch, monkeypatch
+):
+    first, second, third = rows(3)
+    case = str(uuid.uuid4())
+
+    def request(action):
+        return {
+            "scope": receipts.digest("shared" if action.pk != third.pk else "own"),
+            "effect": sources.VERIFY,
+            "case": case,
+            "input": "one",
+            "action": action.pk,
+            "identities": receipts.digest("synthetic-identity"),
+            "mailbox": receipts.digest("a" if action.pk == first.pk else "b"),
+        }
+
+    monkeypatch.setattr(cycle, "_request", request)
+    result = cycle.discover(batch)
+    assert result["refused"] == {"scope_conflict": 1} and result["deduplicated"] == 0
+    assert [r["action"] for r in sources.load_batch(batch)["requests"]] == [
+        first.pk,
+        third.pk,
+    ]
+
+
 # --- every copied recheck now goes through the one function -------------------------------------------------------
 
 CONVERTED = {
     "agreements/handlers.py": "source_wait",  # Decision.source_wait routes through ledger.source_wait
-    "agreements/countersign.py": "ledger.source_wait",
     "agreements/signing_mail.py": "ledger.source_wait",
     "provisioning/handlers.py": "ledger.source_wait",
     "provisioning/password_welcome.py": "ledger.source_wait",

@@ -25,12 +25,15 @@ P2 additions (016 A-7, owner decision D-28):
   deferral (a refunded attempt, a channel fault) never loops hot. This is A-7's `due_at` argument,
   expressed as an offset because application clocks are never trusted.
 - `finish(status=held)` is non-terminal: it sets no `completed_at`.
-dy7.10.1 addition: `source_wait` is the one place an action that has not dispatched waits for source evidence it
-was not given. It backs off in the same row, counts the waits, records the first wait and the limit, and past the limit
-holds the row. It adds no kind, handler or queue.
-
 - `fence(claim)` checks that the claim still holds its lease and extends it, inside the caller's
   transaction, without finishing the action; a lost lease raises `LeaseLost` so the caller rolls back.
+
+dy7.10.1 addition: `source_wait` is the one place an action that has not dispatched waits for source evidence it
+was not given. It backs off in the same row, counts the waits (`source_waits`, `source_wait_since`), records the first
+wait and the limit, and past the limit holds the row. It adds no kind, handler or queue. Every other outcome of `finish`
+resets the counters, and so does every release of a held row back to queued (owner activation, the reminder release), so a
+released or recovered row backs off from the base again and a later, unrelated wait gets a fresh limit clock. The
+ledger never requeues a row held as `SOURCE_WAIT_EXCEEDED`: only an explicit owner or authorized release does.
 """
 
 import logging
@@ -176,11 +179,13 @@ def finish(
     write=None,
     refund_attempt: bool = False,
     due_in: timedelta | None = None,
+    keep_source_waits: bool = False,
 ) -> bool:
     """Record a result under the lease fence (module docstring, rule 4). `status` queued means retry after
     the backoff, or after `due_in` when given; `held` is non-terminal. `error` must already be sanitized (a
     reason code or exception class name, never data). Returns False, having changed nothing, if the lease
-    was lost."""
+    was lost. Any outcome but a source wait (`keep_source_waits`, set only by `source_wait`) resets the row's
+    source-wait counters, so the next wait of a row that moved on starts from the base with a fresh limit clock."""
     fields = {
         "status": status,
         "lease_token": None,
@@ -188,6 +193,9 @@ def finish(
         "last_error": error,
         "updated_at": Now(),
     }
+    if not keep_source_waits:
+        fields["source_waits"] = 0
+        fields["source_wait_since"] = None
     if status == Status.QUEUED:
         if due_in is not None:
             delay = due_in
@@ -338,6 +346,7 @@ def source_wait(claim: Claim, handler, *, reason: str, write=None) -> bool:
             status=Status.HELD,
             error=SOURCE_WAIT_EXCEEDED,
             refund_attempt=True,  # nothing was dispatched: a later release finds the attempts it had
+            keep_source_waits=True,  # the count and the start stay as the record until a release resets them
             write=exceeded,
         )
 
@@ -360,6 +369,7 @@ def source_wait(claim: Claim, handler, *, reason: str, write=None) -> bool:
         error=reason,
         refund_attempt=True,
         due_in=source_wait_delay(waits),
+        keep_source_waits=True,
         write=waiting,
     )
 

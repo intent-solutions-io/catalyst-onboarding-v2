@@ -3014,6 +3014,12 @@ P6_SUPPORTING = {
         "test_source_waits::test_no_history_branch_keeps_a_fixed_recheck",
         "test_source_waits::test_the_ledger_has_no_fixed_recheck_left",
         "test_source_waits::test_the_old_fixed_setting_stays_for_the_waits_that_are_not_source_evidence",
+        "test_source_waits::test_any_outcome_but_a_source_wait_resets_the_counters",
+        "test_source_waits::test_a_release_resets_the_counters_and_the_next_wait_starts_at_the_base",
+        "test_source_waits::test_the_automatic_reminder_release_never_requeues_a_wait_exceeded_row",
+        "test_source_waits::test_a_restore_keeps_a_note_of_the_rows_whose_wait_code_it_replaces",
+        "test_source_waits::test_the_countersign_hold_between_provider_writes_is_not_a_source_wait",
+        "test_source_waits::test_twins_that_differ_outside_the_digest_are_refused_alone_never_collapsed",
         "test_source_role::test_dy7101_the_source_role_reads_the_wait_columns_and_cannot_write_them",
     ],
     "dy7.11.2 every guarded effect is discovered, explicitly held or explicitly exempt": [

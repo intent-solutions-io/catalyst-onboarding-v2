@@ -25,7 +25,11 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument("--activation-version", type=int, required=True)
-        parser.add_argument("--approval-ref", required=True, help="the 011 decision that authorizes the release")
+        parser.add_argument(
+            "--approval-ref",
+            required=True,
+            help="the 011 decision that authorizes the release",
+        )
         parser.add_argument("--dry-run", action="store_true")
 
     def handle(self, *args, activation_version, approval_ref, dry_run, **options):
@@ -35,13 +39,25 @@ class Command(BaseCommand):
             raise CommandError("an approval reference is required")
         report = {"released": 0}
         if approved_version("nda") is None:
-            report["no_approved_template"] = PendingAction.objects.filter(kind=ISSUE_NDA, status=PendingAction.Status.HELD).count()
-            self.stdout.write(json.dumps({"dry_run": dry_run, **report}, sort_keys=True))
+            report["no_approved_template"] = PendingAction.objects.filter(
+                kind=ISSUE_NDA, status=PendingAction.Status.HELD
+            ).count()
+            self.stdout.write(
+                json.dumps({"dry_run": dry_run, **report}, sort_keys=True)
+            )
             return
-        for action in PendingAction.objects.filter(kind=ISSUE_NDA, status=PendingAction.Status.HELD).order_by("id"):
+        for action in PendingAction.objects.filter(
+            kind=ISSUE_NDA, status=PendingAction.Status.HELD
+        ).order_by("id"):
             with transaction.atomic():
-                application = Application.objects.select_for_update(of=("self",)).filter(public_ref=action.subject_id).first()
-                action = PendingAction.objects.select_for_update(of=("self",)).get(pk=action.pk)
+                application = (
+                    Application.objects.select_for_update(of=("self",))
+                    .filter(public_ref=action.subject_id)
+                    .first()
+                )
+                action = PendingAction.objects.select_for_update(of=("self",)).get(
+                    pk=action.pk
+                )
                 reason = self._ineligible(application, action)
                 if reason:
                     report[reason] = report.get(reason, 0) + 1
@@ -49,11 +65,25 @@ class Command(BaseCommand):
                 report["released"] += 1
                 if dry_run:
                     continue
-                PendingAction.objects.filter(pk=action.pk, status=PendingAction.Status.HELD).update(
-                    status=PendingAction.Status.QUEUED, due_at=Now(), updated_at=Now())
-                ApplicationEvent.objects.create(application=application, kind="agreements_activated",
-                                                actor_type=ApplicationEvent.ActorType.SYSTEM, actor_ref="owner_command",
-                                                data={"activation_version": activation_version, "approval_ref": approval_ref})
+                PendingAction.objects.filter(
+                    pk=action.pk, status=PendingAction.Status.HELD
+                ).update(
+                    status=PendingAction.Status.QUEUED,
+                    due_at=Now(),
+                    updated_at=Now(),
+                    source_waits=0,
+                    source_wait_since=None,
+                )  # a release backs off from the base again (dy7.10.1)
+                ApplicationEvent.objects.create(
+                    application=application,
+                    kind="agreements_activated",
+                    actor_type=ApplicationEvent.ActorType.SYSTEM,
+                    actor_ref="owner_command",
+                    data={
+                        "activation_version": activation_version,
+                        "approval_ref": approval_ref,
+                    },
+                )
         self.stdout.write(json.dumps({"dry_run": dry_run, **report}, sort_keys=True))
 
     def _ineligible(self, application, action) -> str:
@@ -63,9 +93,17 @@ class Command(BaseCommand):
             return "not_held"
         if application.stage != Stage.ADMITTED:
             return "stage_not_admitted"
-        if AutomationPause.objects.filter(subject_type="application", subject_id=application.public_ref).exists():
+        if AutomationPause.objects.filter(
+            subject_type="application", subject_id=application.public_ref
+        ).exists():
             return "paused"
-        decision = QualificationDecision.objects.filter(application=application, outcome="admit").order_by("-id").first()
+        decision = (
+            QualificationDecision.objects.filter(
+                application=application, outcome="admit"
+            )
+            .order_by("-id")
+            .first()
+        )
         if decision is None or str(decision.public_id) != action.input_ref:
             return "decision_changed"
         return ""

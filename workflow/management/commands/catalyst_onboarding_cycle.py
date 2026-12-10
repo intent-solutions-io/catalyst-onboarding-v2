@@ -237,7 +237,7 @@ def discover(config):
                 page = list(actions.filter(pk__lte=high_water)[:limit])
             requests = []
             refused = {}
-            owner = {}  # scope digest -> the lowest-id action that owns it in this batch
+            owner = {}  # scope digest -> the request of the lowest-id action that owns it in this batch
             deduplicated = 0
             for action in page:
                 try:
@@ -246,9 +246,24 @@ def discover(config):
                         # dy7.10.1: rows that share one scope are one obligation's receipt. The lowest id (the page
                         # is in id order) owns it this cycle; the others stay queued and are looked at again, each
                         # against its own scope at dispatch. `load_batch` still refuses a duplicate it is handed.
+                        # The digest binds case, effect, input, identities, stage, action and the provider or
+                        # template binding, and every other field the observation uses derives from those, so a
+                        # twin should be identical outside the digest too. If it is not, it is not collapsed: that
+                        # row alone is refused, never silently merged under the other's receipt.
+                        kept = owner[request["scope"]]
+                        if {k: v for k, v in request.items() if k != "action"} != {
+                            k: v for k, v in kept.items() if k != "action"
+                        }:
+                            refused["scope_conflict"] = (
+                                refused.get("scope_conflict", 0) + 1
+                            )
+                            logger.info(
+                                "discovery refused: %s scope_conflict", action.kind
+                            )
+                            continue
                         deduplicated += 1
                         continue
-                    owner[request["scope"]] = action.pk
+                    owner[request["scope"]] = request
                     requests.append(request)
                 except (
                     ObjectDoesNotExist,
