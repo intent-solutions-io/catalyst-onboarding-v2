@@ -5,7 +5,7 @@ Apply the [material evidence requirements](009-DR-STND-developer-workflow-and-qu
 | Field | Value |
 |---|---|
 | Document | `141-OD-CHNG-commissioning-the-seven-onboarding-history-sources` |
-| Version | 0.1.0 (2026-12-10) |
+| Version | 0.1.1 (2026-12-10): custodian identities renamed `catalyst-cust-<ext>` (the host limits user names to 32 characters and `catalyst-custodian-correspondence` is 33); the CPython 3.14.10 install for step 4 |
 | Status | **PROPOSED.** Ten host steps, in order, each with commands, verification and rollback. Writing this request authorizes nothing. Each step runs only under the recorded host authority for the release (`039` section 9); none sends a message, an agreement or a credential, and no step enables an automatic effect. |
 | Owner | Jeremy Longshore |
 | Beads | `dy7.21` (the per-role unit definitions and this request); related: `dy7.9.2` (the django_history source role), `dy7.10.1` (bounded source waits), `dy7.10.2` (the scheduled cycle), `dy7.11.8` (staff clearance through the worker) |
@@ -28,7 +28,7 @@ The drop-ins name these paths and groups exactly. `<role>` is one of the seven s
 | Object | Path | Owner and group | Mode |
 |---|---|---|---|
 | Publisher user, one per source (seven) | `catalyst-source-<role>` | system user, no shell, no home; primary group of the same name | n/a |
-| Custodian export identity, one per external source (six) | `catalyst-custodian-<ext>`, primary group `catalyst-capture-<ext>` | the capture UID (`capture_uid` in the role's config); distinct from every publisher and from the assembler | n/a |
+| Custodian export identity, one per external source (six) | `catalyst-cust-<ext>`, primary group `catalyst-capture-<ext>` | the capture UID (`capture_uid` in the role's config); distinct from every publisher and from the assembler | n/a |
 | Reader groups | `catalyst-onboarding-config`, `catalyst-onboarding-batch`, and one `catalyst-capture-<ext>` each | groups only; a publisher is a member of the first two and of its own capture group, nothing else | n/a |
 | Role configuration directory | `/etc/catalyst/onboarding-source` | `root:catalyst-onboarding-config` | `0750` |
 | Role configuration, one per role | `/etc/catalyst/onboarding-source/<role>.json` (also `discover.json`, `assemble.json`) | `root:catalyst-source-<role>`; `root:root` for discover and assemble | `0640`, one link |
@@ -36,7 +36,7 @@ The drop-ins name these paths and groups exactly. `<role>` is one of the seven s
 | Batch directory | `/var/lib/catalyst/onboarding-history/batch` | `root:catalyst-onboarding-batch`; `batch.json` is written by discover | `0750`; file `0640`, one link |
 | Source root | `/var/lib/catalyst/onboarding-history/sources` | `root:root` | `0750` (the assembler opens it as UID 0 and refuses any group-write or other bit) |
 | One publisher's directory | `/var/lib/catalyst/onboarding-history/sources/<role>` and its `evidence/` | `catalyst-source-<role>:catalyst-source-<role>` | `0700`; files `0640` |
-| Captures, per external source | `/srv/catalyst/onboarding-capture/<ext>/pins` and `.../captures` | `catalyst-custodian-<ext>:catalyst-capture-<ext>` | `0750`; files `0640`, **one link** |
+| Captures, per external source | `/srv/catalyst/onboarding-capture/<ext>/pins` and `.../captures` | `catalyst-cust-<ext>:catalyst-capture-<ext>` | `0750`; files `0640`, **one link** |
 | Publication directory | `/var/lib/catalyst/onboarding-history/publication` | `root:root`; mounted read-only into web and worker as UID 0 | `0750`; files `0640` |
 | Approved UID map | `/etc/catalyst/onboarding-source/publisher-uids.json` | `root:root` | `0640` |
 
@@ -64,9 +64,9 @@ for r in flask_history django_history identity membership mailbox agreements cor
 done
 for e in flask_history identity membership mailbox agreements correspondence; do
   groupadd --system "catalyst-capture-$e"
-  useradd --system --no-create-home --shell /usr/sbin/nologin --gid "catalyst-capture-$e" "catalyst-custodian-$e"
+  useradd --system --no-create-home --shell /usr/sbin/nologin --gid "catalyst-capture-$e" "catalyst-cust-$e"
   usermod -aG "catalyst-capture-$e" "catalyst-source-$e"
-  install -d -o "catalyst-custodian-$e" -g "catalyst-capture-$e" -m 0750 \
+  install -d -o "catalyst-cust-$e" -g "catalyst-capture-$e" -m 0750 \
     "/srv/catalyst/onboarding-capture/$e/pins" "/srv/catalyst/onboarding-capture/$e/captures"
 done
 ```
@@ -112,6 +112,8 @@ Expect: login true, every other attribute false, `rolinherit` false, zero member
 **Rollback.** Remove the two files (`shred -u`). The units have no LoadCredential source until step 4, so nothing breaks.
 
 ### Step 4: units and drop-ins installed, timer not enabled
+
+**Interpreter.** The host's distribution has no CPython 3.14, and the repository pins 3.14.10. Install that exact version as a self-contained build with `uv python install 3.14.10 --install-dir /opt/catalyst/python` (uv verifies the build's published checksum), `root:root`, not writable by any publisher. Create the locked environment from it with `uv venv --python /opt/catalyst/python/cpython-3.14.10-*/bin/python3.14 /opt/catalyst/onboarding-python` and `uv pip install --require-hashes -r requirements/base.txt`. The environment and everything under `/opt/catalyst` are `root:root`, with no group or other write, so no publisher can alter the interpreter or its packages. The container image takes the same CPython 3.14.10 from its pinned Wolfi package (`scripts/install_python_runtime.sh`). The host cannot install that package, so it uses the standalone build of the identical version; the hash-locked dependencies are the same. Before step 7, check that `/opt/catalyst/onboarding-python/bin/python -VV` reports 3.14.10. Never substitute another Python version: a mismatch is a stop.
 
 **Do.** From the reviewed checkout pinned at `/opt/catalyst/onboarding-source` with its locked environment at `/opt/catalyst/onboarding-python`, install:
 
@@ -184,9 +186,9 @@ Expected, per role: the effective user and groups are the unit's; a write into a
 
 ### Step 8: custodian capture access, per source
 
-**Do.** For each of the six external sources, the named custodian (recorded in the private operations record with the date of the approval) does the following with their own `catalyst-custodian-<ext>` identity, and nothing else:
+**Do.** For each of the six external sources, the named custodian (recorded in the private operations record with the date of the approval) does the following with their own `catalyst-cust-<ext>` identity, and nothing else:
 
-- produces `pins/<scope>.json` and the matching `captures/<capture_sha256>.json` from the authoritative source, with the streams in the table of `deploy/production/README.md` and `035` section 18, as `0640`, one link, owner `catalyst-custodian-<ext>`, group `catalyst-capture-<ext>`;
+- produces `pins/<scope>.json` and the matching `captures/<capture_sha256>.json` from the authoritative source, with the streams in the table of `deploy/production/README.md` and `035` section 18, as `0640`, one link, owner `catalyst-cust-<ext>`, group `catalyst-capture-<ext>`;
 - supplies the role configuration values: `capture_uid` (the custodian UID), `pins`, `captures`, `dataset` and `query_sha256`; Flask also `retirement_receipt` and `retired_at`; agreements also `required_versions`, and the tenant and writer-fence digests the NDA steps check. Root installs each as `/etc/catalyst/onboarding-source/<role>.json`, `0640`, per section 2.
 
 `django_history`'s configuration (`batch_directory`, `source_directory`, `revocation: bounded`), `discover.json` (`batch_directory`, `limit` from 1 to 128) and `assemble.json` (`batch_directory`, the common `source_directory`, `publication_directory`, `publisher_uids`) are root's.
@@ -227,7 +229,7 @@ Any reason outside the recorded expectation, a reason count that differs from th
 
 1. Record the live batch: copy `batch.json` into `$ev` with its SHA-256, so it can be restored byte for byte. The cycle service is **not** used in this part, because discover would replace the synthetic batch.
 2. As root, write a one-request synthetic `batch.json` with the pinned interpreter and `workflow.onboarding_receipts.replace_json` (generation a fresh 64-hex value, three minutes' validity, the synthetic request). The file is `root:root 0640`, one link.
-3. Each of the six custodians, as their own `catalyst-custodian-<ext>` identity, places a synthetic pin and capture for that scope (the streams are those `_streams` in `tests/test_onboarding_sources.py` builds for the effect; the pin and capture are marked synthetic in the private record). The Django-history receipt for that scope is a **fixture** written by its own user with the same `receipts.publication` and `sources.store` helpers: the live Django-history unit refuses a synthetic action (`held_native_refused`), which is its correct behaviour and was exercised in (a).
+3. Each of the six custodians, as their own `catalyst-cust-<ext>` identity, places a synthetic pin and capture for that scope (the streams are those `_streams` in `tests/test_onboarding_sources.py` builds for the effect; the pin and capture are marked synthetic in the private record). The Django-history receipt for that scope is a **fixture** written by its own user with the same `receipts.publication` and `sources.store` helpers: the live Django-history unit refuses a synthetic action (`held_native_refused`), which is its correct behaviour and was exercised in (a).
 4. Start the six external units, then assemble, one at a time: `systemctl start catalyst-onboarding-source@<role>.service`, then `catalyst-onboarding-source@assemble.service`; save each unit's JSON line to `$ev`.
 
 **Verify (b).** Each external unit prints `held` 0 and an empty `reasons`; assemble prints `requested` 1, `held` 0, empty `reasons`. The scope's file in the publication directory is `root:root 0640` and holds the seven findings. Copy it, with its SHA-256, into `$ev`; it ages out by itself (at most three minutes) and the hold fences every runtime lookup meanwhile, so the live runtime does not read it. Then withdraw one source on purpose: the custodian removes one pin, the unit is started again (`held` 1, `reasons` exactly `held_no_pin`), assemble is started (`held` 1, `reasons` exactly `held_no_source_file`) and the published file for the scope is gone. Restore the recorded live `batch.json` byte for byte and compare its SHA-256 with the recorded one; a synthetic batch left in place would make the next discovery refuse for want of its cursor.
