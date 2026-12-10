@@ -17,10 +17,15 @@ The tiers (039 section 3):
   rejection, unresolved material conflicts in evidence, and anything outside established authority. The agent
   prepares the facts, policy, attempts and a recommendation; a person decides.
 
+Slice K (a28.5) adds the system-run onboarding actions: NDA and User Agreement issue, countersign, automatic mailbox
+release and the one-time-password delivery. They are Bob's Tier 2 actions, consulted through `system_permitted` by the
+services that take them; their stored actor strings are unchanged and `accountable_actor` maps them to `agent:bob:<policy>`.
+
 An action goes live only when the slice that implements it has shipped with its tests (`LIVE`). An action missing
 from the map is Tier 3: the default is a person, never silence.
 """
 
+from dataclasses import dataclass
 from enum import IntEnum
 
 VERSION = 1
@@ -45,9 +50,7 @@ ACTIONS = {
     "reassess_on_new_marker_set": (Tier.TECHNICAL, "B"),
     "reprepare_legacy_review": (Tier.TECHNICAL, "D"),
     # Tier 1
-    "acknowledge_correspondence": (Tier.ADMINISTRATIVE, "F"),
     "answer_from_knowledge_base": (Tier.ADMINISTRATIVE, "F"),
-    "ask_follow_up_question": (Tier.ADMINISTRATIVE, "F"),
     "send_withdrawal_confirmation": (Tier.ADMINISTRATIVE, "E"),
     "resend_verification": (Tier.ADMINISTRATIVE, "E"),
     "close_verification_incomplete": (Tier.ADMINISTRATIVE, "E"),
@@ -64,6 +67,15 @@ ACTIONS = {
     "confirm_question_outcome": (Tier.DELEGATED, "F"),
     "routine_admit": (Tier.DELEGATED, "D"),
     "accept_confirmed_address_change": (Tier.DELEGATED, "G"),
+    # a28.5 (slice K): the system-run onboarding actions, Bob's delegated operations (039 section 3, Tier 2: "advance an
+    # eligible applicant through authorized stages; issue approved NDA invitations"). They run as worker policies with
+    # their own activation settings, never on the strength of an account grant: `SYSTEM_RUNS` names each one's sub-role
+    # and `system_permitted` is the check the services consult.
+    "issue_nda": (Tier.DELEGATED, "K"),
+    "issue_user_agreement": (Tier.DELEGATED, "K"),
+    "countersign_agreement": (Tier.DELEGATED, "K"),
+    "release_mailbox": (Tier.DELEGATED, "K"),
+    "deliver_one_time_password": (Tier.DELEGATED, "K"),
     # Tier 3: listed so the reason is explicit; anything unlisted is Tier 3 as well.
     "decline_application": (Tier.HUMAN, ""),
     "change_agreement_terms": (Tier.HUMAN, ""),
@@ -76,8 +88,14 @@ ACTIONS = {
     "resolve_material_evidence_conflict": (Tier.HUMAN, ""),
 }
 
+# a28.5: names the matrix once listed that no code ever consulted. They are not actions: acknowledging a receipt and
+# asking a follow-up question are taken by the system policies (`send_receipt`, `routine_advance`) under their own
+# activation, never as a delegated call. The deny-only CATALYST_AGENT_DISABLED_ACTIONS setting still accepts the names,
+# so a host that listed one keeps starting; they authorize nothing (`permitted` is False for them).
+RETIRED_ACTIONS = frozenset({"acknowledge_correspondence", "ask_follow_up_question"})
+
 # Slices that have shipped with tests. An action whose slice is not here stays with a person until it ships.
-LIVE = frozenset({"A", "D", "E", "F", "G", "H", "J"})
+LIVE = frozenset({"A", "D", "E", "F", "G", "H", "J", "K"})
 
 # Reason codes the agent uses when it hands a case to a person (039 section 4), from the first generation's
 # exception summary plus technical codes.
@@ -121,3 +139,73 @@ def actor_ref(policy: str) -> str:
     ):
         raise ValueError("policy must be a short identifier without colons")
     return f"agent:bob:{policy}"
+
+
+@dataclass(frozen=True)
+class SystemRun:
+    """One system-run action: Bob's sub-role, the ledger kind where the service consults the matrix, and how the code
+    records the actor today."""
+
+    policy: str  # the actor reference is `agent:bob:<policy>`
+    kind: str  # the ledger kind whose handler consults `system_permitted`
+    recorded_as: str  # the actor string the stored events and rows carry; see `accountable_actor`
+
+
+# a28.5. The recorded strings stay as they are: `pending_action:<id>` and `auto-release` are matched by the
+# duplicate-onboarding guards (workflow/onboarding_guard.py, config/onboarding_outcomes.py, provisioning/core.py), by
+# restore and by rows written before this change. `accountable_actor` maps them to Bob's reference instead.
+SYSTEM_RUNS = {
+    "issue_nda": SystemRun("issue_nda", "issue_nda", "pending_action:<id>"),
+    "issue_user_agreement": SystemRun(
+        "issue_user_agreement", "advance_agreements", "pending_action:<id>"
+    ),
+    "countersign_agreement": SystemRun(
+        "countersign", "countersign_agreement", "pending_action:<id>"
+    ),
+    "release_mailbox": SystemRun("auto_release", "auto_release", "auto-release"),
+    "deliver_one_time_password": SystemRun(
+        "password_welcome", "provision_welcome_password", "pending_action:<id>"
+    ),
+}
+ISSUE_ACTIONS = {"nda": "issue_nda", "user_agreement": "issue_user_agreement"}
+LEGACY_RELEASE_ACTOR = "auto-release"
+
+
+def issue_action(agreement_type_key: str) -> str:
+    """The issue action for an agreement type. A type the matrix does not name has no action (Tier 3 by default)."""
+    return ISSUE_ACTIONS.get(agreement_type_key, "")
+
+
+def system_permitted(action: str) -> bool:
+    """The check a system-run service makes at its effect boundary: a system action, in a live slice, below Tier 3, and
+    not named in CATALYST_AGENT_DISABLED_ACTIONS (deny-only, validated against this map). A refusal is a wait for a
+    person, never a completed step. No database state is read: the account's grants never authorize a system policy."""
+    if action not in SYSTEM_RUNS or not permitted(action):
+        return False
+    from django.conf import settings
+
+    return action not in getattr(settings, "CATALYST_AGENT_DISABLED_ACTIONS", ())
+
+
+def system_actor(action: str) -> str:
+    """Bob's reference for a system-run action: `agent:bob:<policy>`."""
+    return actor_ref(SYSTEM_RUNS[action].policy)
+
+
+def accountable_actor(
+    recorded: str, *, kind: str = "", agreement_type: str = ""
+) -> str:
+    """Bob's reference for an actor string the code records today, or an empty string when it is not one of the
+    system-run actions. `auto-release` is the release and approval actor; `pending_action:<id>` needs the ledger kind
+    (and, for `advance_agreements`, the agreement type it is issuing)."""
+    if recorded == LEGACY_RELEASE_ACTOR:
+        return system_actor("release_mailbox")
+    if not recorded.startswith("pending_action:"):
+        return ""
+    if kind == SYSTEM_RUNS["issue_user_agreement"].kind:
+        action = issue_action(agreement_type)
+        return system_actor(action) if action else ""
+    for action, run in SYSTEM_RUNS.items():
+        if run.kind == kind and run.recorded_as.startswith("pending_action:"):
+            return system_actor(action)
+    return ""

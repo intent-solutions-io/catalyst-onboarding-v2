@@ -47,6 +47,7 @@ from django.views.decorators.debug import sensitive_variables
 
 from applications.models import ApplicationEvent
 from applications.reference import with_reference
+from config import authority
 from config.mail import from_header, reply_to
 from correspondence.outbound import current_template_version
 from correspondence.rendering import TemplateRefused, first_name, render, render_html
@@ -70,6 +71,7 @@ from .models import LIVE_SETUP, CredentialSetup, ProvisioningRequest
 logger = logging.getLogger(__name__)
 Status = PendingAction.Status
 
+ACTION = "deliver_one_time_password"  # the config.authority action (a28.5)
 TEMPLATE = "provisioning_welcome_password"
 VARIABLES = frozenset(
     {"display_name", "first_name", "mailbox_address", "mailbox_username", "password"}
@@ -138,6 +140,16 @@ class SendPasswordWelcome(_Action):
         setup = self._setup(claim)
         if setup is None:
             ledger.finish(claim, self, status=Status.DONE, error="no_setup")
+            return
+        if not authority.system_permitted(ACTION):
+            # a28.5: the one matrix governs. Nothing is set or sent; the series is untouched and the row waits.
+            ledger.finish(
+                claim,
+                self,
+                status=Status.HELD,
+                error="outside_authority",
+                refund_attempt=True,
+            )
             return
         if self._waits_for_login_host(claim, setup):
             return

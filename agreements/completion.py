@@ -29,6 +29,7 @@ from django.db.models.functions import Greatest, Least, Now
 from applications import members
 from applications.models import Application, Stage
 from applications.stages import StageConflict, transition
+from config import authority
 from correspondence import lapse
 from correspondence.models import StaffItem
 from correspondence.staff_items import event, open_item
@@ -1011,7 +1012,12 @@ class AdvanceAgreements:
             application = Application.objects.select_for_update(of=("self",)).get(
                 pk=application.pk
             )
-            reason = onboarding_problem(
+            # a28.5: the one matrix governs; a refusal is a wait, never a completed step.
+            reason = (
+                ""
+                if authority.system_permitted(authority.issue_action(next_type.key))
+                else "outside_authority"
+            ) or onboarding_problem(
                 application,
                 self.kind,
                 next_type.key,

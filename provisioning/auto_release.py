@@ -29,6 +29,7 @@ from django.conf import settings
 from django.db import IntegrityError, transaction
 
 from applications.models import Application, Stage
+from config import authority
 from correspondence.messages import verified_address
 from correspondence.models import StaffItem
 from correspondence.staff_items import event, open_item, resolve_item
@@ -39,7 +40,10 @@ from . import core, mail_holds, services
 from .models import ProvisioningRequest
 
 AUTO_RELEASE = "auto_release"
-ACTOR = "auto-release"  # recorded as the releaser and the approver
+# Recorded as the releaser and the approver, unchanged ("auto-release"); Bob's reference for it is
+# `authority.system_actor(ACTION)` (a28.5).
+ACTOR = authority.LEGACY_RELEASE_ACTOR
+ACTION = "release_mailbox"  # the config.authority action
 APPROVAL_REF = "first-generation-decision-13:owner-2026-10-31:bgl.9"
 ACTIVATION_VERSION = 1  # activate_provisioning's only activation version
 ITEM = "provisioning_auto_release_refused"
@@ -183,6 +187,11 @@ class AutoRelease:
                 status=Status.DONE,
                 error="release_mode_owner" if not automatic() else "not_found",
             )
+            return
+        if not authority.system_permitted(ACTION):
+            # a28.5: the one matrix governs. Checked again later like every other refusal, never done: no release and
+            # no approval happens while the matrix refuses it.
+            self._recheck(claim, application, "outside_authority")
             return
         if handoff.status == Status.HELD or application.stage in (
             Stage.CLOSED,

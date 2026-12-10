@@ -34,6 +34,7 @@ from django.db.models.functions import Cast, Now
 from applications.models import TERMINAL_STAGES, Application, ApplicationEvent, Stage
 from applications.stages import transition
 from assessments.models import QualificationDecision
+from config import authority
 from correspondence.staff_items import identity_held
 from correspondence.messages import verified_address
 from correspondence.models import StaffItem
@@ -533,6 +534,9 @@ class IssueAgreement(_AgreementAction):
                 enqueue_advance(application)
 
             return Decision(Status.DONE, write=start_referenced)
+        if not authority.system_permitted("issue_nda"):
+            # a28.5: the one matrix governs; a refusal is a wait, never a completed step.
+            return held("outside_authority")
         reason = onboarding_problem(
             application,
             self.kind,

@@ -569,3 +569,16 @@ def test_9kg_56_the_application_role_reads_everything_the_staff_roles_health_par
         "recorded_not_held": 0,
         "anomalies": ["role_access_unrecorded"],
     }
+
+
+def test_a285_the_decision_record_names_every_system_run_action():
+    """039 names each of Bob's system-run actions and slice K, so a documentation-only edit to the decision record
+    cannot drop one unnoticed (this module runs in the docs lane)."""
+    from config import authority
+
+    text = next(
+        (Path(__file__).resolve().parent.parent / "000-docs").glob("039-*.md")
+    ).read_text()
+    for action in authority.SYSTEM_RUNS:
+        assert f"`{action}`" in text
+    assert "slice k" in text.lower() or "| K |" in text
