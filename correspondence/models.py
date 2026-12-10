@@ -611,6 +611,10 @@ class StaffItemResolution(models.Model):
 
 # --- P2 inbound (016 sections 3.3, 3.5, 3.6; task 2B.2) ---------------------------------------------------
 
+# `InboundMessage.classification` values for mail a person did not write (the header rule, inbound.py): an automatic
+# reply or notice, a delivery report, our own filed copy. Everything else, including a blank, is treated as a person's.
+AUTOMATED_CLASSIFICATIONS = ("automatic", "bounce", "own_copy")
+
 INBOUND_STATUSES = [
     "received",
     "awaiting_processing",

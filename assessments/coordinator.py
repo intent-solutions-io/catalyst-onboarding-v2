@@ -28,7 +28,13 @@ from django.db import IntegrityError, connection, transaction
 from django.db.models import Case, F, Q, Value, When
 from django.db.models.functions import Now, TruncDate
 
-from applications.models import TERMINAL_STAGES, Application, ApplicationEvent, Stage
+from applications.models import (
+    DONE_STAGES,
+    TERMINAL_STAGES,
+    Application,
+    ApplicationEvent,
+    Stage,
+)
 from accounts import principals
 from config import authority
 from correspondence import item_resolver
@@ -51,7 +57,6 @@ SWEEP_SUBJECT = ("system", "00000000-0000-0000-0000-000000000039")
 POLICY_VERSION = 1
 ACTOR = authority.actor_ref("coordinator")
 EVENT = "agent_coordinated"
-DONE_STAGES = (*TERMINAL_STAGES, Stage.ACTIVE)
 TIER3_PREFIX = "agent_"
 HUMAN_DECISION = "awaiting_qualification_decision"
 CHECK_FAILED = "check_failed"
@@ -1025,7 +1030,9 @@ def _sweep_number(claim) -> int:
 class ReconcileSweep:
     kind = SWEEP
     redeliverable = True
-    automated = False  # it only classifies and queues; each coordinate_case honours the case's pause itself
+    # The sweep itself is not an automated send: it classifies and queues (each coordinate_case honours the case's pause
+    # itself), releases held rows (bbl.12) and resolves moot staff items (a28.3), neither of which sends anything.
+    automated = False
 
     def lock_subject(self, claim) -> None:
         pass
@@ -1172,12 +1179,19 @@ def digest() -> str:
 
 
 def _resolver_lines() -> list[str]:
-    """a28.3 S1: the allow-listed staff items still open, with why each stays open (`<reason>:<why_open>`), or that the
-    next sweep resolves it. Codes and counts only. A failure is printed as a defect: the digest always goes out."""
+    """a28.3 S1: what Bob resolved in the last day, by reason code, then the allow-listed staff items still open, with
+    why each stays open (`<reason>:<why_open>`), or that the next sweep would resolve it (`resolvable`; while the deny
+    switch holds, nothing is resolved). Codes and counts only. A failure is printed as a defect: the digest always goes
+    out."""
     try:
         with transaction.atomic():  # a savepoint: a failed check cannot poison the digest's read-only transaction
+            done = item_resolver.resolved_recently()
             counts = item_resolver.census()
-        lines = [f"Bob's moot-item resolver, items still open: {sum(counts.values())}"]
+        lines = [f"Bob resolved (24 h): {sum(done.values())}"]
+        lines.extend(f"  {name}  {n}" for name, n in sorted(done.items()))
+        lines.append(
+            f"Bob's moot-item resolver, items still open: {sum(counts.values())}"
+        )
         lines.extend(f"  {name}  {n}" for name, n in sorted(counts.items()))
         return lines
     except Exception as exc:

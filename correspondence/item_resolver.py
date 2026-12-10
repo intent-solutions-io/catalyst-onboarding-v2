@@ -15,6 +15,9 @@ What this module never does:
   trust, sanctions, hard bounces, agreement integrity, the decision and agreement screens, `repeat_after_*`,
   `newer_unverified_version`, `loop_threshold`, an uncertain `agreement_link_send_failed`, the unmatched mail kinds and
   `agent_withdrawal`); a test fails if one enters `ALLOWED`, and `evaluate` refuses one even if it did.
+- It matches the exact key shape a producer writes (`SHAPES`): `withdrawal:<id>:onboarding_identity_ambiguous` is an
+  identity item and no rule reads it. A person's mail on a terminal case (closed, withdrawn or declined: an appeal, an
+  erasure request, a return after an inactivity closure) is never resolved; only automatic mail is.
 - It never lowers a protection: `contact_verified_existing_workflow` is an identity-permission item, so its only rule
   resolves it on a terminal case (nothing is left to continue).
 
@@ -23,37 +26,59 @@ journal entry, as actor `agent:bob:item_resolver` with actor type `agent`. The s
 fenced finish (`assessments.coordinator.ReconcileSweep`), so a stale lease leaves no trace. It is gated by the matrix
 action `resolve_delegated_item` (`principals.delegated`: Bob's current account grant, the source ceiling and the deny-only
 `CATALYST_AGENT_DISABLED_ACTIONS`). Each item is re-evaluated under the application and item locks, and `resolve_item`
-compares and sets on open, so a retry or a concurrent resolver adds nothing.
+compares and sets on open, so a retry or a concurrent resolver adds nothing. Every candidate is first evaluated without
+locks (as `census` does); only a resolvable one is locked, with `skip_locked`, so the sweep never waits on a case another
+writer holds and a skipped item waits for the next sweep.
+
+Activation: `resolve_delegated_item` ships in the default `CATALYST_AGENT_DISABLED_ACTIONS`, so the first deploy resolves
+nothing. The census (`sweep(dry_run=True)`, the `catalyst_item_resolver_census` command and the daily digest) shows what
+it would resolve; lifting the deny is a class 2 enablement the acting CTO performs after reviewing it.
 
 Outputs carry reason codes and counts only: never an address, a subject or message text.
 """
 
-import uuid
+import re
 from collections import Counter
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Callable
 
-from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.db.models.functions import Now
 
 from accounts import principals
-from applications.models import TERMINAL_STAGES, Application, ApplicationEvent, Stage
+from applications.models import (
+    DONE_STAGES,
+    TERMINAL_STAGES,
+    Application,
+    ApplicationEvent,
+    Stage,
+)
 from config import authority
 
-from .models import StaffItem
-from .staff_items import PROTECTIVE_REASONS, IDENTITY_HOLDS, resolve_item
+from .models import (
+    AUTOMATED_CLASSIFICATIONS,
+    InboundMessage,
+    StaffItem,
+    StaffItemResolution,
+)
+from .staff_items import IDENTITY_HOLDS, PROTECTIVE_REASONS, resolve_item
 
 ACTION = "resolve_delegated_item"
 ACTOR = authority.actor_ref("item_resolver")
 MAX_RESOLUTIONS = 200  # per sweep, so one finish transaction stays short; the rest wait for the next sweep
-INSTANCE = "agreement_instance"  # the key family of an item keyed `<agreement instance public id>[:n]`
+INSTANCE = "agreement_instance"  # the key family of an item keyed `<agreement instance public id>:<n>`
 
 # why_open codes that are not a rule's own
 NO_CASE = "no_case"
 NO_RULE = "no_rule_for_key_family"
+KEY_SHAPE = "key_shape_refused"
 RESERVED_KIND = "reserved_kind"
 DENIED = "denied"
 CHECK_FAILED = "check_failed"
+LOCK_SKIPPED = "lock_skipped"
+HUMAN_REPLY = "human_reply_on_terminal_case"
+DECLINED_HUMAN = "declined_human_reply"
 
 # What `ALLOWED` must never contain. Each family has its own reason to stay with a person:
 RESERVED = frozenset(
@@ -86,33 +111,31 @@ RESERVED = frozenset(
     }
 )
 
-
-def _is_instance_ref(prefix: str) -> bool:
-    try:
-        uuid.UUID(prefix)
-    except ValueError:
-        return False
-    return True
+_UUID = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+# The exact dedupe-key shape each family's producer writes; the first group is the subject reference. A key with any
+# further segment (`withdrawal:<id>:onboarding_identity_ambiguous`) is a different item and matches no rule.
+SHAPES = {
+    "inbound": re.compile(rf"inbound:({_UUID})"),
+    "event": re.compile(r"event:([0-9]+)"),
+    "address": re.compile(rf"address:({_UUID})"),
+    "withdrawal": re.compile(rf"withdrawal:({_UUID})"),
+    "coordinator": re.compile(rf"coordinator:({_UUID})"),
+    INSTANCE: re.compile(rf"({_UUID}):[0-9]+"),
+}
 
 
 def key_family(item: StaffItem) -> str:
     """The family of an item's dedupe key: the part before the first colon, or `agreement_instance` when that part is a
     UUID (a signing-reminder item is keyed `<instance public id>:<n>`)."""
     prefix = (item.dedupe_key or "").split(":", 1)[0]
-    return INSTANCE if _is_instance_ref(prefix) else prefix
+    return INSTANCE if re.fullmatch(_UUID, prefix) else prefix
 
 
-def _ref(item: StaffItem) -> str:
-    """The part of the key after the family prefix, or the instance id for an instance-keyed item."""
-    head, _, rest = (item.dedupe_key or "").partition(":")
-    return head if _is_instance_ref(head) else rest.split(":", 1)[0]
-
-
-@dataclass(frozen=True)
-class Rule:
-    """One allow-listed predicate: `check(item, application)` is read-only and answers with a `Result`."""
-
-    check: Callable[[StaffItem, Application], "Result"]
+def key_ref(item: StaffItem) -> str | None:
+    """The subject reference when the whole key has exactly the family's shape, else None."""
+    shape = SHAPES.get(key_family(item))
+    found = shape.fullmatch(item.dedupe_key or "") if shape else None
+    return found.group(1) if found else None
 
 
 @dataclass(frozen=True)
@@ -121,47 +144,37 @@ class Result:
     code: str  # why the item is moot (the resolution is `moot_<code>`) when resolving, the why_open code otherwise
 
 
-def _terminal(item, application) -> Result:
+@dataclass(frozen=True)
+class Rule:
+    """One allow-listed predicate: `check(item, application, ref)` is read-only and answers with a `Result`."""
+
+    check: Callable[[StaffItem, Application, str], Result]
+
+
+def _terminal(item, application, ref) -> Result:
     if application.stage in TERMINAL_STAGES:
         return Result(True, "case_terminal")
     return Result(False, "case_not_terminal")
 
 
-DECLINED_HUMAN = "declined_human_reply"
-AUTOMATED = (
-    "automatic",
-    "bounce",
-    "own_copy",
-)  # InboundMessage.classification values the header rule sets for non-human mail
-
-
-def _closed_reply(item, application) -> Result:
-    """`application_closed`: a reply arrived for a closed case. Moot while the case is still terminal, except on a
-    declined case when the message is a person's (or cannot be read): an adverse decision is class 4 and the person may
-    be appealing, so it stays open. Automatic mail (the existing header rule, `classification != "human"`) on a declined
-    case, and any mail on a withdrawn or closed case, resolves."""
-    from .models import InboundMessage
-
-    result = _terminal(item, application)
-    if not result.resolve or application.stage != Stage.DECLINED:
+def _automatic_mail_on_terminal_case(item, application, ref) -> Result:
+    """`application_closed` and the `inbound` operational blocker: moot on a terminal case, and only when the message is
+    known to be automatic mail (`AUTOMATED_CLASSIFICATIONS`). A person's message, an unclassified one or one that cannot
+    be found stays open on every terminal stage: a declined person may be appealing (adverse decisions are class 4), a
+    withdrawn one may be asking for erasure or changing their mind, a closed one may be coming back."""
+    result = _terminal(item, application, ref)
+    if not result.resolve:
         return result
-    try:
-        message = InboundMessage.objects.filter(public_id=_ref(item)).first()
-    except ValueError, ValidationError:
-        message = None
-    if message is None or message.classification not in AUTOMATED:
+    message = InboundMessage.objects.filter(public_id=ref).first()
+    if message is None or message.classification not in AUTOMATED_CLASSIFICATIONS:
         return Result(
-            False, DECLINED_HUMAN
-        )  # a person's mail, an unclassified one or one that cannot be read
+            False,
+            DECLINED_HUMAN if application.stage == Stage.DECLINED else HUMAN_REPLY,
+        )
     return result
 
 
-def _contact_verified_existing(item, application) -> Result:
-    """Terminal cases only: on any other case the item says a person reviews the existing workflow, and it stays."""
-    return _terminal(item, application)
-
-
-def _address_quality(item, application) -> Result:
+def _address_quality(item, application, ref) -> Result:
     """`agreement_address_quality`: moot on a terminal case, or once a staff-confirmed later version of the same
     agreement type's details has no address problem."""
     from agreements import address_quality
@@ -170,7 +183,7 @@ def _address_quality(item, application) -> Result:
     if application.stage in TERMINAL_STAGES:
         return Result(True, "case_terminal")
     instance = AgreementInstance.objects.filter(
-        public_id=_ref(item), application=application
+        public_id=ref, application=application
     ).first()
     if instance is None:
         return Result(False, "agreement_not_found")
@@ -193,75 +206,51 @@ def _address_quality(item, application) -> Result:
     return Result(False, "no_corrected_details")
 
 
-MOVED_SIGNING = (
-    "signing_complete_observed",
-    "signing_complete_verified",
-    "declined",
-    "expired",
-    "cancelled",
-)
-MOVED_ISSUE = ("cancelled", "superseded")
-
-
-def _signing_reminder(item, application) -> Result:
-    """`signing_reminder_*`: the reminder's own handler cancels once the agreement is signed, declined, expired,
-    cancelled or replaced, and the case is closed. The same facts make its item moot. An agreement in an uncertain state
-    (a create, distribute or cancel whose outcome is unknown) is not moot."""
+def _signing_reminder(item, application, ref) -> Result:
+    """`signing_reminder_*`: moot on a terminal case, or once the agreement moved on in a way that is verified
+    (`signing_reminder.agreement_moved`: replaced, cancelled, or signing complete and verified by a fresh read). An
+    observed-only completion, an expiry, a decline or an uncertain issue state stays open for its own items."""
+    from agreements import signing_reminder
     from agreements.models import AgreementInstance
 
     if application.stage in TERMINAL_STAGES:
         return Result(True, "case_terminal")
     instance = AgreementInstance.objects.filter(
-        public_id=_ref(item), application=application
+        public_id=ref, application=application
     ).first()
     if instance is None:
         return Result(False, "agreement_not_found")
-    if (
-        instance.replaced_at is not None
-        or instance.issue_status in MOVED_ISSUE
-        or instance.signing_status in MOVED_SIGNING
-    ):
+    if signing_reminder.agreement_moved(instance):
         return Result(True, "agreement_moved")
     return Result(False, "agreement_still_unsigned")
 
 
-def _verification_blocker(item, application) -> Result:
-    """`agent_operational_blocker` on a verification link the service could not resend: moot once the applicant's
-    contact is verified or the case is terminal. A superseded or expired link alone is not enough (the replacement may
-    be the one that failed)."""
-    if application.stage in TERMINAL_STAGES:
-        return Result(True, "case_terminal")
-    if application.contact_verified_at is not None:
-        return Result(True, "contact_verified")
-    return Result(False, "contact_unverified")
+def _withdrawal_blocker(item, application, ref) -> Result:
+    """`agent_operational_blocker` for a withdrawal link the service could not send (key `withdrawal:<id>` exactly): moot
+    only on a terminal case. The ambiguous-identity variant has a longer key and matches no rule."""
+    return _terminal(item, application, ref)
 
 
-def _blocker_on_terminal_case(item, application) -> Result:
-    """`agent_operational_blocker` keyed to a withdrawal exchange or a reply the agent could not answer: only a terminal
-    case makes it moot (an unanswered person's mail, or a withdrawal link not delivered, is otherwise still owed)."""
-    return _terminal(item, application)
+def _coordinator_blocker(item, application, ref) -> Result:
+    """`agent_operational_blocker` the coordinator raised for an orphaned case: moot when the case is terminal or an
+    active member (nothing the coordinator tracks is left to do)."""
+    if application.stage not in DONE_STAGES:
+        return Result(False, "case_still_open")
+    return Result(
+        True, "case_terminal" if application.stage in TERMINAL_STAGES else "case_active"
+    )
 
 
-def _coordinator_blocker(item, application) -> Result:
-    """`agent_operational_blocker` the coordinator raised for an orphaned case: moot when the case is terminal or
-    active (nothing the coordinator tracks is left to do)."""
-    if application.stage in TERMINAL_STAGES:
-        return Result(True, "case_terminal")
-    if application.stage == Stage.ACTIVE:
-        return Result(True, "case_active")
-    return Result(False, "case_still_open")
-
-
+# The verification blocker is not here: `verification.close_moot_items` already resolves it.
 ALLOWED = {
-    ("application_closed", "inbound"): Rule(_closed_reply),
-    ("contact_verified_existing_workflow", "event"): Rule(_contact_verified_existing),
+    ("application_closed", "inbound"): Rule(_automatic_mail_on_terminal_case),
+    ("contact_verified_existing_workflow", "event"): Rule(_terminal),
     ("agreement_address_quality", "address"): Rule(_address_quality),
     ("signing_reminder_unavailable", INSTANCE): Rule(_signing_reminder),
     ("signing_reminder_refused", INSTANCE): Rule(_signing_reminder),
     ("signing_reminder_failed", INSTANCE): Rule(_signing_reminder),
-    ("agent_operational_blocker", "verification"): Rule(_verification_blocker),
-    ("agent_operational_blocker", "withdrawal"): Rule(_blocker_on_terminal_case),
-    ("agent_operational_blocker", "inbound"): Rule(_blocker_on_terminal_case),
+    ("agent_operational_blocker", "withdrawal"): Rule(_withdrawal_blocker),
+    ("agent_operational_blocker", "inbound"): Rule(_automatic_mail_on_terminal_case),
     ("agent_operational_blocker", "coordinator"): Rule(_coordinator_blocker),
 }
 REASONS = frozenset(reason for reason, _ in ALLOWED)
@@ -270,16 +259,20 @@ TERMINAL_ONLY = frozenset({"contact_verified_existing_workflow"})
 
 
 def evaluate(item: StaffItem) -> Result:
-    """Whether one open item is moot now. Read-only. A kind outside the allow-list is never resolvable."""
+    """Whether one open item is moot now. Read-only. A kind outside the allow-list, or a key that is not exactly the
+    producer's shape, is never resolvable."""
     if item.reason_code in RESERVED:
         return Result(False, RESERVED_KIND)
     rule = ALLOWED.get((item.reason_code, key_family(item)))
     if rule is None:
         return Result(False, NO_RULE)
+    ref = key_ref(item)
+    if ref is None:
+        return Result(False, KEY_SHAPE)
     application = item.application
     if application is None:
         return Result(False, NO_CASE)
-    return rule.check(item, application)
+    return rule.check(item, application, ref)
 
 
 def _candidates():
@@ -293,33 +286,66 @@ def _candidates():
     )
 
 
+def _survey():
+    """Every open allow-listed item with its read-only verdict (a failure becomes a `check_failed` code), no locks."""
+    for item in _candidates():
+        try:
+            yield item, evaluate(item)
+        except Exception as exc:  # one unreadable item never hides the rest
+            yield (
+                item,
+                Result(False, f"{CHECK_FAILED}:{type(exc).__name__}"),
+            )
+
+
 def census() -> Counter:
     """The digest's read-only view: for every open item of an allow-listed reason, `<reason>:<why_open>` (it stays open
     and why) or `<reason>:resolvable` (the next sweep resolves it). Counts and codes only."""
     counts: Counter = Counter()
-    for item in _candidates():
-        try:
-            result = evaluate(item)
-        except Exception as exc:  # one unreadable item never hides the rest
-            counts[f"{item.reason_code}:{CHECK_FAILED}:{type(exc).__name__}"] += 1
-            continue
+    for item, result in _survey():
         counts[
             f"{item.reason_code}:{'resolvable' if result.resolve else result.code}"
         ] += 1
     return counts
 
 
-def _resolve_one(pk: int) -> str:
-    """Re-evaluate under the application and then the item lock (the order `processing.resolve_exception` takes), and
-    resolve when still moot. Returns the outcome code."""
-    item = StaffItem.objects.select_related("application").get(pk=pk)
-    if item.application_id is not None:
-        Application.objects.select_for_update(of=("self",)).get(pk=item.application_id)
-    item = (
-        StaffItem.objects.select_for_update(of=("self",))
-        .select_related("application")
-        .get(pk=pk)
+def resolved_recently(hours: int = 24) -> Counter:
+    """The digest's "Bob resolved" figures: this resolver's resolutions of the last `hours`, by reason code."""
+    counts: Counter = Counter()
+    for reason in StaffItemResolution.objects.filter(
+        resolved_by=ACTOR, resolved_at__gte=Now() - timedelta(hours=hours)
+    ).values_list("item__reason_code", flat=True):
+        counts[reason] += 1
+    return counts
+
+
+def _lock(pk: int):
+    """The item with its application locked first (the order `processing.resolve_exception` takes), both with
+    `skip_locked`: None when either is held by another writer, which waits for the next sweep."""
+    application_id = StaffItem.objects.values_list("application_id", flat=True).get(
+        pk=pk
     )
+    if application_id is not None and (
+        Application.objects.select_for_update(skip_locked=True, of=("self",))
+        .filter(pk=application_id)
+        .values_list("pk", flat=True)
+        .first()
+        is None
+    ):
+        return None
+    return (
+        StaffItem.objects.select_for_update(skip_locked=True, of=("self",))
+        .select_related("application")
+        .filter(pk=pk)
+        .first()
+    )
+
+
+def _resolve_one(pk: int) -> str:
+    """Lock, re-evaluate under the locks and resolve when still moot. Returns the outcome code."""
+    item = _lock(pk)
+    if item is None:
+        return LOCK_SKIPPED
     if item.status != StaffItem.Status.OPEN:
         return "already_resolved"
     result = evaluate(item)
@@ -340,32 +366,38 @@ def _resolve_one(pk: int) -> str:
     return f"resolved:{result.code}" if resolved else "already_resolved"
 
 
-def sweep() -> Counter:
+def sweep(*, dry_run: bool = False) -> Counter:
     """Bob's step in the reconcile sweep: resolve every allow-listed open item whose predicate holds, leave the rest open.
-    Returns counts keyed `resolved:<reason>:<because>`, `<reason>:<why_open>` and `already_resolved`; `denied` (and
-    nothing else) when the matrix or the deny switch refuses. A failure on one item is counted and the others go on."""
+    Returns counts keyed `resolved:<reason>:<because>`, `<reason>:<why_open>`, `already_resolved` and `lock_skipped`;
+    `denied` (and nothing else) when the matrix, Bob's role or the deny switch refuses. Each candidate is evaluated
+    unlocked first; only a resolvable one is locked and rechecked. `dry_run` writes nothing, needs no delegation and
+    counts `would_resolve:<reason>:<because>` instead. A failure on one item is counted and the others go on."""
     counts: Counter = Counter()
-    if not principals.delegated(ACTION):
+    if not dry_run and not principals.delegated(ACTION):
         counts[DENIED] += 1
         return counts
     resolved = 0
-    for item in list(_candidates()):
-        if resolved >= MAX_RESOLUTIONS:
+    for item, verdict in _survey():
+        if not verdict.resolve:
+            counts[f"{item.reason_code}:{verdict.code}"] += 1
+        elif dry_run:
+            counts[f"would_resolve:{item.reason_code}:{verdict.code}"] += 1
+        elif resolved >= MAX_RESOLUTIONS:
             counts["deferred_to_next_sweep"] += 1
-            continue
-        try:
-            with (
-                transaction.atomic()
-            ):  # a savepoint: one bad item never aborts the sweep
-                outcome = _resolve_one(item.pk)
-        except Exception as exc:
-            counts[f"{item.reason_code}:{CHECK_FAILED}:{type(exc).__name__}"] += 1
-            continue
-        if outcome.startswith("resolved:"):
-            resolved += 1
-            counts[f"resolved:{item.reason_code}:{outcome.split(':', 1)[1]}"] += 1
-        elif outcome == "already_resolved":
-            counts[outcome] += 1
         else:
-            counts[f"{item.reason_code}:{outcome}"] += 1
+            try:
+                with (
+                    transaction.atomic()
+                ):  # a savepoint: one bad item never aborts the sweep
+                    outcome = _resolve_one(item.pk)
+            except Exception as exc:
+                counts[f"{item.reason_code}:{CHECK_FAILED}:{type(exc).__name__}"] += 1
+                continue
+            if outcome.startswith("resolved:"):
+                resolved += 1
+                counts[f"resolved:{item.reason_code}:{outcome.split(':', 1)[1]}"] += 1
+            elif outcome in ("already_resolved", LOCK_SKIPPED):
+                counts[outcome] += 1
+            else:
+                counts[f"{item.reason_code}:{outcome}"] += 1
     return counts

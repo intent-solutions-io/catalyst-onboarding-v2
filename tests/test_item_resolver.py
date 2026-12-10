@@ -27,7 +27,7 @@ from applications.stages import transition
 from assessments import coordinator
 from config import authority
 from correspondence import item_resolver, processing, staff_items
-from correspondence.models import StaffItemResolution
+from correspondence.models import StaffItem, StaffItemResolution
 from correspondence.staff_items import open_item
 from tests.test_outbound import FORM, VALID, p2, verified_application  # noqa: F401  (fixtures and helpers)
 from workflow import journal, ledger
@@ -46,7 +46,8 @@ BAD_ADDRESS = {"address_line1": "1 A", "country": "United States", "postal_code"
 
 
 @pytest.fixture
-def env(p2, runtime_agent):
+def env(p2, runtime_agent, settings):
+    settings.CATALYST_AGENT_DISABLED_ACTIONS = ()  # the shipped default denies resolve_delegated_item
     return p2
 
 
@@ -84,6 +85,11 @@ def unverified_case(email="grace@example.test"):
 
 def item(reason, key, app):
     return open_item(reason, key, application=app)
+
+
+def closed_item(app, classification="automatic", reason="application_closed"):
+    """An item for a message that reached a closed case, keyed as its producer keys it (`inbound:<message id>`)."""
+    return item(reason, f"inbound:{inbound(app, classification).public_id}", app)
 
 
 def status(it):
@@ -155,7 +161,7 @@ def sweep_counts():
 def test_a283_application_closed_resolves_only_on_a_terminal_case(env):
     open_case, closed = case(), case("linus@example.test", stage="closed")
     stays = item("application_closed", f"inbound:{uuid.uuid4()}", open_case)
-    goes = item("application_closed", f"inbound:{uuid.uuid4()}", closed)
+    goes = closed_item(closed)
     counts = sweep_counts()
     assert not resolved(stays) and resolved(goes)
     assert counts["application_closed:case_not_terminal"] == 1
@@ -215,16 +221,8 @@ def inbound(app, classification):
 
 def test_a283_a_human_reply_on_a_declined_case_stays_open_for_a_person(env):
     declined = declined_case()
-    human = item(
-        "application_closed",
-        f"inbound:{inbound(declined, 'human').public_id}",
-        declined,
-    )
-    unclassified = item(
-        "application_closed",
-        f"inbound:{inbound(declined, '').public_id}",
-        declined,
-    )
+    human = closed_item(declined, "human")
+    unclassified = closed_item(declined, "")
     unreadable = item("application_closed", f"inbound:{uuid.uuid4()}", declined)
     counts = sweep_counts()
     assert not any(resolved(i) for i in (human, unclassified, unreadable))
@@ -233,16 +231,25 @@ def test_a283_a_human_reply_on_a_declined_case_stays_open_for_a_person(env):
     assert not StaffItemResolution.objects.exists()
 
 
-def test_a283_automated_mail_on_a_declined_case_resolves(env):
-    declined = declined_case()
+@pytest.mark.parametrize("stage", ["closed", "withdrawn"])
+def test_a283_a_human_reply_stays_open_on_every_terminal_case(env, stage):
+    # a person coming back after an inactivity closure, or asking for erasure or changing their mind after withdrawing
+    case_ = case(stage=stage)
+    human = closed_item(case_, "human")
+    blocker = closed_item(case_, "human", "agent_operational_blocker")
+    counts = sweep_counts()
+    assert not resolved(human) and not resolved(blocker)
+    assert counts["application_closed:human_reply_on_terminal_case"] == 1
+    assert counts["agent_operational_blocker:human_reply_on_terminal_case"] == 1
+    assert not StaffItemResolution.objects.exists()
+
+
+@pytest.mark.parametrize("stage", ["declined", "closed", "withdrawn"])
+def test_a283_automatic_mail_on_a_terminal_case_resolves(env, stage):
+    case_ = declined_case() if stage == "declined" else case(stage=stage)
     items = [
-        item(
-            "application_closed",
-            f"inbound:{inbound(declined, kind).public_id}",
-            declined,
-        )
-        for kind in ("automatic", "bounce", "own_copy")
-    ]
+        closed_item(case_, kind) for kind in ("automatic", "bounce", "own_copy")
+    ] + [closed_item(case_, "automatic", "agent_operational_blocker")]
     sweep_counts()
     assert all(resolved(i) for i in items)
     assert (
@@ -251,21 +258,18 @@ def test_a283_automated_mail_on_a_declined_case_resolves(env):
     )
 
 
-@pytest.mark.parametrize("stage", ["closed", "withdrawn"])
-def test_a283_a_human_reply_on_a_non_adverse_terminal_case_resolves(env, stage):
-    # `active` (an admitted member) is not a terminal stage, so no application_closed item exists for it; the terminal
-    # stages that are not adverse are a withdrawn and an administratively closed case
-    case_ = case(stage=stage)
-    goes = item(
-        "application_closed", f"inbound:{inbound(case_, 'human').public_id}", case_
-    )
-    sweep_counts()
-    assert resolved(goes)
+def test_a283_the_inbound_blocker_on_a_declined_case_keeps_a_human_reply_open(env):
+    declined = declined_case()
+    human = closed_item(declined, "human", "agent_operational_blocker")
+    automatic = closed_item(declined, "automatic", "agent_operational_blocker")
+    counts = sweep_counts()
+    assert not resolved(human) and resolved(automatic)
+    assert counts["agent_operational_blocker:declined_human_reply"] == 1
 
 
 def test_a283_a_resolution_is_the_immutable_record_an_event_and_a_journal_entry(env):
     closed = case(stage="withdrawn")
-    goes = item("application_closed", f"inbound:{uuid.uuid4()}", closed)
+    goes = closed_item(closed)
     sweep_counts()
     assert resolved(goes)
     event = ApplicationEvent.objects.get(application=closed, kind="staff_item_resolved")
@@ -330,10 +334,10 @@ def test_a283_agreement_address_quality_resolves_when_corrected_or_the_case_is_t
         "signing_reminder_failed",
     ],
 )
-def test_a283_a_signing_reminder_item_is_moot_only_once_the_agreement_moved(
+def test_a283_a_signing_reminder_item_is_moot_only_once_the_agreement_moved_verifiably(
     env, reason
 ):
-    app, other = case(), case("linus@example.test")
+    app, other, third = case(), case("linus@example.test"), case("ada2@example.test")
     unsigned = instance(app)
     unsigned_item = item(reason, f"{unsigned.public_id}:1", app)
     assert sweep_counts()[f"{reason}:agreement_still_unsigned"] == 1
@@ -342,9 +346,12 @@ def test_a283_a_signing_reminder_item_is_moot_only_once_the_agreement_moved(
     uncertain_item = item(reason, f"{uncertain.public_id}:1", other)
     sweep_counts()
     assert not resolved(uncertain_item)  # an unknown outcome is never "nothing owed"
-    AgreementInstance.objects.filter(pk=unsigned.pk).update(
-        signing_status="signing_complete_observed"
-    )
+    # observed-only completion, an expiry and a decline have their own items and stay open
+    for state in ("signing_complete_observed", "expired", "declined"):
+        AgreementInstance.objects.filter(pk=unsigned.pk).update(signing_status=state)
+        sweep_counts()
+        assert not resolved(unsigned_item), state
+    AgreementInstance.objects.filter(pk=unsigned.pk).update(signing_status="cancelled")
     sweep_counts()
     assert resolved(unsigned_item) and not resolved(uncertain_item)
     assert (
@@ -356,6 +363,26 @@ def test_a283_a_signing_reminder_item_is_moot_only_once_the_agreement_moved(
     )
     sweep_counts()
     assert resolved(uncertain_item)
+    cancelled = instance(third, issue="cancelled")
+    gone = item(reason, f"{cancelled.public_id}:1", third)
+    sweep_counts()
+    assert resolved(gone)
+
+
+def test_a283_only_a_fresh_read_verified_completion_counts_as_signed():
+    from agreements import signing_reminder
+
+    def moved(**fields):
+        return signing_reminder.agreement_moved(
+            AgreementInstance(**{"issue_status": "issued", **fields})
+        )
+
+    assert moved(signing_status="signing_complete_verified")
+    assert moved(signing_status="cancelled") and moved(issue_status="superseded")
+    assert not moved(signing_status="signing_complete_observed")
+    assert not moved(signing_status="expired") and not moved(signing_status="declined")
+    assert not moved(signing_status="not_started")
+    assert not moved(signing_status="partially_signed", issue_status="create_uncertain")
 
 
 def test_a283_a_signing_reminder_item_on_a_terminal_case_is_moot(env):
@@ -369,36 +396,38 @@ def test_a283_a_signing_reminder_item_on_a_terminal_case_is_moot(env):
 def test_a283_an_operational_blocker_resolves_only_when_its_blocker_predicate_is_false(
     env,
 ):
-    app = case()  # contact verified
-    waiting = unverified_case()
-    verification_open = item(
-        "agent_operational_blocker", f"verification:{uuid.uuid4()}", waiting
-    )
-    verification_moot = item(
-        "agent_operational_blocker", f"verification:{uuid.uuid4()}", app
-    )
+    app = case()
     withdrawal_open = item(
         "agent_operational_blocker", f"withdrawal:{uuid.uuid4()}", app
     )
-    reply_open = item("agent_operational_blocker", f"inbound:{uuid.uuid4()}", app)
+    reply_open = closed_item(app, "automatic", "agent_operational_blocker")
     coordinator_open = item(
         "agent_operational_blocker", f"coordinator:{app.public_ref}", app
     )
     counts = sweep_counts()
-    assert resolved(verification_moot) and not resolved(verification_open)
     assert not any(resolved(i) for i in (withdrawal_open, reply_open, coordinator_open))
-    assert counts["agent_operational_blocker:contact_unverified"] == 1
-    assert counts["resolved:agent_operational_blocker:contact_verified"] == 1
     assert counts["agent_operational_blocker:case_not_terminal"] == 2
     assert counts["agent_operational_blocker:case_still_open"] == 1
-    # the cases end: a terminal case makes every one of them moot
-    to_stage(app, "closed")
-    to_stage(waiting, "closed")
+    to_stage(
+        app, "closed"
+    )  # the case ends: a terminal case makes every one of them moot
     sweep_counts()
-    assert all(
-        resolved(i)
-        for i in (verification_open, withdrawal_open, reply_open, coordinator_open)
-    )
+    assert all(resolved(i) for i in (withdrawal_open, reply_open, coordinator_open))
+
+
+def test_a283_the_verification_blocker_is_left_to_close_moot_items(env):
+    waiting = unverified_case()
+    app = case()
+    blockers = [
+        item("agent_operational_blocker", f"verification:{uuid.uuid4()}", waiting),
+        item("agent_operational_blocker", f"verification:{uuid.uuid4()}", app),
+    ]
+    counts = sweep_counts()
+    assert counts["agent_operational_blocker:no_rule_for_key_family"] == 2
+    assert ("agent_operational_blocker", "verification") not in item_resolver.ALLOWED
+    assert not any(
+        resolved(i) for i in blockers
+    )  # verification.close_moot_items owns them
 
 
 def test_a283_an_active_case_makes_the_coordinators_blocker_moot(env):
@@ -482,7 +511,7 @@ def test_a283_a_reserved_kind_that_entered_the_allow_list_is_still_refused(
             item_resolver.ALLOWED,
             (reason, "inbound"),
             item_resolver.Rule(
-                lambda i, a: item_resolver.Result(True, "case_terminal")
+                lambda i, a, r: item_resolver.Result(True, "case_terminal")
             ),
         )
         refused.append(item(reason, f"inbound:{uuid.uuid4()}", closed))
@@ -517,6 +546,48 @@ def test_a283_an_unknown_kind_or_key_family_is_refused_and_stays_open(env):
     assert item_resolver.census()["application_closed:no_rule_for_key_family"] == 1
 
 
+def test_a283_only_the_exact_producer_key_shape_matches_a_rule(env):
+    from workflow import onboarding_guard
+
+    app = case(stage="closed")
+    ref = uuid.uuid4()
+    # the real producer's keys (provisioning/closure.py): the plain one resolves on a terminal case, the ambiguous-identity
+    # one carries the guard's code as a further segment and is an identity or privacy item
+    plain = item("agent_operational_blocker", f"withdrawal:{ref}", app)
+    ambiguous = item(
+        "agent_operational_blocker",
+        f"withdrawal:{ref}:{onboarding_guard.AMBIGUOUS}",
+        app,
+    )
+    assert item_resolver.evaluate(ambiguous) == item_resolver.Result(
+        False, item_resolver.KEY_SHAPE
+    )
+    wrong = [
+        item("agent_operational_blocker", f"withdrawal:{ref}:", app),
+        item("agent_operational_blocker", f"withdrawal:{ref}x", app),
+        item("agent_operational_blocker", "withdrawal:not-a-uuid", app),
+        item("agent_operational_blocker", f"coordinator:{ref}:extra", app),
+        item("application_closed", f"inbound:{ref}:extra", app),
+        item("application_closed", f"inbound:{ref} ", app),
+        item("contact_verified_existing_workflow", "event:12:3", app),
+        item("contact_verified_existing_workflow", "event:abc", app),
+        item("agreement_address_quality", f"address:{ref}:2", app),
+        item("signing_reminder_failed", f"{ref}:1:2", app),
+        item("signing_reminder_failed", f"{ref}:x", app),
+    ]
+    counts = sweep_counts()
+    assert resolved(plain) and not any(resolved(i) for i in [ambiguous, *wrong])
+    assert all(
+        item_resolver.evaluate(i).code == item_resolver.KEY_SHAPE for i in wrong
+    ), [
+        i.dedupe_key
+        for i in wrong
+        if item_resolver.evaluate(i).code != "key_shape_refused"
+    ]
+    assert counts["agent_operational_blocker:key_shape_refused"] == 5
+    assert item_resolver.key_ref(plain) == str(ref)
+
+
 def test_a283_an_item_with_no_case_stays_open(env):
     orphan = open_item("application_closed", f"inbound:{uuid.uuid4()}")
     counts = sweep_counts()
@@ -532,7 +603,7 @@ def test_a283_the_sweep_sends_nothing_resumes_nothing_and_queues_nothing(env):
         reason="synthetic",
         actor_ref="staff",
     )
-    item("application_closed", f"inbound:{uuid.uuid4()}", closed)
+    closed_item(closed)
     item("agent_operational_blocker", f"withdrawal:{uuid.uuid4()}", closed)
     before = (PendingAction.objects.count(), AutomationPause.objects.count())
     assert sum(v for k, v in sweep_counts().items() if k.startswith("resolved:")) == 2
@@ -558,14 +629,14 @@ def test_a283_the_matrix_makes_it_bobs_class_2_action_on_a_delegated_group(env):
         "resolve_delegated_item"
     )  # revoking the role is the owner's off switch
     closed = case(stage="closed")
-    stays = item("application_closed", f"inbound:{uuid.uuid4()}", closed)
+    stays = closed_item(closed)
     assert sweep_counts() == {item_resolver.DENIED: 1}
     assert not resolved(stays)
 
 
 def test_a283_the_deny_switch_stops_it_and_lifting_it_resolves(env, settings):
     closed = case(stage="closed")
-    stays = item("application_closed", f"inbound:{uuid.uuid4()}", closed)
+    stays = closed_item(closed)
     settings.CATALYST_AGENT_DISABLED_ACTIONS = ("resolve_delegated_item",)
     assert sweep_counts() == {item_resolver.DENIED: 1}
     assert not resolved(stays) and not StaffItemResolution.objects.exists()
@@ -589,7 +660,7 @@ def test_a283_the_deny_switch_stops_it_and_lifting_it_resolves(env, settings):
 
 def test_a283_a_retry_resolves_nothing_twice(env):
     closed = case(stage="closed")
-    goes = item("application_closed", f"inbound:{uuid.uuid4()}", closed)
+    goes = closed_item(closed)
     first = sweep_counts()
     assert first["resolved:application_closed:case_terminal"] == 1
     second = sweep_counts()
@@ -623,7 +694,7 @@ def run_sweep():
 def test_a283_the_reconcile_sweep_resolves_moot_items_as_bob_and_leaves_the_rest(env):
     closed = case(stage="closed")
     open_case = case("linus@example.test")
-    goes = item("application_closed", f"inbound:{uuid.uuid4()}", closed)
+    goes = closed_item(closed)
     stays = item("application_closed", f"inbound:{uuid.uuid4()}", open_case)
     handler, claim = run_sweep()
     handler.run(claim)
@@ -634,7 +705,7 @@ def test_a283_the_reconcile_sweep_resolves_moot_items_as_bob_and_leaves_the_rest
 
 def test_a283_a_sweep_that_lost_its_lease_resolves_nothing(env):
     closed = case(stage="closed")
-    goes = item("application_closed", f"inbound:{uuid.uuid4()}", closed)
+    goes = closed_item(closed)
     handler, claim = run_sweep()
     PendingAction.objects.filter(pk=claim.id).update(lease_token=uuid.uuid4())
     handler.run(claim)  # the fence fails and the resolver's writes roll back with it
@@ -647,9 +718,10 @@ def test_a283_a_sweep_that_lost_its_lease_resolves_nothing(env):
 
 def test_a283_the_digest_reports_why_items_stay_open_as_counts_and_codes(env):
     open_case = case("linus@example.test")
-    item("application_closed", f"inbound:{uuid.uuid4()}", open_case)
+    closed_item(open_case)
     item("agent_operational_blocker", f"coordinator:{open_case.public_ref}", open_case)
     text = coordinator.digest()
+    assert "Bob resolved (24 h): 0" in text
     assert "Bob's moot-item resolver, items still open: 2" in text
     assert "application_closed:case_not_terminal  1" in text
     assert "agent_operational_blocker:case_still_open  1" in text
@@ -663,3 +735,169 @@ def test_a283_the_digest_reports_why_items_stay_open_as_counts_and_codes(env):
     assert "linus@example.test" not in text
     to_stage(open_case, "closed")
     assert "application_closed:resolvable  1" in coordinator.digest()
+
+
+# --- activation: denied by default, a dry run first -------------------------------------------------------------------------
+
+
+def test_a283_the_shipped_default_denies_the_resolver_until_the_host_lifts_it():
+    import os
+
+    def configured(**extra):
+        env_ = {
+            k: v
+            for k, v in os.environ.items()
+            if k != "CATALYST_AGENT_DISABLED_ACTIONS"
+        }
+        return subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import config.settings as s; print(','.join(s.CATALYST_AGENT_DISABLED_ACTIONS))",
+            ],
+            cwd=ROOT,
+            env={**env_, **extra},
+            capture_output=True,
+            text=True,
+        )
+
+    default = configured()
+    assert default.returncode == 0, default.stderr
+    assert default.stdout.strip() == "resolve_delegated_item"
+    lifted = configured(CATALYST_AGENT_DISABLED_ACTIONS="")
+    assert lifted.returncode == 0 and lifted.stdout.strip() == ""
+
+
+def test_a283_with_the_default_deny_the_first_sweep_resolves_nothing_and_the_dry_run_shows_what_it_would(
+    p2, runtime_agent, settings
+):
+    settings.CATALYST_AGENT_DISABLED_ACTIONS = (
+        "resolve_delegated_item",
+    )  # the default
+    closed = case(stage="closed")
+    goes = closed_item(closed)
+    stays = closed_item(closed, "human")
+    assert sweep_counts() == {item_resolver.DENIED: 1}
+    assert not resolved(goes)
+    before = (StaffItemResolution.objects.count(), ApplicationEvent.objects.count())
+    dry = item_resolver.sweep(dry_run=True)  # a dry run reads and needs no delegation
+    assert dry["would_resolve:application_closed:case_terminal"] == 1
+    assert dry["application_closed:human_reply_on_terminal_case"] == 1
+    assert (
+        StaffItemResolution.objects.count(),
+        ApplicationEvent.objects.count(),
+    ) == before
+    assert not resolved(goes) and not resolved(stays)
+
+
+def test_a283_the_census_command_prints_counts_and_codes_only(
+    p2, runtime_agent, settings
+):
+    import json
+    from io import StringIO
+
+    from django.core.management import call_command
+
+    settings.CATALYST_AGENT_DISABLED_ACTIONS = ("resolve_delegated_item",)
+    closed = case(stage="closed")
+    goes = closed_item(closed)
+    closed_item(closed, "human")
+    out = StringIO()
+    call_command("catalyst_item_resolver_census", stdout=out)
+    report = json.loads(out.getvalue())
+    assert report == {
+        "delegated": False,
+        "would_resolve": {"application_closed:case_terminal": 1},
+        "stay_open": {"application_closed:human_reply_on_terminal_case": 1},
+    }
+    assert (
+        "example.test" not in out.getvalue()
+        and str(closed.public_ref) not in out.getvalue()
+    )
+    assert not resolved(goes)  # the command writes nothing, even with the deny lifted
+    settings.CATALYST_AGENT_DISABLED_ACTIONS = ()
+    out = StringIO()
+    call_command("catalyst_item_resolver_census", stdout=out)
+    assert json.loads(out.getvalue())["delegated"] is True
+    assert not resolved(goes)
+
+
+# --- locks ------------------------------------------------------------------------------------------------------------------
+
+
+def test_a283_an_item_whose_case_another_writer_holds_is_skipped_not_waited_for(env):
+    import threading
+
+    closed = case(stage="closed")
+    goes = closed_item(closed)
+    held, release = threading.Event(), threading.Event()
+
+    def holder():
+        from django.db import connection
+
+        try:
+            with transaction.atomic():
+                Application.objects.select_for_update().get(pk=closed.pk)
+                held.set()
+                release.wait(30)
+        finally:
+            connection.close()
+
+    thread = threading.Thread(target=holder)
+    thread.start()
+    assert held.wait(30)
+    try:
+        counts = sweep_counts()  # must return at once, not block on the held row
+    finally:
+        release.set()
+        thread.join(30)
+    assert counts[item_resolver.LOCK_SKIPPED] == 1 and not resolved(goes)
+    assert sweep_counts()["resolved:application_closed:case_terminal"] == 1
+    assert resolved(goes)  # the next sweep takes it
+
+
+def test_a283_the_sweep_evaluates_unlocked_and_locks_only_what_is_resolvable(
+    env, monkeypatch
+):
+    closed = case(stage="closed")
+    live = case("linus@example.test")
+    closed_item(closed)
+    item("application_closed", f"inbound:{uuid.uuid4()}", live)
+    locked = []
+    original = item_resolver._lock
+    monkeypatch.setattr(
+        item_resolver, "_lock", lambda pk: locked.append(pk) or original(pk)
+    )
+    sweep_counts()
+    assert len(locked) == 1  # the item that stays open is never locked
+
+
+# --- the digest -------------------------------------------------------------------------------------------------------------
+
+
+def test_a283_the_digest_reports_what_bob_resolved_in_the_last_day_by_reason(env):
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    closed = case(stage="closed")
+    closed_item(closed)
+    agreement = instance(closed)
+    item("signing_reminder_failed", f"{agreement.public_id}:1", closed)
+    old = item("application_closed", f"inbound:{uuid.uuid4()}", closed)
+    StaffItem.objects.filter(pk=old.pk).update(status="resolved")
+    StaffItemResolution.objects.create(
+        item=old,
+        resolution_code="moot_case_terminal",
+        resolved_by=BOB,
+        resolved_at=timezone.now() - timedelta(days=3),
+    )
+    assert item_resolver.resolved_recently() == {}
+    sweep_counts()
+    assert item_resolver.resolved_recently() == {
+        "application_closed": 1,
+        "signing_reminder_failed": 1,
+    }
+    text = coordinator.digest()
+    assert "Bob resolved (24 h): 2" in text
+    assert "  application_closed  1" in text and "  signing_reminder_failed  1" in text

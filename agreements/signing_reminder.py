@@ -45,6 +45,21 @@ UNSIGNED = (
 )  # (issue_status, signing_status) of an envelope the applicant has not acted on
 
 
+MOVED_ISSUE = ("cancelled", "superseded")
+MOVED_SIGNING = ("signing_complete_verified", "cancelled")
+
+
+def agreement_moved(instance) -> bool:
+    """Whether a signing reminder for this agreement is moot: it was replaced or cancelled, or signing is complete and
+    verified by a fresh read. A signing that was only observed complete, or that expired or was declined, is not moot:
+    those states have their own items and decisions. Read-only; the handler's own cancellation (`decide`) is unchanged."""
+    return (
+        instance.replaced_at is not None
+        or instance.issue_status in MOVED_ISSUE
+        or instance.signing_status in MOVED_SIGNING
+    )
+
+
 def remind_key(instance, n: int) -> str:
     return f"{REMIND_SIGNING}:{instance.public_id}:{n}"
 
