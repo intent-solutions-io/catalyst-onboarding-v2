@@ -140,7 +140,12 @@ def independent_disposition(scope, *, service_reply=False):
     effect = SERVICE_REPLY if service_reply else scope["effect"]
     if not registered(effect):
         return UNCLASSIFIED
-    key = receipts.digest(scope)
+    return receipt_disposition(receipts.digest(scope), effect)
+
+
+def receipt_disposition(key, effect):
+    """The read-only receipt lookup for one scope digest: "" when a current receipt clears it, `HISTORY` when none
+    does (missing or aged out) and `INVALID` otherwise. Nothing is written. bbl.12 asks it of a held row's own scope."""
     data = read_receipt(key)
     if data is None:
         return HISTORY

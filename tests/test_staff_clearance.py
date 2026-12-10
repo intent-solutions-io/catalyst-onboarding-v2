@@ -10,6 +10,7 @@ addresses.
 from datetime import timedelta
 
 import pytest
+from django.db.models.functions import Now
 
 from applications.models import Application
 from provisioning import core, services
@@ -341,6 +342,64 @@ def test_dy7118_a_create_held_for_any_other_reason_is_shown_as_held_for_the_owne
     assert "The system creates the mailbox" not in page
     assert "(owner: owner)" in page and "(owner: system)" not in page
     assert _creates() == []
+
+
+@pytest.mark.parametrize(
+    "ended, says, never",
+    [
+        (
+            "cancelled",
+            "mailbox creation was cancelled and nothing was created",
+            "outcome of the mailbox creation is not known",
+        ),
+        (
+            "uncertain",
+            "outcome of the mailbox creation is not known",
+            "nothing was created",
+        ),
+    ],
+)
+def test_bbl12_an_approved_request_whose_create_ended_cancelled_or_uncertain_is_not_shown_as_a_system_step(
+    pv, monkeypatch, ended, says, never
+):
+    app, request = _released_for_approval(pv, monkeypatch, receipts_required=True)
+    client, act, screen = _staff_client(pv, app)
+    form = {
+        "action": "approve",
+        "request": str(request.public_id),
+        "digest": request.approval_digest,
+    }
+    assert client.post(act, form).status_code == 302
+    action = PendingAction.objects.get(
+        kind=core.CREATE, input_ref=str(request.public_id)
+    )
+    PendingAction.objects.filter(pk=action.pk).update(
+        status=ended, last_error="subject_erased"
+    )
+    page = client.get(screen).content.decode()
+    # The approval stands, no worker will create it, and the wording does not claim more than the row proves.
+    assert "The request was approved, but the " in page and says in page
+    assert never not in page
+    assert "this request so a new one can be released and approved" in page
+    assert "The system creates the mailbox" not in page
+    assert "(owner: owner)" in page and "(owner: system)" not in page
+    request.refresh_from_db()
+    assert request.status == "approved"
+    assert _creates() == []
+    # A later live row for the same request is the current state: the stale ending is not shown.
+    PendingAction.objects.create(
+        kind=core.CREATE,
+        subject_type="application",
+        subject_id=app.public_ref,
+        input_ref=str(request.public_id),
+        idempotency_key=f"{core.CREATE}:{request.public_id}:1",
+        status="running",
+        lease_token="11111111-1111-1111-1111-111111111111",
+        lease_expires_at=Now() + timedelta(hours=1),
+    )
+    page = client.get(screen).content.decode()
+    assert "The request was approved, but the " not in page
+    assert "The system creates the mailbox" in page
 
 
 def test_dy7118_another_requests_row_never_changes_this_requests_screen(

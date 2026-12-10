@@ -33,7 +33,9 @@ was not given. It backs off in the same row, counts the waits (`source_waits`, `
 wait and the limit, and past the limit holds the row. It adds no kind, handler or queue. Every other outcome of `finish`
 resets the counters (when the claim saw any), and so does every release of a held row back to queued (owner activation, the reminder release), so a
 released or recovered row backs off from the base again and a later, unrelated wait gets a fresh limit clock. The
-ledger never requeues a row held as `SOURCE_WAIT_EXCEEDED`: only an explicit owner or authorized release does.
+ledger never requeues a row held as `SOURCE_WAIT_EXCEEDED`: only an explicit owner or authorized release does
+(`workflow/release_held.py`, bbl.12: the owner's `release_wait_exceeded` command and Bob's step in the coordinator sweep run
+the same function, which requeues only when a current receipt exists, and never writes DONE).
 """
 
 import logging

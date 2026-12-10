@@ -25,6 +25,20 @@ def _observe(action_id, expected, *, refunded_lookahead=0):
         cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         cursor.execute("SELECT transaction_timestamp()")
         now = cursor.fetchone()[0]
+    queued = Q(
+        Q(due_at__lte=now)
+        | Q(
+            last_error="onboarding_history_unverified",
+            due_at__lte=now + timedelta(seconds=refunded_lookahead),
+        ),
+        status=PendingAction.Status.QUEUED,
+        last_error__in=("", "onboarding_history_unverified"),
+    )
+    # bbl.12: a row held at the source-wait limit is the same unfulfilled obligation; the release decides, not this read.
+    held = Q(
+        status=PendingAction.Status.HELD,
+        last_error="onboarding_history_wait_exceeded",
+    )
     action = PendingAction.objects.only(
         "kind",
         "subject_type",
@@ -34,17 +48,11 @@ def _observe(action_id, expected, *, refunded_lookahead=0):
         "status",
         "attempts",
     ).get(
-        Q(due_at__lte=now)
-        | Q(
-            last_error="onboarding_history_unverified",
-            due_at__lte=now + timedelta(seconds=refunded_lookahead),
-        ),
+        queued | held,
         pk=action_id,
         kind=SEND_VERIFICATION,
         subject_type="application",
-        status=PendingAction.Status.QUEUED,
         attempts=0,
-        last_error__in=("", "onboarding_history_unverified"),
     )
     app = Application.objects.only("public_ref", "stage", "email_key", "email").get(
         public_ref=action.subject_id,

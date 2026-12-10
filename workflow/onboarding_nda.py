@@ -27,12 +27,12 @@ from correspondence.models import (
     AddressChange,
     InboundMessage,
     OutboundMessage,
-    StaffItem,
 )
+from correspondence.staff_items import holding_items
 from firstgen.agreements import unadopted
 from workflow.models import AutomationPause, PendingAction
 from workflow.onboarding_receipts import digest
-from workflow.onboarding_sources import NDA_STEPS
+from workflow.onboarding_sources import NDA_STEPS, awaiting_release
 
 
 def current_template(kind):
@@ -56,7 +56,7 @@ def protected(app):
         or app.withdrawals.filter(
             state__in=("pending", "sent", "used", "uncertain")
         ).exists()
-        or StaffItem.objects.filter(application=app, status="open").exists()
+        or holding_items(app).exists()
         or AddressChange.objects.filter(
             Q(application=app) | Q(new_address__iexact=app.email_key)
         ).exists()
@@ -221,7 +221,7 @@ def nda_evidence(action, app):
         action.kind != "issue_nda"
         or action.subject_type != "application"
         or action.subject_id != app.public_ref
-        or action.status != "queued"
+        or not (action.status == "queued" or awaiting_release(action))
         or action.attempts != 0
         or action.idempotency_key != f"issue_nda:{app.public_ref}"
         or action.input_ref != str(decision.public_id)

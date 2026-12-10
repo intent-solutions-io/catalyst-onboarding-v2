@@ -215,6 +215,64 @@ def test_dy7102_a_held_row_is_never_discovered(estate):
     assert not ledger.run_one(estate.worker)
 
 
+def test_bbl12_a_held_wait_exceeded_row_is_discovered_published_and_released_by_bobs_sweep_in_one_cycle(
+    estate,
+):
+    """The release is inert unless a receipt can be published for a held row's own scope: discovery offers it, the
+    sources attest it, and Bob's step in the sweep then finds the receipt and requeues the same row. Discovery itself
+    never requeues anything."""
+    from applications.models import ApplicationEvent
+    from assessments import coordinator
+
+    action = estate.action
+    assert ledger.run_one(estate.worker)  # the first wait, as the worker leaves it
+    scope = scope_of(action)
+    PendingAction.objects.filter(pk=action.pk).update(
+        status="held",
+        last_error=ledger.SOURCE_WAIT_EXCEEDED,
+        source_wait_since=Now() - timedelta(hours=80),
+        due_at=Now()
+        + timedelta(hours=1),  # not due: a held row is offered whatever its due time
+    )
+    assert discover(estate)["requested"] == 1
+    (request,) = batch_requests(estate)
+    assert request["action"] == action.pk and request["scope"] == scope
+    assert publish(estate, request)["held"] == 0
+    row = current(estate, action)
+    assert (row.status, row.last_error) == (
+        "held",
+        ledger.SOURCE_WAIT_EXCEEDED,
+    )  # publishing released nothing
+    assert guard.independent_disposition(guard_scope(action)) == ""
+    handler = coordinator.ReconcileSweep()
+    coordinator.schedule_sweep()
+    PendingAction.objects.filter(kind=coordinator.SWEEP, status="queued").update(
+        due_at=Now()
+    )
+    claim = ledger.claim_next({coordinator.SWEEP: handler})
+    handler.run(claim)
+    row = current(estate, action)
+    assert (row.status, row.last_error, row.source_waits) == ("queued", "", 0)
+    assert row.completed_at is None
+    event = ApplicationEvent.objects.get(kind="source_wait_released")
+    assert (event.actor_type, event.actor_ref) == ("agent", "agent:bob:held_release")
+    assert event.data["action"] == action.pk
+    assert (
+        PendingAction.objects.filter(kind=sources.VERIFY).count() == 1
+    )  # the same row, nothing recreated
+
+
+@pytest.mark.parametrize(
+    "error", ["onboarding_existing_member", guard.INVALID, "outside_authority"]
+)
+def test_bbl12_only_a_wait_exceeded_hold_is_discovered(estate, error):
+    PendingAction.objects.filter(pk=estate.action.pk).update(
+        status="held", last_error=error
+    )
+    assert discover(estate)["requested"] == 0
+    assert batch_requests(estate) == []
+
+
 def test_dy7102_waiting_repeatedly_never_changes_the_scope_or_the_row(estate):
     action = estate.action
     scope = scope_of(action)

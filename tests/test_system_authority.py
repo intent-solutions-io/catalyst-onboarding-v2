@@ -118,7 +118,8 @@ def test_a285_each_system_action_resolves_to_bob_at_its_039_tier():
     invitations": NDA and User Agreement issue (issuing approved agreements), the company countersignature of those
     approved agreements, the release that advances the applicant to the mailbox, and the delivery of the first credential
     for the mailbox just created."""
-    assert set(authority.SYSTEM_RUNS) == set(ACTIONS)
+    # bbl.12 adds Bob's release of held rows (slice L); it is tested with its own sweep in tests/test_held_release.py
+    assert set(authority.SYSTEM_RUNS) == set(ACTIONS) | {"release_held_wait"}
     policies = set()
     for action in ACTIONS:
         assert authority.tier(action) == authority.Tier.DELEGATED
@@ -484,6 +485,107 @@ def test_a285_the_one_time_password_delivery_waits_while_the_matrix_refuses_then
         authority.accountable_actor(sent.actor_ref, kind=row.kind)
         == "agent:bob:password_welcome"
     )
+
+
+def release_outside_authority(row):
+    from workflow import release_held
+
+    outcome = release_held.release(
+        row.pk,
+        hold="outside_authority",
+        by=release_held.OWNER,
+        apply=True,
+        approval_ref="synthetic-ref",
+    )
+    assert outcome.released, outcome
+    return PendingAction.objects.get(pk=row.pk)
+
+
+def test_bbl12_a_real_nda_hold_then_release_leaves_the_attempt_count_where_it_was(
+    g, monkeypatch
+):
+    app = admitted(g, monkeypatch)
+    approve(g)
+    activate()
+    live = without_slice_k(monkeypatch)
+    PendingAction.objects.filter(kind="issue_nda").update(
+        attempts=1
+    )  # one earlier attempt
+    run_worker()
+    row = PendingAction.objects.get(kind="issue_nda")
+    assert (row.status, row.last_error, row.attempts) == (
+        "held",
+        "outside_authority",
+        1,
+    )
+    monkeypatch.setattr(authority, "LIVE", live)
+    row = release_outside_authority(row)
+    assert (row.status, row.attempts) == ("queued", 1)  # not refunded a second time
+    run_worker()
+    assert nda(app).issue_status == "issued"
+
+
+def test_bbl12_a_real_password_welcome_hold_then_release_leaves_the_attempt_count_where_it_was(
+    otp, monkeypatch
+):
+    password_template(otp)
+    approved(otp, monkeypatch)
+    live = without_slice_k(monkeypatch)
+    run_worker()  # the row is created by an earlier step and held on its first claim
+    row = PendingAction.objects.get(kind=credentials.OTP_WELCOME)
+    assert (row.status, row.last_error, row.attempts) == (
+        "held",
+        "outside_authority",
+        0,
+    )
+    # One earlier attempt, then the same hold again: the count is 1 before the claim and 1 after the hold.
+    PendingAction.objects.filter(pk=row.pk).update(
+        status="queued", due_at=timezone.now(), attempts=1
+    )
+    run_worker()
+    row = PendingAction.objects.get(pk=row.pk)
+    assert (row.status, row.last_error, row.attempts) == (
+        "held",
+        "outside_authority",
+        1,
+    )
+    monkeypatch.setattr(authority, "LIVE", live)
+    row = release_outside_authority(row)
+    assert (row.status, row.attempts) == ("queued", 1)
+
+
+def test_bbl12_a_real_advance_hold_then_release_leaves_the_attempt_count_where_it_was(
+    pv, monkeypatch
+):
+    app = issued(pv, monkeypatch)
+    live = without_slice_k(monkeypatch)
+    sign_and_settle(pv, app, "nda")
+    advance = (
+        PendingAction.objects.filter(kind=completion.ADVANCE).order_by("-id").first()
+    )
+    assert (advance.status, advance.last_error) == ("held", "outside_authority")
+    # This hold path does not refund: the claim's attempt stands, so the release gives that one back.
+    assert advance.attempts == 1
+    monkeypatch.setattr(authority, "LIVE", live)
+    advance = release_outside_authority(advance)
+    assert (advance.status, advance.attempts) == ("queued", 0)
+
+
+def test_bbl12_a_real_countersign_hold_then_release_leaves_the_attempt_count_where_it_was(
+    cs, monkeypatch
+):
+    app = issued(cs, monkeypatch)
+    live = without_slice_k(monkeypatch)
+    applicant_signs(cs, app)
+    from tests.test_agreement_completion import reads_now
+
+    reads_now()
+    row = PendingAction.objects.get(kind=countersign.COUNTERSIGN)
+    assert (row.status, row.last_error) == ("held", "outside_authority")
+    assert row.attempts == 1  # a plain HELD finish: the claim's attempt stands
+    monkeypatch.setattr(authority, "LIVE", live)
+    row = release_outside_authority(row)
+    assert (row.status, row.attempts) == ("queued", 0)
 
 
 def test_a285_the_deny_switch_holds_a_system_action_like_a_matrix_refusal(

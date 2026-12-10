@@ -83,6 +83,14 @@ def case_explanation(application, *, mail_down=None, inspect_import_history=True
             "Technical recovery",
             "An in-flight assessment has no matching live worker action",
         ),
+        "ledger_wait_exceeded": (
+            "Technical recovery",
+            "An action was held after the history-check wait limit; the coordinator releases it when a receipt exists",
+        ),
+        "ledger_outside_authority": (
+            "Technical recovery",
+            "An action is held because the authority matrix refused it; the coordinator releases it when it permits",
+        ),
         "held_for_activation": ("Blocked", "A recorded action is held for activation"),
         "on_hold": (
             "Staff",
@@ -562,6 +570,8 @@ def report(start, end):
                         "waiting_on_signature",
                         "awaiting_qualification_decision",
                         "held_for_activation",
+                        "ledger_wait_exceeded",
+                        "ledger_outside_authority",
                         "on_hold",
                     }
                     else primary["kind"]

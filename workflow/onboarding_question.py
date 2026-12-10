@@ -11,10 +11,12 @@ from applications.models import (
 )
 from assessments.models import AssessmentRun
 from config.backup import RESTORE_HOLD
-from correspondence.models import AddressChange, ApprovedMessage, Question, StaffItem
+from correspondence.models import AddressChange, ApprovedMessage, Question
 from correspondence.outbound import send_key
 from correspondence.rendering import canonical_digest
+from correspondence.staff_items import holding_items
 from workflow.models import AutomationPause
+from workflow.onboarding_sources import awaiting_release
 
 
 def question_evidence(action, application):
@@ -32,7 +34,7 @@ def question_evidence(action, application):
         action.kind != "send_message"
         or action.subject_type != "application"
         or action.subject_id != application.public_ref
-        or action.status != "queued"
+        or not (action.status == "queued" or awaiting_release(action))
         or action.attempts != 0
         or action.idempotency_key != send_key(message.send_ref, 0)
         or application.stage != Stage.AWAITING_ANSWERS
@@ -58,7 +60,7 @@ def question_evidence(action, application):
         or application.outbound_messages.filter(
             Q(approved_message=message) | Q(pending_action=action)
         ).exists()
-        or StaffItem.objects.filter(application=application, status="open").exists()
+        or holding_items(application).exists()
         or AutomationPause.objects.filter(
             Q(subject_type="application", subject_id=application.public_ref)
             | Q(subject_type=RESTORE_HOLD[0], subject_id=RESTORE_HOLD[1])

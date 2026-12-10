@@ -73,12 +73,15 @@ def queue_health() -> dict:
         anomalies.append("backlog")
     if expired:
         anomalies.append("expired_leases")
+    waits = _source_wait_rows()
+    if waits["held_wait_without_item"]:
+        anomalies.append("held_wait_without_item")
     return {
         "oldest_due_seconds": age,
         "paused_due": paused_due,
         "expired_leases": expired,
         **_failed_rows(),
-        **_source_wait_rows(),
+        **waits,
         "anomalies": anomalies,
     }
 
@@ -86,7 +89,8 @@ def queue_health() -> dict:
 def _source_wait_rows() -> dict:
     """dy7.10.1: rows held because they waited past the limit for source evidence (`onboarding_history_wait_exceeded`),
     a count and kind names only. Reported, not an anomaly: the ledger never requeues such a row, so it stays here until an
-    owner or an agent releases it, and the census and the digest show it without changing paging."""
+    owner or an agent releases it. The count is reported, not an anomaly; only a held row with no case item is one
+    (`held_wait_without_item`, bbl.12)."""
     from workflow import ledger
 
     exceeded = PendingAction.objects.filter(
@@ -96,6 +100,40 @@ def _source_wait_rows() -> dict:
         "held_source_wait_exceeded": exceeded.count(),
         "held_source_wait_exceeded_by_kind": dict(
             sorted(Counter(exceeded.values_list("kind", flat=True)).items())
+        ),
+        **_wait_rows_without_item(exceeded),
+    }
+
+
+def _wait_rows_without_item(exceeded) -> dict:
+    """bbl.12: a row held at the history-wait limit has a named owner and a case item (`agent_wait_exceeded`, Bob's, or
+    the escalated one) while it is held. The one anomaly is a held row with no open item for its case: a stall nobody
+    sees. A row held for less than two coordinator sweeps is not counted, since the sweep is what opens the item."""
+    from correspondence.models import StaffItem
+    from workflow import release_held
+
+    grace = timedelta(seconds=2 * settings.CATALYST_RECONCILE_SECONDS)
+    keys = set(
+        StaffItem.objects.filter(
+            reason_code=release_held.ITEM_REASON, status=StaffItem.Status.OPEN
+        ).values_list("dedupe_key", flat=True)
+    )
+    uncovered = [
+        (kind, subject_id)
+        for kind, subject_id, subject_type in exceeded.filter(
+            updated_at__lte=Now() - grace
+        ).values_list("kind", "subject_id", "subject_type")
+        if subject_type != "application"
+        or not {
+            f"{release_held.ITEM_KEY}{subject_id}",
+            f"{release_held.ESCALATED_KEY}{subject_id}",
+        }
+        & keys
+    ]
+    return {
+        "held_wait_without_item": len(uncovered),
+        "held_wait_without_item_by_kind": dict(
+            sorted(Counter(kind for kind, _ in uncovered).items())
         ),
     }
 

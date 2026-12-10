@@ -467,21 +467,28 @@ def _clearance_state(application, request) -> str:
     the worker re-guards and backs off (queued, `HISTORY`), "held" once the wait limit was reached (the ledger
     holds it as `SOURCE_WAIT_EXCEEDED` and never requeues it), "held_refused" when the worker's guard held it for
     any other reason (for example a member or prior mailbox found after approval), else "". Scoped to this
-    request's own row. A held row of any reason moves only by a person's decision, never by the system."""
+    request's own row. A held row of any reason moves only by a person's decision, never by the system.
+
+    bbl.12 adds "cancelled" and "uncertain": the request's newest create row ended cancelled (for example the subject was
+    erased) or uncertain (for example a restore made an outward action uncertain) with no later row for the request. The
+    request still reads approved, but no worker will create the mailbox, so it needs a person."""
+    rows = PendingAction.objects.filter(
+        kind=core.CREATE,
+        subject_type="application",
+        subject_id=application.public_ref,
+        input_ref=str(request.public_id),
+    )
     row = (
-        PendingAction.objects.filter(
-            kind=core.CREATE,
-            subject_type="application",
-            subject_id=application.public_ref,
-            input_ref=str(request.public_id),
-        )
-        .filter(
+        rows.filter(
             Q(status="queued", last_error=onboarding_guard.HISTORY) | Q(status="held")
         )
         .order_by("-id")
         .first()
     )
     if row is None:
+        ended = rows.order_by("-id").first()
+        if ended is not None and ended.status in ("cancelled", "uncertain"):
+            return ended.status
         return ""
     if row.status != "held":
         return "waiting"
@@ -509,6 +516,23 @@ def _approved_next_action(application, live):
         return (
             "The mailbox request was held at creation by the onboarding check; nothing has been created or sent. "
             "The owner reviews the hold and decides whether to release or close it",
+            "owner",
+        )
+    if state == "cancelled":
+        # The ledger row ended cancelled, so no worker will create the mailbox and this request records none. The
+        # approval itself stands; re-approving means superseding this request so a new one is released and approved.
+        return (
+            "The request was approved, but the mailbox creation was cancelled and nothing was created. The owner "
+            "reviews it and, if the mailbox is still wanted, supersedes this request so a new one can be released "
+            "and approved",
+            "owner",
+        )
+    if state == "uncertain":
+        # An uncertain row may have reached the mail host: never say nothing was created.
+        return (
+            "The request was approved, but the outcome of the mailbox creation is not known (the action stopped before "
+            "it recorded a result). The owner checks the mail host for the mailbox before superseding this request "
+            "so a new one can be released and approved",
             "owner",
         )
     return "The system creates the mailbox", "system"

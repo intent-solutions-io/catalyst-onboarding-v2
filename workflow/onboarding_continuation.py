@@ -40,6 +40,7 @@ from workflow.onboarding_sources import (
     CREATE,
     RELEASE,
     WELCOME,
+    awaiting_release,
     require,
 )
 
@@ -253,7 +254,8 @@ def _held(app):
     """onboarding_nda.protected, except the automatic release's own record of waiting
     for this evidence, which the release's mail holds also disregard."""
     from config.backup import RESTORE_HOLD
-    from correspondence.models import AddressChange, InboundMessage, StaffItem
+    from correspondence.models import AddressChange, InboundMessage
+    from correspondence.staff_items import holding_items
     from agreements.completion import stopped
     from workflow.models import AutomationPause
 
@@ -269,9 +271,7 @@ def _held(app):
         or app.withdrawals.filter(
             state__in=("pending", "sent", "used", "uncertain")
         ).exists()
-        or StaffItem.objects.filter(application=app, status="open")
-        .exclude(reason_code=AUTO_RELEASE_REFUSED)
-        .exists()
+        or holding_items(app).exclude(reason_code=AUTO_RELEASE_REFUSED).exists()
         or AddressChange.objects.filter(
             Q(application=app) | Q(new_address__iexact=app.email_key)
         ).exists()
@@ -368,7 +368,7 @@ def evidence(action, app, request):
     require(
         action.subject_type == "application"
         and action.subject_id == app.public_ref
-        and action.status == "queued"
+        and (action.status == "queued" or awaiting_release(action))
     )
     detail = _case(app)
     own = request["history"]
