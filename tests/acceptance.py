@@ -3116,6 +3116,8 @@ P6_SUPPORTING = {
         "test_staff_clearance::test_dy7118_the_discovery_scope_of_a_staff_approved_create_is_the_workers_guard_scope",
         "test_staff_clearance::test_dy7118_the_staff_screen_says_the_approval_was_accepted_and_awaits_history_clearance",
         "test_staff_clearance::test_dy7118_a_row_held_at_the_wait_limit_is_shown_as_held_for_an_authorized_release",
+        "test_staff_clearance::test_dy7118_a_create_held_for_any_other_reason_is_shown_as_held_for_the_owner_never_the_system",
+        "test_staff_clearance::test_dy7118_another_requests_row_never_changes_this_requests_screen",
         "test_staff_clearance::test_dy7118_a_checklist_approval_without_a_receipt_refuses_and_says_why",
         "test_dispatch_coverage::test_dy7118_every_claimless_guard_call_passes_staff_intent_or_is_a_listed_exception",
         "test_dispatch_coverage::test_dy7118_the_claim_scan_reads_each_way_a_call_omits_its_claim",

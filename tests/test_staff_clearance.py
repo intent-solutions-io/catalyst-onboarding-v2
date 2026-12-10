@@ -315,6 +315,66 @@ def test_dy7118_a_row_held_at_the_wait_limit_is_shown_as_held_for_an_authorized_
     assert request.status == "approved"
 
 
+def test_dy7118_a_create_held_for_any_other_reason_is_shown_as_held_for_the_owner_never_the_system(
+    pv, monkeypatch
+):
+    app, request = _released_for_approval(pv, monkeypatch, receipts_required=True)
+    client, act, screen = _staff_client(pv, app)
+    form = {
+        "action": "approve",
+        "request": str(request.public_id),
+        "digest": request.approval_digest,
+    }
+    assert client.post(act, form).status_code == 302
+    action = PendingAction.objects.get(
+        kind=core.CREATE, input_ref=str(request.public_id)
+    )
+    # The worker's own guard held the create after approval for a later finding (not the wait limit).
+    PendingAction.objects.filter(pk=action.pk).update(
+        status="held", last_error="onboarding_existing_member"
+    )
+    page = client.get(screen).content.decode()
+    assert "held at creation by the onboarding check" in page
+    assert "did not clear within the wait limit" not in page
+    assert "The system creates the mailbox" not in page
+    assert "(owner: owner)" in page and "(owner: system)" not in page
+    assert _creates() == []
+
+
+def test_dy7118_another_requests_row_never_changes_this_requests_screen(
+    pv, monkeypatch
+):
+    app, request = _released_for_approval(pv, monkeypatch, receipts_required=True)
+    client, act, screen = _staff_client(pv, app)
+    form = {
+        "action": "approve",
+        "request": str(request.public_id),
+        "digest": request.approval_digest,
+    }
+    assert client.post(act, form).status_code == 302
+    own = PendingAction.objects.get(kind=core.CREATE, input_ref=str(request.public_id))
+    # A held create for a different request on the same case must not be read as this request's state.
+    PendingAction.objects.create(
+        kind=core.CREATE,
+        subject_type="application",
+        subject_id=app.public_ref,
+        input_ref="00000000-0000-0000-0000-000000000000",
+        idempotency_key=f"{core.CREATE}:other:0",
+        status="held",
+        last_error="onboarding_existing_member",
+    )
+    PendingAction.objects.filter(pk=own.pk).update(last_error=guard_history())
+    page = client.get(screen).content.decode()
+    assert "independent history check clears" in page
+    assert "held at creation by the onboarding check" not in page
+
+
+def guard_history():
+    from workflow import onboarding_guard
+
+    return onboarding_guard.HISTORY
+
+
 def test_dy7118_a_checklist_approval_without_a_receipt_refuses_and_says_why(
     pv, monkeypatch, settings
 ):

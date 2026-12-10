@@ -465,7 +465,9 @@ ACTIONS = {
 def _clearance_state(application, request) -> str:
     """Where the request's queued create stands on the independent history receipt (dy7.11.8): "waiting" while
     the worker re-guards and backs off (queued, `HISTORY`), "held" once the wait limit was reached (the ledger
-    holds it as `SOURCE_WAIT_EXCEEDED` and never requeues it), else "". Scoped to this request's own row."""
+    holds it as `SOURCE_WAIT_EXCEEDED` and never requeues it), "held_refused" when the worker's guard held it for
+    any other reason (for example a member or prior mailbox found after approval), else "". Scoped to this
+    request's own row. A held row of any reason moves only by a person's decision, never by the system."""
     row = (
         PendingAction.objects.filter(
             kind=core.CREATE,
@@ -474,15 +476,16 @@ def _clearance_state(application, request) -> str:
             input_ref=str(request.public_id),
         )
         .filter(
-            Q(status="queued", last_error=onboarding_guard.HISTORY)
-            | Q(status="held", last_error=ledger.SOURCE_WAIT_EXCEEDED)
+            Q(status="queued", last_error=onboarding_guard.HISTORY) | Q(status="held")
         )
         .order_by("-id")
         .first()
     )
     if row is None:
         return ""
-    return "held" if row.status == "held" else "waiting"
+    if row.status != "held":
+        return "waiting"
+    return "held" if row.last_error == ledger.SOURCE_WAIT_EXCEEDED else "held_refused"
 
 
 def _approved_next_action(application, live):
@@ -499,6 +502,13 @@ def _approved_next_action(application, live):
         return (
             "The independent history check did not clear within the wait limit; the mailbox request is held "
             "until an authorized release by the owner. Nothing has been created or sent",
+            "owner",
+        )
+    if state == "held_refused":
+        # The worker's own guard held the create after approval (a later finding); a person decides what happens next.
+        return (
+            "The mailbox request was held at creation by the onboarding check; nothing has been created or sent. "
+            "The owner reviews the hold and decides whether to release or close it",
             "owner",
         )
     return "The system creates the mailbox", "system"
