@@ -1301,3 +1301,135 @@ def test_review_replacing_a_user_agreement_waits_for_a_held_nda(r, monkeypatch):
         assert instances(app, "user_agreement").count() == 1
     finally:
         reset_gate(r)
+
+
+# --- dy7.11.8 slice 3: a replacement for a retired instance refuses by name without a receipt ----------------------
+
+
+def _no_receipts(monkeypatch):
+    """The guard no longer treats the synthetic `.test` address as isolated, so (as in a real deployment) a missing
+    receipt is a missing receipt. The receipts directory does not exist here, so none can match."""
+    from workflow import onboarding_guard as guard
+
+    monkeypatch.setattr(guard, "_isolated_recipient", lambda aliases: False)
+
+
+def _ledger_rows():
+    return PendingAction.objects.count()
+
+
+def test_dy7118_a_reissue_with_no_receipt_refuses_by_name_and_supersedes_nothing(
+    r, monkeypatch
+):
+    app = issued(r, monkeypatch)
+    instance = nda(app)
+    r.fake.reject(instance.envelope_id)
+    reads_now()
+    old = AgreementInstance.objects.get(pk=instance.pk)
+    assert old.signing_status == "declined" and old.issue_status == "issued"
+    rows, count = _ledger_rows(), instances(app).count()
+    with monkeypatch.context() as patch:
+        _no_receipts(patch)
+        with pytest.raises(services.Refused) as caught:
+            services.reissue_agreement(instance.pk, r.agreement_decider)
+    assert str(caught.value) == "reissue_history_clearance_unavailable"
+    kept = AgreementInstance.objects.get(pk=instance.pk)
+    assert (kept.issue_status, kept.signing_status) == ("issued", "declined")
+    assert instances(app).count() == count and _ledger_rows() == rows
+    assert not app.events.filter(kind="agreement_reissued").exists()
+    # Nothing was consumed: the same reissue succeeds once the check can answer, which it could not if the old
+    # instance had been superseded.
+    new = services.reissue_agreement(instance.pk, r.agreement_decider)
+    assert AgreementInstance.objects.get(pk=instance.pk).issue_status == "superseded"
+    assert new.pk != instance.pk and instances(app).count() == count + 1
+
+
+def test_dy7118_a_reissue_keeps_every_other_refusal_as_it_was(r, monkeypatch):
+    app = issued(r, monkeypatch)
+    instance = nda(app)
+    r.fake.reject(instance.envelope_id)
+    reads_now()
+    with monkeypatch.context() as patch:
+        _no_receipts(patch)
+        # An identity the guard refuses outright keeps its own code, not the named clearance refusal.
+        Application.objects.create(
+            email=app.email,
+            email_key=app.email_key,
+            display_name="Synthetic Twin",
+            stage="withdrawn",
+        )
+        with pytest.raises(services.Refused, match="onboarding_identity_ambiguous"):
+            services.reissue_agreement(instance.pk, r.agreement_decider)
+    assert AgreementInstance.objects.get(pk=instance.pk).issue_status == "issued"
+
+
+def test_dy7118_an_integrity_replacement_with_no_receipt_refuses_by_name_and_retires_nothing(
+    r, monkeypatch
+):
+    app, instance = held_nda(r, monkeypatch)
+    try:
+        state = services.integrity_state(instance)
+        rows, count = _ledger_rows(), instances(app).count()
+        with monkeypatch.context() as patch:
+            _no_receipts(patch)
+            with pytest.raises(services.Refused) as caught:
+                services.resolve_integrity(
+                    instance.pk,
+                    r.agreement_decider,
+                    "replace",
+                    "Replace with a fresh NDA for the applicant only.",
+                    state["digest"],
+                )
+        assert str(caught.value) == "reissue_history_clearance_unavailable"
+        kept = AgreementInstance.objects.get(pk=instance.pk)
+        assert kept.replaced_at is None and kept.replacement_reason == ""
+        assert kept.signing_status == "signing_complete_verified"
+        assert instances(app).count() == count and _ledger_rows() == rows
+        assert items(app, completion.INTEGRITY_HOLD).count() == 1  # still held
+        assert not app.events.filter(kind="agreement_integrity_resolved").exists()
+        # The hold and its digest are untouched, so the same resolution goes through once the check can answer.
+        new = services.resolve_integrity(
+            instance.pk,
+            r.agreement_decider,
+            "replace",
+            "Replace with a fresh NDA for the applicant only.",
+            state["digest"],
+        )
+        assert new.pk != instance.pk and instances(app).count() == count + 1
+    finally:
+        reset_gate(r)
+
+
+def test_dy7118_the_screen_says_a_reissue_needs_the_history_check_and_that_nothing_changed(
+    r, monkeypatch
+):
+    from uuid import uuid4
+
+    from django.test import Client
+    from django.urls import reverse
+
+    app = issued(r, monkeypatch)
+    instance = nda(app)
+    r.fake.reject(instance.envelope_id)
+    reads_now()
+    assert AgreementInstance.objects.get(pk=instance.pk).signing_status == "declined"
+    _no_receipts(monkeypatch)
+    client = Client()
+    client.force_login(type(r.agreement_decider).objects.get(pk=r.agreement_decider.pk))
+    url = reverse("agreements_staff:act", args=[app.public_ref])
+    response = client.post(
+        url, {"action": "reissue", "instance": str(instance.public_id)}
+    )
+    assert response.status_code == 409
+    page = response.content.decode()
+    assert "reissue: refused (reissue_history_clearance_unavailable)" in page
+    assert (
+        "needs the independent history check, which cannot yet attest retired agreements"
+        in page
+    )
+    assert "nothing was changed" in page
+    assert AgreementInstance.objects.get(pk=instance.pk).issue_status == "issued"
+    assert not app.events.filter(kind="agreement_reissued").exists()
+    # Another refusal keeps its own wording: the explanation belongs to this code alone.
+    other = client.post(url, {"action": "reissue", "instance": str(uuid4())})
+    assert other.status_code == 409 and "history check" not in other.content.decode()

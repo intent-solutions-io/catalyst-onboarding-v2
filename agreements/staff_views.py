@@ -463,9 +463,14 @@ def act(request, public_ref):
                 action,
                 type(exc).__name__,
             )
-        context = _context(
-            request, application, error=f"{action}: refused ({code})", form=request.POST
-        )
+        error = f"{action}: refused ({code})"
+        if code == services.REISSUE_CLEARANCE_UNAVAILABLE:
+            # dy7.11.8: say what the code means and that nothing happened, so staff do not retry or work around it.
+            error += (
+                ". A reissue or replacement needs the independent history check, which cannot yet attest "
+                "retired agreements; nothing was changed"
+            )
+        context = _context(request, application, error=error, form=request.POST)
         return render(request, "agreements/staff/agreements.html", context, status=409)
     messages.success(request, f"{action}: done")
     return redirect(

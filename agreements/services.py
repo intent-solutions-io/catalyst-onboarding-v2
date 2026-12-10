@@ -25,6 +25,7 @@ from correspondence.staff_items import (
     open_item,
     resolve_item,
 )
+from workflow import onboarding_guard
 from workflow.models import PendingAction
 
 from . import handlers
@@ -445,6 +446,22 @@ def cancel_agreement(instance_id: int, user) -> AgreementInstance:
     return instance
 
 
+# dy7.11.8 slice 3: the code a replacement for a retired agreement instance is refused with while the independent
+# history check cannot attest a retired instance. The staff screen explains it (agreements/staff_views.py).
+REISSUE_CLEARANCE_UNAVAILABLE = "reissue_history_clearance_unavailable"
+
+
+def _refuse_replacement(reason: str) -> None:
+    """Refuse a replacement for a retired instance. The old instance is retired in the same transaction as the
+    replacement is created, so a replacement held for a receipt would strand the case with nothing live and a
+    duplicate-prevention check that has nothing to answer. A missing receipt (HISTORY) is therefore refused by name,
+    before anything is committed; every other refusal keeps its own code."""
+    if reason == onboarding_guard.HISTORY:
+        raise Refused(REISSUE_CLEARANCE_UNAVAILABLE)
+    if reason:
+        raise Refused(reason)
+
+
 def reissue_agreement(instance_id: int, user) -> AgreementInstance:
     """P4-D-9: after a decline, expiry or cancellation, a decision-maker reissues as a new instance; the old one is
     marked superseded. An expired envelope is still open at the provider, so it is cancelled first."""
@@ -473,18 +490,20 @@ def reissue_agreement(instance_id: int, user) -> AgreementInstance:
         version = handlers.approved_version(old.agreement_type.key, for_update=True)
         if version is None:
             raise Refused("no_approved_template")
-        AgreementInstance.objects.filter(pk=old.pk).update(
-            issue_status="superseded", updated_at=Now()
-        )
         try:
-            reason = handlers.onboarding_problem(
-                application,
-                handlers.CREATE,
-                old.agreement_type.key,
-                input_ref=str(old.public_id),
+            # dy7.11.8 slice 3: asked before anything is superseded (the guard reads only the case's agreements
+            # by type and the retired generations, which the supersession does not touch).
+            _refuse_replacement(
+                handlers.onboarding_problem(
+                    application,
+                    handlers.CREATE,
+                    old.agreement_type.key,
+                    input_ref=str(old.public_id),
+                )
             )
-            if reason:
-                raise Refused(reason)
+            AgreementInstance.objects.filter(pk=old.pk).update(
+                issue_status="superseded", updated_at=Now()
+            )
             new = handlers.start_agreement(application, version, actor)
         except ValueError as exc:
             raise Refused(str(exc)) from None
@@ -817,15 +836,17 @@ def resolve_integrity(
             replaced_at=Now(), replacement_reason="integrity_replaced", updated_at=Now()
         )
         try:
-            reason = handlers.onboarding_problem(
-                application,
-                handlers.CREATE,
-                instance.agreement_type.key,
-                input_ref=str(instance.public_id),
-                replacing=True,
+            # The guard reads the generation this update retires (`replacing=True`), so it is asked after the
+            # update inside the same transaction: a refusal rolls the retirement back with everything else.
+            _refuse_replacement(
+                handlers.onboarding_problem(
+                    application,
+                    handlers.CREATE,
+                    instance.agreement_type.key,
+                    input_ref=str(instance.public_id),
+                    replacing=True,
+                )
             )
-            if reason:
-                raise Refused(reason)
             new = handlers.start_agreement(application, version, actor)
         except ValueError as exc:
             raise Refused(str(exc)) from None
