@@ -66,6 +66,9 @@ INTERNAL_ONLY = frozenset(
         "collector_stale",
         "collector_pass_failed",
         "agreement_address_quality",
+        # bbl.12: a row held after the history-wait limit has Bob as its owner and never holds a person's step or a mail
+        # release; the item makes the stall visible on the staff screen and the digest until the row moves.
+        "agent_wait_exceeded",
     }
 )
 

@@ -118,7 +118,8 @@ def test_a285_each_system_action_resolves_to_bob_at_its_039_tier():
     invitations": NDA and User Agreement issue (issuing approved agreements), the company countersignature of those
     approved agreements, the release that advances the applicant to the mailbox, and the delivery of the first credential
     for the mailbox just created."""
-    assert set(authority.SYSTEM_RUNS) == set(ACTIONS)
+    # bbl.12 adds Bob's release of held rows (slice L); it is tested with its own sweep in tests/test_held_release.py
+    assert set(authority.SYSTEM_RUNS) == set(ACTIONS) | {"release_held_wait"}
     policies = set()
     for action in ACTIONS:
         assert authority.tier(action) == authority.Tier.DELEGATED

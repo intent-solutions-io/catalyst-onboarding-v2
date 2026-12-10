@@ -21,6 +21,11 @@ Slice K (a28.5) adds the system-run onboarding actions: NDA and User Agreement i
 release and the one-time-password delivery. They are Bob's Tier 2 actions, consulted through `system_permitted` by the
 services that take them; their stored actor strings are unchanged and `accountable_actor` maps them to `agent:bob:<policy>`.
 
+Slice L (bbl.12; owner decision 2026-12-10, "as autonomous as possible in regards to bob") adds `release_held_wait`: Bob
+requeues a row the ledger held after the source-evidence wait limit (only when the guard's read-only receipt lookup now
+finds a receipt) or held as `outside_authority` (only when `system_permitted` passes again). It is a deterministic step in
+the coordinator sweep, never a model decision, and the worker still re-guards at dispatch.
+
 An action goes live only when the slice that implements it has shipped with its tests (`LIVE`). An action missing
 from the map is Tier 3: the default is a person, never silence.
 """
@@ -76,6 +81,9 @@ ACTIONS = {
     "countersign_agreement": (Tier.DELEGATED, "K"),
     "release_mailbox": (Tier.DELEGATED, "K"),
     "deliver_one_time_password": (Tier.DELEGATED, "K"),
+    # bbl.12 (slice L, owner decision 2026-12-10): Bob releases a held row once its stated cause no longer holds. The
+    # release is the function the owner's `release_wait_exceeded` command runs; it only requeues, never completes.
+    "release_held_wait": (Tier.DELEGATED, "L"),
     # Tier 3: listed so the reason is explicit; anything unlisted is Tier 3 as well.
     "decline_application": (Tier.HUMAN, ""),
     "change_agreement_terms": (Tier.HUMAN, ""),
@@ -95,7 +103,7 @@ ACTIONS = {
 RETIRED_ACTIONS = frozenset({"acknowledge_correspondence", "ask_follow_up_question"})
 
 # Slices that have shipped with tests. An action whose slice is not here stays with a person until it ships.
-LIVE = frozenset({"A", "D", "E", "F", "G", "H", "J", "K"})
+LIVE = frozenset({"A", "D", "E", "F", "G", "H", "J", "K", "L"})
 
 # Reason codes the agent uses when it hands a case to a person (039 section 4), from the first generation's
 # exception summary plus technical codes.
@@ -165,6 +173,11 @@ SYSTEM_RUNS = {
     "release_mailbox": SystemRun("auto_release", "auto_release", "auto-release"),
     "deliver_one_time_password": SystemRun(
         "password_welcome", "provision_welcome_password", "pending_action:<id>"
+    ),
+    # bbl.12: the step runs inside the coordinator sweep (a ledger kind) and records its actor reference directly: a new
+    # action has no earlier stored string to preserve, so `accountable_actor` has nothing to map.
+    "release_held_wait": SystemRun(
+        "held_release", "reconcile_sweep", "agent:bob:held_release"
     ),
 }
 ISSUE_ACTIONS = {"nda": "issue_nda", "user_agreement": "issue_user_agreement"}

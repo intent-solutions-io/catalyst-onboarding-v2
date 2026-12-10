@@ -32,6 +32,7 @@ from .services import SEND_VERIFICATION, send_verification_key
 
 ATTENTION = "needs_staff_attention"
 REASONS = {
+    "agent_wait_exceeded": "a queued step was held after waiting too long for the independent history check; the coordinator releases it when a current receipt exists, and the owner is asked only if that fails",
     "sanctions_concern": "Geographic review: adopted residence or phone prefix needs a human decision; no model call or automatic decline",
     "repeat_after_verification": "a submission arrived after the address was verified; it was not adopted",
     "repeat_after_decline": "a submission arrived after the application was declined; it was not adopted and nothing new was created",

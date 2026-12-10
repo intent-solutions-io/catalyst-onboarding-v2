@@ -19,6 +19,7 @@ Actions owned by sibling slices are reached through `CAPABILITIES`: a missing mo
 
 import importlib
 import logging
+from collections import Counter
 from dataclasses import asdict, dataclass, field
 from datetime import timedelta
 
@@ -90,6 +91,12 @@ def _pending(application):
         subject_id=application.public_ref,
         status__in=(Status.QUEUED, Status.RUNNING),
     ).exclude(kind__in=(KIND, "twenty_project"))
+
+
+def _authority_kinds() -> dict:
+    from workflow import release_held
+
+    return release_held.authority_kinds()
 
 
 def _open_items(application):
@@ -273,7 +280,7 @@ def _conditions(application, *, mail_down, inspect_import_history):
     pending = sorted(set(_pending(application).values_list("kind", flat=True)))
     # Report the receipt disposition between attempts. The running coordinator must
     # re-evaluate under its own lease once the delayed action becomes eligible.
-    holds = set()
+    holds, waits, denied = set(), set(), set()
     for kind, status, reason in (
         jobs.filter(
             Q(status=Status.HELD)
@@ -285,6 +292,18 @@ def _conditions(application, *, mail_down, inspect_import_history):
     ):
         if kind == KIND and reason.startswith("onboarding_"):
             yield Verdict(reason, TECHNICAL, detail={"kinds": [KIND]})
+        elif status == Status.HELD and reason == ledger.SOURCE_WAIT_EXCEEDED:
+            waits.add(
+                kind
+            )  # bbl.12: held at the history-wait limit; Bob owns the release
+        elif (
+            status == Status.HELD
+            and reason == "outside_authority"
+            and kind in _authority_kinds()
+        ):
+            denied.add(
+                kind
+            )  # bbl.12: held while the authority matrix refused; Bob releases it once it permits
         elif status == Status.HELD:
             holds.add(kind)
     held = sorted(holds)
@@ -335,6 +354,14 @@ def _conditions(application, *, mail_down, inspect_import_history):
                     yield Verdict("verification_send_needs_recovery", TECHNICAL)
     if pending:
         yield Verdict("work_queued", QUEUED, detail={"kinds": pending})
+    if waits:
+        yield Verdict(
+            "ledger_wait_exceeded", TECHNICAL, detail={"kinds": sorted(waits)}
+        )
+    if denied:
+        yield Verdict(
+            "ledger_outside_authority", TECHNICAL, detail={"kinds": sorted(denied)}
+        )
     if held:
         yield Verdict("held_for_activation", WAITING, detail={"kinds": held})
     if done:
@@ -569,8 +596,13 @@ def attempted_today(application, verdict) -> bool:
 
 
 def technical_items():
-    return Q(reason_code="agent_operational_blocker") | Q(
-        reason_code="agent_outside_authority", dedupe_key__startswith="coordinator:"
+    return (
+        Q(reason_code="agent_operational_blocker")
+        | Q(
+            reason_code="agent_outside_authority", dedupe_key__startswith="coordinator:"
+        )
+        # bbl.12: Bob's own item for a row held past the history-wait limit; the escalated one (another key) is the owner's.
+        | Q(reason_code="agent_wait_exceeded", dedupe_key__startswith="held_wait:")
     )
 
 
@@ -760,6 +792,150 @@ class CoordinateCase:
             )
 
 
+# --- Bob's release of held rows (bbl.12) -----------------------------------------------------------------------------------
+
+
+def _escalate_held_wait(application, rows, why: str):
+    """The owner's item for a case whose held row Bob could not release: opened once, with the facts a person needs."""
+    from workflow import release_held as held
+
+    key = f"{held.ESCALATED_KEY}{application.public_ref}"
+    existing = StaffItem.objects.filter(
+        reason_code=held.ITEM_REASON, dedupe_key=key, status=StaffItem.Status.OPEN
+    ).exists()
+    item = open_item(
+        held.ITEM_REASON, key, application=application, pending_action_id=rows[0].pk
+    )
+    if existing:
+        return item
+    ApplicationEvent.objects.create(
+        application=application,
+        kind="needs_staff_attention",
+        actor_type=ApplicationEvent.ActorType.AGENT,
+        actor_ref=ACTOR,
+        data={
+            "reason": held.ITEM_REASON,
+            "item": str(item.public_id),
+            "facts": {
+                "stage": application.stage,
+                "classification": "ledger_wait_exceeded",
+                "kinds": sorted({row.kind for row in rows}),
+                "refusal": why,
+            },
+            "policy": f"039 matrix v{authority.VERSION}, release_held_wait",
+            "attempts": [],
+            "recommendation": "Check the independent history evidence for this case; release the held row with the "
+            "owner command release_wait_exceeded once a receipt exists, or close the request.",
+            "decision_required": "A held row could not be released by the coordinator. Review the recorded condition.",
+        },
+    )
+    return item
+
+
+def _case_held(application, counts) -> None:
+    """One case, inside a savepoint: release what the preconditions allow, then keep the case's item true to the rows."""
+    from workflow import release_held as held
+
+    ref = application.public_ref
+    bob = {"actor_ref": held.BOB_ACTOR, "actor_type": ApplicationEvent.ActorType.AGENT}
+    refused = {}
+    for hold, rows in (
+        (
+            held.WAIT_EXCEEDED,
+            held.held_rows(held.WAIT_EXCEEDED).filter(subject_id=ref),
+        ),
+        (
+            held.OUTSIDE_AUTHORITY,
+            held.held_rows(held.OUTSIDE_AUTHORITY).filter(
+                subject_id=ref, kind__in=list(held.authority_kinds())
+            ),
+        ),
+    ):
+        for row in list(rows.order_by("pk")):
+            outcome = held.release(
+                row.pk,
+                hold=hold,
+                by=held.BOB,
+                apply=True,
+                approval_ref=held.STANDING_APPROVAL,
+            )
+            counts[f"{hold}:{outcome.code}"] += 1
+            if hold == held.WAIT_EXCEEDED and not outcome.released:
+                refused[row.pk] = outcome
+    if application.stage in TERMINAL_STAGES:
+        held.close_items(application, code="case_terminal", **bob)
+        return
+    remaining = list(
+        held.held_rows(held.WAIT_EXCEEDED).filter(subject_id=ref).order_by("pk")
+    )
+    if not remaining:
+        held.settle_items(application, code="no_held_row", **bob)
+        return
+    open_item(
+        held.ITEM_REASON,
+        f"{held.ITEM_KEY}{ref}",
+        application=application,
+        pending_action_id=remaining[0].pk,
+    )
+    why = next(
+        (
+            f"{o.code}:{o.reason}" if o.reason else o.code
+            for pk, o in sorted(refused.items())
+            if o.code not in held.TRANSIENT
+        ),
+        "",
+    )
+    if (
+        not why
+        and held.held_rows(held.WAIT_EXCEEDED)
+        .filter(
+            pk__in=[row.pk for row in remaining],
+            updated_at__lte=Now()
+            - timedelta(seconds=settings.CATALYST_HELD_WAIT_ESCALATE_SECONDS),
+        )
+        .exists()
+    ):
+        why = "held_past_limit"
+    if why:
+        _escalate_held_wait(application, remaining, why)
+
+
+def release_held_rows() -> Counter:
+    """Bob's deterministic step in the sweep: for each case with a row held at the history-wait limit (or held while the
+    matrix refused), run the one release function as `agent:bob`, then open, escalate or close the case's item. No model
+    decision, no new queue: a released row is claimed by the worker, which re-guards at dispatch. Returns counts by
+    outcome code. A failure in one case is logged and the others go on."""
+    from workflow import release_held as held
+
+    counts: Counter = Counter()
+    refs = set(held.held_rows(held.WAIT_EXCEEDED).values_list("subject_id", flat=True))
+    refs |= set(
+        held.held_rows(held.OUTSIDE_AUTHORITY)
+        .filter(kind__in=list(held.authority_kinds()))
+        .values_list("subject_id", flat=True)
+    )
+    for key in StaffItem.objects.filter(
+        reason_code=held.ITEM_REASON,
+        status=StaffItem.Status.OPEN,
+        application__isnull=False,
+    ).values_list("application__public_ref", flat=True):
+        refs.add(key)  # an item whose rows are gone is closed here
+    for application in Application.objects.filter(public_ref__in=refs).order_by("pk"):
+        try:
+            with (
+                transaction.atomic()
+            ):  # a savepoint: one bad case never aborts the sweep
+                _case_held(application, counts)
+        except Exception as exc:
+            logger.error(
+                "held release: case %s failed: %s",
+                application.reference,
+                type(exc).__name__,
+            )
+            counts["check_failed"] += 1
+    return counts
+
+
 # --- the sweep ----------------------------------------------------------------------------------------------------------
 
 
@@ -869,12 +1045,23 @@ class ReconcileSweep:
             len(rows),
             sum(r["queued"] for r in rows),
         )
-        ledger.finish(
-            claim,
-            self,
-            status=Status.DONE,
-            write=lambda: schedule_sweep(n + 1, settings.CATALYST_RECONCILE_SECONDS),
-        )
+
+        def settle() -> None:
+            # bbl.12: Bob's release of held rows is state this handler writes, so it runs in the fenced finish: a sweep
+            # whose lease was lost leaves no release, event or item behind. One failure never fails the sweep.
+            try:
+                with transaction.atomic():  # a savepoint inside the finish transaction
+                    freed = release_held_rows()
+                logger.info(
+                    "reconcile sweep: held rows %s", dict(sorted(freed.items()))
+                )
+            except Exception as exc:
+                logger.error(
+                    "reconcile sweep: held release failed: %s", type(exc).__name__
+                )
+            schedule_sweep(n + 1, settings.CATALYST_RECONCILE_SECONDS)
+
+        ledger.finish(claim, self, status=Status.DONE, write=settle)
 
 
 # --- completeness -------------------------------------------------------------------------------------------------------
