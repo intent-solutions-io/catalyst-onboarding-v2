@@ -372,8 +372,28 @@ def undispatched_disposition(reason):
     return reason
 
 
-def problem(application, effect, *, input_ref="", claim=None, service_digest=""):
-    """Recheck local authoritative facts and the exact externally reconciled obligation before effect."""
+def problem(
+    application,
+    effect,
+    *,
+    input_ref="",
+    claim=None,
+    service_digest="",
+    staff_intent=False,
+):
+    """Recheck local authoritative facts and the exact externally reconciled obligation before effect.
+
+    `staff_intent` (dy7.11.8) is for a synchronous staff request that records an intent and queues the
+    ledger action which performs the effect; it has no claim of its own. Every local refusal still
+    refuses at once (identity, ambiguity, the operator's hold, membership, a prior mailbox, an invalid
+    receipt). Only a missing receipt (HISTORY) is tolerated, because the queued action re-guards at
+    dispatch under its own claim, and the cycle publishes a receipt for that exact scope. It never
+    clears the effect: the worker still waits, and a wait never ends as done. Refused outright for
+    a call that has a claim and for an effect that is not discovered (a held effect has no cycle
+    request, so tolerating its missing receipt would let it through).
+    """
+    if staff_intent and (claim is not None or category(effect) != "discovered"):
+        raise ValueError("staff_intent applies to a discovered effect with no claim")
     if not registered(effect):
         return UNCLASSIFIED
     if (
@@ -473,6 +493,8 @@ def problem(application, effect, *, input_ref="", claim=None, service_digest="")
     disposition = independent_disposition(scope, service_reply=service_reply)
     if member_service and disposition == HISTORY:
         return MEMBER_SERVICE_HELD
+    if staff_intent and disposition == HISTORY:
+        return ""
     return disposition
 
 

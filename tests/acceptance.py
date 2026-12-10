@@ -3078,6 +3078,19 @@ P6_SUPPORTING = {
         "test_pydanticai_boundary::test_nyf3_guard_3_ordinary_code_is_not_a_reference",
         "test_pydanticai_boundary::test_nyf3_guard_3_the_allowed_file_is_exempt_and_nothing_else_is",
     ],
+    "dy7.11.8 staff approval clears through the worker under a scoped receipt": [
+        "test_staff_clearance::test_dy7118_a_staff_approval_without_a_receipt_queues_and_the_worker_waits",
+        "test_staff_clearance::test_dy7118_a_double_submitted_staff_approval_is_one_row_and_one_effect",
+        "test_staff_clearance::test_dy7118_the_operators_hold_and_an_ambiguous_identity_still_refuse_synchronously",
+        "test_staff_clearance::test_dy7118_a_verified_existing_member_still_refuses_synchronously",
+        "test_staff_clearance::test_dy7118_the_approver_is_recorded_on_the_request_the_event_and_the_queued_row",
+        "test_staff_clearance::test_dy7118_the_approval_the_event_and_the_queued_row_commit_in_one_transaction",
+        "test_staff_clearance::test_dy7118_the_discovery_scope_of_a_staff_approved_create_is_the_workers_guard_scope",
+        "test_staff_clearance::test_dy7118_the_staff_screen_says_the_approval_was_accepted_and_awaits_history_clearance",
+        "test_dispatch_coverage::test_dy7118_every_claimless_guard_call_passes_staff_intent_or_is_a_listed_exception",
+        "test_dispatch_coverage::test_dy7118_the_claim_scan_reads_each_way_a_call_omits_its_claim",
+        "test_dispatch_coverage::test_dy7118_the_guard_refuses_a_staff_intent_for_a_claim_or_an_effect_that_is_not_discovered",
+    ],
 }
 
 # Cases with no pytest evidence of their own: shown only by a live script (026 section 16).

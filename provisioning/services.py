@@ -374,8 +374,16 @@ def approve(request_id: int, user, expected_digest: str) -> ProvisioningRequest:
         problem = core.database_problem(application, request)
         if problem:
             raise Refused(problem)
+        # dy7.11.8: a staff approval has no claim, so no receipt can match it here. For an API request the
+        # approval only queues `provision_create`, whose worker re-guards at dispatch under its claim and waits
+        # for the receipt the cycle publishes for that scope; so a missing receipt is tolerated and every local
+        # refusal still refuses at once. A checklist request queues no worker action (a person creates the
+        # mailbox and `record_checklist_creation` guards that), so it keeps the strict check.
         reason = onboarding_guard.problem(
-            application, core.CREATE, input_ref=str(request.public_id)
+            application,
+            core.CREATE,
+            input_ref=str(request.public_id),
+            staff_intent=request.method == ProvisioningRequest.Method.API,
         )
         if reason:
             raise Refused(reason)

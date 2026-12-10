@@ -6,6 +6,7 @@ SITES says which effects it dispatches and the registry (workflow.onboarding_sou
 
 import ast
 
+import pytest
 from django.conf import settings
 
 from assessments import coordinator
@@ -69,7 +70,8 @@ SITES = {
     ("agreements/handlers.py", "DistributeAgreement.call", "onboarding_problem"): {
         "distribute_agreement"
     },
-    # Staff synchronous replacements pass no claim (follow-on recorded in Beads).
+    # Staff synchronous replacements pass no claim and no staff_intent, so they refuse a missing receipt. They are
+    # deliberate exceptions in CLAIMLESS_EXCEPTIONS below (dy7.11.8 slice 3 gives them a named refusal).
     ("agreements/services.py", "reissue_agreement", "onboarding_problem"): {
         "create_agreement"
     },
@@ -217,9 +219,9 @@ def _application_modules():
         yield from sorted(top.rglob("*.py"))
 
 
-def scan():
-    """Every guard call in the application code, keyed by module, enclosing function and entry point."""
-    found = set()
+def _calls():
+    """Every guard call in the application code: (module, enclosing function, entry point, the call node)."""
+    found = []
     for path in _application_modules():
         rel = path.relative_to(ROOT).as_posix()
         if "/migrations/" in rel or rel == "workflow/onboarding_guard.py":
@@ -245,11 +247,76 @@ def scan():
                 if isinstance(child, ast.Call):
                     entry = _guard_call(child, imported, local)
                     if entry:
-                        found.add((rel, ".".join(stack), entry))
+                        found.append((rel, ".".join(stack), entry, child))
                 visit(child, stack)
 
         visit(tree, [])
     return found
+
+
+def scan():
+    """Every guard call in the application code, keyed by module, enclosing function and entry point."""
+    return {(rel, function, entry) for rel, function, entry, _ in _calls()}
+
+
+# dy7.11.8: the entry points that take a claim. `_onboarding_wait` always forwards its caller's claim, and
+# `invitation_problem` and `independent_disposition` have no claim at all.
+CLAIM_ENTRIES = {"problem", "before_dispatch", "onboarding_problem"}
+# The one staff synchronous site that may tolerate a missing receipt: it queues `provision_create`, whose worker
+# re-guards at dispatch under its own claim.
+STAFF_INTENT_SITES = {("provisioning/services.py", "approve", "problem")}
+# Every other call that passes no claim, each with why it does not pass staff_intent. A new claim-less call is a
+# deliberate addition here (or a staff_intent site above), never a silent one.
+CLAIMLESS_EXCEPTIONS = {
+    ("agreements/services.py", "reissue_agreement", "onboarding_problem"): (
+        "dy7.11.8 slice 3: the old instance is superseded in the same transaction, so a held replacement would "
+        "strand the case; it keeps refusing a missing receipt until the custodian contract for retired instances"
+    ),
+    ("agreements/services.py", "resolve_integrity", "onboarding_problem"): (
+        "dy7.11.8 slice 3: as reissue_agreement, a replacement for a superseded instance"
+    ),
+    ("provisioning/services.py", "release", "problem"): (
+        "owner command only (REQ-014 unaffected); the discovered release is the auto_release row"
+    ),
+    ("provisioning/services.py", "approve_automatically", "problem"): (
+        "no staff request: the automatic release row is discovered with the same scope (auto_release)"
+    ),
+    ("provisioning/services.py", "record_checklist_creation", "problem"): (
+        "provision_checklist_create is held pending security and owner sign-off; it has no worker re-guard"
+    ),
+    ("provisioning/credentials.py", "set_password", "problem"): (
+        "the applicant's web redemption, not a staff request; held on the owner decision of dy7.11.1"
+    ),
+}
+
+
+def _claimless(call):
+    """A call to a claim-taking entry point that passes no claim, or claim=None."""
+    for keyword in call.keywords:
+        if keyword.arg == "claim":
+            return (
+                isinstance(keyword.value, ast.Constant) and keyword.value.value is None
+            )
+    return True
+
+
+def _passes_staff_intent(call):
+    for keyword in call.keywords:
+        if keyword.arg == "staff_intent":
+            return not (
+                isinstance(keyword.value, ast.Constant) and keyword.value.value is False
+            )
+    return False
+
+
+def _claimless_sites():
+    sites = {"staff_intent": set(), "plain": set()}
+    for rel, function, entry, call in _calls():
+        if entry in CLAIM_ENTRIES and _claimless(call):
+            sites["staff_intent" if _passes_staff_intent(call) else "plain"].add(
+                (rel, function, entry)
+            )
+    return sites
 
 
 def _registered(effects):
@@ -437,3 +504,66 @@ def test_dy7112_held_on_policy_names_the_onboarding_registrys_held_effects_that_
     assert staff.HELD_ON_POLICY["issue_nda"].startswith("waits for the owner's release")
     queued = PendingAction(kind="lapse", status=PendingAction.Status.QUEUED)
     assert staff.describe_status(queued) == "queued"
+
+
+def test_dy7118_every_claimless_guard_call_passes_staff_intent_or_is_a_listed_exception():
+    sites = _claimless_sites()
+    assert sites["staff_intent"] == STAFF_INTENT_SITES, sites["staff_intent"]
+    # A call that passes staff_intent is a mapped site; an exception is never also a staff_intent site.
+    assert STAFF_INTENT_SITES <= set(SITES)
+    assert not STAFF_INTENT_SITES & set(CLAIMLESS_EXCEPTIONS)
+    # Nothing claim-less is unlisted, and no listed exception is stale (it now passes a claim or is gone).
+    assert sites["plain"] - set(CLAIMLESS_EXCEPTIONS) == set(), (
+        "an unlisted claim-less call"
+    )
+    assert set(CLAIMLESS_EXCEPTIONS) - sites["plain"] == set(), "a stale exception"
+    assert set(CLAIMLESS_EXCEPTIONS) <= set(SITES)
+    for site, reason in CLAIMLESS_EXCEPTIONS.items():
+        assert reason.strip(), site
+
+
+def _claimless_in(source):
+    tree = ast.parse(source)
+    imported = _imports(tree)
+    return [
+        (_claimless(c), _passes_staff_intent(c))
+        for c in ast.walk(tree)
+        if isinstance(c, ast.Call) and _guard_call(c, imported, set()) in CLAIM_ENTRIES
+    ]
+
+
+def test_dy7118_the_claim_scan_reads_each_way_a_call_omits_its_claim():
+    assert _claimless_in(
+        "from workflow import onboarding_guard\n"
+        "def f(a, claim):\n"
+        "    onboarding_guard.problem(a, 'e', input_ref='r')\n"
+        "    onboarding_guard.problem(a, 'e', input_ref='r', claim=None)\n"
+        "    onboarding_guard.problem(a, 'e', input_ref='r', claim=None, staff_intent=True)\n"
+        "    onboarding_guard.problem(a, 'e', input_ref='r', staff_intent=False)\n"
+        "    onboarding_guard.problem(a, 'e', input_ref='r', staff_intent=a.method == 'api')\n"
+        "    onboarding_guard.problem(a, 'e', input_ref='r', claim=claim)\n"
+    ) == [
+        (True, False),
+        (True, False),
+        (True, True),
+        (True, False),
+        (True, True),
+        (False, False),
+    ]
+
+
+def test_dy7118_the_guard_refuses_a_staff_intent_for_a_claim_or_an_effect_that_is_not_discovered():
+    # Refused before any database read: the misuse is a programming error, never a tolerated wait.
+    with pytest.raises(ValueError):
+        guard.problem(
+            None, sources.CREATE, input_ref="r", claim=object(), staff_intent=True
+        )
+    # A held effect has no cycle request and no worker re-guard, so a missing receipt must never pass for it.
+    assert sources.category("provision_checklist_create") == "held"
+    with pytest.raises(ValueError):
+        guard.problem(None, "provision_checklist_create", staff_intent=True)
+    with pytest.raises(ValueError):
+        guard.problem(None, "synthetic_unregistered_effect", staff_intent=True)
+    # An exempt effect is not discovered either.
+    with pytest.raises(ValueError):
+        guard.problem(None, "withdrawal_confirmation", staff_intent=True)

@@ -28,6 +28,7 @@ from django.views.decorators.http import require_GET, require_POST
 
 from applications.models import Application
 from correspondence.models import StaffItem
+from workflow import onboarding_guard
 from workflow.models import AutomationPause, PendingAction
 
 from . import closure, core, credentials, services
@@ -213,6 +214,11 @@ def _next_action(application, requests, items) -> tuple[str, str]:  # noqa: C901
         "approved": (
             ("Create it in the panel and record it", "operator")
             if live.method == "checklist"
+            else (
+                "Approved; the mailbox is created once the independent history check clears",
+                "system",
+            )
+            if _awaiting_clearance(application)
             else ("The system creates the mailbox", "system")
         ),
         "create_pending": ("The system creates the mailbox", "system"),
@@ -463,6 +469,34 @@ ACTIONS = {
 }
 
 
+def _awaiting_clearance(application):
+    """The application's queued create is waiting for the independent history receipt (dy7.11.8). One live
+    request at a time, so the application's own create row is the request's."""
+    return PendingAction.objects.filter(
+        kind=core.CREATE,
+        subject_type="application",
+        subject_id=application.public_ref,
+        status="queued",
+        last_error=onboarding_guard.HISTORY,
+    ).exists()
+
+
+def _done(action, application, posted):
+    """An approval is accepted at once, but an API mailbox is created only after the worker's own history check
+    clears, so say so rather than imply the mailbox exists or the approval was refused (dy7.11.8)."""
+    if action == "approve":
+        try:
+            method = _request(application, posted["request"]).method
+        except KeyError, _Invalid:
+            method = ""
+        if method == ProvisioningRequest.Method.API:
+            return (
+                "approve: accepted. The mailbox is created once the independent history check clears; "
+                "it waits, and nothing is sent, until then"
+            )
+    return f"{action}: done"
+
+
 @require_POST
 @screen
 def act(request, public_ref):
@@ -494,7 +528,7 @@ def act(request, public_ref):
         return render(
             request, "provisioning/staff/provisioning.html", context, status=409
         )
-    messages.success(request, f"{action}: done")
+    messages.success(request, _done(action, application, request.POST))
     return redirect(
         reverse("provisioning_staff:provisioning", args=[application.public_ref])
     )
