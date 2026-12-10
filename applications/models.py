@@ -36,6 +36,8 @@ OPEN_STAGES = (
     "lapsed",
 )
 TERMINAL_STAGES = ("declined", "withdrawn", "closed")
+# Cases the coordinator and the staff-item resolver treat as having nothing left to do: terminal, or an active member.
+DONE_STAGES = (*TERMINAL_STAGES, "active")
 
 
 class Stage(models.TextChoices):

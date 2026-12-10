@@ -780,7 +780,6 @@ CATALYST_ASSESSMENT_ROUNDS = usage_quota("CATALYST_ASSESSMENT_ROUNDS", "3")
 # `grant_staff_role`); the guard refuses any other (config.guards.decision_problems). Configuration-driven since
 # 9kg.30 (029 section 5.2): the launch host sets it when `211.7.8` names the holders, with no code change.
 # Optional deny-only release profile. Durable owner role revocation is checked separately.
-
 CATALYST_AGENT_DISABLED_ACTIONS = tuple(
     name.strip()
     for name in os.environ.get("CATALYST_AGENT_DISABLED_ACTIONS", "").split(",")
@@ -790,6 +789,13 @@ if set(CATALYST_AGENT_DISABLED_ACTIONS) - DELEGATION_ACTIONS.keys() - RETIRED_AC
     raise ImproperlyConfigured(
         "CATALYST_AGENT_DISABLED_ACTIONS contains an unknown action"
     )
+# a28.3: Bob's moot-item resolver (correspondence.item_resolver, action `resolve_delegated_item`) resolves nothing unless
+# this positive switch is exactly "true" (anything else, or unset, is off; config.guards refuses a value that is not
+# "true" or "false"). It is checked before the matrix and the deny-only list above, which stay a kill switch on top.
+# The acting CTO sets it after reviewing the dry-run census (`catalyst_item_resolver_census`) and records it on the bead.
+CATALYST_ITEM_RESOLVER_ENABLED = (
+    os.environ.get("CATALYST_ITEM_RESOLVER_ENABLED", "false") == "true"
+)
 CATALYST_QUALIFICATION_AUTHORITY = (
     os.environ.get("CATALYST_QUALIFICATION_AUTHORITY", "").strip() or None
 )

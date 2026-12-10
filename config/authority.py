@@ -26,6 +26,14 @@ requeues a row the ledger held after the source-evidence wait limit (only when t
 finds a receipt) or held as `outside_authority` (only when `system_permitted` passes again). It is a deterministic step in
 the coordinator sweep, never a model decision, and the worker still re-guards at dispatch.
 
+Slice M (a28.3 S1; same owner decision) adds `resolve_delegated_item`, class 2 (Tier 1): Bob resolves a staff item whose
+underlying condition has cleared or whose case is terminal, through an explicit allow-list of item kinds
+(`correspondence/item_resolver.py`). It is a delegated call (`principals.delegated`: Bob's account holds the correspondence
+decision-maker role, and the action is not named in CATALYST_AGENT_DISABLED_ACTIONS), run as `agent:bob:item_resolver`
+inside the coordinator sweep. It never resends, resumes a pause or touches an identity-class item. It resolves nothing unless
+CATALYST_ITEM_RESOLVER_ENABLED is exactly "true" (default off), which the acting CTO sets after a census dry run;
+CATALYST_AGENT_DISABLED_ACTIONS stays a deny-only kill switch on top.
+
 An action goes live only when the slice that implements it has shipped with its tests (`LIVE`). An action missing
 from the map is Tier 3: the default is a person, never silence.
 """
@@ -63,6 +71,9 @@ ACTIONS = {
     "challenge_new_address": (Tier.ADMINISTRATIVE, "G"),
     "resume_interrupted_workflow": (Tier.ADMINISTRATIVE, "H"),
     "execute_recorded_admission": (Tier.ADMINISTRATIVE, "H"),
+    # a28.3 S1 (slice M, owner decision 2026-12-10): a moot staff item is resolved by Bob through the allow-list in
+    # `correspondence.item_resolver`; a kind outside the list, and every identity-class kind, stays with a person.
+    "resolve_delegated_item": (Tier.ADMINISTRATIVE, "M"),
     # 9kg.105 and 9kg.106 (slice J): an application with no claim fields goes to assessment with no evidence items, so the
     # routine policy asks for a work example instead of the case parking; unmatched mail is filed by rule.
     "proceed_without_claims": (Tier.ADMINISTRATIVE, "J"),
@@ -103,7 +114,7 @@ ACTIONS = {
 RETIRED_ACTIONS = frozenset({"acknowledge_correspondence", "ask_follow_up_question"})
 
 # Slices that have shipped with tests. An action whose slice is not here stays with a person until it ships.
-LIVE = frozenset({"A", "D", "E", "F", "G", "H", "J", "K", "L"})
+LIVE = frozenset({"A", "D", "E", "F", "G", "H", "J", "K", "L", "M"})
 
 # Reason codes the agent uses when it hands a case to a person (039 section 4), from the first generation's
 # exception summary plus technical codes.

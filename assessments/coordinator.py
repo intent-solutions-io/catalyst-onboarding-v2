@@ -28,9 +28,16 @@ from django.db import IntegrityError, connection, transaction
 from django.db.models import Case, F, Q, Value, When
 from django.db.models.functions import Now, TruncDate
 
-from applications.models import TERMINAL_STAGES, Application, ApplicationEvent, Stage
+from applications.models import (
+    DONE_STAGES,
+    TERMINAL_STAGES,
+    Application,
+    ApplicationEvent,
+    Stage,
+)
 from accounts import principals
 from config import authority
+from correspondence import item_resolver
 from correspondence.models import MailboxCursor, Question, StaffItem
 from correspondence.staff_items import (
     INTERNAL_ONLY,
@@ -50,7 +57,6 @@ SWEEP_SUBJECT = ("system", "00000000-0000-0000-0000-000000000039")
 POLICY_VERSION = 1
 ACTOR = authority.actor_ref("coordinator")
 EVENT = "agent_coordinated"
-DONE_STAGES = (*TERMINAL_STAGES, Stage.ACTIVE)
 TIER3_PREFIX = "agent_"
 HUMAN_DECISION = "awaiting_qualification_decision"
 CHECK_FAILED = "check_failed"
@@ -1024,7 +1030,9 @@ def _sweep_number(claim) -> int:
 class ReconcileSweep:
     kind = SWEEP
     redeliverable = True
-    automated = False  # it only classifies and queues; each coordinate_case honours the case's pause itself
+    # The sweep itself is not an automated send: it classifies and queues (each coordinate_case honours the case's pause
+    # itself), releases held rows (bbl.12) and resolves moot staff items (a28.3), neither of which sends anything.
+    automated = False
 
     def lock_subject(self, claim) -> None:
         pass
@@ -1058,6 +1066,15 @@ class ReconcileSweep:
             except Exception as exc:
                 logger.error(
                     "reconcile sweep: held release failed: %s", type(exc).__name__
+                )
+            # a28.3 S1: Bob resolves the staff items that are moot (allow-listed kinds only), in the same fenced finish.
+            try:
+                with transaction.atomic():
+                    moot = item_resolver.sweep()
+                logger.info("reconcile sweep: items %s", dict(sorted(moot.items())))
+            except Exception as exc:
+                logger.error(
+                    "reconcile sweep: item resolver failed: %s", type(exc).__name__
                 )
             schedule_sweep(n + 1, settings.CATALYST_RECONCILE_SECONDS)
 
@@ -1156,8 +1173,29 @@ def digest() -> str:
     for item in tier3:
         ref = item.application.reference if item.application else "-"
         lines.append(f"  {ref}  {item.reason_code}  since {item.opened_at:%Y-%m-%d}")
+    lines.extend(_resolver_lines())
     lines.extend(_health_lines())
     return "\n".join(lines)
+
+
+def _resolver_lines() -> list[str]:
+    """a28.3 S1: what Bob resolved in the last day, by reason code, then the allow-listed staff items still open, with
+    why each stays open (`<reason>:<why_open>`), or that the next sweep would resolve it (`resolvable`; while the resolver is
+    disabled, nothing is resolved). Codes and counts only. A failure is printed as a defect: the digest always goes
+    out."""
+    try:
+        with transaction.atomic():  # a savepoint: a failed check cannot poison the digest's read-only transaction
+            done = item_resolver.resolved_recently()
+            counts = item_resolver.census()
+        lines = [f"Bob resolved (24 h): {sum(done.values())}"]
+        lines.extend(f"  {name}  {n}" for name, n in sorted(done.items()))
+        lines.append(
+            f"Bob's moot-item resolver ({item_resolver.state()}), items still open: {sum(counts.values())}"
+        )
+        lines.extend(f"  {name}  {n}" for name, n in sorted(counts.items()))
+        return lines
+    except Exception as exc:
+        return [f"Item resolver check failed (defect): {type(exc).__name__}"]
 
 
 def _health_lines() -> list[str]:
