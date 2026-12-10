@@ -134,13 +134,7 @@ def test_a285_each_system_action_resolves_to_bob_at_its_039_tier():
     assert len(policies) == len(
         ACTIONS
     )  # one sub-role each, so a receipt names the action
-    decision = (ROOT / "000-docs").glob("039-*.md")
-    text = next(decision).read_text()
-    for action in ACTIONS:
-        assert (
-            f"`{action}`" in text
-        )  # the decision record names every system-run action
-    assert "slice K" in text.lower() or "| K |" in text
+    # The decision record naming every system-run action is checked in tests/test_staff_roles.py (docs lane).
 
 
 def test_a285_the_matrix_names_the_real_ledger_kinds():

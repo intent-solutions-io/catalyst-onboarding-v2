@@ -3178,6 +3178,7 @@ P6_SUPPORTING = {
         "test_address_change::test_dy7126_a_failure_on_one_message_is_counted_by_class_name_and_fails_the_run",
     ],
     "a28.5 system-run onboarding actions are Bob's delegated actions in one authority matrix": [
+        "test_staff_roles::test_a285_the_decision_record_names_every_system_run_action",
         "test_system_authority::test_a285_each_system_action_resolves_to_bob_at_its_039_tier",
         "test_system_authority::test_a285_the_matrix_names_the_real_ledger_kinds",
         "test_system_authority::test_a285_the_recorded_actors_resolve_to_bob_and_nothing_else_does",
