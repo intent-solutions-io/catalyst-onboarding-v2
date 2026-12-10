@@ -15,6 +15,7 @@ from correspondence.models import AddressChange, ApprovedMessage, Question, Staf
 from correspondence.outbound import send_key
 from correspondence.rendering import canonical_digest
 from workflow.models import AutomationPause
+from workflow.onboarding_sources import awaiting_release
 
 
 def question_evidence(action, application):
@@ -32,7 +33,7 @@ def question_evidence(action, application):
         action.kind != "send_message"
         or action.subject_type != "application"
         or action.subject_id != application.public_ref
-        or action.status != "queued"
+        or not (action.status == "queued" or awaiting_release(action))
         or action.attempts != 0
         or action.idempotency_key != send_key(message.send_ref, 0)
         or application.stage != Stage.AWAITING_ANSWERS

@@ -166,6 +166,14 @@ DISCOVERY_KIND = {
 }
 
 
+def awaiting_release(action):
+    """bbl.12: a row the ledger held at the source-wait limit. Its obligation is still unfulfilled, so the observers
+    accept it like a queued row and the cycle publishes a receipt for its own scope; the release decides, never this."""
+    from .ledger import SOURCE_WAIT_EXCEEDED
+
+    return action.status == "held" and action.last_error == SOURCE_WAIT_EXCEEDED
+
+
 def category(effect):
     """The one category an effect is registered in, or None for an unregistered effect."""
     found = [name for name, effects in CATEGORIES.items() if effect in effects]

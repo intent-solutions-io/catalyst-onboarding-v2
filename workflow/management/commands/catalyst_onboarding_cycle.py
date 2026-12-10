@@ -30,6 +30,7 @@ from provisioning import core
 from provisioning.credentials import recipient_problem
 from provisioning.models import CredentialSetup
 from workflow import (
+    ledger,
     onboarding_guard as guard,
     onboarding_receipts as receipts,
     onboarding_sources as sources,
@@ -101,7 +102,7 @@ def _snapshot():
 
 
 def _due(now):
-    return PendingAction.objects.filter(
+    queued = Q(
         Q(due_at__lte=now)
         | Q(last_error=guard.HISTORY, due_at__lte=now + timedelta(seconds=LOOKAHEAD)),
         Q(attempts=0, last_error__in=("", guard.HISTORY))
@@ -110,8 +111,15 @@ def _due(now):
             Q(kind__in=RETRIED_SENDS, attempts__lt=F("max_attempts"))
             & ~Exists(OutboundMessage.objects.filter(pending_action_id=OuterRef("pk")))
         ),
-        kind__in=DUE_KINDS,
         status="queued",
+    )
+    # bbl.12: a row the ledger held at the wait limit is also offered, so a receipt can be published for its own scope
+    # and the release (workflow.release_held) can find it. Discovery only publishes the scope: it never requeues the row,
+    # and any other hold (a member, a prior mailbox, an invalid receipt, `outside_authority`) is still never offered.
+    waiting = Q(status="held", last_error=ledger.SOURCE_WAIT_EXCEEDED)
+    return PendingAction.objects.filter(
+        queued | waiting,
+        kind__in=DUE_KINDS,
         subject_type="application",
     )
 

@@ -32,7 +32,7 @@ from correspondence.models import (
 from firstgen.agreements import unadopted
 from workflow.models import AutomationPause, PendingAction
 from workflow.onboarding_receipts import digest
-from workflow.onboarding_sources import NDA_STEPS
+from workflow.onboarding_sources import NDA_STEPS, awaiting_release
 
 
 def current_template(kind):
@@ -221,7 +221,7 @@ def nda_evidence(action, app):
         action.kind != "issue_nda"
         or action.subject_type != "application"
         or action.subject_id != app.public_ref
-        or action.status != "queued"
+        or not (action.status == "queued" or awaiting_release(action))
         or action.attempts != 0
         or action.idempotency_key != f"issue_nda:{app.public_ref}"
         or action.input_ref != str(decision.public_id)

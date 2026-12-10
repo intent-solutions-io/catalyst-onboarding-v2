@@ -59,7 +59,10 @@ def native_journey(application, action, *, retriable=False, staff=False):
     require(
         action.subject_type == "application"
         and action.subject_id == application.public_ref
-        and action.status == PendingAction.Status.QUEUED
+        and (
+            action.status == PendingAction.Status.QUEUED
+            or sources.awaiting_release(action)
+        )
         and (
             action.attempts == 0
             or (retriable and action.attempts < action.max_attempts)

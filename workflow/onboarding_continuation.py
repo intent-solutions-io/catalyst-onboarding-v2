@@ -40,6 +40,7 @@ from workflow.onboarding_sources import (
     CREATE,
     RELEASE,
     WELCOME,
+    awaiting_release,
     require,
 )
 
@@ -368,7 +369,7 @@ def evidence(action, app, request):
     require(
         action.subject_type == "application"
         and action.subject_id == app.public_ref
-        and action.status == "queued"
+        and (action.status == "queued" or awaiting_release(action))
     )
     detail = _case(app)
     own = request["history"]

@@ -425,6 +425,76 @@ def test_bbl12_a_wait_release_never_frees_an_authority_hold_or_the_reverse(
     assert state(stray) == ("held", "outside_authority")
 
 
+def test_bbl12_the_advance_resolves_its_authority_action_by_the_next_agreement_type(
+    env, monkeypatch, settings
+):
+    """`advance_agreements` issues whichever agreement is next, so the matrix action is named by that type."""
+    from types import SimpleNamespace
+
+    from agreements import completion
+
+    app = case()
+    row = held(app, kind="advance_agreements", error="outside_authority", attempts=1)
+
+    def next_is(key):
+        monkeypatch.setattr(
+            completion,
+            "next_step",
+            lambda application: (
+                None,
+                None if key is None else SimpleNamespace(key=key),
+                "",
+            ),
+        )
+
+    for key, action in (
+        ("user_agreement", "issue_user_agreement"),
+        ("nda", "issue_nda"),
+        ("other", ""),
+        (None, ""),
+    ):
+        next_is(key)
+        assert release_held._authority_action(row, app) == action
+    next_is("user_agreement")
+    settings.CATALYST_AGENT_DISABLED_ACTIONS = ("issue_user_agreement",)
+    refused = release_held.release(
+        row.pk,
+        hold="outside_authority",
+        by=release_held.OWNER,
+        apply=True,
+        approval_ref="r1",
+    )
+    assert refused.code == "still_outside_authority" and state(row) == (
+        "held",
+        "outside_authority",
+    )
+    next_is(
+        "other"
+    )  # a type the matrix does not name has no action: it stays with a person
+    assert (
+        release_held.release(
+            row.pk,
+            hold="outside_authority",
+            by=release_held.OWNER,
+            apply=True,
+            approval_ref="r1",
+        ).code
+        == "authority_unresolved"
+    )
+    next_is(
+        "nda"
+    )  # a different next type is judged by its own action, not the denied one
+    assert release_held.release(
+        row.pk,
+        hold="outside_authority",
+        by=release_held.OWNER,
+        apply=True,
+        approval_ref="r1",
+    ).released
+    row.refresh_from_db()
+    assert (row.status, row.last_error, row.attempts) == ("queued", "", 0)
+
+
 # --- Bob's step in the coordinator sweep ----------------------------------------------------------------------------
 
 
