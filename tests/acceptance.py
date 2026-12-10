@@ -3048,6 +3048,16 @@ P6_SUPPORTING = {
         "test_source_cycle::test_dy7102_discover_and_django_history_run_as_the_same_least_privileged_login",
         "test_source_cycle::test_dy7102_the_cycle_runs_one_serial_oneshot_and_installs_nothing",
     ],
+    "dy7.21 every onboarding-history role has its own least-privilege unit definition": [
+        "test_source_cycle::test_dy721_every_onboarding_history_role_in_the_code_has_exactly_one_drop_in",
+        "test_source_cycle::test_dy721_every_drop_in_runs_as_a_distinct_user_except_the_documented_root_roles",
+        "test_source_cycle::test_dy721_no_drop_in_grants_write_outside_its_own_publication_path",
+        "test_source_cycle::test_dy721_no_drop_in_has_network_unless_documented",
+        "test_source_cycle::test_dy721_each_drop_in_holds_only_its_own_access_and_no_secret",
+        "test_source_cycle::test_dy721_the_checks_can_fire_on_a_drop_in_that_exceeds_its_role",
+        "test_source_cycle::test_dy721_a_cycle_that_publishes_nothing_says_why_by_code_and_count",
+        "test_source_cycle::test_dy721_every_hold_stage_maps_to_one_closed_code",
+    ],
     "dy7.11.2 every guarded effect is discovered, explicitly held or explicitly exempt": [
         "test_dispatch_coverage::test_dy7112_every_guard_call_site_is_mapped_and_no_mapping_is_stale",
         "test_dispatch_coverage::test_dy7112_every_dispatched_effect_is_in_exactly_one_category_with_a_reason",
