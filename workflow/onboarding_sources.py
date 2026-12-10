@@ -631,15 +631,46 @@ def store(directory, manifest):
     )
 
 
-def observe(source, request, batch, config):
+def hold_code(exc, stage):
+    """dy7.21: a fixed reason for one held request, from where it stopped and in what way.
+
+    The code is one of a closed set of names, never a value, a path, a scope or a person, so a cycle that publishes
+    nothing says why (an unreadable source directory is not a missing pin) without leaking anything.
+    """
+    missing = isinstance(exc, FileNotFoundError)
+    if stage == "root":
+        return "held_unreadable_root"
+    if stage == "config":
+        return "held_bad_config"
+    if stage == "pin":
+        return "held_no_pin" if missing else "held_pin_invalid"
+    if stage == "capture":
+        return "held_no_capture" if missing else "held_capture_invalid"
+    if stage == "native":
+        return "held_native_refused"
+    if stage == "store":
+        return "held_unwritable"
+    # The assembler reads seven source directories inside one call.
+    if missing:
+        return "held_no_source_file"
+    if isinstance(exc, OSError) or str(exc) == "untrusted publication permissions":
+        return "held_unreadable_root"
+    return "held_invalid_observations"
+
+
+def observe(source, request, batch, config, stage=None):
     """Positive results never outlive the capture or the discovery that requested them."""
     key = request["scope"]
+    stage = {} if stage is None else stage
+    stage["at"] = "root"
     with receipts.publication(config["source_directory"], key) as directory:
+        stage["at"] = "config"
         authority = config["capture_uid"]
         require(type(authority) is int and authority >= 0 and authority != os.geteuid())
         require(config["revocation"] == "bounded")
         # Both paths are provisioned outside the applicant runtime. The pin identifies
         # the source, immutable byte capture, approved query and extraction coverage.
+        stage["at"] = "pin"
         raw_pin = read_protected(config["pins"], key + ".json", 8192, authority)
         pin = _json(raw_pin)
         now = int(time.time())
@@ -687,6 +718,7 @@ def observe(source, request, batch, config):
                 type(pin["single_writer_until"]) is int
                 and pin["single_writer_until"] >= pin["expires_at"]
             )
+        stage["at"] = "capture"
         ref = pin["capture_sha256"]
         require(hex_digest(ref))
         raw = read_protected(config["captures"], ref + ".json", 262144, authority)
@@ -715,6 +747,7 @@ def observe(source, request, batch, config):
         )
         expires = min(pin["expires_at"], batch["expires_at"])
         require(now < expires)
+        stage["at"] = "store"
         store(
             directory,
             {
@@ -767,7 +800,9 @@ def run_role(role, config, native=None):
         swept = receipts.sweep(config["publication_directory"], time.time())
     batch = load_batch(config)
     held = 0
+    reasons = {}
     for request in batch["requests"]:
+        stage = {"at": "assemble" if role == "assemble" else "root"}
         try:
             if role == "assemble":
                 receipts.publish(
@@ -783,6 +818,7 @@ def run_role(role, config, native=None):
                 with receipts.publication(
                     config["source_directory"], request["scope"]
                 ) as fd:
+                    stage["at"] = "native"
                     require(config["revocation"] == "bounded")
                     manifest = native(request)
                     manifest["cycle"] = batch["generation"]
@@ -790,16 +826,23 @@ def run_role(role, config, native=None):
                         manifest["expires_at"], batch["expires_at"]
                     )
                     require(int(time.time()) < manifest["expires_at"])
+                    stage["at"] = "store"
                     store(fd, manifest)
             else:
-                observe(role, request, batch, config)
-        except ValueError, OSError, KeyError, TypeError, RecursionError:
+                observe(role, request, batch, config, stage)
+        except (ValueError, OSError, KeyError, TypeError, RecursionError) as exc:
             held += 1
+            code = hold_code(exc, stage["at"])
+            reasons[code] = reasons.get(code, 0) + 1
     result = {
         "role": role,
         "generation": batch["generation"],
         "requested": len(batch["requests"]),
         "held": held,
+        # dy7.21: why, by closed code and count only. `held` equal to `requested` is not a success: a cycle that
+        # published nothing must show the expected reasons (a custodian that has not yet supplied a pin), never an
+        # unreadable source directory or a bad configuration.
+        "reasons": dict(sorted(reasons.items())),
     }
     if role == "assemble":
         # dy7.10.2: what the sweep did, by count only. Expired receipts (aged out) are counted apart from the
