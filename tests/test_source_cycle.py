@@ -10,8 +10,10 @@ the next assembly. Discovery runs as the SELECT-only source login. Every subject
 """
 
 import json
+import logging
 import re
 import sys
+import threading
 import time
 from datetime import timedelta
 from io import StringIO
@@ -21,6 +23,7 @@ import pytest
 from django.core import mail
 from django.core.management import call_command
 from django.core.management.base import CommandError
+from django.db import connection
 from django.db.models.functions import Now
 
 from applications.models import Application
@@ -402,6 +405,77 @@ def test_dy7102_the_sweep_never_follows_a_link_or_trusts_a_foreign_directory(est
     p.reader[0] = p.owner
 
 
+def test_dy7102_a_foreign_owned_entry_is_left_in_place_and_counted_never_deleted(
+    estate,
+):
+    p = estate.publisher
+    foreign, own = receipts.digest("foreign"), receipts.digest("own")
+    foreign_temp = ".observation-" + "c" * 32
+    own_temp = ".observation-" + "d" * 32
+    p.put(
+        estate.ready, foreign + ".json", p.encode(expired_receipt(foreign)), p.owner + 1
+    )
+    p.put(estate.ready, foreign_temp, b"partial", p.owner + 1)
+    p.put(estate.ready, own + ".json", p.encode(expired_receipt(own)), p.owner)
+    p.put(estate.ready, own_temp, b"partial", p.owner)
+    counts = receipts.sweep(estate.ready, time.time())
+    assert counts == {"expired": 1, "temporary": 1, "untrusted": 2, "unreadable": 0}
+    # Only what the runtime's trusted owner owns was removed. This is the guard's own refusal of a foreign file.
+    assert {path.name for path in estate.ready.iterdir()} == {
+        foreign + ".json",
+        foreign_temp,
+    }
+    assert receipts.withdraw_stale(estate.ready, time.time()) == 0
+    # A file the trusted owner owns but that others can write is untrusted too, and is equally left alone.
+    writable = receipts.digest("writable")
+    p.put(
+        estate.ready, writable + ".json", p.encode(expired_receipt(writable)), p.owner
+    )
+    (estate.ready / (writable + ".json")).chmod(0o666)
+    assert receipts.sweep(estate.ready, time.time())["untrusted"] == 3
+    assert (estate.ready / (writable + ".json")).exists()
+
+
+def test_dy7102_the_sweep_shares_the_publication_lock_and_never_deletes_a_fresh_receipt(
+    estate,
+):
+    """A producer mid-publication holds the directory's exclusive lock. The sweep, started while an expired receipt
+    is still on disk, blocks on that very lock; the producer replaces the receipt with a fresh one and releases it;
+    the sweep then looks at the fresh receipt and leaves it."""
+    p = estate.publisher
+    scope = receipts.digest("contended")
+    name = scope + ".json"
+    stale = p.encode(expired_receipt(scope))
+    p.put(estate.ready, name, stale, p.owner)
+    fresh = _fresh(scope)
+    outcome = {}
+
+    def sweeper():
+        try:
+            outcome["counts"] = receipts.sweep(estate.ready, time.time())
+        except BaseException as exc:  # reported on the test's thread below
+            outcome["error"] = exc
+
+    thread = threading.Thread(target=sweeper)
+    with receipts.publication(estate.ready, scope) as fd:
+        thread.start()
+        thread.join(
+            timeout=0.5
+        )  # a sweep that ignored the lock would have finished and deleted the file
+        assert thread.is_alive() and outcome == {}
+        assert (estate.ready / name).read_bytes() == stale  # nothing has touched it yet
+        receipts.replace_json(fd, name, fresh)
+    thread.join(timeout=30)
+    assert not thread.is_alive() and "error" not in outcome
+    assert outcome["counts"] == {
+        "expired": 0,
+        "temporary": 0,
+        "untrusted": 0,
+        "unreadable": 0,
+    }
+    assert json.loads((estate.ready / name).read_bytes()) == fresh
+
+
 def test_dy7102_assemble_cleans_up_after_a_crash_even_when_the_batch_expired(
     estate, monkeypatch
 ):
@@ -541,6 +615,89 @@ def test_dy7102_discover_runs_as_the_select_only_source_login(estate):
     row = current(estate, action)
     assert (row.status, row.last_error, row.source_waits) == ("queued", HISTORY, 2)
     assert ROLES["source"] != ROLES["app"]
+
+
+def test_dy7102_the_assemble_summary_counts_expired_receipts_apart_from_held_requests(
+    estate,
+):
+    assert discover(estate)["requested"] == 1
+    (request,) = batch_requests(estate)
+    old = receipts.digest("aged-out")
+    p = estate.publisher
+    p.put(estate.ready, old + ".json", p.encode(expired_receipt(old)), p.owner)
+    summary = publish(estate, request)
+    assert summary["held"] == 0
+    assert summary["swept"] == {
+        "expired": 1,
+        "temporary": 0,
+        "untrusted": 0,
+        "unreadable": 0,
+    }
+    # Nothing in it names a case, an address or a scope.
+    assert ADDRESS not in json.dumps(summary) and request["scope"] not in json.dumps(
+        summary
+    )
+    # A source lost: the request is held, and no receipt expired.
+    (estate.ready / (request["scope"] + ".json")).unlink()
+    (p.configs["identity"]["source_directory"] / (request["scope"] + ".json")).unlink()
+    p.reader[0] = p.owner
+    lost = sources.run_role("assemble", p.assembler)
+    assert lost["held"] == 1 and lost["swept"]["expired"] == 0
+
+
+def test_dy7102_discover_as_the_source_login_also_offers_a_non_verify_row_kind(estate):
+    app = Application.objects.get()
+    receipt = PendingAction.objects.create(
+        kind=sources.RECEIPT,
+        subject_type="application",
+        subject_id=app.public_ref,
+        input_ref="00000000-0000-4000-8000-000000000001",
+        idempotency_key=f"synthetic-receipt:{app.public_ref}",
+    )
+    result = discover(estate)
+    assert result["examined"] == 2 and result["requested"] == 2
+    assert result["refused"] == {}
+    by_effect = {r["effect"]: r for r in batch_requests(estate)}
+    assert set(by_effect) == {sources.VERIFY, sources.RECEIPT}
+    assert by_effect[sources.RECEIPT]["action"] == receipt.pk
+    assert by_effect[sources.RECEIPT]["scope"] == scope_of(receipt)
+    assert by_effect[sources.RECEIPT]["stage"] == app.stage
+    # Reading it changed nothing.
+    row = current(estate, receipt)
+    assert (row.status, row.attempts, row.last_error) == ("queued", 0, "")
+
+
+@pytest.mark.parametrize(
+    ("statement", "code"),
+    [
+        ("SELECT count(*) FROM accounts_user", "insufficient_privilege"),
+        ("SELECT count(*) FROM no_such_table_dy7102", "ProgrammingError"),
+    ],
+)
+def test_dy7102_a_discover_database_failure_reports_its_cause_code_and_fails_closed(
+    estate, monkeypatch, caplog, statement, code
+):
+    assert discover(estate)["requested"] == 1
+    batch = estate.publisher.queue / "batch.json"
+    before = batch.read_bytes()
+
+    def failing(now):
+        with connection.cursor() as cursor:
+            cursor.execute(statement)
+
+    monkeypatch.setattr(cycle, "_due", failing)
+    with (
+        caplog.at_level(logging.WARNING, logger=cycle.logger.name),
+        pytest.raises(CommandError, match="source configuration or batch unavailable"),
+    ):
+        discover(estate)
+    messages = [r.getMessage() for r in caplog.records if r.name == cycle.logger.name]
+    assert messages == [f"source role discover refused: {code}"]
+    assert ADDRESS not in caplog.text and statement not in caplog.text
+    # Fail closed: the previous batch is exactly as it was, and no row moved.
+    assert batch.read_bytes() == before
+    row = current(estate, estate.action)
+    assert (row.status, row.attempts, row.last_error) == ("queued", 0, "")
 
 
 # --- the deployed definition --------------------------------------------------------------------------------------

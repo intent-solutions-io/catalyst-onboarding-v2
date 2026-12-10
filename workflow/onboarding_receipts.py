@@ -85,10 +85,12 @@ def assess(observations, scope, effect, now):
     """OK, EXPIRED or INVALID for one assembled receipt.
 
     OK: every required source attests the right fact for the exact same obligation, and every attestation is
-    inside its own life. EXPIRED: the receipt is well formed, bound to this obligation and positive in every
-    source, and only its time has run out. That is a receipt that existed and aged, so the work it covered waits
-    for a fresh one; it never authorizes anything. INVALID: anything else, so a malformed, forged, contradicting
-    or not-yet-valid receipt is never mistaken for an ordinary expiry, whatever its dates say.
+    inside its own life. EXPIRED: the receipt passes every other check (exactly the seven sources, each with this
+    scope, the finding this effect requires, a well-formed life no longer than the ceiling and an observation
+    time not in the future) and at least one attestation's life has ended. That is a receipt that existed and
+    aged, so the work it covered waits for a fresh one; it never authorizes anything. INVALID: anything else, so a
+    malformed, forged, contradicting or not-yet-valid receipt is never mistaken for an ordinary expiry, whatever
+    its dates say.
     """
     if not isinstance(observations, dict) or set(observations) != SOURCES:
         return INVALID
@@ -273,39 +275,65 @@ def _expired_receipt(data, now):
     return any(now >= end for end in ends)
 
 
-def withdraw_stale(directory, now):
-    """Remove what a crash or an ordinary lifetime left behind in the protected publication directory.
+def _trusted_entry(directory, name):
+    """Open one entry without following a link and apply the guard's owner and permission test to it."""
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    try:
+        _check_owner(fd, RUNTIME_OWNER)
+    finally:
+        os.close(fd)
 
-    Under the directory's exclusive producer lock it deletes each receipt whose attestations have expired and each
-    orphaned `.observation-*` temporary file (a SIGKILL between create and rename). No live producer can be
-    mid-write while the lock is held, so no temporary file here is in use. The result can only make a later lookup
-    find nothing, which the guard treats as an absence of evidence, so the sweep may cause a false refusal and never
-    a false release: it never creates, renames or rewrites a receipt, and an entry it cannot read or remove is
-    skipped rather than trusted. Returns the number of entries removed.
+
+def sweep(directory, now):
+    """Remove stale entries from the protected publication directory and say what it did, by count only.
+
+    Under the directory's exclusive producer lock it deletes each receipt that the clock has run out on (a receipt
+    any one of whose attestations has expired) and each orphaned `.observation-*` temporary file (a SIGKILL between
+    create and rename). Only a receipt with the set's exact structure and integer expiry times is judged by its
+    clock; it need not be a positive for any particular effect, and it is not read for what it attests. No live
+    producer can be mid-write while the lock is held, so no temporary file here is in use. An entry the runtime's
+    trusted owner does not own, or that carries untrusted permissions, is left in place and counted as `untrusted`,
+    exactly as the guard's own read refuses it. An entry that is a link, unreadable, oversized, malformed or
+    unremovable is left for the reader to refuse and counted as `unreadable`.
+
+    The result can only make a later lookup find nothing, which the guard treats as an absence of evidence, so the
+    sweep may cause a false refusal and never a false release: it never creates, renames or rewrites a receipt.
+    Returns {"expired": n, "temporary": n, "untrusted": n, "unreadable": n}.
     """
     if os.geteuid() != RUNTIME_OWNER:
         raise ValueError("assembler cannot supply the runtime's trusted owner")
-    removed = 0
+    counts = {"expired": 0, "temporary": 0, "untrusted": 0, "unreadable": 0}
     with open_directory(directory, uid=os.geteuid()) as fd:
         fcntl.flock(fd, fcntl.LOCK_EX)
         for name in sorted(os.listdir(fd)):
+            kind = "temporary" if TEMPORARY_NAME.fullmatch(name) else None
+            if kind is None and not RECEIPT_NAME.fullmatch(name):
+                continue
             try:
-                if TEMPORARY_NAME.fullmatch(name):
-                    stale = True
-                elif RECEIPT_NAME.fullmatch(name):
-                    stale = _expired_receipt(
-                        json.loads(_read_file(fd, name, 8192)), now
-                    )
-                else:
+                try:
+                    _trusted_entry(fd, name)
+                except ValueError:
+                    counts["untrusted"] += 1
                     continue
-                if stale:
-                    os.unlink(name, dir_fd=fd)
-                    removed += 1
+                if kind is None:
+                    if not _expired_receipt(
+                        json.loads(_read_file(fd, name, 8192, RUNTIME_OWNER)), now
+                    ):
+                        continue
+                    kind = "expired"
+                os.unlink(name, dir_fd=fd)
+                counts[kind] += 1
             except OSError, ValueError, RecursionError:
-                continue  # unreadable, linked, oversized or unremovable: left for the reader to refuse
-        if removed:
+                counts["unreadable"] += 1
+        if counts["expired"] or counts["temporary"]:
             os.fsync(fd)
-    return removed
+    return counts
+
+
+def withdraw_stale(directory, now):
+    """The number of entries `sweep` removed (expired receipts and orphaned temporary files)."""
+    counts = sweep(directory, now)
+    return counts["expired"] + counts["temporary"]
 
 
 def publish(directory, sources, uids, scope, effect, *, cycle=None):

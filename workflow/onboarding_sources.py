@@ -759,7 +759,7 @@ def run_role(role, config, native=None):
     if role == "assemble":
         # dy7.10.2: first, before any batch is read, so a crash that left an expired batch or a half-written
         # temporary file is cleaned up by the very next run rather than waiting for one that can load a batch.
-        receipts.withdraw_stale(config["publication_directory"], time.time())
+        swept = receipts.sweep(config["publication_directory"], time.time())
     batch = load_batch(config)
     held = 0
     for request in batch["requests"]:
@@ -790,12 +790,17 @@ def run_role(role, config, native=None):
                 observe(role, request, batch, config)
         except ValueError, OSError, KeyError, TypeError, RecursionError:
             held += 1
-    return {
+    result = {
         "role": role,
         "generation": batch["generation"],
         "requested": len(batch["requests"]),
         "held": held,
     }
+    if role == "assemble":
+        # dy7.10.2: what the sweep did, by count only. Expired receipts (aged out) are counted apart from the
+        # requests held for want of a source (`held`), so an operator can tell ordinary ageing from a missing source.
+        result["swept"] = swept
+    return result
 
 
 def main():

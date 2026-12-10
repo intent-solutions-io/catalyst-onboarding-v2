@@ -478,7 +478,11 @@ class Command(BaseCommand):
                 if role == "discover"
                 else sources.run_role(role, conf, native)
             )
-        except (OSError, KeyError, TypeError, RecursionError, *REFUSALS):
+        except (OSError, KeyError, TypeError, RecursionError, *REFUSALS) as exc:
+            # Fail closed exactly as before: no row is skipped and the batch is not rewritten. The cause goes to the
+            # log as a fixed code only (never a value, a query or a person), so a denied grant, a held lock and a bad
+            # configuration are told apart. A warning, because the process has no handler below that level.
+            logger.warning("source role %s refused: %s", role, refusal_code(exc))
             raise CommandError("source configuration or batch unavailable") from None
         self.stdout.write(json.dumps(result, sort_keys=True))
         if result.get("held"):
