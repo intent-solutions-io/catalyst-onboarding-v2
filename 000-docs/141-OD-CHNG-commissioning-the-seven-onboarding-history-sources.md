@@ -8,8 +8,8 @@ Apply the [material evidence requirements](009-DR-STND-developer-workflow-and-qu
 | Version | 0.1.0 (2026-12-10) |
 | Status | **PROPOSED.** Ten host steps, in order, each with commands, verification and rollback. Writing this request authorizes nothing. Each step runs only under the recorded host authority for the release (`039` section 9); none sends a message, an agreement or a credential, and no step enables an automatic effect. |
 | Owner | Jeremy Longshore |
-| Beads | `dy7.21` (the per-role unit definitions and this request); related: `dy7.9.2` (the django_history source role), `dy7.10.1` (bounded source waits), `dy7.10.2` (the scheduled cycle), `dy7.11.8` (staff clearance through the worker); `bbl.8` (section 4) |
-| Inputs | `035` section 18 (the commissioning table); `011` (evidence required to release one dispatch); `032` (the host-request format this follows); `027` section 2 (link-signing key); `deploy/production/README.md` (historical onboarding receipts and the bounded cycle); `deploy/production/catalyst-onboarding-source@.service` and the nine `catalyst-onboarding-source@<role>.service.d/source-role.conf` drop-ins; `workflow/onboarding_receipts.py`, `workflow/onboarding_sources.py`, `workflow/onboarding_guard.py`; `scripts/provision_db_roles.py`; workflow migrations `0009` to `0011` |
+| Beads | `dy7.21` (the per-role unit definitions and this request); related: `dy7.9.2` (the django_history source role), `dy7.10.1` (bounded source waits), `dy7.10.2` (the scheduled cycle), `dy7.11.8` (staff clearance through the worker) |
+| Inputs | `035` section 18 (the commissioning table); `011` (evidence required to release one dispatch); `032` (the host-request format this follows); `deploy/production/README.md` (historical onboarding receipts and the bounded cycle); `deploy/production/catalyst-onboarding-source@.service` and the nine `catalyst-onboarding-source@<role>.service.d/source-role.conf` drop-ins; `workflow/onboarding_receipts.py`, `workflow/onboarding_sources.py`, `workflow/onboarding_guard.py`; `scripts/provision_db_roles.py`; workflow migrations `0009` to `0011` |
 | Classification | Public repository. Secrets by name only, never values. No host name, address, private path, custodian name or applicant data: those live in the private operations record. Counts and codes only in every output recorded here. |
 
 ## 1. The request
@@ -34,7 +34,7 @@ The drop-ins name these paths and groups exactly. `<role>` is one of the seven s
 | Role configuration, one per role | `/etc/catalyst/onboarding-source/<role>.json` (also `discover.json`, `assemble.json`) | `root:catalyst-source-<role>`; `root:root` for discover and assemble | `0640`, one link |
 | Secrets directory | `/etc/catalyst/onboarding-source/secrets` | `root:root` | `0700`; files `0600` |
 | Batch directory | `/var/lib/catalyst/onboarding-history/batch` | `root:catalyst-onboarding-batch`; `batch.json` is written by discover | `0750`; file `0640`, one link |
-| Source root | `/var/lib/catalyst/onboarding-history/sources` | `root:root` | `0755` (an ancestor; it holds nothing but the seven directories) |
+| Source root | `/var/lib/catalyst/onboarding-history/sources` | `root:root` | `0750` (the assembler opens it as UID 0 and refuses any group-write or other bit) |
 | One publisher's directory | `/var/lib/catalyst/onboarding-history/sources/<role>` and its `evidence/` | `catalyst-source-<role>:catalyst-source-<role>` | `0700`; files `0640` |
 | Captures, per external source | `/srv/catalyst/onboarding-capture/<ext>/pins` and `.../captures` | `catalyst-custodian-<ext>:catalyst-capture-<ext>` | `0750`; files `0640`, **one link** |
 | Publication directory | `/var/lib/catalyst/onboarding-history/publication` | `root:root`; mounted read-only into web and worker as UID 0 | `0750`; files `0640` |
@@ -42,8 +42,9 @@ The drop-ins name these paths and groups exactly. `<role>` is one of the seven s
 
 Why these rules, from the code:
 
-- The runtime opens each protected directory without following links and refuses it unless its owner is the expected UID and its mode has no group-write and no other bits (`workflow/onboarding_receipts.py` `_check_owner`: `mode & 0o027`). `0755` is therefore refused on a publication, batch, capture or source directory; `0750` and `0700` are accepted. It refuses a file with more than one link (`st_nlink != 1`), anything that is not a regular file, and a file larger than its limit.
+- The runtime opens each protected directory without following links and refuses it unless its owner is the expected UID and its mode has no group-write and no other bits (`workflow/onboarding_receipts.py` `_check_owner`: `mode & 0o027`). `0755` is therefore refused on the source root, a publication, batch, capture or source directory; `0750` and `0700` are accepted. It refuses a file with more than one link (`st_nlink != 1`), anything that is not a regular file, and a file larger than its limit.
 - A publisher's own directory must be owned by that publisher, because the publisher takes an exclusive lock on it and checks its own effective UID. The directory's group must be one the publisher belongs to, or the file permission fix-up in `replace_json` (`fchown`) is refused, because the units drop every capability.
+- The assembler opens the source root with the same owner and mode test (`publish` calls `_read_observations`, which calls `open_directory(..., uid=geteuid())` on it), so the source root is `root:root 0750`, not an ancestor to be left open. A publisher never traverses it on the host: inside its unit the path is a tmpfs mount point with only its own directory bound in. The `/srv/catalyst/onboarding-capture` ancestors are the one place `0755` appears, because the runtime opens only the `pins` and `captures` directories themselves.
 - The assembler owns the publication directory (UID 0), holds shared locks on all seven source directories through commit, and reads each as the source's registered UID. The seven UIDs in the map must all differ from each other and from 0.
 - The seven publisher users and the six custodian identities are thirteen different UIDs. A custodian never writes a publisher directory and a publisher never writes a capture directory.
 
@@ -70,11 +71,11 @@ for e in flask_history identity membership mailbox agreements correspondence; do
 done
 ```
 
-Create the rest with `install -d -o <owner> -g <group> -m <mode> <path>` exactly as the table gives. The `/srv/catalyst/onboarding-capture` ancestors and `/srv/catalyst/onboarding-capture/<ext>` are `root:root 0755`.
+Create the rest with `install -d -o <owner> -g <group> -m <mode> <path>` exactly as the table gives. The `/srv/catalyst/onboarding-capture` and `/srv/catalyst/onboarding-capture/<ext>` ancestors are `root:root 0755` (the runtime never opens them as protected directories); `/var/lib/catalyst/onboarding-history/sources` is `root:root 0750`.
 
 **Verify.**
 
-- `stat -c '%U:%G %a %n'` on every path in section 2 equals the table. Expect no mode with a group-write or any other bit on a directory the runtime or a publisher opens.
+- `stat -c '%U:%G %a %n'` on every path in section 2 equals the table. Expect no mode with a group-write or any other bit on the source root, the batch, publication and capture directories, or a publisher directory (only the two capture ancestors are `0755`).
 - `id catalyst-source-<role>` shows the seven users in exactly the groups of section 2 and no other supplementary group. The seven publisher UIDs, six custodian UIDs and 0 are pairwise distinct (`getent passwd | cut -d: -f3` of the thirteen has no duplicate).
 - `find /var/lib/catalyst/onboarding-history /srv/catalyst/onboarding-capture -type f` prints nothing yet.
 - Run the mount checks of `deploy/production/README.md` (historical onboarding receipts): filesystem identity of every ancestor path, nothing group- or world-writable.
@@ -117,7 +118,7 @@ Expect: login true, every other attribute false, `rolinherit` false, zero member
 - `deploy/production/onboarding-source-role` and `onboarding-source-cycle` to `/usr/local/libexec/catalyst/`, `root:root 0755`;
 - `catalyst-onboarding-source@.service`, `catalyst-onboarding-source-cycle.service` and `.timer` to `/etc/systemd/system/`;
 - the nine drop-ins, each to `/etc/systemd/system/catalyst-onboarding-source@<role>.service.d/source-role.conf`;
-- the enrollment drop-in that supplies the database host, name and common settings for `discover` and `django_history`, and `User=root` for `discover`.
+- the enrollment drop-in that supplies the database host, name and common settings for `discover` and `django_history`, and `User=root` for `discover`; it must not add a write path, since the repository drop-ins already grant each role's one.
 
 Then `systemctl daemon-reload`. **Do not run `systemctl enable` or `systemctl start` on the timer.**
 
@@ -127,14 +128,14 @@ Then `systemctl daemon-reload`. **Do not run `systemctl enable` or `systemctl st
 systemctl is-enabled catalyst-onboarding-source-cycle.timer     # disabled
 systemctl is-active  catalyst-onboarding-source-cycle.timer     # inactive
 systemd-analyze verify /etc/systemd/system/catalyst-onboarding-source@identity.service   # one per role; no output
-for r in flask_history identity membership mailbox agreements correspondence assemble; do
+for r in discover django_history flask_history identity membership mailbox agreements correspondence assemble; do
   systemctl show "catalyst-onboarding-source@$r.service" -p User -p PrivateNetwork -p CapabilityBoundingSet \
     -p ReadWritePaths -p BindPaths -p BindReadOnlyPaths -p NoNewPrivileges -p ProtectSystem
 done
 systemd-analyze security --no-pager "catalyst-onboarding-source@identity.service"   # record the exposure level per role
 ```
 
-Expect for each of the six external roles: `User=catalyst-source-<role>`, `PrivateNetwork=yes`, an empty capability bounding set, exactly one writable path equal to its own directory, read-only paths equal to its own `pins`, its own `captures` and the batch, `NoNewPrivileges=yes`, `ProtectSystem=strict`. For `assemble`: `User=root`, `PrivateNetwork=yes`, only `CAP_DAC_READ_SEARCH`, one writable path (the publication directory). The installed files' digests equal the repository's. `systemctl list-unit-files 'catalyst-onboarding-source*'` shows nothing `enabled`.
+Expect for `discover`: `ReadWritePaths` equal to the batch directory and no other; for `django_history`: `ReadWritePaths` equal to its own source directory and no other (the template's `ProtectSystem=strict` otherwise makes both read-only, and each must write exactly that one place). Expect for each of the six external roles: `User=catalyst-source-<role>`, `PrivateNetwork=yes`, an empty capability bounding set, exactly one writable path equal to its own directory, read-only paths equal to its own `pins`, its own `captures` and the batch, `NoNewPrivileges=yes`, `ProtectSystem=strict`. For `assemble`: `User=root`, `PrivateNetwork=yes`, only `CAP_DAC_READ_SEARCH`, one writable path (the publication directory). The installed files' digests equal the repository's. `systemctl list-unit-files 'catalyst-onboarding-source*'` shows nothing `enabled`.
 
 **Rollback.** Remove the installed unit and drop-in files and the two executables; `systemctl daemon-reload`. The timer was never enabled.
 
@@ -175,7 +176,7 @@ systemctl daemon-reload && systemctl start catalyst-onboarding-source@identity.s
 rm -r "$d" && systemctl daemon-reload
 ```
 
-Expected, per role: the effective user and groups are the unit's; a write into another source's directory, into the publication directory, into the batch, into its own `pins` or `captures`, and a write anywhere else on the filesystem each fail; a socket connection fails (no network); the secrets directory is not visible. The assembler can read the seven source directories and write only the publication directory. Repeat with `discover` and `django_history`: they connect as `catalyst_source` and as no other login, and refuse to start under any other login, process role or held secret (their existing guards).
+Expected, per role: the effective user and groups are the unit's; a write into another source's directory, into the publication directory, into the batch, into its own `pins` or `captures`, and a write anywhere else on the filesystem each fail; a socket connection fails (no network); the secrets directory is not visible. The assembler can read the seven source directories and write only the publication directory. Repeat with `discover` and `django_history`: each can write only its one `ReadWritePaths` directory (discover the batch directory, django_history its own source directory) and nowhere else; they connect as `catalyst_source` and as no other login, and refuse to start under any other login, process role or held secret (their existing guards).
 
 **Verify (synthetic refusals).** With a single synthetic obligation and a scratch estate (not the live directories), each of the following is held and counted, and none publishes a positive: no pin; an expired pin; a pin with another dataset or `query_sha256`; `unknown_intervals` not empty or `complete` not true; a capture whose digest differs from the pin; a capture or pin with two links; a source directory with mode `0755`; a source directory with another owner; a flask pin without the retirement receipt or `through_retirement`; agreements with the wrong template tuple. The scratch run prints counts and codes only. While the hold stands, the live runtime refuses every lookup in both web and worker, and the refused action is held, never completed or failed.
 
@@ -192,69 +193,71 @@ Expected, per role: the effective user and groups are the unit's; a write into a
 
 **Verify.** Per source: the custodian can write only `pins` and `captures` (not the publisher directory); the publisher user can read both and write neither (`sudo -u catalyst-source-<ext> test -r ...; test ! -w ...`); another source's publisher cannot even list them; the files' modes, owners and link counts match; the configuration parses and holds exactly the documented keys. Record, per source, the approving custodian's role and the date, never a name or a path.
 
-**Rollback.** Remove the files the custodian placed and the six configuration files. The publishers then hold every obligation (no pin), which is the safe state.
+**A missing or unreadable configuration is a hard error, not a hold.** `python -m workflow.onboarding_sources` exits with status 2 (`source configuration or discovery batch unavailable`) when its configuration or the batch cannot be read, and the unit ends not-`success`; a hold exits with status 1 and a counted reason. Treat status 2, a unit that will not start, or `onboarding.<role>_failed` as a commissioning fault to fix, never as an expected hold.
 
-### Step 9: the first all-seven cycle under hold, with the trials
+**Rollback.** Remove the files the custodian placed and the six configuration files. The publishers then fail hard on the missing configuration (status 2) and publish nothing, which is the safe state.
 
-**Do.** With the hold in place and the timer still disabled, run one cycle by hand and read its counts:
+### Step 9: the first all-seven cycle under hold, a sandboxed synthetic positive and the trials
+
+**Do (a: the live cycle, evidence kept).** With the hold in place and the timer still disabled, create the retained evidence directory (`root:root 0700`, outside the history tree) and run one cycle by hand. Every unit prints one JSON line (`role`, `generation`, `requested`, `held`, `reasons`, and `swept` for assemble); keep each line in the evidence directory with a SHA-256 of the file.
 
 ```sh
+ev=/var/lib/catalyst/onboarding-history-evidence/step9-$(date -u +%Y%m%dT%H%M%SZ); install -d -o root -g root -m 0700 "$ev"
 systemctl start catalyst-onboarding-source-cycle.service
 for r in discover flask_history django_history identity membership mailbox agreements correspondence assemble; do
   systemctl show "catalyst-onboarding-source@$r.service" -p Result -p ExecMainStatus
   journalctl -u "catalyst-onboarding-source@$r.service" --since "-5min" --no-pager | tail -n 1
-done
+done | tee "$ev/live-cycle.txt"; sha256sum "$ev/live-cycle.txt" | tee "$ev/live-cycle.sha256"
 ```
 
-Then, in a scratch estate whose layout, owners and modes copy section 2 (the overlay's `CATALYST_ONBOARDING_PUBLICATION_DIR` pointed at a scratch directory in a one-off container; **never the live mount**), run the `035` section 18 trials for one synthetic obligation: a complete current bundle permits it in web and in worker; then, in separate trials, **removing a source**, **letting an observation expire** and **changing the input** each withhold clearance; the service roles cannot publish, substitute or extend an observation. Repeat after configuration rendering, after recreating the services and after a restore. A correctly shaped fixture exercises the software only; it is not authoritative coverage.
+**Verify (a).** `held` equal to `requested` is **not** a success, and neither is `Result=success` alone: a cycle that publishes nothing can look the same. For each role read `reasons` and compare it with the reasons recorded **in advance** for that role in step 8 (which custodian has supplied which pins). Only these are acceptable, and only for the roles and obligations named in advance:
 
-**Verify.** All nine units end `Result=success` or, for a source with no pin, exit status 1 with `held` equal to `requested` and no other message; the printed JSON is `role`, `generation`, `requested`, `held` (and `swept` for assemble) only. The assembler's publication directory holds no positive for a live obligation while the hold stands. Each trial's outcome is a withheld clearance, never a positive and never a "nothing was owed".
+| Reason | Means | Acceptable |
+|---|---|---|
+| `held_no_pin` | the custodian has supplied no pin for that obligation yet | yes, for a source whose custodian has not yet started |
+| `held_native_refused` | the Django-history observer refused an obligation it does not cover (not a first contact, not due, not unattempted) | yes, for the obligation kinds it does not observe |
+| `held_no_source_file` | the assembler found a source with no receipt for the obligation, the consequence of the two above | yes, only when a source above held that same obligation |
+| `held_pin_invalid`, `held_no_capture`, `held_capture_invalid` | a pin or capture is incomplete, expired, mismatched or refused | only for a fixture the step-7 refusals made on purpose; otherwise stop and take it to the custodian |
+| `held_unreadable_root` | a source directory, or its ownership or mode, is unreadable or untrusted | **never.** A commissioning fault (section 2): fix the directory, do not continue |
+| `held_bad_config`, `held_unwritable`, `held_invalid_observations` | a configuration key is wrong, a directory cannot be written, or the seven receipts disagree | **never.** Stop |
 
-**Rollback.** Remove anything the cycle wrote (`batch.json`, source receipts, evidence) after confirming the hold still stands; the next assembly sweeps expired receipts and orphaned `.observation-*` files by itself.
+Any reason outside the recorded expectation, a reason count that differs from the recorded one, or an unreadable root stops the step. The publication directory holds no positive for a live obligation while the hold stands.
+
+**Do (b: a sandboxed synthetic positive through the real units, hold still on).** Prove that the six external units and the assembler can publish one positive under their real sandboxes. Use one synthetic scope that no real obligation can match (a digest of an invented synthetic case with `example.test` identities, and an effect from `workflow.onboarding_sources.EFFECTS`):
+
+1. Record the live batch: copy `batch.json` into `$ev` with its SHA-256, so it can be restored byte for byte. The cycle service is **not** used in this part, because discover would replace the synthetic batch.
+2. As root, write a one-request synthetic `batch.json` with the pinned interpreter and `workflow.onboarding_receipts.replace_json` (generation a fresh 64-hex value, three minutes' validity, the synthetic request). The file is `root:root 0640`, one link.
+3. Each of the six custodians, as their own `catalyst-custodian-<ext>` identity, places a synthetic pin and capture for that scope (the streams are those `_streams` in `tests/test_onboarding_sources.py` builds for the effect; the pin and capture are marked synthetic in the private record). The Django-history receipt for that scope is a **fixture** written by its own user with the same `receipts.publication` and `sources.store` helpers: the live Django-history unit refuses a synthetic action (`held_native_refused`), which is its correct behaviour and was exercised in (a).
+4. Start the six external units, then assemble, one at a time: `systemctl start catalyst-onboarding-source@<role>.service`, then `catalyst-onboarding-source@assemble.service`; save each unit's JSON line to `$ev`.
+
+**Verify (b).** Each external unit prints `held` 0 and an empty `reasons`; assemble prints `requested` 1, `held` 0, empty `reasons`. The scope's file in the publication directory is `root:root 0640` and holds the seven findings. Copy it, with its SHA-256, into `$ev`; it ages out by itself (at most three minutes) and the hold fences every runtime lookup meanwhile, so the live runtime does not read it. Then withdraw one source on purpose: the custodian removes one pin, the unit is started again (`held` 1, `reasons` exactly `held_no_pin`), assemble is started (`held` 1, `reasons` exactly `held_no_source_file`) and the published file for the scope is gone. Restore the recorded live `batch.json` byte for byte and compare its SHA-256 with the recorded one; a synthetic batch left in place would make the next discovery refuse for want of its cursor.
+
+**Do (c: the trials).** In a scratch estate whose layout, owners and modes copy section 2 (the overlay's `CATALYST_ONBOARDING_PUBLICATION_DIR` pointed at a scratch directory in a one-off container; **never the live mount**), run the `035` section 18 trials for one synthetic obligation: a complete current bundle permits it in web and in worker; then, in separate trials, **removing a source**, **letting an observation expire** and **changing the input** each withhold clearance; the service roles cannot publish, substitute or extend an observation. Repeat after configuration rendering, after recreating the services and after a restore. A correctly shaped fixture exercises the software only; it is not authoritative coverage. Keep each trial's counts and codes in `$ev`.
+
+**Verify (c).** Each trial's outcome is a withheld clearance, never a positive and never a "nothing was owed"; the permit trial is the only positive.
+
+**Rollback.** Retain, do not delete: everything the step produced is kept under `$ev` (the unit lines, the copied batch, the synthetic receipt, the trial counts and every digest), and the evidence directory is part of the retained operational record under the corporate retention rules. Restore the live `batch.json` from the recorded copy and compare its digest. Remove only the synthetic pins, captures and source receipts the custodians and operator placed, after copying them into `$ev`, and confirm the hold still stands. The next assembly sweeps expired receipts and orphaned `.observation-*` files by itself.
 
 ### Step 10: lift the hold and enable the timer
 
 **Do.** Only after steps 1 to 9 are recorded complete and the owner gives the activation decision for this release:
 
 ```sh
-rm /var/lib/catalyst/onboarding-history/publication/IMMEDIATE_HOLD       # authorized reconciliation only
 # set CATALYST_MONITOR_ONBOARDING_SOURCES=1 in the stack's environment for the health report
-systemctl enable --now catalyst-onboarding-source-cycle.timer
+systemctl enable --now catalyst-onboarding-source-cycle.timer     # the hold still stands: nothing is read yet
+# wait for two complete cycles; read each role's reasons as in step 9 (a), expected reasons only
+# prove the dead-man (below) now, while the hold stands, so a stopped timer withholds nothing from an applicant
+rm /var/lib/catalyst/onboarding-history/publication/IMMEDIATE_HOLD   # authorized reconciliation only
 ```
 
-**Verify.** `systemctl list-timers catalyst-onboarding-source-cycle.timer` shows the next run. After two cycles: every role `Result=success` (or a counted hold with exit 1), the health report is clean, a cycle's receipt reaches web and worker, and a synthetic obligation is permitted on both. **Prove the dead-man once:** stop the timer for longer than the stale window, confirm the report raises `onboarding.timer_stopped` and the `*_stale` codes through the existing route, restart it and confirm they clear. Rows that were held while the hold stood keep their existing hold and resolve through the held-effect tracking (`dy7.11`); the removal of the hold does not release them.
+The timer is enabled while the hold stands, so the first receipts are fresh and checked before any runtime lookup can read one; the hold is lifted only after two cycles show only expected reasons.
 
-**Rollback.** `systemctl disable --now catalyst-onboarding-source-cycle.timer`; recreate the hold file; set the monitoring variable back to `0` only after the timer is off. Receipts already assembled expire on their own, within fifteen minutes.
+**Verify.** `systemctl list-timers catalyst-onboarding-source-cycle.timer` shows the next run. After two cycles: every role `Result=success`, or a counted hold whose `reasons` are only the expected ones of step 9 (a) (`held` equal to `requested` is not a success by itself), the health report is clean, a cycle's receipt reaches web and worker, and a synthetic obligation is permitted on both. **Prove the dead-man once, before the hold is lifted:** stop the timer for longer than the stale window, confirm the report raises `onboarding.timer_stopped` and the `*_stale` codes through the existing route, restart it and confirm they clear. Rows that were held while the hold stood keep their existing hold and resolve through the held-effect tracking (`dy7.11`); the removal of the hold does not release them.
 
-## 4. Link-key rotation tooling (`bbl.8`)
+**Rollback.** Restore the hold **first**, then stop the cycle: recreate `IMMEDIATE_HOLD` and confirm both runtime readers refuse (a refused lookup holds an action; it never completes or fails one), and only then `systemctl disable --now catalyst-onboarding-source-cycle.timer`. Set the monitoring variable back to `0` only after the timer is off. Between the two there is never a moment in which receipts may be read and nothing refreshes them. Receipts already assembled expire on their own, within fifteen minutes, and are refused meanwhile.
 
-Recorded from the host state created on 2026-12-10. These files live on the host, not in this repository, so this section records their names, interfaces and units, not their source. It is the host-side procedure for `027` section 2, link-signing key, routine rotation: the current key moves to `verification_fallback_keys`, a new key becomes `verification_key`, and the fallback is emptied after `CATALYST_CHALLENGE_LIFETIME_SECONDS`.
-
-| Object | Path or name | What it is |
-|---|---|---|
-| Rotation command | `/usr/local/sbin/catalyst-v2-rotate-link-key` | Takes one mode, `rotate` or `retire`. |
-| Secret editor | `/usr/local/lib/catalyst-v2/link-key-edit` | A `sops` `EDITOR`: the sops-encrypted secret file is edited through it, so the key values never appear in a terminal or an argument list. |
-| Retire service and timer | `catalyst-v2-link-key-retire.service`, `catalyst-v2-link-key-retire.timer` | The timer fires hourly. The service sets `SuccessExitStatus=75` and `ConditionPathExists=/etc/intentsolutions/catalyst-v2/link-key-rotation.state`. |
-| Rotation state file | `/etc/intentsolutions/catalyst-v2/link-key-rotation.state` | Its existence is the only condition under which the retire service runs; no state file, no run. |
-| Secret rendering | line 13 of `/usr/local/sbin/catalyst-v2-secrets` | Truncates `verification_fallback_keys` **only when SOPS provides no `VERIFICATION_FALLBACK_KEYS`**. Per the handoff, the line previously truncated the file whatever SOPS provided, which would drop a fallback key during a rotation. |
-
-**Verify.**
-
-```sh
-sha256sum /usr/local/sbin/catalyst-v2-rotate-link-key /usr/local/lib/catalyst-v2/link-key-edit /usr/local/sbin/catalyst-v2-secrets
-systemctl cat catalyst-v2-link-key-retire.service | grep -E 'SuccessExitStatus|ConditionPathExists'
-systemctl list-timers catalyst-v2-link-key-retire.timer
-test -e /etc/intentsolutions/catalyst-v2/link-key-rotation.state; echo $?     # 1 when no rotation is open
-sed -n '13p' /usr/local/sbin/catalyst-v2-secrets
-```
-
-Expect digests equal to those in the private operations record, the two unit properties as above, the timer listed hourly, and, with no rotation open, the retire service skipped by its condition. Never print the secret file or the state file's contents here.
-
-**Rollback.** `systemctl disable --now catalyst-v2-link-key-retire.timer`; remove the state file (the condition then skips the service); restore the previous `catalyst-v2-secrets` from the host's retained copy. An open rotation must be finished by hand (empty the fallback after the link lifetime) before the tooling is removed, or links signed with the old key stop opening.
-
-## 5. What this request does not do
+## 4. What this request does not do
 
 - It does not start or enable the cycle before step 10, send any message, create any agreement or credential, or change an activation setting.
-- It does not make `discover` or `django_history` path-scoped: their drop-ins (`dy7.9.2`, `dy7.10.2`) are unchanged, and the enrollment drop-in still supplies their paths. The new tests pin that they hold no writable path of their own.
+- It does not give `discover` or `django_history` a private mount view. Their drop-ins (`dy7.9.2`, `dy7.10.2`) gain only the one `ReadWritePaths` each writes under the template's `ProtectSystem=strict` (discover: the batch directory; django_history: its own source directory); they still reach the database and see the rest of the filesystem read-only.
 - It does not prove the sandbox on a host. The unit definitions are verified by static tests only (`tests/test_source_cycle.py`); steps 4, 7 and 9 are where `systemd` applies them. A directive a given `systemd` version rejects, or a call the system-call filter denies on the locked Python build, shows up there, and is fixed in the drop-in through review, never by widening it ad hoc.
-- It does not bring the `bbl.8` scripts under version control. A follow-up should place them in `deploy/` with tests.

@@ -3055,6 +3055,8 @@ P6_SUPPORTING = {
         "test_source_cycle::test_dy721_no_drop_in_has_network_unless_documented",
         "test_source_cycle::test_dy721_each_drop_in_holds_only_its_own_access_and_no_secret",
         "test_source_cycle::test_dy721_the_checks_can_fire_on_a_drop_in_that_exceeds_its_role",
+        "test_source_cycle::test_dy721_a_cycle_that_publishes_nothing_says_why_by_code_and_count",
+        "test_source_cycle::test_dy721_every_hold_stage_maps_to_one_closed_code",
     ],
     "dy7.11.2 every guarded effect is discovered, explicitly held or explicitly exempt": [
         "test_dispatch_coverage::test_dy7112_every_guard_call_site_is_mapped_and_no_mapping_is_stale",

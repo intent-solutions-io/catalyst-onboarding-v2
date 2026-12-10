@@ -12,6 +12,7 @@ the next assembly. Discovery runs as the SELECT-only source login. Every subject
 import json
 import logging
 import re
+import shutil
 import sys
 import threading
 import time
@@ -704,7 +705,13 @@ def test_dy7102_a_discover_database_failure_reports_its_cause_code_and_fails_clo
 
 UNITS = ROOT / "deploy" / "production"
 DROP_IN = "source-role.conf"
-ALLOWED = {"Environment", "LoadCredential", "UnsetEnvironment", "PrivateTmp"}
+ALLOWED = {
+    "Environment",
+    "LoadCredential",
+    "UnsetEnvironment",
+    "PrivateTmp",
+    "ReadWritePaths",  # dy7.21: the one place the role writes, which ProtectSystem=strict would otherwise refuse
+}
 
 
 def _settings(role):
@@ -752,7 +759,14 @@ def test_dy7102_the_discover_drop_in_defines_the_source_login_and_only_that():
 
 
 def test_dy7102_discover_and_django_history_run_as_the_same_least_privileged_login():
-    assert _settings("discover") == _settings("django_history")
+    # Same login, credentials and sandbox; only the one directory each writes differs (dy7.21).
+    other = {
+        role: [
+            line for line in _settings(role) if not line.startswith("ReadWritePaths=")
+        ]
+        for role in ("discover", "django_history")
+    }
+    assert other["discover"] == other["django_history"]
     readme = (UNITS / "README.md").read_text()
     assert "catalyst-onboarding-source@discover.service.d/source-role.conf" in readme
     row = next(
@@ -801,6 +815,56 @@ HISTORY_ROOT = "/var/lib/catalyst/onboarding-history"
 BATCH = f"{HISTORY_ROOT}/batch"
 SOURCES = f"{HISTORY_ROOT}/sources"
 PUBLICATION = f"{HISTORY_ROOT}/publication"
+SECRETS = "/etc/catalyst/onboarding-source/secrets"
+# Host secrets and configuration that no onboarding role reads; each is hidden (a leading "-" skips a missing path).
+HOST_HIDDEN = [
+    "-/etc/intentsolutions",
+    "-/etc/ssh",
+    "-/etc/ssl/private",
+    "-/etc/letsencrypt",
+    "-/etc/sudoers",
+    "-/etc/sudoers.d",
+    "-/etc/shadow",
+    "-/etc/gshadow",
+    "-/root",
+    "-/var/lib/docker",
+    "-/var/lib/catalyst-v2-offhost",
+]
+# Every hardening directive each of the seven new drop-ins must state exactly (a missing or changed one fails).
+HARDENING = {
+    "PrivateNetwork": ["yes"],
+    "RestrictAddressFamilies": ["AF_UNIX"],
+    "AmbientCapabilities": [""],
+    "PrivateDevices": ["yes"],
+    "ProtectKernelTunables": ["yes"],
+    "ProtectKernelModules": ["yes"],
+    "ProtectKernelLogs": ["yes"],
+    "ProtectControlGroups": ["yes"],
+    "ProtectClock": ["yes"],
+    "ProtectHostname": ["yes"],
+    "ProtectProc": ["invisible"],
+    "ProcSubset": ["pid"],
+    "LockPersonality": ["yes"],
+    "MemoryDenyWriteExecute": ["yes"],
+    "RestrictRealtime": ["yes"],
+    "RestrictSUIDSGID": ["yes"],
+    "RestrictNamespaces": ["yes"],
+    "RemoveIPC": ["yes"],
+    "SystemCallArchitectures": ["native"],
+    "SystemCallFilter": ["@system-service", "~@privileged @resources"],
+}
+# Anything that could bring a secret or a host environment into a role that needs none.
+FORBIDDEN = (
+    "LoadCredential",
+    "LoadCredentialEncrypted",
+    "ImportCredential",
+    "SetCredential",
+    "SetCredentialEncrypted",
+    "EnvironmentFile",
+    "PassEnvironment",
+    "UnsetEnvironment",
+)
+NEW_ROLES = sorted(set(receipts.SOURCES) - DATABASE_ROLES) + ["assemble"]
 
 
 def _code_roles():
@@ -831,6 +895,14 @@ def _drop_in_path(role):
     return UNITS / f"catalyst-onboarding-source@{role}.service.d" / DROP_IN
 
 
+def _own_write(role):
+    """The one path a role writes: what its code replaces or stores, from onboarding_sources.py and the cycle command."""
+    return {
+        "assemble": PUBLICATION,
+        "discover": BATCH,  # catalyst_onboarding_cycle.discover replaces batch.json in the batch directory
+    }.get(role, f"{SOURCES}/{role}")
+
+
 def _effective_user(role, pairs):
     users = _values(pairs, "User")
     assert len(users) <= 1, role
@@ -855,24 +927,38 @@ def _clashes(users):
 def _problems(role, pairs):
     """Every way one role's drop-in exceeds its own paths, identity or network; empty when it is least-privilege."""
     problems = []
-    own_publication = PUBLICATION if role == "assemble" else f"{SOURCES}/{role}"
-    writable = _words(pairs, "ReadWritePaths") + _words(pairs, "BindPaths")
-    if any(path != own_publication for path in writable) or not writable:
+    own = _own_write(role)
+    binds = _words(pairs, "BindPaths")
+    if _words(pairs, "ReadWritePaths") != [own]:
+        problems.append("write")
+    # A database role has no mount view of its own to bind into; every other role writes through its bind.
+    if (binds != [own]) if role not in DATABASE_ROLES else _values(pairs, "BindPaths"):
         problems.append("write")
     if role in DATABASE_ROLES:
+        # Defined earlier (dy7.9.2, dy7.10.2): they connect as the source login and write one directory.
         return problems
-    if _values(pairs, "PrivateNetwork") != ["yes"]:
-        problems.append("network")
-    if _values(pairs, "RestrictAddressFamilies") != ["AF_UNIX"]:
-        problems.append("sockets")
-    if _values(pairs, "LoadCredential") or any(
-        value.startswith("CATALYST_") for value in _values(pairs, "Environment")
-    ):
+    for key, expected in HARDENING.items():
+        if _values(pairs, key) != expected:
+            problems.append("hardening " + key)
+    present = {k for k, _ in pairs}
+    problems += ["forbidden " + key for key in FORBIDDEN if key in present]
+    if any(v.startswith("CATALYST_") for v in _values(pairs, "Environment")):
         problems.append("secret")
+    if _values(pairs, "User") != [
+        "root" if role == "assemble" else f"catalyst-source-{role}"
+    ]:
+        problems.append("user")
+    if _values(pairs, "Group") != [
+        "root" if role == "assemble" else f"catalyst-source-{role}"
+    ]:
+        problems.append("group")
+    hidden = [SECRETS] + ([CAPTURE_ROOT] if role == "assemble" else []) + HOST_HIDDEN
+    if _words(pairs, "InaccessiblePaths") != hidden:
+        problems.append("inaccessible")
     read_only = _words(pairs, "BindReadOnlyPaths")
     if role == "assemble":
         own_reads = {SOURCES, BATCH}
-        groups = []
+        groups = set()
         capabilities = ["CAP_DAC_READ_SEARCH"]
     else:
         own_reads = {
@@ -889,20 +975,22 @@ def _problems(role, pairs):
     if set(read_only) != own_reads or len(read_only) != len(own_reads):
         problems.append("read")
     if role != "assemble":
-        hidden = _words(pairs, "TemporaryFileSystem")
-        if hidden != [f"{CAPTURE_ROOT}:ro", f"{HISTORY_ROOT}:ro"]:
+        if _words(pairs, "TemporaryFileSystem") != [
+            f"{CAPTURE_ROOT}:ro",
+            f"{HISTORY_ROOT}:ro",
+        ]:
             problems.append("hide")
-        if set(_words(pairs, "SupplementaryGroups")) != groups:
-            problems.append("groups")
-    if _words(pairs, "CapabilityBoundingSet") != capabilities:
+    if set(_words(pairs, "SupplementaryGroups")) != groups or (
+        role == "assemble" and _values(pairs, "SupplementaryGroups")
+    ):
+        problems.append("groups")
+    if _values(pairs, "CapabilityBoundingSet") != [" ".join(capabilities)]:
         problems.append("capabilities")
     for key in ("NoNewPrivileges", "PrivateTmp", "ProtectSystem", "ProtectHome"):
         if _values(pairs, key):
             problems.append(
                 "weakens " + key
             )  # the template's sandbox is inherited, never restated or relaxed
-    if _values(pairs, "AmbientCapabilities") != [""]:
-        problems.append("ambient")
     return problems
 
 
@@ -953,21 +1041,20 @@ def test_dy721_every_drop_in_runs_as_a_distinct_user_except_the_documented_root_
 
 
 def test_dy721_no_drop_in_grants_write_outside_its_own_publication_path():
-    for role in sorted(_code_roles() - DATABASE_ROLES):
+    for role in sorted(_code_roles()):
         pairs = _entries(_drop_in_path(role))
-        own = PUBLICATION if role == "assemble" else f"{SOURCES}/{role}"
+        own = _own_write(role)
         assert _words(pairs, "ReadWritePaths") == [own], role
-        assert _words(pairs, "BindPaths") == [own], role
+        if role in DATABASE_ROLES:
+            # The template's ProtectSystem=strict leaves no other write; the two database roles grant their one path.
+            assert not _values(pairs, "BindPaths"), role
+        else:
+            assert _words(pairs, "BindPaths") == [own], role
         # Nothing makes a read path writable and no other directive widens the filesystem view.
-        assert not _values(pairs, "BindReadOnlyPaths") or all(
-            path != own for path in _words(pairs, "BindReadOnlyPaths")
-        )
-        assert not _values(pairs, "InaccessiblePaths") or own not in _words(
-            pairs, "InaccessiblePaths"
-        )
-    for role in sorted(DATABASE_ROLES):
-        # The two database roles were defined earlier and grant no path at all (the enrollment drop-in owns them).
-        assert not _words(_entries(_drop_in_path(role)), "ReadWritePaths"), role
+        assert own not in _words(pairs, "BindReadOnlyPaths"), role
+        assert own not in _words(pairs, "InaccessiblePaths")
+    # Discover writes the batch directory and no source directory; django_history its own and not the batch.
+    assert _own_write("discover") == BATCH and _own_write("django_history") != BATCH
 
 
 def test_dy721_no_drop_in_has_network_unless_documented():
@@ -988,15 +1075,12 @@ def test_dy721_no_drop_in_has_network_unless_documented():
 
 
 def test_dy721_each_drop_in_holds_only_its_own_access_and_no_secret():
-    for role in sorted(_code_roles() - DATABASE_ROLES):
+    for role in NEW_ROLES:
         pairs = _entries(_drop_in_path(role))
         assert _problems(role, pairs) == [], role
         # It reads files from custodians and carries no credential, database login or provider secret.
-        text = _drop_in_path(role).read_text()
-        assert "LoadCredential" not in "\n".join(
-            line for line in text.splitlines() if not line.startswith("#")
-        )
-        assert _values(pairs, "UnsetEnvironment") == [], role
+        keys = {key for key, _ in pairs}
+        assert keys.isdisjoint(FORBIDDEN), role
     # The template's sandbox, inherited by every role, is what the drop-ins must not restate or relax.
     template = dict(_entries(TEMPLATE))
     assert (
@@ -1009,9 +1093,41 @@ def test_dy721_each_drop_in_holds_only_its_own_access_and_no_secret():
 
 
 def test_dy721_the_checks_can_fire_on_a_drop_in_that_exceeds_its_role():
+    # Deleting or changing any hardening directive, from any of the seven roles, is a violation.
+    for role in NEW_ROLES:
+        good = _entries(_drop_in_path(role))
+        assert _problems(role, good) == []
+        for key in [
+            *HARDENING,
+            "Group",
+            "User",
+            "InaccessiblePaths",
+            "CapabilityBoundingSet",
+            "BindReadOnlyPaths",
+            "ReadWritePaths",
+            "BindPaths",
+            *(
+                []
+                if role == "assemble"
+                else ["TemporaryFileSystem", "SupplementaryGroups"]
+            ),
+        ]:
+            gone = [(k, v) for k, v in good if k != key]
+            assert _problems(role, gone), (role, key)
+        for key in HARDENING:
+            if key == "SystemCallFilter":
+                one = [
+                    p
+                    for p in good
+                    if p != ("SystemCallFilter", "~@privileged @resources")
+                ]
+                assert _problems(role, one), (role, key)
+            assert _problems(role, [*good, (key, "no")]), (role, key)
+        for key in FORBIDDEN:
+            assert _problems(role, [*good, (key, "x")]), (role, key)
+
     role = "identity"
     good = _entries(_drop_in_path(role))
-    assert _problems(role, good) == []
 
     def replaced(key, value):
         return [(k, v) for k, v in good if k != key] + [(key, value)]
@@ -1020,50 +1136,135 @@ def test_dy721_the_checks_can_fire_on_a_drop_in_that_exceeds_its_role():
     assert "write" in _problems(
         role, replaced("ReadWritePaths", f"{SOURCES}/membership")
     )
-    assert "write" in _problems(role, good + [("ReadWritePaths", PUBLICATION)])
-    assert "write" in _problems(
-        role,
-        [(k, v) for k, v in good if k != "BindPaths"] + [("BindPaths", PUBLICATION)],
-    )
+    assert "write" in _problems(role, [*good, ("ReadWritePaths", PUBLICATION)])
+    assert "write" in _problems(role, replaced("BindPaths", PUBLICATION))
     # A network or a wider socket family.
-    assert "network" in _problems(role, replaced("PrivateNetwork", "no"))
-    assert "sockets" in _problems(role, replaced("RestrictAddressFamilies", "AF_INET"))
+    assert "hardening PrivateNetwork" in _problems(
+        role, replaced("PrivateNetwork", "no")
+    )
+    assert "hardening RestrictAddressFamilies" in _problems(
+        role, replaced("RestrictAddressFamilies", "AF_INET")
+    )
     # A secret, a database login, or another source's capture.
-    assert "secret" in _problems(
-        role,
-        good
-        + [
-            (
-                "LoadCredential",
-                "db_password:/etc/catalyst/onboarding-source/secrets/source_password",
-            )
-        ],
+    assert "forbidden LoadCredential" in _problems(
+        role, [*good, ("LoadCredential", "db_password:" + SECRETS + "/source_password")]
     )
     assert "secret" in _problems(
-        role, good + [("Environment", f"CATALYST_DB_USER={ROLES['source']}")]
+        role, [*good, ("Environment", f"CATALYST_DB_USER={ROLES['source']}")]
     )
     assert "read" in _problems(
-        role, good + [("BindReadOnlyPaths", f"{CAPTURE_ROOT}/membership/pins")]
+        role, [*good, ("BindReadOnlyPaths", f"{CAPTURE_ROOT}/membership/pins")]
     )
     assert "hide" in _problems(
         role, [(k, v) for k, v in good if k != "TemporaryFileSystem"]
     )
+    assert "inaccessible" in _problems(role, replaced("InaccessiblePaths", SECRETS))
     # Extra groups, capabilities or a relaxed template sandbox.
     assert "groups" in _problems(
-        role,
-        replaced(
-            "SupplementaryGroups",
-            "catalyst-capture-identity catalyst-capture-membership catalyst-onboarding-config catalyst-onboarding-batch",
-        ),
+        role, replaced("SupplementaryGroups", "catalyst-capture-membership")
     )
     assert "capabilities" in _problems(
         role, replaced("CapabilityBoundingSet", "CAP_CHOWN")
     )
     assert "weakens ProtectSystem" in _problems(
-        role, good + [("ProtectSystem", "full")]
+        role, [*good, ("ProtectSystem", "full")]
     )
-    # Two roles that share a user, or a non-root role that runs as root, are what the user test refuses.
+    # The assembler's single capability, and a user another role already holds.
+    assembler = _entries(_drop_in_path("assemble"))
+    assert "capabilities" in _problems(
+        "assemble",
+        [(k, v) for k, v in assembler if k != "CapabilityBoundingSet"]
+        + [("CapabilityBoundingSet", "CAP_DAC_OVERRIDE")],
+    )
     users = {r: _effective_user(r, _entries(_drop_in_path(r))) for r in _code_roles()}
     shared = {**users, "membership": users["identity"]}
     assert _clashes(shared) == {"catalyst-source-identity": ["identity", "membership"]}
     assert _effective_user(role, replaced("User", "root")) == "root"
+    # The two database roles are held to their one writable path as well.
+    for db_role in DATABASE_ROLES:
+        db = _entries(_drop_in_path(db_role))
+        assert _problems(db_role, db) == []
+        assert _problems(db_role, [(k, v) for k, v in db if k != "ReadWritePaths"]) == [
+            "write"
+        ]
+        assert _problems(db_role, [*db, ("ReadWritePaths", PUBLICATION)]) == ["write"]
+
+
+def test_dy721_a_cycle_that_publishes_nothing_says_why_by_code_and_count(estate):
+    """A silent no-publish is visible: `held` is counted per closed reason, never per value, path or scope."""
+    p = estate.publisher
+    assert discover(estate)["requested"] == 1
+    (request,) = batch_requests(estate)
+    for role in sources.STREAMS:
+        p.capture(role, request, _streams(role, request), int(time.time()))
+    cfg = p.configs["identity"]
+    p.reader[0] = p.uids["identity"]
+    pin = cfg["pins"] / (request["scope"] + ".json")
+    saved = json.loads(pin.read_bytes())
+
+    def held():
+        result = sources.run_role("identity", cfg, cycle.native)
+        assert (result["requested"], result["held"]) == (1, 1)
+        # Codes and counts only: nothing about the case, the scope or the path.
+        assert request["scope"] not in json.dumps(result) and str(pin) not in str(
+            result
+        )
+        return result["reasons"]
+
+    pin.unlink()  # the custodian has supplied no pin
+    assert held() == {"held_no_pin": 1}
+    p.put(
+        cfg["pins"],
+        pin.name,
+        p.encode({**saved, "complete": False}),
+        cfg["capture_uid"],
+    )  # a pin that says the capture is incomplete
+    assert held() == {"held_pin_invalid": 1}
+    p.put(
+        cfg["pins"],
+        pin.name,
+        p.encode({**saved, "dataset": "another-dataset"}),
+        cfg["capture_uid"],
+    )
+    assert held() == {"held_pin_invalid": 1}
+    # The healthy case reports no reason at all, and a count is never mistaken for one.
+    p.put(cfg["pins"], pin.name, p.encode(saved), cfg["capture_uid"])
+    ok = sources.run_role("identity", cfg, cycle.native)
+    assert (ok["held"], ok["reasons"]) == (0, {})
+    # The source's own directory is gone: not a missing pin.
+    shutil.rmtree(cfg["source_directory"])
+    assert held() == {"held_unreadable_root": 1}
+    # The assembler, reading the seven directories, names a missing source file apart from an unreadable root.
+    p.reader[0] = p.owner
+    assembled = sources.run_role("assemble", p.assembler)
+    assert assembled["held"] == 1 and assembled["reasons"] == {"held_no_source_file": 1}
+
+
+@pytest.mark.parametrize(
+    "exc, stage, code",
+    [
+        (OSError(), "root", "held_unreadable_root"),
+        (FileNotFoundError(), "root", "held_unreadable_root"),
+        (KeyError("capture_uid"), "config", "held_bad_config"),
+        (FileNotFoundError(), "pin", "held_no_pin"),
+        (ValueError("unqualified source evidence"), "pin", "held_pin_invalid"),
+        (FileNotFoundError(), "capture", "held_no_capture"),
+        (ValueError("unqualified source evidence"), "capture", "held_capture_invalid"),
+        (ValueError("unqualified source evidence"), "native", "held_native_refused"),
+        (OSError(), "store", "held_unwritable"),
+        (FileNotFoundError(), "assemble", "held_no_source_file"),
+        (PermissionError(), "assemble", "held_unreadable_root"),
+        (
+            ValueError("untrusted publication permissions"),
+            "assemble",
+            "held_unreadable_root",
+        ),
+        (
+            ValueError("invalid source observations"),
+            "assemble",
+            "held_invalid_observations",
+        ),
+    ],
+)
+def test_dy721_every_hold_stage_maps_to_one_closed_code(exc, stage, code):
+    assert sources.hold_code(exc, stage) == code
