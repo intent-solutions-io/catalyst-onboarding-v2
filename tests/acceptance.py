@@ -3130,6 +3130,26 @@ P6_SUPPORTING = {
         "test_pydanticai_boundary::test_nyf3_guard_3_ordinary_code_is_not_a_reference",
         "test_pydanticai_boundary::test_nyf3_guard_3_the_allowed_file_is_exempt_and_nothing_else_is",
     ],
+    "dy7.12.6 held mismatch replies held before slice G are offered the two-sided confirmation once, by an owner-run dry-run-first command (039 §3 Tier 1, §5 G)": [
+        "test_address_change::test_dy7126_a_dry_run_writes_nothing_and_reports_the_candidate",
+        "test_address_change::test_dy7126_apply_needs_an_approval_reference",
+        "test_address_change::test_dy7126_a_held_pre_g_reply_gets_exactly_one_offer_and_a_second_apply_is_a_no_op",
+        "test_address_change::test_dy7126_the_backfill_event_carries_the_approval_reference_and_actor",
+        "test_address_change::test_dy7126_a_change_already_started_for_the_message_is_never_offered_twice",
+        "test_address_change::test_dy7126_a_reply_no_longer_held_as_a_mismatch_is_not_offered",
+        "test_address_change::test_dy7126_a_resolved_staff_item_is_not_offered",
+        "test_address_change::test_dy7126_a_paused_case_is_not_offered",
+        "test_address_change::test_dy7126_a_later_trusted_reply_from_the_applicant_is_not_offered",
+        "test_address_change::test_dy7126_a_question_answered_elsewhere_is_not_offered",
+        "test_address_change::test_dy7126_a_late_stage_case_is_reported_and_opens_nothing",
+        "test_address_change::test_dy7126_an_address_another_case_holds_is_reported_and_never_opens_a_hold",
+        "test_address_change::test_dy7126_a_pending_change_on_the_case_blocks_the_offer",
+        "test_address_change::test_dy7126_the_change_limit_blocks_the_offer",
+        "test_address_change::test_dy7126_a_reply_that_start_would_never_act_on_is_not_eligible",
+        "test_address_change::test_dy7126_a_lapse_from_a_late_stage_is_late_but_one_from_questions_is_not",
+        "test_address_change::test_dy7126_a_terminal_case_is_closed_and_a_case_without_a_verified_address_is_not_offered",
+        "test_address_change::test_dy7126_a_failure_on_one_message_is_counted_by_class_name_and_fails_the_run",
+    ],
 }
 
 # Cases with no pytest evidence of their own: shown only by a live script (026 section 16).

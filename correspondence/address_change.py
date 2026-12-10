@@ -224,6 +224,43 @@ def _escalate_late(message, application) -> None:
     )
 
 
+def eligible(message, application) -> bool:
+    """Only a reply threaded to one of our own Message-IDs (never a subject-only or first-generation association), from
+    a person, with no provider failure, starts anything. Shared by `start` and the backfill's pre-check."""
+    return not (
+        message.approved_message_id is None
+        or message.approved_message.application_id != application.pk
+        or message.application_id != application.pk
+        or message.classification != "human"
+        or message.auth_evidence in BAD_EVIDENCE
+    )
+
+
+def proposed_address(message, application) -> str | None:
+    """The sender's address when it is a safe addr-spec that differs from the verified one, else None."""
+    from .messages import verified_address
+
+    new_address = safe_address(message.from_address)
+    verified = verified_address(application)
+    if (
+        new_address is None
+        or verified is None
+        or association.from_matches([new_address], verified)
+    ):
+        return None
+    return new_address
+
+
+def change_block(application) -> str | None:
+    """`change_pending` or `change_limit` when the case may not start another change, else None."""
+    changes = AddressChange.objects.filter(application=application)
+    if changes.filter(state=AddressChange.State.PENDING).exists():
+        return "change_pending"
+    if changes.count() >= MAX_CHANGES:
+        return "change_limit"
+    return None
+
+
 @transaction.atomic
 def start(message, application):
     """Inside the collector's transaction with the application locked, for a reply just held as `sender_mismatch`.
@@ -239,29 +276,15 @@ def start(message, application):
     if not principals.delegated("challenge_new_address"):
         return None
     message = InboundMessage.objects.get(pk=message.pk)
-    # Only a reply threaded to one of our own Message-IDs (never a subject-only or first-generation association), with
-    # no provider failure, starts anything.
-    if (
-        message.approved_message_id is None
-        or message.approved_message.application_id != application.pk
-        or message.application_id != application.pk
-        or message.classification != "human"
-    ):
-        return None
-    if message.auth_evidence in BAD_EVIDENCE:
+    if not eligible(message, application):
         return None
     if application.stage in TERMINAL_STAGES or hard_bounce_open(application):
         return None
     if late_stage(application):
         _escalate_late(message, application)
         return None
-    new_address = safe_address(message.from_address)
-    verified = verified_address(application)
-    if (
-        new_address is None
-        or verified is None
-        or association.from_matches([new_address], verified)
-    ):
+    new_address = proposed_address(message, application)
+    if new_address is None:
         return None
     if address_taken(application, new_address):
         open_item(
@@ -270,12 +293,9 @@ def start(message, application):
             application=application,
         )
         return None
-    changes = AddressChange.objects.filter(application=application)
-    if (
-        changes.filter(state=AddressChange.State.PENDING).exists()
-        or changes.count() >= MAX_CHANGES
-    ):
+    if change_block(application):
         return None
+    verified = verified_address(application)
     name = (
         (application.display_name or "").split()[0] if application.display_name else ""
     )
@@ -611,3 +631,115 @@ def expire_due(limit: int = 100) -> int:
                 conflict(change, reason)
                 n += 1
     return n
+
+
+BACKFILL_EVENT = "address_change_offered_backfill"
+BACKFILL_ACTOR = "owner_command:correspondence_offer_address_change"
+
+
+def offer_for_held(message_pk: int, *, apply: bool, approval_ref: str = "") -> str:
+    """dy7.12.6: offer the two-sided confirmation to one `sender_mismatch` reply held before slice G went live (`start`
+    runs only at collection time, so those replies were never offered it). Owner-run through
+    `correspondence_offer_address_change`, never from a sweep: the backlog is finite and replaying history without a
+    person's go is the one thing onboarding must not do. Reads stored columns only. Calls `start` unchanged, so every
+    guard slice G has (delegation, threading, evidence, collision, the change limit) still applies. Returns "offered"
+    (or "would_offer" without `apply`), or the reason nothing was written: already_offered, not_held, item_resolved,
+    case_closed, no_verified_address, later_verified_reply, not_eligible, question_answered_elsewhere, late_stage and
+    address_taken (both reported only: `start` would open an identity_conflict item, and the backfill never holds a
+    case), change_pending, change_limit, or start_refused (delegation withdrawn; known only on `apply`). Every
+    condition `start` checks before it writes is checked first, with the same helpers. Lock order: application,
+    questions, message (016 section 5)."""
+    from workflow.models import AutomationPause
+
+    from config.backup import RESTORE_HOLD
+
+    from .inbound import ANSWERABLE
+    from .lapse import heard_from_since
+    from .messages import verified_address
+
+    seen = (
+        InboundMessage.objects.filter(pk=message_pk)
+        .values("application_id", "approved_message_id")
+        .first()
+    )
+    if seen is None or seen["application_id"] is None:
+        return "not_held"
+    with transaction.atomic():
+        application = Application.objects.select_for_update(of=("self",)).get(
+            pk=seen["application_id"]
+        )
+        questions = (
+            list(
+                Question.objects.select_for_update(of=("self",))
+                .filter(message_links__approved_message_id=seen["approved_message_id"])
+                .order_by("id")
+            )
+            if seen["approved_message_id"]
+            else []
+        )
+        message = InboundMessage.objects.select_for_update(of=("self",)).get(
+            pk=message_pk
+        )
+        if AddressChange.objects.filter(held_message=message).exists():
+            return "already_offered"
+        if (
+            (message.status, message.exception_reason)
+            != (InboundMessage.Status.EXCEPTION, "sender_mismatch")
+            or message.application_id != application.pk
+            or (message.application_id, message.approved_message_id)
+            != (seen["application_id"], seen["approved_message_id"])
+        ):
+            return "not_held"
+        if not StaffItem.objects.filter(
+            status=StaffItem.Status.OPEN,
+            reason_code="sender_mismatch",
+            dedupe_key=f"inbound:{message.public_id}",
+        ).exists():
+            return "item_resolved"
+        if (
+            application.stage in TERMINAL_STAGES
+            or identity_held(application)
+            or hard_bounce_open(application)
+            or AutomationPause.objects.filter(
+                subject_type="application", subject_id=application.public_ref
+            ).exists()
+            or AutomationPause.objects.filter(
+                subject_type=RESTORE_HOLD[0], subject_id=RESTORE_HOLD[1]
+            ).exists()
+        ):
+            return "case_closed"
+        if verified_address(application) is None:
+            return "no_verified_address"
+        if heard_from_since(application, message.received_at):
+            return "later_verified_reply"
+        if not eligible(message, application):
+            return "not_eligible"  # a first-generation or unthreaded reply, not a person's, or a provider failure
+        if not any(question.status in ANSWERABLE for question in questions):
+            return "question_answered_elsewhere"
+        if late_stage(application):
+            return "late_stage"
+        new_address = proposed_address(message, application)
+        if new_address is None:
+            return "not_eligible"
+        if address_taken(application, new_address):
+            return "address_taken"  # `start` would open an identity_conflict item that holds the case
+        blocked = change_block(application)
+        if blocked:
+            return blocked
+        if not apply:
+            return "would_offer"
+        change = start(message, application)
+        if change is None:
+            return "start_refused"
+        event(
+            application,
+            BACKFILL_EVENT,
+            {
+                "change": str(change.public_id),
+                "message": str(message.public_id),
+                "approval_ref": approval_ref,
+                "authority_version": authority.VERSION,
+            },
+            actor_ref=BACKFILL_ACTOR,
+        )
+    return "offered"

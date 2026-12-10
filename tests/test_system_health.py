@@ -2,6 +2,7 @@
 
 import json
 import time
+from types import SimpleNamespace
 from datetime import timedelta
 from io import StringIO
 
@@ -494,6 +495,12 @@ def test_9kg_51_each_aged_wait_raises_its_code_and_clears_when_resolved(
     settings.CATALYST_HEALTH_AGED_WAITS_PAGE = [
         name for name in classes if name != "held_followons"
     ]
+    # From here the health clock stands still at a moment after every original wait aged (bbl.4): those stay
+    # aged until resolved, and a wait a resolution creates is never older than the frozen clock, however slow
+    # the decisions below run. Real time used to race the 3 s threshold and sometimes saw the new hold as aged.
+    # Only the health module's clock: the decisions under test keep real time.
+    frozen = system_health.timezone.now()
+    monkeypatch.setattr(system_health, "timezone", SimpleNamespace(now=lambda: frozen))
     # Resolving each wait clears its code (a new wait a resolution creates is fresh, so it raises nothing yet).
     decide(k, waiting, "admit")
     assert "awaiting_decision" not in aged_codes()
