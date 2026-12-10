@@ -45,6 +45,8 @@ COORDINATOR = {"requeue_missing_assessment", "proceed_without_claims"}
 # only the reply to a pre-NDA applicant is ever discovered.
 SERVICE_REPLY = "service_correspondence"
 MEMBER_SERVICE_REPLY = "member_service_correspondence"
+# dy7.11.8 slice 2: a person records that they created the approved checklist mailbox.
+CHECKLIST_CREATE = "provision_checklist_create"
 JOURNEY = {RECEIPT, EVIDENCE, ASSESS, ROUTINE, *COORDINATOR, SERVICE_REPLY}
 EFFECTS = {VERIFY, QUESTION, NDA, *CREDENTIALS, *NDA_STEPS, *CONTINUATION, *JOURNEY}
 ENVELOPE_STATUS = {
@@ -128,12 +130,15 @@ HELD = {
     "lapse": "closes a case already in correspondence or signing",
     "remind_signing": "a later message to an applicant with an issued agreement",
     "provision_set_password": "web redemption; awaits the owner decision on its evidence",
-    "provision_checklist_create": "a staff checklist mailbox; no automatic discovery",
     MEMBER_SERVICE_REPLY: "needs a membership and mailbox custodian contract first",
 }
 EXEMPT = {
     "withdrawal_confirmation": "a privacy right: blocking a withdrawal defeats it",
     "identity_confirmation": "confirms the applicant's own address change, not onboarding",
+    CHECKLIST_CREATE: (
+        "records a human act already authorised by an approval that passed the strict guard; credential "
+        "delivery is still guarded. The guard exempts it only for a request whose approval event exists"
+    ),
 }
 CATEGORIES = {"discovered": DISCOVERED, "held": HELD, "exempt": EXEMPT}
 # The effects the receipt's custodians attest as a reply or confirmation to a person already in
