@@ -564,7 +564,7 @@ and use group-read access only for approved readers. Use dedicated service crede
 
 | Role file | Required settings and access |
 |---|---|
-| `discover.json` | `batch_directory` and integer `limit` from 1 to 128. Namespace-root writer, dedicated read-only PostgreSQL role, approved scope-discovery relations. |
+| `discover.json` | `batch_directory` and integer `limit` from 1 to 128. Namespace-root writer of the batch file only. Runs as the SELECT-only `catalyst_source` role with `CATALYST_PROCESS_ROLE=source` (dy7.10.2), the same login as django_history; install `catalyst-onboarding-source@discover.service.d/source-role.conf`. It reads exactly the columns the source role is granted and writes no database row. |
 | `django_history.json` | `batch_directory`, its own `source_directory`, `revocation` set to `bounded`. Runs as the SELECT-only `catalyst_source` role with `CATALYST_PROCESS_ROLE=source` (dy7.9.2); install `catalyst-onboarding-source@django_history.service.d/source-role.conf`. No provider, mail, webhook, assessment or Twenty credential. |
 | Each remaining source | Same three settings plus integer `capture_uid`, `pins`, `captures`, `dataset` and `query_sha256`. Independent custodian produces the protected projection and pin from the authoritative source. The publisher reads both and can write only its own source directory. |
 | `flask_history.json` | Also pin `retirement_receipt` and integer UTC `retired_at` for the reconciled archived writer. |
@@ -574,11 +574,11 @@ and use group-read access only for approved readers. Use dedicated service crede
 For each role install its restricted group memberships and its systemd instance drop-in.
 Use `User=root` for discover and assemble; keep the seven publisher UIDs distinct and
 unprivileged. Set `ReadWritePaths` only for its designated output. Give only discover and
-django_history database settings. Django_history connects only as `catalyst_source`
+django_history database settings. Discover and django_history each connect only as `catalyst_source`
 (provisioned by `scripts/provision_db_roles.py` from `source_password`, SELECT on the
 observed columns only, read-only by default, a member of no role) with its password and
 the Django secret key loaded as systemd credentials from
-`/etc/catalyst/onboarding-source/secrets/` (root, 0600); it refuses to start under any
+`/etc/catalyst/onboarding-source/secrets/` (root, 0600); each refuses to start under any
 other login, process role or held secret. Provision the role before migrating: workflow
 migration 0009 grants to it and fails if it is missing. Set compiler output to the
 existing read-only web/worker bind. Keep capture roots outside both runtime containers.
@@ -621,7 +621,11 @@ output capacity, available inodes and retained evidence under the approved reten
 unavailable sources held. Inspect role, generation, requested count, held count and the
 service exit status through the existing monitoring route; verify the cycle timer and data
 freshness independently. A failed source still permits a subsequent assembly attempt to
-withdraw the old decision. A stalled cycle leaves a maximum three-minute batch validity,
+withdraw the old decision. Every assembly run first deletes expired receipts and orphaned
+`.observation-*` temporary files from the publication directory under its lock, even when the
+batch cannot be loaded after a crash. A row whose receipt expired waits through the ledger's
+bounded source wait and resumes under the next publication; only a malformed receipt or an
+`IMMEDIATE_HOLD` holds it. A stalled cycle leaves a maximum three-minute batch validity,
 shortened by the earliest source expiry. For any purpose needing synchronous upstream
 revocation, keep it inactive. Before changing an active bounded policy, install the
 root-controlled `IMMEDIATE_HOLD` marker in the protected publication directory and verify

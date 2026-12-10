@@ -1,0 +1,628 @@
+"""dy7.10.2: the scheduled cycle publishes, ages out and withdraws independent receipts, and the original row resumes.
+
+One serial cycle (discover, seven sources, assemble) is the only publisher. A row that finds no current receipt waits
+in the one ledger (`ledger.source_wait`, dy7.10.1) and is the same row, with the same obligation scope, when the next
+cycle publishes: nothing is recreated, nothing refreshes recursively, and a dispatched or held row is never
+discovered again. An expired positive is an absence of current evidence (it waits), a malformed or forged receipt or an
+operator hold stays invalid (it holds), and a crash that leaves an expired batch or a temporary file is cleaned up by
+the next assembly. Discovery runs as the SELECT-only source login. Every subject is synthetic, and the tests commit
+(`privileged_reset`) because the claim, the lease and the fenced finish only mean something across real transactions.
+"""
+
+import json
+import re
+import sys
+import time
+from datetime import timedelta
+from io import StringIO
+from types import SimpleNamespace
+
+import pytest
+from django.core import mail
+from django.core.management import call_command
+from django.core.management.base import CommandError
+from django.db.models.functions import Now
+
+from applications.models import Application
+from config import runtime
+from tests.support import ROOT
+from tests.test_intake import post
+from tests.test_onboarding_sources import _streams, publisher_estate  # noqa: F401
+from tests.test_source_role import ROLES, as_source
+from tests.test_verification_wording import approve_real
+from workflow import ledger
+from workflow import onboarding_guard as guard
+from workflow import onboarding_receipts as receipts
+from workflow import onboarding_sources as sources
+from workflow.management.commands import catalyst_onboarding_cycle as cycle
+from workflow.models import PendingAction
+
+HISTORY = guard.HISTORY
+ADDRESS = "cycle-applicant@example.test"
+STALE_AGE = 1000  # seconds: past the 900 s ceiling on any observation's life
+
+
+# --- the estate: one real submission, the real guard, the real roles -----------------------------------------------
+
+
+@pytest.fixture
+def estate(privileged_reset, monkeypatch, settings, tmp_path, publisher_estate):  # noqa: F811
+    """A committed first submission whose verification waits on the same independent receipts a deployment uses."""
+    monkeypatch.setitem(runtime._declared, "kind", runtime.process_kind())
+    approve_real(privileged_reset)
+    # Exercise the deployed history boundary, not the hermetic-recipient shortcut.
+    monkeypatch.setattr(guard, "_isolated_recipient", lambda aliases: False)
+    from django.test import Client
+
+    assert post(Client(), email=ADDRESS).status_code == 302
+    action = PendingAction.objects.get(kind=sources.VERIFY)
+    conf_dir = tmp_path / "discover-config"
+    conf_dir.mkdir(mode=0o700)
+    publisher_estate.put(
+        conf_dir,
+        "discover.json",
+        publisher_estate.encode(
+            {"batch_directory": str(publisher_estate.queue), "limit": 25}
+        ),
+        publisher_estate.owner,
+    )
+    mail.outbox.clear()
+    return SimpleNamespace(
+        publisher=publisher_estate,
+        action=action,
+        worker={action.kind: ledger.handlers()[action.kind]},
+        settings=settings,
+        config=conf_dir / "discover.json",
+        discovery={"batch_directory": publisher_estate.queue, "limit": 25},
+        ready=publisher_estate.ready,
+    )
+
+
+def discover(estate, **role):
+    """The real command, as the source login: its declared kind, its connection check and its batch file."""
+    estate.publisher.reader[0] = estate.publisher.owner
+    out = StringIO()
+    with as_source(estate.settings, **role):
+        call_command(
+            "catalyst_onboarding_cycle",
+            "discover",
+            "--config",
+            str(estate.config),
+            stdout=out,
+        )
+        assert runtime.process_kind() == "source"
+    return json.loads(out.getvalue())
+
+
+def batch_requests(estate):
+    return sources.load_batch(estate.discovery)["requests"]
+
+
+def publish(estate, request):
+    """Capture, observe and assemble the one request, as the deployed cycle's units do in order."""
+    p = estate.publisher
+    for role in sources.STREAMS:
+        p.capture(role, request, _streams(role, request), int(time.time()))
+    for role, uid in p.uids.items():
+        p.reader[0] = uid
+        assert sources.run_role(role, p.configs[role], cycle.native)["held"] == 0, role
+    p.reader[0] = p.owner
+    return sources.run_role("assemble", p.assembler)
+
+
+def receipt_path(estate, scope):
+    return estate.ready / (scope + ".json")
+
+
+def current(estate, action):
+    return PendingAction.objects.get(pk=action.pk)
+
+
+def scope_of(action):
+    """The obligation scope the guard and the discovery both bind, recomputed from the row as it stands."""
+    return cycle._request(PendingAction.objects.get(pk=action.pk))["scope"]
+
+
+def guard_scope(action):
+    app = Application.objects.get(public_ref=action.subject_id)
+    return guard.obligation_scope(
+        app,
+        action.kind,
+        input_ref=action.input_ref,
+        aliases={app.email_key},
+        action_id=action.pk,
+    )
+
+
+def due_in(action, seconds):
+    PendingAction.objects.filter(pk=action.pk).update(
+        due_at=Now() + timedelta(seconds=seconds)
+    )
+
+
+def expired_receipt(scope, effect=sources.VERIFY, age=STALE_AGE, **override):
+    """A well-formed positive in every source whose lives ended `age` seconds ago."""
+    now = int(time.time())
+    data = {
+        source: {
+            "scope": scope,
+            "finding": finding,
+            "observed_at": now - age - 180,
+            "expires_at": now - age,
+            "receipt_sha256": receipts.digest(["synthetic", source, scope]),
+        }
+        for source, finding in receipts.required_findings(effect).items()
+    }
+    data.update(override)
+    return data
+
+
+# --- the whole cycle, once ----------------------------------------------------------------------------------------
+
+
+def test_dy7102_one_cycle_resumes_the_original_row_and_dispatches_exactly_once(estate):
+    action = estate.action
+    scope = scope_of(action)
+    key = action.idempotency_key
+    # No receipt yet: the row waits in the one ledger. It is not held, failed, sent or recreated.
+    assert ledger.run_one(estate.worker)
+    waiting = current(estate, action)
+    assert (waiting.status, waiting.last_error) == ("queued", HISTORY)
+    assert (waiting.attempts, waiting.source_waits) == (0, 1)
+    assert mail.outbox == []
+    # A wait changes nothing the obligation is bound to: the scope digest is the one it had.
+    assert scope_of(waiting) == scope
+    # Its first backoff is ten minutes. Discovery looks ahead only 90 s, so a row not yet due is left alone.
+    assert not receipt_path(estate, scope).exists()
+    assert discover(estate)["requested"] == 0
+    due_in(action, 60)
+    assert discover(estate)["requested"] == 1
+    (request,) = batch_requests(estate)
+    assert request["action"] == action.pk and request["scope"] == scope
+    assert publish(estate, request)["held"] == 0
+    assert receipts.verified(
+        json.loads(receipt_path(estate, scope).read_bytes()),
+        scope,
+        sources.VERIFY,
+        time.time(),
+    )
+    due_in(action, 0)
+    assert ledger.run_one(estate.worker)
+    done = current(estate, action)
+    assert (done.status, done.attempts, done.idempotency_key) == ("done", 1, key)
+    assert (
+        done.source_waits == 0 and done.source_wait_since is None
+    )  # a release resets the wait
+    assert [message.to for message in mail.outbox] == [[ADDRESS]]  # exactly one
+    assert PendingAction.objects.filter(kind=sources.VERIFY).count() == 1
+    assert not ledger.run_one(estate.worker) and len(mail.outbox) == 1
+    # The row has left the cycle: the next discovery does not offer it, and the old receipt does not revive it.
+    assert discover(estate)["requested"] == 0
+    assert batch_requests(estate) == []
+
+
+def test_dy7102_a_held_row_is_never_discovered(estate):
+    action = estate.action
+    PendingAction.objects.filter(pk=action.pk).update(
+        status="held", last_error=guard.INVALID, due_at=Now()
+    )
+    assert discover(estate)["requested"] == 0
+    assert batch_requests(estate) == []
+    assert not ledger.run_one(estate.worker)
+
+
+def test_dy7102_waiting_repeatedly_never_changes_the_scope_or_the_row(estate):
+    action = estate.action
+    scope = scope_of(action)
+    events = Application.objects.get().events.count()
+    for waits in (1, 2, 3):
+        due_in(action, 0)
+        assert ledger.run_one(estate.worker)
+        row = current(estate, action)
+        assert (row.status, row.attempts, row.source_waits) == ("queued", 0, waits)
+        assert scope_of(row) == scope
+    assert PendingAction.objects.count() == 1 and mail.outbox == []
+    # The only history a wait adds is its one recorded start, and that is not an input to the scope.
+    assert Application.objects.get().events.count() == events + 1
+
+
+# --- expiry, malformed receipts and withdrawal ---------------------------------------------------------------------
+
+
+def test_dy7102_an_expired_receipt_waits_and_the_same_row_resumes_on_a_fresh_one(
+    estate,
+):
+    action = estate.action
+    scope = scope_of(action)
+    p = estate.publisher
+    p.put(
+        estate.ready,
+        scope + ".json",
+        p.encode(expired_receipt(scope)),
+        p.owner,
+    )
+    assert guard.independent_disposition(guard_scope(action)) == HISTORY
+    assert ledger.run_one(estate.worker)
+    row = current(estate, action)
+    # Waits; never held, never sent on the strength of the expired positive.
+    assert (row.status, row.last_error, row.attempts) == ("queued", HISTORY, 0)
+    assert row.source_waits == 1 and mail.outbox == []
+    due_in(action, 60)
+    assert discover(estate)["requested"] == 1
+    (request,) = batch_requests(estate)
+    assert request["action"] == action.pk and request["scope"] == scope
+    assert publish(estate, request)["held"] == 0
+    due_in(action, 0)
+    assert ledger.run_one(estate.worker)
+    row = current(estate, action)
+    assert (row.pk, row.status, row.attempts) == (action.pk, "done", 1)
+    assert len(mail.outbox) == 1
+
+
+def test_dy7102_a_malformed_receipt_holds_and_never_waits(estate):
+    action = estate.action
+    scope = scope_of(action)
+    p = estate.publisher
+    p.put(estate.ready, scope + ".json", b"{not json", p.owner)
+    assert ledger.run_one(estate.worker)
+    row = current(estate, action)
+    assert (row.status, row.last_error) == ("held", guard.INVALID)
+    assert row.source_waits == 0 and mail.outbox == []
+
+
+@pytest.mark.parametrize(
+    "tamper",
+    [
+        lambda s, d: {**d, "identity": d["identity"] | {"scope": "0" * 64}},
+        lambda s, d: {**d, "mailbox": d["mailbox"] | {"finding": "history_found"}},
+        lambda s, d: {**d, "agreements": d["agreements"] | {"extra": 1}},
+        lambda s, d: {k: v for k, v in d.items() if k != "membership"},
+        lambda s, d: {**d, "identity": d["identity"] | {"observed_at": "soon"}},
+        lambda s, d: {**d, "identity": d["identity"] | {"receipt_sha256": "zz"}},
+    ],
+    ids=["scope", "finding", "field", "missing-source", "type", "reference"],
+)
+def test_dy7102_a_forged_receipt_holds_even_when_its_dates_are_stale(estate, tamper):
+    """Expired AND forged is forged: the date never turns an invalid receipt into an ordinary wait."""
+    action = estate.action
+    scope = scope_of(action)
+    p = estate.publisher
+    p.put(
+        estate.ready,
+        scope + ".json",
+        p.encode(tamper(scope, expired_receipt(scope))),
+        p.owner,
+    )
+    assert ledger.run_one(estate.worker)
+    row = current(estate, action)
+    assert (row.status, row.last_error) == ("held", guard.INVALID)
+    assert mail.outbox == []
+
+
+def test_dy7102_an_immediate_hold_holds_even_a_fresh_receipt(estate):
+    action = estate.action
+    assert discover(estate)["requested"] == 1
+    (request,) = batch_requests(estate)
+    assert publish(estate, request)["held"] == 0
+    (estate.ready / "IMMEDIATE_HOLD").touch()
+    due_in(action, 0)
+    assert ledger.run_one(estate.worker)
+    row = current(estate, action)
+    assert (row.status, row.last_error) == ("held", guard.INVALID)
+    assert mail.outbox == []
+
+
+def test_dy7102_losing_one_source_withdraws_the_published_receipt(estate):
+    action = estate.action
+    assert discover(estate)["requested"] == 1
+    (request,) = batch_requests(estate)
+    assert publish(estate, request)["held"] == 0
+    scope = request["scope"]
+    assert receipt_path(estate, scope).exists()
+    # The identity custodian's next pin says its capture is incomplete: its export is withdrawn and so is the receipt.
+    p = estate.publisher
+    cfg = p.configs["identity"]
+    pin_file = cfg["pins"] / (scope + ".json")
+    pin = json.loads(pin_file.read_bytes())
+    p.put(
+        cfg["pins"],
+        pin_file.name,
+        p.encode({**pin, "complete": False}),
+        cfg["capture_uid"],
+    )
+    p.reader[0] = p.uids["identity"]
+    assert sources.run_role("identity", cfg, cycle.native)["held"] == 1
+    p.reader[0] = p.owner
+    assert sources.run_role("assemble", p.assembler)["held"] == 1
+    assert not receipt_path(estate, scope).exists()
+    assert guard.read_receipt(scope) is None
+    # The row therefore waits; it is never released on the receipt that was withdrawn.
+    due_in(action, 0)
+    assert ledger.run_one(estate.worker)
+    row = current(estate, action)
+    assert (row.status, row.last_error) == ("queued", HISTORY)
+    assert mail.outbox == []
+
+
+# --- the stale sweep ----------------------------------------------------------------------------------------------
+
+
+def _fresh(scope):
+    now = int(time.time())
+    return {
+        source: {
+            "scope": scope,
+            "finding": finding,
+            "observed_at": now,
+            "expires_at": now + 180,
+            "receipt_sha256": receipts.digest(["synthetic", source, scope]),
+        }
+        for source, finding in receipts.required_findings(sources.VERIFY).items()
+    }
+
+
+def test_dy7102_the_sweep_removes_expired_receipts_and_orphaned_temporaries_only(
+    estate,
+):
+    p = estate.publisher
+    old, fresh, odd = (receipts.digest(n) for n in ("old", "fresh", "odd"))
+    temp = ".observation-" + "a" * 32
+    p.put(estate.ready, old + ".json", p.encode(expired_receipt(old)), p.owner)
+    p.put(estate.ready, fresh + ".json", p.encode(_fresh(fresh)), p.owner)
+    p.put(
+        estate.ready, odd + ".json", b"{not json", p.owner
+    )  # unreadable: not ours to judge
+    p.put(estate.ready, temp, b"partial", p.owner)
+    p.put(estate.ready, "IMMEDIATE_HOLD", b"", p.owner)
+    p.put(estate.ready, "notes.txt", b"unrelated", p.owner)
+    assert receipts.withdraw_stale(estate.ready, time.time()) == 2
+    left = sorted(path.name for path in estate.ready.iterdir())
+    assert left == sorted(
+        [fresh + ".json", odd + ".json", "IMMEDIATE_HOLD", "notes.txt"]
+    )
+    assert receipts.withdraw_stale(estate.ready, time.time()) == 0  # idempotent
+    # A receipt is stale by the clock it is judged on: the same fresh file expires a quarter hour on.
+    assert receipts.withdraw_stale(estate.ready, time.time() + STALE_AGE) == 1
+    assert fresh + ".json" not in {path.name for path in estate.ready.iterdir()}
+
+
+def test_dy7102_the_sweep_never_follows_a_link_or_trusts_a_foreign_directory(estate):
+    p = estate.publisher
+    elsewhere = estate.ready.parent / "elsewhere.json"
+    elsewhere.write_bytes(p.encode(expired_receipt(receipts.digest("link"))))
+    link = estate.ready / (receipts.digest("link") + ".json")
+    link.symlink_to(elsewhere)
+    assert (
+        receipts.withdraw_stale(estate.ready, time.time()) == 0
+    )  # O_NOFOLLOW: skipped
+    assert link.is_symlink() and elsewhere.exists()
+    p.reader[0] = p.owner + 1  # a process that is not the runtime's trusted owner
+    with pytest.raises(ValueError):
+        receipts.withdraw_stale(estate.ready, time.time())
+    p.reader[0] = p.owner
+
+
+def test_dy7102_assemble_cleans_up_after_a_crash_even_when_the_batch_expired(
+    estate, monkeypatch
+):
+    """SIGKILL left an expired batch, an expired receipt and a half-written temporary file. The next assembly
+    sweeps them before it fails to load the batch, and it keeps a receipt that is still current."""
+    p = estate.publisher
+    old, fresh = receipts.digest("crashed"), receipts.digest("current")
+    temp = ".observation-" + "b" * 32
+    now = int(time.time())
+    p.put(estate.ready, old + ".json", p.encode(expired_receipt(old)), p.owner)
+    p.put(estate.ready, fresh + ".json", p.encode(_fresh(fresh)), p.owner)
+    p.put(estate.ready, temp, b"partial", p.owner)
+    p.put(
+        p.queue,
+        "batch.json",
+        p.encode(
+            {
+                "generation": receipts.digest("crashed-cycle"),
+                "issued_at": now - STALE_AGE,
+                "expires_at": now - STALE_AGE + 180,
+                "cursor": 0,
+                "high_water": 0,
+                "requests": [],
+            }
+        ),
+        p.owner,
+    )
+    p.reader[0] = p.owner
+    with pytest.raises(ValueError):  # the batch is expired: nothing can be assembled
+        sources.run_role("assemble", p.assembler)
+    left = {path.name for path in estate.ready.iterdir()}
+    assert left == {fresh + ".json"}
+    # The command path the unit runs: the same refusal, and the same cleanup first.
+    p.put(estate.ready, temp, b"partial", p.owner)
+    config = estate.config.parent / "assemble.json"
+    p.put(
+        estate.config.parent,
+        "assemble.json",
+        p.encode(
+            {k: str(v) for k, v in p.assembler.items() if k != "publisher_uids"}
+            | {"publisher_uids": p.uids}
+        ),
+        p.owner,
+    )
+    monkeypatch.setattr(
+        sys, "argv", ["onboarding_sources", "assemble", "--config", str(config)]
+    )
+    with pytest.raises(SystemExit) as refused:
+        sources.main()
+    assert refused.value.code == 2
+    assert temp not in {path.name for path in estate.ready.iterdir()}
+
+
+# --- the assessment itself ----------------------------------------------------------------------------------------
+
+
+def test_dy7102_assess_tells_ok_expired_and_invalid_apart_and_verified_wraps_it():
+    scope = receipts.digest("assess")
+    now = int(time.time())
+    fresh = {
+        s: {**f, "observed_at": now - 10, "expires_at": now + 170}
+        for s, f in expired_receipt(scope).items()
+    }
+    assert receipts.assess(fresh, scope, sources.VERIFY, now) == receipts.OK
+    assert receipts.assess(fresh, scope, sources.VERIFY, now + 170) == receipts.EXPIRED
+    assert (
+        receipts.assess(fresh, scope, sources.VERIFY, now + 10**6) == receipts.EXPIRED
+    )
+    # One source aged out and the rest are current: not a positive, and a wait, never a release.
+    mixed = {**fresh, "mailbox": {**fresh["mailbox"], "expires_at": now - 1}}
+    assert receipts.assess(mixed, scope, sources.VERIFY, now) == receipts.EXPIRED
+    assert not receipts.verified(mixed, scope, sources.VERIFY, now)
+    # Not yet valid (observed in the future) and an over-long life are forgeries, not expiry.
+    future = {**fresh, "mailbox": {**fresh["mailbox"], "observed_at": now + 5}}
+    assert receipts.assess(future, scope, sources.VERIFY, now) == receipts.INVALID
+    long_lived = {**fresh, "mailbox": {**fresh["mailbox"], "expires_at": now + 5000}}
+    assert receipts.assess(long_lived, scope, sources.VERIFY, now) == receipts.INVALID
+    assert (
+        receipts.assess(long_lived, scope, sources.VERIFY, now + 10**6)
+        == receipts.INVALID
+    )
+    for bad in (None, [], "x", {}, {**fresh, "extra": fresh["mailbox"]}):
+        assert receipts.assess(bad, scope, sources.VERIFY, now) == receipts.INVALID
+    # The wrong effect or scope contradicts the receipt, whatever the clock says.
+    assert receipts.assess(fresh, scope, "provision_invite", now) == receipts.INVALID
+    assert receipts.assess(fresh, "0" * 64, sources.VERIFY, now) == receipts.INVALID
+    assert receipts.verified(fresh, scope, sources.VERIFY, now)
+
+
+def test_dy7102_the_guard_turns_only_an_expired_positive_into_a_wait(
+    estate, monkeypatch
+):
+    action = estate.action
+    scope = guard_scope(action)
+    key = receipts.digest(scope)
+    expired = expired_receipt(key)
+    monkeypatch.setattr(guard, "read_receipt", lambda k: expired)
+    assert guard.independent_disposition(scope) == HISTORY
+    with pytest.raises(ledger.AwaitingSourceEvidence):
+        guard.undispatched_disposition(guard.independent_disposition(scope))
+    for forged in (guard.INVALID, "not a receipt", {}, {**expired, "extra": 1}):
+        monkeypatch.setattr(guard, "read_receipt", lambda k, forged=forged: forged)
+        assert guard.independent_disposition(scope) == guard.INVALID
+    monkeypatch.setattr(guard, "read_receipt", lambda k: None)
+    assert guard.independent_disposition(scope) == HISTORY
+
+
+# --- least privilege ----------------------------------------------------------------------------------------------
+
+
+def test_dy7102_discover_runs_as_the_select_only_source_login(estate):
+    """The command declares the source kind and connects as exactly the source role. Its queries (the due scan with its
+    twin-exclusion subquery, the whole-row ORM read of the ledger including migration 0011's wait columns, the case,
+    and the count of what the pass deferred) all work under that role's grants; a missing grant would raise here."""
+    action = estate.action
+    PendingAction.objects.filter(pk=action.pk).update(
+        last_error=HISTORY, source_waits=2, due_at=Now() + timedelta(seconds=30)
+    )
+    result = discover(estate)
+    assert result["requested"] == 1 and result["refused"] == {}
+    (request,) = batch_requests(estate)
+    assert request["action"] == action.pk
+    # It is never the application login, and never any process role but the source's.
+    missing = str(estate.config)
+    for other in ("app", "fetcher", "backup", "retention"):
+        with (
+            as_source(estate.settings, role_key=other),
+            pytest.raises(CommandError, match="not the source role"),
+        ):
+            call_command("catalyst_onboarding_cycle", "discover", "--config", missing)
+    with (
+        as_source(estate.settings, process_role=""),
+        pytest.raises(CommandError, match="only as CATALYST_PROCESS_ROLE=source"),
+    ):
+        call_command("catalyst_onboarding_cycle", "discover", "--config", missing)
+    # Nothing it did changed the row.
+    row = current(estate, action)
+    assert (row.status, row.last_error, row.source_waits) == ("queued", HISTORY, 2)
+    assert ROLES["source"] != ROLES["app"]
+
+
+# --- the deployed definition --------------------------------------------------------------------------------------
+
+UNITS = ROOT / "deploy" / "production"
+DROP_IN = "source-role.conf"
+ALLOWED = {"Environment", "LoadCredential", "UnsetEnvironment", "PrivateTmp"}
+
+
+def _settings(role):
+    path = UNITS / f"catalyst-onboarding-source@{role}.service.d" / DROP_IN
+    return [
+        line.strip()
+        for line in path.read_text().splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+
+
+def test_dy7102_the_discover_drop_in_defines_the_source_login_and_only_that():
+    lines = _settings("discover")
+    assert lines[0] == "[Service]"
+    assert "Environment=CATALYST_PROCESS_ROLE=source" in lines
+    assert f"Environment=CATALYST_DB_USER={ROLES['source']}" in lines
+    assert "Environment=CATALYST_SECRETS_DIR=%d" in lines
+    credentials = sorted(
+        line.split("=", 1)[1].split(":", 1)[0]
+        for line in lines
+        if line.startswith("LoadCredential=")
+    )
+    assert credentials == [
+        "db_password",
+        "secret_key",
+    ]  # its own login and the Django key
+    assert (
+        "LoadCredential=db_password:/etc/catalyst/onboarding-source/secrets/source_password"
+        in lines
+    )
+    assert (
+        "UnsetEnvironment=CATALYST_DB_PASSWORD CATALYST_MAIL_PASSWORD CATALYST_VERIFICATION_KEY"
+        in lines
+    )
+    assert "PrivateTmp=yes" in lines
+    # A definition only: no unit table, no install section, no command, no identity or sandbox change.
+    sections = [line for line in lines if line.startswith("[")]
+    assert sections == ["[Service]"]
+    assert {line.split("=", 1)[0] for line in lines[1:]} <= ALLOWED
+    # A line that could carry a secret value is a credential path or a variable name, never a literal secret.
+    for line in lines[1:]:
+        assert not re.search(
+            r"(?i)(password|secret|token|key)=[^\s%]*[A-Za-z0-9+/]{20,}", line
+        )
+
+
+def test_dy7102_discover_and_django_history_run_as_the_same_least_privileged_login():
+    assert _settings("discover") == _settings("django_history")
+    readme = (UNITS / "README.md").read_text()
+    assert "catalyst-onboarding-source@discover.service.d/source-role.conf" in readme
+    row = next(
+        line for line in readme.splitlines() if line.startswith("| `discover.json`")
+    )
+    assert "SELECT-only" in row and "CATALYST_PROCESS_ROLE=source" in row
+    assert "dedicated read-only PostgreSQL role" not in readme
+
+
+def test_dy7102_the_cycle_runs_one_serial_oneshot_and_installs_nothing():
+    cycle_script = (UNITS / "onboarding-source-cycle").read_text()
+    starts = re.findall(
+        r'systemctl start "?(catalyst-onboarding-source@\S+?)"?(?:\s|$)', cycle_script
+    )
+    assert starts[0] == "catalyst-onboarding-source@discover.service"
+    assert starts[-1] == "catalyst-onboarding-source@assemble.service"
+    assert (
+        "assemble" in cycle_script.rsplit("done", 1)[1]
+    )  # always, even after a refused source
+    assert "enable" not in cycle_script and "timer" not in cycle_script
+    timers = sorted(
+        path.name for path in UNITS.glob("catalyst-onboarding-source*.timer")
+    )
+    assert timers == [
+        "catalyst-onboarding-source-cycle.timer"
+    ]  # one scheduler, no per-source timers
+    assert "WantedBy" not in "".join(
+        path.read_text()
+        for path in UNITS.glob("catalyst-onboarding-source@*.service.d/*")
+    )

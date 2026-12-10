@@ -439,13 +439,15 @@ def refusal_code(exc):
 
 
 def declare_source():
-    """dy7.9.2: the django_history observer is independent of the runtime principal. It runs only with
-    CATALYST_PROCESS_ROLE=source, declares the `source` kind before any query, re-runs the start-up guards for that
-    kind (they ran at start-up as `management`, so a held secret is refused here), and opens its first connection
-    at once: config.runtime refuses it unless it is exactly the SELECT-only source role (catalyst.E002 contract)."""
+    """dy7.9.2, dy7.10.2: both roles of this command are independent of the runtime principal. Discovery reads the
+    ledger and the case, and the django_history observer reads the same history; neither writes the database, so each
+    runs only with CATALYST_PROCESS_ROLE=source, declares the `source` kind before any query, re-runs the start-up
+    guards for that kind (they ran at start-up as `management`, so a held secret is refused here), and opens its first
+    connection at once: config.runtime refuses it unless it is exactly the SELECT-only source role (catalyst.E002
+    contract). Discovery's one write is the batch file, which is not a database write."""
     if settings.CATALYST_PROCESS_ROLE != "source":
         raise CommandError(
-            "the django_history observer runs only as CATALYST_PROCESS_ROLE=source"
+            "the onboarding source commands run only as CATALYST_PROCESS_ROLE=source"
         )
     runtime.declare_process("source")
     connections.close_all()  # nothing opened before the declaration is reused unchecked
@@ -468,8 +470,7 @@ class Command(BaseCommand):
         parser.add_argument("--config", type=Path, required=True)
 
     def handle(self, role, config, **options):
-        if role == "django_history":
-            declare_source()
+        declare_source()  # every role: discover and django_history both run as the SELECT-only source login
         try:
             conf = sources.read_config(config)
             result = (

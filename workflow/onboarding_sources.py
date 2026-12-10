@@ -756,6 +756,10 @@ def read_config(path):
 
 
 def run_role(role, config, native=None):
+    if role == "assemble":
+        # dy7.10.2: first, before any batch is read, so a crash that left an expired batch or a half-written
+        # temporary file is cleaned up by the very next run rather than waiting for one that can load a batch.
+        receipts.withdraw_stale(config["publication_directory"], time.time())
     batch = load_batch(config)
     held = 0
     for request in batch["requests"]:

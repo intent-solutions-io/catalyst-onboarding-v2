@@ -75,10 +75,24 @@ def required_findings(effect):
     }
 
 
-def verified(observations, scope, effect, now):
-    """Every required source must attest the right fact for the exact same obligation."""
+OK, EXPIRED, INVALID = "ok", "expired", "invalid"
+FRESH_SECONDS = 900  # no observation may claim a longer life than this
+RECEIPT_NAME = re.compile("[0-9a-f]{64}[.]json")
+TEMPORARY_NAME = re.compile("[.]observation-[0-9a-f]{32}")
+
+
+def assess(observations, scope, effect, now):
+    """OK, EXPIRED or INVALID for one assembled receipt.
+
+    OK: every required source attests the right fact for the exact same obligation, and every attestation is
+    inside its own life. EXPIRED: the receipt is well formed, bound to this obligation and positive in every
+    source, and only its time has run out. That is a receipt that existed and aged, so the work it covered waits
+    for a fresh one; it never authorizes anything. INVALID: anything else, so a malformed, forged, contradicting
+    or not-yet-valid receipt is never mistaken for an ordinary expiry, whatever its dates say.
+    """
     if not isinstance(observations, dict) or set(observations) != SOURCES:
-        return False
+        return INVALID
+    expired = False
     for source, finding in required_findings(effect).items():
         fact = observations[source]
         if (
@@ -88,7 +102,7 @@ def verified(observations, scope, effect, now):
             or fact.get("scope") != scope
             or fact.get("finding") != finding
         ):
-            return False
+            return INVALID
         ref = fact.get("receipt_sha256")
         start, end = fact.get("observed_at"), fact.get("expires_at")
         if (
@@ -96,10 +110,17 @@ def verified(observations, scope, effect, now):
             or not re.fullmatch("[0-9a-f]{64}", ref)
             or type(start) is not int
             or type(end) is not int
-            or not start <= now < end <= start + 900
+            or not start < end <= start + FRESH_SECONDS
+            or now < start
         ):
-            return False
-    return True
+            return INVALID
+        expired = expired or now >= end
+    return EXPIRED if expired else OK
+
+
+def verified(observations, scope, effect, now):
+    """Every required source must attest the right fact for the exact same obligation."""
+    return assess(observations, scope, effect, now) == OK
 
 
 @contextmanager
@@ -233,6 +254,58 @@ def publication(directory, scope):
             except FileNotFoundError:
                 pass
             raise
+
+
+def _expired_receipt(data, now):
+    """Whether a parsed receipt is a well-formed observation set whose time has run out.
+
+    Only a receipt that was once structurally a receipt is judged by its clock. Anything else is left in place for
+    the reader to refuse as invalid; the sweep never deletes on a guess about content it cannot read.
+    """
+    if not isinstance(data, dict) or set(data) != SOURCES:
+        return False
+    ends = []
+    for fact in data.values():
+        end = fact.get("expires_at") if isinstance(fact, dict) else None
+        if type(end) is not int:
+            return False
+        ends.append(end)
+    return any(now >= end for end in ends)
+
+
+def withdraw_stale(directory, now):
+    """Remove what a crash or an ordinary lifetime left behind in the protected publication directory.
+
+    Under the directory's exclusive producer lock it deletes each receipt whose attestations have expired and each
+    orphaned `.observation-*` temporary file (a SIGKILL between create and rename). No live producer can be
+    mid-write while the lock is held, so no temporary file here is in use. The result can only make a later lookup
+    find nothing, which the guard treats as an absence of evidence, so the sweep may cause a false refusal and never
+    a false release: it never creates, renames or rewrites a receipt, and an entry it cannot read or remove is
+    skipped rather than trusted. Returns the number of entries removed.
+    """
+    if os.geteuid() != RUNTIME_OWNER:
+        raise ValueError("assembler cannot supply the runtime's trusted owner")
+    removed = 0
+    with open_directory(directory, uid=os.geteuid()) as fd:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        for name in sorted(os.listdir(fd)):
+            try:
+                if TEMPORARY_NAME.fullmatch(name):
+                    stale = True
+                elif RECEIPT_NAME.fullmatch(name):
+                    stale = _expired_receipt(
+                        json.loads(_read_file(fd, name, 8192)), now
+                    )
+                else:
+                    continue
+                if stale:
+                    os.unlink(name, dir_fd=fd)
+                    removed += 1
+            except OSError, ValueError, RecursionError:
+                continue  # unreadable, linked, oversized or unremovable: left for the reader to refuse
+        if removed:
+            os.fsync(fd)
+    return removed
 
 
 def publish(directory, sources, uids, scope, effect, *, cycle=None):
