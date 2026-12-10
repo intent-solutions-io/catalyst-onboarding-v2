@@ -17,6 +17,7 @@ import pytest
 from datetime import timedelta
 
 from django.core.management import CommandError, call_command
+from django.db.models.functions import Now
 from django.utils import timezone
 
 from applications.models import ApplicationEvent
@@ -590,10 +591,16 @@ def test_native_confirmation_keeps_a_new_case_distinct_from_a_confirmed_recipien
 
 
 def test_dy7112_the_challenge_is_refused_at_dispatch_when_another_case_now_holds_the_new_address(
-    mailbox, runtime_agent
+    mailbox, runtime_agent, settings
 ):
     """The collision check `start` makes is repeated when Bob's two messages are sent: the other case may have
     appeared, or been verified at that address, after the change started."""
+    # The pair is queued as `send_staff_message`, which a pause does not filter out of the claim. The worker therefore
+    # attempts both sends during the pause, the handler's agent-authorization check stops each (queued,
+    # automation_paused, attempt refunded) and defers it by the poll interval. A long interval makes that deferral
+    # outlive the test, so the outcome below is forced by the test, never by elapsed time (bbl.13: with 0.05 s a
+    # fast host ran the two workers before the deferral expired and saw queued/automation_paused).
+    settings.CATALYST_WORKER_POLL_SECONDS = 3600
     from applications.models import Application
     from correspondence.outbound import SEND_REFUSED
     from workflow.models import PendingAction
@@ -613,9 +620,17 @@ def test_dy7112_the_challenge_is_refused_at_dispatch_when_another_case_now_holds
         stage="contact_verified",
     )
     staff_actions.resume(mailbox.app.pk, operator, "Synthetic resume after collision")
-    run_worker()
-    run_worker()
     messages = (change.verified_request, change.new_address_challenge)
+    # Resume sends nothing as catch-up (J-09) and does not reschedule a deferred send; the worker's own poll
+    # would. Make the two sends due, as `collect()` does for its poll, then let the worker dispatch them.
+    assert (
+        PendingAction.objects.filter(
+            input_ref__in=[str(m.send_ref) for m in messages], status="queued"
+        ).update(due_at=Now())
+        == 2
+    )
+    run_worker()
+    run_worker()
     assert not OutboundMessage.objects.filter(approved_message__in=messages).exists()
     for message in messages:
         send = PendingAction.objects.get(input_ref=str(message.send_ref))
