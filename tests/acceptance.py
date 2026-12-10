@@ -3015,6 +3015,8 @@ P6_SUPPORTING = {
         "test_source_waits::test_the_ledger_has_no_fixed_recheck_left",
         "test_source_waits::test_the_old_fixed_setting_stays_for_the_waits_that_are_not_source_evidence",
         "test_source_waits::test_any_outcome_but_a_source_wait_resets_the_counters",
+        "test_source_waits::test_a_finish_of_a_row_that_never_waited_leaves_the_counter_columns_untouched",
+        "test_source_waits::test_a_finish_of_a_row_that_waited_resets_both_counters_in_the_fenced_update",
         "test_source_waits::test_a_release_resets_the_counters_and_the_next_wait_starts_at_the_base",
         "test_source_waits::test_the_automatic_reminder_release_never_requeues_a_wait_exceeded_row",
         "test_source_waits::test_a_restore_keeps_a_note_of_the_rows_whose_wait_code_it_replaces",

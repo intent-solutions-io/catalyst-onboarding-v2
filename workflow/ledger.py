@@ -31,7 +31,7 @@ P2 additions (016 A-7, owner decision D-28):
 dy7.10.1 addition: `source_wait` is the one place an action that has not dispatched waits for source evidence it
 was not given. It backs off in the same row, counts the waits (`source_waits`, `source_wait_since`), records the first
 wait and the limit, and past the limit holds the row. It adds no kind, handler or queue. Every other outcome of `finish`
-resets the counters, and so does every release of a held row back to queued (owner activation, the reminder release), so a
+resets the counters (when the claim saw any), and so does every release of a held row back to queued (owner activation, the reminder release), so a
 released or recovered row backs off from the base again and a later, unrelated wait gets a fresh limit clock. The
 ledger never requeues a row held as `SOURCE_WAIT_EXCEEDED`: only an explicit owner or authorized release does.
 """
@@ -69,6 +69,10 @@ class Claim:
     exhausted: bool = (
         False  # claimed under the poison rule: finish it, never run the handler
     )
+    # The row carried source-wait counters when it was claimed (dy7.10.1). They are written only by `source_wait`, in
+    # the fenced finish of the lease holder, so while the lease is held this snapshot is authoritative; `finish` resets
+    # the counters only when it is true, so a restricted role whose rows never wait needs no grant on those columns.
+    has_source_waits: bool = False
 
     @property
     def final(self) -> bool:
@@ -160,6 +164,7 @@ def claim_next(registry=None) -> Claim | None:
         attempt=row.attempts if exhausted else row.attempts + 1,
         max_attempts=row.max_attempts,
         exhausted=exhausted,
+        has_source_waits=row.source_waits > 0 or row.source_wait_since is not None,
     )
 
 
@@ -185,7 +190,10 @@ def finish(
     the backoff, or after `due_in` when given; `held` is non-terminal. `error` must already be sanitized (a
     reason code or exception class name, never data). Returns False, having changed nothing, if the lease
     was lost. Any outcome but a source wait (`keep_source_waits`, set only by `source_wait`) resets the row's
-    source-wait counters, so the next wait of a row that moved on starts from the base with a fresh limit clock."""
+    source-wait counters, so the next wait of a row that moved on starts from the base with a fresh limit clock. The
+    reset is part of the fenced update only when the claim saw counters (`Claim.has_source_waits`): PostgreSQL checks
+    the column UPDATE privilege for every column named in SET, and the fetcher role, which finishes its own rows, has
+    no grant on these two columns by design (9kg.24)."""
     fields = {
         "status": status,
         "lease_token": None,
@@ -193,7 +201,7 @@ def finish(
         "last_error": error,
         "updated_at": Now(),
     }
-    if not keep_source_waits:
+    if claim.has_source_waits and not keep_source_waits:
         fields["source_waits"] = 0
         fields["source_wait_since"] = None
     if status == Status.QUEUED:

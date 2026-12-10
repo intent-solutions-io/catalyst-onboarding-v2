@@ -382,6 +382,48 @@ def test_any_outcome_but_a_source_wait_resets_the_counters(waiting, outcome):
         assert 570 < delay_seconds(action) <= 600
 
 
+def fenced_finish(waiting, action, status=PendingAction.Status.DONE):
+    """Claim the one due action and finish it; return the claim and the fenced UPDATE `finish` sent for the row."""
+    from django.test.utils import CaptureQueriesContext
+
+    PendingAction.objects.filter(pk=action.pk).update(due_at=Now())
+    claim = ledger.claim_next(waiting.registry)
+    with CaptureQueriesContext(connection) as captured:
+        assert ledger.finish(claim, waiting, status=status)
+    [fenced] = [
+        q["sql"]
+        for q in captured
+        if q["sql"].startswith('UPDATE "workflow_pendingaction"')
+        and '"lease_token" = NULL' in q["sql"]
+    ]
+    action.refresh_from_db()
+    return claim, fenced
+
+
+def test_a_finish_of_a_row_that_never_waited_leaves_the_counter_columns_untouched(
+    waiting,
+):
+    # A restricted role (the fetcher) finishes its own rows and holds no UPDATE grant on these two columns, and
+    # PostgreSQL checks that privilege for every column named in SET, so the reset must not be sent at all.
+    action = make_action()
+    claim, fenced = fenced_finish(waiting, action)
+    assert claim.has_source_waits is False
+    assert "source_wait" not in fenced
+    assert action.status == "done" and counters(action) == (0, None)
+
+
+def test_a_finish_of_a_row_that_waited_resets_both_counters_in_the_fenced_update(
+    waiting,
+):
+    action = make_action()
+    wait_once(waiting, action)
+    assert counters(action)[0] == 1 and action.source_wait_since is not None
+    claim, fenced = fenced_finish(waiting, action)
+    assert claim.has_source_waits is True
+    assert '"source_waits" = 0' in fenced and '"source_wait_since" = NULL' in fenced
+    assert action.status == "done" and counters(action) == (0, None)
+
+
 @pytest.fixture
 def reminders(monkeypatch):
     from correspondence import scheduling
