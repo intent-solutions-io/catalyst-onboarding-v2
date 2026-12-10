@@ -44,9 +44,11 @@ GRANTS = importlib.import_module("workflow.migrations.0009_source_role_grants")
 JOURNEY_GRANTS = importlib.import_module(
     "workflow.migrations.0010_source_role_journey_grants"
 )
+# dy7.10.1: the ledger's wait counters (workflow 0011), which every ORM read of a PendingAction selects.
+WAIT_GRANTS = importlib.import_module("workflow.migrations.0011_source_waits")
 GRANTED = {
     (t, c)
-    for module in (GRANTS, JOURNEY_GRANTS)
+    for module in (GRANTS, JOURNEY_GRANTS, WAIT_GRANTS)
     for t, columns in module.COLUMNS.items()
     for c in columns
 }
@@ -364,6 +366,54 @@ def test_dy792_provisioning_reads_back_the_source_role_read_only_default(
             )
 
 
+def test_dy7101_the_source_role_reads_the_wait_columns_and_cannot_write_them(
+    privileged_reset, settings
+):
+    """workflow 0011: the ledger's wait counters are readable as the source role (every ORM read of a PendingAction
+    selects them) and writable by nobody but the application role."""
+    import uuid
+
+    action = PendingAction.objects.create(
+        kind="send_verification",
+        subject_type="application",
+        subject_id=uuid.uuid4(),
+        idempotency_key=f"synthetic:{uuid.uuid4()}",
+        source_waits=2,
+    )
+    with as_source(settings):
+        cycle.declare_source()
+        row = PendingAction.objects.filter(pk=action.pk).values(
+            "source_waits", "source_wait_since"
+        )
+        assert list(row) == [{"source_waits": 2, "source_wait_since": None}]
+        assert (
+            PendingAction.objects.get(pk=action.pk).source_waits == 2
+        )  # the whole-row ORM read
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT has_column_privilege(%s, 'workflow_pendingaction', c, p) FROM unnest(%s::text[]) c,"
+                " unnest(%s::text[]) p ORDER BY 1",
+                [
+                    ROLES["source"],
+                    list(WAIT_GRANTS.COLUMNS["workflow_pendingaction"]),
+                    ["INSERT", "UPDATE"],
+                ],
+            )
+            assert [r[0] for r in cursor.fetchall()] == [False] * 4
+    owner = privileged_reset.connect("owner", autocommit=True)
+    app_can = [
+        owner.execute(
+            "SELECT has_column_privilege(%s, 'workflow_pendingaction', %s, 'UPDATE')",
+            [ROLES["app"], column],
+        ).fetchone()[0]
+        for column in WAIT_GRANTS.COLUMNS["workflow_pendingaction"]
+    ]
+    assert app_can == [
+        True,
+        True,
+    ]  # the ledger's own role writes them: nobody else does
+
+
 @pytest.mark.django_db
 def test_dy792_the_source_role_holds_select_on_exactly_the_granted_columns():
     with connection.cursor() as cursor:
@@ -403,6 +453,14 @@ def test_dy792_the_source_role_holds_select_on_exactly_the_granted_columns():
     assert not {
         (t, c) for t, columns in JOURNEY_GRANTS.COLUMNS.items() for c in columns
     } & {(t, c) for t, columns in GRANTS.COLUMNS.items() for c in columns}
+    assert not {
+        (t, c) for t, columns in WAIT_GRANTS.COLUMNS.items() for c in columns
+    } & {
+        (t, c)
+        for module in (GRANTS, JOURNEY_GRANTS)
+        for t, columns in module.COLUMNS.items()
+        for c in columns
+    }
     assert not any(write for *_, write in rows)
     assert whole_tables == 0  # column grants only: no table-wide SELECT anywhere
     assert sequences_reachable == 0
@@ -1127,16 +1185,17 @@ def test_dy7112_migration_0010_grants_exactly_its_columns_and_reverses_to_0009(c
     owner = connect("owner", autocommit=True)
     ten = {(t, c) for t, columns in JOURNEY_GRANTS.COLUMNS.items() for c in columns}
     nine = {(t, c) for t, columns in GRANTS.COLUMNS.items() for c in columns}
+    eleven = {(t, c) for t, columns in WAIT_GRANTS.COLUMNS.items() for c in columns}
     assert ("correspondence_outboundmessage", "sent_at") in ten
     assert ten.isdisjoint(nine)
-    assert _source_readable(owner) == nine | ten
+    assert _source_readable(owner) == nine | ten | eleven
     try:
         manage_as_owner("migrate", "workflow", "0009", "--verbosity", "0")
-        # Exactly what 0010 granted is gone, and 0009's grants are untouched.
+        # Exactly what 0010 (and 0011, which builds on it) granted is gone, and 0009's grants are untouched.
         assert _source_readable(owner) == nine
     finally:
         manage_as_owner("migrate", "--verbosity", "0")
-    assert _source_readable(owner) == nine | ten
+    assert _source_readable(owner) == nine | ten | eleven
 
 
 @pytest.mark.django_db

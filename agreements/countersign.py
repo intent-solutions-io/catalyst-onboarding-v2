@@ -496,6 +496,11 @@ class CountersignAgreement:
         except _DispatchHeld as exc:
             # The next worker first reads the envelope. A prior field write may
             # have been accepted while the final recipient completion is still due.
+            # dy7.10.1: deliberately NOT ledger.source_wait. This hold can fire between the provider writes
+            # (`before_write` runs before each field write and before the completion), after an earlier write was
+            # accepted, so the guard's HISTORY here is not an undispatched wait. The pre-dispatch check in `run`
+            # (undispatched=True) raises AwaitingSourceEvidence and does go through the ledger's bounded wait. Here the
+            # prior behaviour stays: the same row is queued again and the next worker reads the envelope first.
             ledger.finish(
                 claim,
                 self,

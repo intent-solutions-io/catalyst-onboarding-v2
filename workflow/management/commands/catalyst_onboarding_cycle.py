@@ -237,9 +237,34 @@ def discover(config):
                 page = list(actions.filter(pk__lte=high_water)[:limit])
             requests = []
             refused = {}
+            owner = {}  # scope digest -> the request of the lowest-id action that owns it in this batch
+            deduplicated = 0
             for action in page:
                 try:
-                    requests.append(_request(action))
+                    request = _request(action)
+                    if request["scope"] in owner:
+                        # dy7.10.1: rows that share one scope are one obligation's receipt. The lowest id (the page
+                        # is in id order) owns it this cycle; the others stay queued and are looked at again, each
+                        # against its own scope at dispatch. `load_batch` still refuses a duplicate it is handed.
+                        # The digest binds case, effect, input, identities, stage, action and the provider or
+                        # template binding, and every other field the observation uses derives from those, so a
+                        # twin should be identical outside the digest too. If it is not, it is not collapsed: that
+                        # row alone is refused, never silently merged under the other's receipt.
+                        kept = owner[request["scope"]]
+                        if {k: v for k, v in request.items() if k != "action"} != {
+                            k: v for k, v in kept.items() if k != "action"
+                        }:
+                            refused["scope_conflict"] = (
+                                refused.get("scope_conflict", 0) + 1
+                            )
+                            logger.info(
+                                "discovery refused: %s scope_conflict", action.kind
+                            )
+                            continue
+                        deduplicated += 1
+                        continue
+                    owner[request["scope"]] = request
+                    requests.append(request)
                 except (
                     ObjectDoesNotExist,
                     MultipleObjectsReturned,
@@ -254,6 +279,10 @@ def discover(config):
                     code = refusal_code(exc)
                     refused[code] = refused.get(code, 0) + 1
                     logger.info("discovery refused: %s %s", action.kind, code)
+            # Rows of this pass's frozen window that the per-pass limit left for a later pass.
+            deferred = actions.filter(
+                pk__gt=page[-1].pk if page else cursor, pk__lte=high_water
+            ).count()
         start = int(now.timestamp())
         batch = {
             "generation": secrets.token_hex(32),
@@ -270,6 +299,8 @@ def discover(config):
         "examined": len(page),
         "requested": len(requests),
         "refused": dict(sorted(refused.items())),
+        "deduplicated": deduplicated,
+        "deferred": deferred,
     }
 
 

@@ -379,9 +379,17 @@ class Decision:
     refund: bool = False
     due_in: timedelta | None = None
     write: object = None
+    source_wait: bool = False  # dy7.10.1: wait for absent source evidence in the one ledger, bounded and counted
 
 
 def settle(claim, handler, decision: Decision) -> bool:
+    if decision.source_wait:
+        return ledger.source_wait(
+            claim,
+            handler,
+            reason=decision.reason,
+            write=None if decision.write is None else lambda code: decision.write(),
+        )
     return ledger.finish(
         claim,
         handler,
@@ -1239,11 +1247,7 @@ class DistributeAgreement(_ProviderStep):
                         Status.QUEUED if retry else Status.HELD,
                         reason,
                         refund=retry,
-                        due_in=timedelta(
-                            seconds=settings.CATALYST_RELEASE_RECHECK_SECONDS
-                        )
-                        if retry
-                        else None,
+                        source_wait=retry,
                     )
             if early is not None:
                 self._finish_attempt(plan.attempt_id, Out.NOT_SENT, early.reason)

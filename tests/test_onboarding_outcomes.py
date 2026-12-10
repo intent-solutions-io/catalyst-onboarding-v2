@@ -1203,6 +1203,9 @@ def test_in_progress_applicant_reaches_activation_one_published_receipt_at_a_tim
     settings.CATALYST_AGREEMENT_READ_INTERVAL_SECONDS = 10
     settings.CATALYST_AGREEMENT_READ_MIN_INTERVAL_SECONDS = 0
     settings.CATALYST_RELEASE_RECHECK_SECONDS = 1
+    # dy7.10.1: the guard's source-evidence waits back off from the base, not the release recheck.
+    settings.CATALYST_SOURCE_WAIT_BASE_SECONDS = 1
+    settings.CATALYST_SOURCE_WAIT_CAP_SECONDS = 1
     # The service sends every signing link; the native tenant is enrolled.
     settings.CATALYST_AGREEMENT_DISTRIBUTION = "service"
     settings.CATALYST_AGREEMENT_SIGNING_BASE_URL = "https://sign.example.test"

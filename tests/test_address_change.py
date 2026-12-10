@@ -10,22 +10,28 @@ Synthetic only: the scripted IMAP and SMTP servers of tests/test_inbound.py, `ex
 - an automation pause holds Bob's two messages.
 """
 
+import json
+from io import StringIO
+
 import pytest
 from datetime import timedelta
 
+from django.core.management import CommandError, call_command
 from django.utils import timezone
 
 from applications.models import ApplicationEvent
 from tests.mail_proof_helpers import confirm_delivered
 from config import authority
-from correspondence import address_change, staff_actions
+from correspondence import address_change, association, staff_actions
 from correspondence.messages import verified_address
 from correspondence.models import (
     AddressChange,
     InboundMessage,
     OutboundMessage,
+    Question,
     StaffItem,
 )
+from correspondence.staff_items import event
 from correspondence.roles import DECISION_MAKER
 from tests.test_inbound import (  # noqa: F401  (fixtures and helpers)
     collect,
@@ -624,3 +630,348 @@ def test_dy7112_the_challenge_is_refused_at_dispatch_when_another_case_now_holds
             status="open",
         ).exists()
     assert not mailbox.app.events.filter(kind="address_change_confirmed").exists()
+
+
+# dy7.12.6: replies held as sender_mismatch before slice G went live are offered the confirmation once, by an owner-run
+# command that is a dry run unless --apply and needs an approval reference.
+
+
+def hold_before_g(env, monkeypatch):
+    """A `sender_mismatch` reply collected while slice G was off: held, no change, then slice G goes live."""
+    monkeypatch.setattr(authority, "LIVE", frozenset({"A"}))
+    _, held = hold(env)
+    monkeypatch.setattr(authority, "LIVE", frozenset({"A", "G"}))
+    assert (held.status, held.exception_reason) == ("exception", "sender_mismatch")
+    assert not AddressChange.objects.exists()
+    return held
+
+
+def offer(*args):
+    out = StringIO()
+    call_command("correspondence_offer_address_change", *args, stdout=out)
+    return json.loads(out.getvalue())
+
+
+def counts():
+    from correspondence.models import ApprovedMessage
+
+    return (
+        AddressChange.objects.count(),
+        ApprovedMessage.objects.count(),
+        ApplicationEvent.objects.count(),
+        StaffItem.objects.count(),
+    )
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_dy7126_a_dry_run_writes_nothing_and_reports_the_candidate(
+    mailbox, monkeypatch
+):
+    hold_before_g(mailbox, monkeypatch)
+    before = counts()
+    report = offer()
+    assert report == {
+        "applied": False,
+        "candidates": 1,
+        "outcomes": {"would_offer": 1},
+    }
+    assert counts() == before
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_dy7126_apply_needs_an_approval_reference(mailbox, monkeypatch):
+    hold_before_g(mailbox, monkeypatch)
+    before = counts()
+    with pytest.raises(CommandError):
+        offer("--apply")
+    with pytest.raises(CommandError):
+        offer("--apply", "--approval-ref", "a note with spaces, not a reference")
+    assert counts() == before
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_dy7126_a_held_pre_g_reply_gets_exactly_one_offer_and_a_second_apply_is_a_no_op(
+    mailbox, monkeypatch
+):
+    held = hold_before_g(mailbox, monkeypatch)
+    assert offer("--apply", "--approval-ref", "owner-go-synthetic") == {
+        "applied": True,
+        "candidates": 1,
+        "outcomes": {"offered": 1},
+    }
+    change = AddressChange.objects.get(held_message=held)
+    assert change.state == "pending" and change.new_address == NEW
+    run_worker()  # the two confirmation messages go out through the registered send path
+    asked, challenge = change.verified_request, change.new_address_challenge
+    asked.refresh_from_db()
+    challenge.refresh_from_db()
+    assert (asked.recipient, challenge.recipient) == ("ada@example.test", NEW)
+    assert {asked.disposition, challenge.disposition} == {"accepted_by_server"}
+    after_first = counts()
+    assert offer("--apply", "--approval-ref", "owner-go-synthetic") == {
+        "applied": True,
+        "candidates": 1,
+        "outcomes": {"already_offered": 1},
+    }
+    assert counts() == after_first
+    assert AddressChange.objects.count() == 1
+    held.refresh_from_db()
+    assert (held.status, held.exception_reason) == ("exception", "sender_mismatch")
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_dy7126_the_backfill_event_carries_the_approval_reference_and_actor(
+    mailbox, monkeypatch
+):
+    held = hold_before_g(mailbox, monkeypatch)
+    offer("--apply", "--approval-ref", "owner-go-synthetic")
+    recorded = ApplicationEvent.objects.get(kind="address_change_offered_backfill")
+    change = AddressChange.objects.get(held_message=held)
+    assert recorded.data["approval_ref"] == "owner-go-synthetic"
+    assert recorded.data["change"] == str(change.public_id)
+    assert recorded.data["message"] == str(held.public_id)
+    assert recorded.actor_ref == "owner_command:correspondence_offer_address_change"
+    assert ApplicationEvent.objects.filter(kind="address_change_started").count() == 1
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_dy7126_a_change_already_started_for_the_message_is_never_offered_twice(
+    mailbox,
+):
+    _, held, change = held_change(mailbox)
+    before = counts()
+    assert (
+        address_change.offer_for_held(held.pk, apply=True, approval_ref="ref-1")
+        == "already_offered"
+    )
+    assert counts() == before
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_dy7126_a_reply_no_longer_held_as_a_mismatch_is_not_offered(
+    mailbox, monkeypatch
+):
+    held = hold_before_g(mailbox, monkeypatch)
+    InboundMessage.objects.filter(pk=held.pk).update(
+        exception_reason="reply_unverified"
+    )
+    before = counts()
+    assert (
+        address_change.offer_for_held(held.pk, apply=True, approval_ref="ref-1")
+        == "not_held"
+    )
+    assert counts() == before
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_dy7126_a_resolved_staff_item_is_not_offered(mailbox, monkeypatch):
+    held = hold_before_g(mailbox, monkeypatch)
+    StaffItem.objects.filter(
+        reason_code="sender_mismatch", dedupe_key=f"inbound:{held.public_id}"
+    ).update(status="resolved")
+    before = counts()
+    assert (
+        address_change.offer_for_held(held.pk, apply=True, approval_ref="ref-1")
+        == "item_resolved"
+    )
+    assert counts() == before
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_dy7126_a_paused_case_is_not_offered(mailbox, monkeypatch):
+    held = hold_before_g(mailbox, monkeypatch)
+    decider = staff(mailbox, "pause-decider", DECISION_MAKER)
+    staff_actions.pause(mailbox.app.pk, decider, "Hold for a synthetic review")
+    before = counts()
+    assert (
+        address_change.offer_for_held(held.pk, apply=True, approval_ref="ref-1")
+        == "case_closed"
+    )
+    assert counts() == before
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_dy7126_a_later_trusted_reply_from_the_applicant_is_not_offered(
+    mailbox, monkeypatch
+):
+    held = hold_before_g(mailbox, monkeypatch)
+    event(mailbox.app, association.RETRUSTED_EVENT, {"synthetic": True})
+    before = counts()
+    assert (
+        address_change.offer_for_held(held.pk, apply=True, approval_ref="ref-1")
+        == "later_verified_reply"
+    )
+    assert counts() == before
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_dy7126_a_question_answered_elsewhere_is_not_offered(mailbox, monkeypatch):
+    held = hold_before_g(mailbox, monkeypatch)
+    Question.objects.filter(application=mailbox.app).update(
+        status=Question.Status.SATISFIED
+    )
+    before = counts()
+    assert (
+        address_change.offer_for_held(held.pk, apply=True, approval_ref="ref-1")
+        == "question_answered_elsewhere"
+    )
+    assert counts() == before
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_dy7126_a_late_stage_case_is_reported_and_opens_nothing(mailbox, monkeypatch):
+    held = hold_before_g(mailbox, monkeypatch)
+    mailbox.committed.connect("owner", autocommit=True).execute(
+        "UPDATE applications_application SET stage = 'agreements' WHERE id = %s",
+        [mailbox.app.pk],
+    )
+    before = counts()
+    assert (
+        address_change.offer_for_held(held.pk, apply=True, approval_ref="ref-1")
+        == "late_stage"
+    )
+    assert counts() == before
+    assert not StaffItem.objects.filter(reason_code="identity_conflict").exists()
+
+
+def set_column(env, column, value):
+    env.committed.connect("owner", autocommit=True).execute(
+        f"UPDATE applications_application SET {column} = %s WHERE id = %s",
+        [value, env.app.pk],
+    )
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_dy7126_an_address_another_case_holds_is_reported_and_never_opens_a_hold(
+    mailbox, monkeypatch
+):
+    from applications.models import Application
+
+    held = hold_before_g(mailbox, monkeypatch)
+    Application.objects.create(
+        email=NEW,
+        email_key=NEW,
+        display_name="Synthetic Other",
+        stage="contact_verified",
+    )
+    before = counts()
+    assert (
+        address_change.offer_for_held(held.pk, apply=True, approval_ref="ref-1")
+        == "address_taken"
+    )
+    assert counts() == before
+    assert not StaffItem.objects.filter(reason_code="identity_conflict").exists()
+    assert not address_change.identity_held(mailbox.app)
+    assert offer("--apply", "--approval-ref", "ref-1")["outcomes"] == {
+        "address_taken": 1
+    }
+    assert not StaffItem.objects.filter(reason_code="identity_conflict").exists()
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_dy7126_a_pending_change_on_the_case_blocks_the_offer(mailbox, monkeypatch):
+    held = hold_before_g(mailbox, monkeypatch)
+    mailbox.imap.deliver(
+        reply(
+            held.approved_message,
+            sender="third@example.test",
+            body="Another address.",
+        )
+    )
+    collect()  # slice G is live again: this reply starts a pending change
+    assert AddressChange.objects.filter(state="pending").count() == 1
+    before = counts()
+    assert (
+        address_change.offer_for_held(held.pk, apply=True, approval_ref="ref-1")
+        == "change_pending"
+    )
+    assert counts() == before
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_dy7126_the_change_limit_blocks_the_offer(mailbox, monkeypatch):
+    held = hold_before_g(mailbox, monkeypatch)
+    monkeypatch.setattr(address_change, "MAX_CHANGES", 0)
+    before = counts()
+    assert (
+        address_change.offer_for_held(held.pk, apply=True, approval_ref="ref-1")
+        == "change_limit"
+    )
+    assert counts() == before
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_dy7126_a_reply_that_start_would_never_act_on_is_not_eligible(
+    mailbox, monkeypatch
+):
+    held = hold_before_g(mailbox, monkeypatch)
+    InboundMessage.objects.filter(pk=held.pk).update(auth_evidence="fail")
+    before = counts()
+    assert (
+        address_change.offer_for_held(held.pk, apply=True, approval_ref="ref-1")
+        == "not_eligible"
+    )
+    assert counts() == before
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_dy7126_a_lapse_from_a_late_stage_is_late_but_one_from_questions_is_not(
+    mailbox, monkeypatch
+):
+    held = hold_before_g(mailbox, monkeypatch)
+    set_column(mailbox, "stage", "lapsed")
+    event(mailbox.app, "application_lapsed", {"from": "awaiting_answers"})
+    assert (
+        address_change.offer_for_held(held.pk, apply=False) == "would_offer"
+    )  # an unanswered question lapsed: the offer is still the right step
+    event(mailbox.app, "application_lapsed", {"from": "agreements"})
+    before = counts()
+    assert (
+        address_change.offer_for_held(held.pk, apply=True, approval_ref="ref-1")
+        == "late_stage"
+    )
+    assert counts() == before
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_dy7126_a_terminal_case_is_closed_and_a_case_without_a_verified_address_is_not_offered(
+    mailbox, monkeypatch
+):
+    held = hold_before_g(mailbox, monkeypatch)
+    before = counts()
+    set_column(mailbox, "contact_verified_at", None)
+    assert (
+        address_change.offer_for_held(held.pk, apply=True, approval_ref="ref-1")
+        == "no_verified_address"
+    )
+    set_column(mailbox, "stage", "closed")
+    assert (
+        address_change.offer_for_held(held.pk, apply=True, approval_ref="ref-1")
+        == "case_closed"
+    )
+    assert counts() == before
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_dy7126_a_failure_on_one_message_is_counted_by_class_name_and_fails_the_run(
+    mailbox, monkeypatch
+):
+    hold_before_g(mailbox, monkeypatch)
+
+    def boom(application):
+        raise RuntimeError("synthetic failure naming secret@example.test")
+
+    monkeypatch.setattr(address_change, "late_stage", boom)
+    before = counts()
+    out = StringIO()
+    with pytest.raises(CommandError):
+        call_command(
+            "correspondence_offer_address_change",
+            "--apply",
+            "--approval-ref",
+            "ref-1",
+            stdout=out,
+        )
+    assert json.loads(out.getvalue())["outcomes"] == {"error:RuntimeError": 1}
+    assert "secret@example.test" not in out.getvalue()
+    assert counts() == before

@@ -209,6 +209,10 @@ APPROVED_MIGRATIONS = {
         "workflow",
         "0010_source_role_journey_grants",
     ),  # dy7.11.2: the journey effects' extra column reads for that role
+    (
+        "workflow",
+        "0011_source_waits",
+    ),  # dy7.10.1: the ledger's source-evidence wait counters
     ("correspondence", "0029_agent_reply"),
     ("correspondence", "0030_address_change"),
     ("correspondence", "0031_mail_erasure_scope"),

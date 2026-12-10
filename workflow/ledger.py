@@ -27,6 +27,13 @@ P2 additions (016 A-7, owner decision D-28):
 - `finish(status=held)` is non-terminal: it sets no `completed_at`.
 - `fence(claim)` checks that the claim still holds its lease and extends it, inside the caller's
   transaction, without finishing the action; a lost lease raises `LeaseLost` so the caller rolls back.
+
+dy7.10.1 addition: `source_wait` is the one place an action that has not dispatched waits for source evidence it
+was not given. It backs off in the same row, counts the waits (`source_waits`, `source_wait_since`), records the first
+wait and the limit, and past the limit holds the row. It adds no kind, handler or queue. Every other outcome of `finish`
+resets the counters (when the claim saw any), and so does every release of a held row back to queued (owner activation, the reminder release), so a
+released or recovered row backs off from the base again and a later, unrelated wait gets a fresh limit clock. The
+ledger never requeues a row held as `SOURCE_WAIT_EXCEEDED`: only an explicit owner or authorized release does.
 """
 
 import logging
@@ -36,14 +43,17 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.db import InterfaceError, OperationalError, transaction
-from django.db.models import Exists, F, OuterRef, Q
-from django.db.models.functions import Now
+from django.db.models import DurationField, Exists, ExpressionWrapper, F, OuterRef, Q
+from django.db.models.functions import Coalesce, Now
 from django.utils.module_loading import import_string
 
 from .models import AutomationPause, PendingAction
 
 logger = logging.getLogger(__name__)
 Status = PendingAction.Status
+
+# The reason a row that waited for source evidence past CATALYST_SOURCE_WAIT_LIMIT_SECONDS is held with (dy7.10.1).
+SOURCE_WAIT_EXCEEDED = "onboarding_history_wait_exceeded"
 
 
 @dataclass(frozen=True)
@@ -59,6 +69,10 @@ class Claim:
     exhausted: bool = (
         False  # claimed under the poison rule: finish it, never run the handler
     )
+    # The row carried source-wait counters when it was claimed (dy7.10.1). They are written only by `source_wait`, in
+    # the fenced finish of the lease holder, so while the lease is held this snapshot is authoritative; `finish` resets
+    # the counters only when it is true, so a restricted role whose rows never wait needs no grant on those columns.
+    has_source_waits: bool = False
 
     @property
     def final(self) -> bool:
@@ -150,6 +164,7 @@ def claim_next(registry=None) -> Claim | None:
         attempt=row.attempts if exhausted else row.attempts + 1,
         max_attempts=row.max_attempts,
         exhausted=exhausted,
+        has_source_waits=row.source_waits > 0 or row.source_wait_since is not None,
     )
 
 
@@ -169,11 +184,16 @@ def finish(
     write=None,
     refund_attempt: bool = False,
     due_in: timedelta | None = None,
+    keep_source_waits: bool = False,
 ) -> bool:
     """Record a result under the lease fence (module docstring, rule 4). `status` queued means retry after
     the backoff, or after `due_in` when given; `held` is non-terminal. `error` must already be sanitized (a
     reason code or exception class name, never data). Returns False, having changed nothing, if the lease
-    was lost."""
+    was lost. Any outcome but a source wait (`keep_source_waits`, set only by `source_wait`) resets the row's
+    source-wait counters, so the next wait of a row that moved on starts from the base with a fresh limit clock. The
+    reset is part of the fenced update only when the claim saw counters (`Claim.has_source_waits`): PostgreSQL checks
+    the column UPDATE privilege for every column named in SET, and the fetcher role, which finishes its own rows, has
+    no grant on these two columns by design (9kg.24)."""
     fields = {
         "status": status,
         "lease_token": None,
@@ -181,6 +201,9 @@ def finish(
         "last_error": error,
         "updated_at": Now(),
     }
+    if claim.has_source_waits and not keep_source_waits:
+        fields["source_waits"] = 0
+        fields["source_wait_since"] = None
     if status == Status.QUEUED:
         if due_in is not None:
             delay = due_in
@@ -266,6 +289,99 @@ def fail_or_retry(claim: Claim, handler, error: str, write=None) -> bool:
     return finish(claim, handler, status=status, error=error, write=write)
 
 
+def source_wait_delay(waits: int) -> timedelta:
+    """The wait before the next look after `waits` earlier waits: the base doubled per wait, never past the cap."""
+    exponent = min(
+        waits, 32
+    )  # the cap is reached long before; this only keeps the integer small
+    return timedelta(
+        seconds=min(
+            settings.CATALYST_SOURCE_WAIT_BASE_SECONDS * 2**exponent,
+            settings.CATALYST_SOURCE_WAIT_CAP_SECONDS,
+        )
+    )
+
+
+def source_wait(claim: Claim, handler, *, reason: str, write=None) -> bool:
+    """An attempt that has not dispatched waits for independently supplied source evidence (dy7.10.1).
+
+    The attempt is given back and the row is queued again after `source_wait_delay`, so the wait neither spends the
+    attempt bound nor loops hot. The first wait stamps `source_wait_since` and records `source_wait_started`. Once the
+    database clock is `CATALYST_SOURCE_WAIT_LIMIT_SECONDS` past that stamp, the row is finished HELD as
+    `SOURCE_WAIT_EXCEEDED` and `source_wait_limit_reached` is recorded: never FAILED (a redeliverable kind would be
+    redelivered) and never DONE (that would claim a prior-onboarding check that never happened). A held row is never
+    queued again by the ledger; an owner or an agent releases it. `reason` is the sanitized code the wait carries;
+    `write(code)` runs in the same fenced transaction after the counters, given the code the row now carries (`reason`,
+    or `SOURCE_WAIT_EXCEEDED`). Returns False, having changed nothing, if the
+    lease was lost."""
+    row = (
+        PendingAction.objects.filter(
+            pk=claim.id, status=Status.RUNNING, lease_token=claim.lease_token
+        )
+        .annotate(
+            waited=ExpressionWrapper(
+                Now() - F("source_wait_since"), output_field=DurationField()
+            )
+        )
+        .values("source_waits", "source_wait_since", "waited")
+        .first()
+    )
+    if row is None:
+        logger.warning(
+            "action %s (%s) attempt %s: lease lost; source wait discarded",
+            claim.id,
+            claim.kind,
+            claim.attempt,
+        )
+        return False
+    waits = row["source_waits"]
+    waited = row["waited"]
+    limit = timedelta(seconds=settings.CATALYST_SOURCE_WAIT_LIMIT_SECONDS)
+    if row["source_wait_since"] is not None and waited >= limit:
+
+        def exceeded():
+            handler.record(
+                claim,
+                "source_wait_limit_reached",
+                {"reason": reason, "waits": waits, "kind": claim.kind},
+            )
+            if write is not None:
+                write(SOURCE_WAIT_EXCEEDED)
+
+        return finish(
+            claim,
+            handler,
+            status=Status.HELD,
+            error=SOURCE_WAIT_EXCEEDED,
+            refund_attempt=True,  # nothing was dispatched: a later release finds the attempts it had
+            keep_source_waits=True,  # the count and the start stay as the record until a release resets them
+            write=exceeded,
+        )
+
+    def waiting():
+        PendingAction.objects.filter(pk=claim.id).update(
+            source_waits=F("source_waits") + 1,
+            source_wait_since=Coalesce(F("source_wait_since"), Now()),
+        )
+        if waits == 0:
+            handler.record(
+                claim, "source_wait_started", {"reason": reason, "kind": claim.kind}
+            )
+        if write is not None:
+            write(reason)
+
+    return finish(
+        claim,
+        handler,
+        status=Status.QUEUED,
+        error=reason,
+        refund_attempt=True,
+        due_in=source_wait_delay(waits),
+        keep_source_waits=True,
+        write=waiting,
+    )
+
+
 def run_one(registry=None) -> bool:
     """Claim and process at most one action. Returns False when nothing was claimable."""
     registry = registry if registry is not None else handlers()
@@ -296,14 +412,7 @@ def run_one(registry=None) -> bool:
     except OperationalError, InterfaceError:
         raise  # the database is unavailable: the loop reconnects, and lease expiry recovers the claim
     except AwaitingSourceEvidence as waiting:
-        finish(
-            claim,
-            handler,
-            status=Status.QUEUED,
-            error=str(waiting),
-            refund_attempt=True,
-            due_in=timedelta(seconds=settings.CATALYST_RELEASE_RECHECK_SECONDS),
-        )
+        source_wait(claim, handler, reason=str(waiting))
     except SubjectPaused:
         # The interrupted attempt may already have consumed provider capacity. Preserve
         # its number and reservations. The normal claim filter waits for authorized resume.

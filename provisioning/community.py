@@ -250,7 +250,12 @@ def activation_locked(application):
     if access:
         action = enqueue(access)
         PendingAction.objects.filter(pk=action.pk, status="held").update(
-            status="queued", due_at=Now(), updated_at=Now(), last_error=""
+            status="queued",
+            due_at=Now(),
+            updated_at=Now(),
+            last_error="",
+            source_waits=0,  # a release backs off from the base again (dy7.10.1)
+            source_wait_since=None,
         )
 
 
