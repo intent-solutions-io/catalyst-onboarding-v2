@@ -78,7 +78,25 @@ def queue_health() -> dict:
         "paused_due": paused_due,
         "expired_leases": expired,
         **_failed_rows(),
+        **_source_wait_rows(),
         "anomalies": anomalies,
+    }
+
+
+def _source_wait_rows() -> dict:
+    """dy7.10.1: rows held because they waited past the limit for source evidence (`onboarding_history_wait_exceeded`),
+    a count and kind names only. Reported, not an anomaly: the ledger never requeues such a row, so it stays here until an
+    owner or an agent releases it, and the census and the digest show it without changing paging."""
+    from workflow import ledger
+
+    exceeded = PendingAction.objects.filter(
+        status=PendingAction.Status.HELD, last_error=ledger.SOURCE_WAIT_EXCEEDED
+    )
+    return {
+        "held_source_wait_exceeded": exceeded.count(),
+        "held_source_wait_exceeded_by_kind": dict(
+            sorted(Counter(exceeded.values_list("kind", flat=True)).items())
+        ),
     }
 
 

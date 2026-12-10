@@ -66,7 +66,11 @@ class Command(BaseCommand):
                 PendingAction.objects.filter(
                     pk=action.pk, status=PendingAction.Status.HELD
                 ).update(
-                    status=PendingAction.Status.QUEUED, due_at=Now(), updated_at=Now()
+                    status=PendingAction.Status.QUEUED,
+                    due_at=Now(),
+                    updated_at=Now(),
+                    source_waits=0,  # a release backs off from the base again (dy7.10.1)
+                    source_wait_since=None,
                 )
                 ApplicationEvent.objects.create(
                     application=application,

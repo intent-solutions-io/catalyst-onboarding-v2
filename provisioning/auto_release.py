@@ -139,9 +139,18 @@ class AutoRelease:
 
     def _recheck(self, claim, application, reason: str) -> None:
         """A refusal: recorded once, then checked again later (or never again for a closed case)."""
+        if reason == onboarding_guard.HISTORY:
+            # dy7.10.1: absent source evidence backs off in the one ledger and ends HELD, never failed or done.
+            ledger.source_wait(
+                claim,
+                self,
+                reason=reason,
+                write=lambda code: _refuse(application, code, claim.id),
+            )
+            return
         if reason in TERMINAL:
             status, due = Status.DONE, None
-        elif reason.startswith("onboarding_") and reason != onboarding_guard.HISTORY:
+        elif reason.startswith("onboarding_"):
             status, due = Status.HELD, None
         else:
             status, due = (
