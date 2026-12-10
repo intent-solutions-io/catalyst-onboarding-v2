@@ -17,15 +17,16 @@ from io import StringIO
 import pytest
 from django.core.management import call_command
 from django.core.management.base import CommandError
+from django.db import connection, transaction
 from django.db.models.functions import Now
 
-from applications.models import ApplicationEvent
+from applications.models import Application, ApplicationEvent
 from assessments import coordinator
 from config import authority, system_health
 from correspondence.models import StaffItem
 from correspondence.staff_items import blocking_items, open_item
 from tests.test_outbound import p2, verified_application  # noqa: F401  (fixtures and helpers)
-from tests.held_wait_support import publish
+from tests.held_wait_support import held_elsewhere, publish
 from workflow import ledger, release_held
 from workflow import onboarding_guard as guard
 from workflow import onboarding_receipts as receipts
@@ -951,6 +952,190 @@ def test_bbl12_health_reports_an_anomaly_only_for_a_held_row_with_no_open_item(
     assert covered["held_wait_without_item"] == 0
     assert "held_wait_without_item" not in covered["anomalies"]
     assert covered["held_source_wait_exceeded"] == 1  # still counted by kind, as before
+
+
+# --- locks: Bob's step never waits for a case another writer holds (a28.16) -----------------------------------------------
+
+
+def bob_step():
+    """Bob's step alone, in a transaction as the sweep's finish runs it; returns its outcome counts."""
+    with transaction.atomic():
+        return dict(coordinator.release_held_rows())
+
+
+def old_enough_to_escalate(row, settings):
+    """The row has been held past the owner's limit, so an unskipped refusal would hand the case to the owner."""
+    settings.CATALYST_HELD_WAIT_ESCALATE_SECONDS = 3600
+    PendingAction.objects.filter(pk=row.pk).update(
+        updated_at=Now() - timedelta(seconds=3601)
+    )
+
+
+def owner_items(app):
+    return StaffItem.objects.filter(application=app, reason_code="agent_wait_exceeded")
+
+
+@pytest.mark.parametrize("locked", [Application, PendingAction])
+def test_bbl12_a_row_whose_case_or_row_another_writer_holds_is_skipped_then_released_next_sweep(
+    env, monkeypatch, settings, locked
+):
+    app = case()
+    row = held(app)
+    publish(monkeypatch, row)
+    old_enough_to_escalate(row, settings)
+    pk = app.pk if locked is Application else row.pk
+    release, thread = held_elsewhere(locked, pk)
+    try:
+        counts = bob_step()  # must return, not wait for the holder
+    finally:
+        release.set()
+        thread.join(30)
+    assert counts == {"wait_exceeded:lock_skipped": 1}
+    assert state(row) == ("held", WAIT)  # untouched: a skip writes nothing
+    assert not ApplicationEvent.objects.filter(
+        application=app, kind__in=["source_wait_released", "needs_staff_attention"]
+    ).exists()
+    # transient, not a refusal: no item (neither Bob's nor the owner's) and no escalation, though the row is past the limit
+    assert not owner_items(app).exists()
+    sweep()  # the next sweep finds the case free and releases the row
+    assert state(row) == ("queued", "")
+    assert ApplicationEvent.objects.filter(
+        application=app, kind="source_wait_released"
+    ).exists()
+    assert not owner_items(app).filter(status="open").exists()
+
+
+def test_bbl12_a_refusal_is_decided_before_any_lock_so_a_held_case_still_answers_it(
+    env, monkeypatch
+):
+    app = case()
+    row = held(app)
+    no_receipts(monkeypatch)
+    release, thread = held_elsewhere(Application, app.pk)
+    try:
+        outcome = release_held.release(
+            row.pk,
+            hold="wait_exceeded",
+            by=release_held.BOB,
+            apply=True,
+            approval_ref="r1",
+        )
+        dry = release_held.release(
+            row.pk,
+            hold="wait_exceeded",
+            by=release_held.BOB,
+            apply=False,
+        )
+    finally:
+        release.set()
+        thread.join(30)
+    assert outcome.code == dry.code == "receipt_still_absent"  # not `lock_skipped`
+    assert state(row) == ("held", WAIT)
+
+
+def test_bbl12_a_lock_after_the_row_that_times_out_is_transient_and_writes_nothing(
+    env, monkeypatch, settings
+):
+    app = case()
+    row = held(app)
+    publish(monkeypatch, row)
+    old_enough_to_escalate(row, settings)
+    item = open_item(
+        "agent_wait_exceeded", f"held_wait:{app.public_ref}", application=app
+    )
+    monkeypatch.setattr(release_held, "LOCK_TIMEOUT", "300ms")
+    release, thread = held_elsewhere(
+        StaffItem, item.pk
+    )  # what the release closes after the write
+    try:
+        counts = bob_step()
+    finally:
+        release.set()
+        thread.join(30)
+    assert counts == {"wait_exceeded:lock_unavailable": 1}
+    assert state(row) == ("held", WAIT)  # the savepoint rolled the write back
+    assert not ApplicationEvent.objects.filter(
+        application=app, kind__in=["source_wait_released", "needs_staff_attention"]
+    ).exists()
+    item.refresh_from_db()
+    assert item.status == "open"
+    assert not StaffItem.objects.filter(
+        dedupe_key=f"held_wait_escalated:{app.public_ref}"
+    ).exists()
+    assert bob_step() == {
+        "wait_exceeded:released": 1
+    }  # free again: the next sweep releases it
+    assert state(row) == ("queued", "")
+
+
+def test_bbl12_the_step_runs_under_a_local_lock_timeout_and_restores_it(env):
+    def current():
+        with connection.cursor() as cursor:
+            cursor.execute("SHOW lock_timeout")
+            return cursor.fetchone()[0]
+
+    with transaction.atomic():
+        before = current()
+        with release_held.step_lock_timeout():
+            assert current() == release_held.LOCK_TIMEOUT == "2s"
+        assert current() == before
+
+
+def test_bbl12_the_step_examines_a_bounded_number_of_rows_and_resumes_after_the_last(
+    env, monkeypatch
+):
+    monkeypatch.setattr(release_held, "MAX_EXAMINED", 1)
+    monkeypatch.setattr(coordinator, "_resume_after", 0)
+    first, second = case(), case("grace@example.test")
+    rows = [held(first), held(second)]
+    publish(monkeypatch, *rows)
+    one = bob_step()
+    assert one == {"wait_exceeded:released": 1, "examine_deferred": 1}
+    assert [state(r) for r in rows] == [("queued", ""), ("held", WAIT)]
+    two = bob_step()  # resumes after the case it examined, so the second is not starved
+    assert two == {"wait_exceeded:released": 1}
+    assert [state(r) for r in rows] == [("queued", ""), ("queued", "")]
+
+
+def test_bbl12_the_owner_command_still_waits_for_a_case_another_writer_holds(
+    env, monkeypatch
+):
+    import threading
+
+    app = case()
+    row = held(app)
+    publish(monkeypatch, row)
+    release, thread = held_elsewhere(Application, app.pk)
+    done, outcome = threading.Event(), []
+
+    def owner():
+        try:
+            outcome.append(
+                release_held.release(
+                    row.pk,
+                    hold="wait_exceeded",
+                    by=release_held.OWNER,
+                    apply=True,
+                    approval_ref="bbl12-go",
+                )
+            )
+        finally:
+            done.set()
+            connection.close()
+
+    runner = threading.Thread(target=owner)
+    runner.start()
+    try:
+        assert not done.wait(
+            1
+        )  # interactive and owner-run: it blocks, it does not skip
+    finally:
+        release.set()
+        thread.join(30)
+    assert done.wait(30)
+    runner.join(30)
+    assert outcome[0].released
+    assert state(row) == ("queued", "")
 
 
 # --- the matrix ------------------------------------------------------------------------------------------------------

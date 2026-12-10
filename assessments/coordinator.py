@@ -838,13 +838,17 @@ def _escalate_held_wait(application, rows, why: str):
     return item
 
 
-def _case_held(application, counts) -> None:
-    """One case, inside a savepoint: release what the preconditions allow, then keep the case's item true to the rows."""
+def _case_held(application, counts) -> int:
+    """One case, inside a savepoint: release what the preconditions allow, then keep the case's item true to the rows.
+    A row (or the case) another writer holds is skipped, not refused (a28.16): when any was, the case's item is left as it
+    is until a later sweep finds it free, so a skip opens and escalates nothing. Returns how many rows it examined."""
     from workflow import release_held as held
 
     ref = application.public_ref
     bob = {"actor_ref": held.BOB_ACTOR, "actor_type": ApplicationEvent.ActorType.AGENT}
     refused = {}
+    examined = 0
+    skipped = False
     for hold, rows in (
         (
             held.WAIT_EXCEEDED,
@@ -865,18 +869,23 @@ def _case_held(application, counts) -> None:
                 apply=True,
                 approval_ref=held.STANDING_APPROVAL,
             )
+            examined += 1
             counts[f"{hold}:{outcome.code}"] += 1
+            skipped = skipped or outcome.code in held.LOCK_OUTCOMES
             if hold == held.WAIT_EXCEEDED and not outcome.released:
                 refused[row.pk] = outcome
+    if skipped:
+        # Transient: no item and no escalation; the next sweep takes the case.
+        return examined
     if application.stage in TERMINAL_STAGES:
         held.close_items(application, code="case_terminal", **bob)
-        return
+        return examined
     remaining = list(
         held.held_rows(held.WAIT_EXCEEDED).filter(subject_id=ref).order_by("pk")
     )
     if not remaining:
         held.settle_items(application, code="no_held_row", **bob)
-        return
+        return examined
     open_item(
         held.ITEM_REASON,
         f"{held.ITEM_KEY}{ref}",
@@ -904,13 +913,27 @@ def _case_held(application, counts) -> None:
         why = "held_past_limit"
     if why:
         _escalate_held_wait(application, remaining, why)
+    return examined
+
+
+# Where the next sweep's step starts (the first case after the last one examined when the cap cut a pass short). Process
+# local and only an ordering hint: losing it costs one pass that starts from the first case, and a pass that ends within
+# the cap wraps round to every case, so it can neither skip a case for good nor make a release wrong.
+_resume_after = 0
 
 
 def release_held_rows() -> Counter:
     """Bob's deterministic step in the sweep: for each case with a row held at the history-wait limit (or held while the
     matrix refused), run the one release function as `agent:bob`, then open, escalate or close the case's item. No model
     decision, no new queue: a released row is claimed by the worker, which re-guards at dispatch. Returns counts by
-    outcome code. A failure in one case is logged and the others go on."""
+    outcome code. A failure in one case is logged and the others go on.
+
+    It runs in the sweep's fenced finish, so it never waits (a28.16): the release locks the case and the row with
+    `skip_locked` and a held one is `lock_skipped` for the next sweep; the step runs under a transaction-local
+    `lock_timeout` as the backstop for any lock after those (`lock_unavailable`); and it examines at most
+    `release_held.MAX_EXAMINED` rows (`examine_deferred` counts the cases left), the next sweep resuming after the last
+    case examined. The owner command `release_wait_exceeded` is not bound by any of this."""
+    global _resume_after
     from workflow import release_held as held
 
     counts: Counter = Counter()
@@ -926,19 +949,35 @@ def release_held_rows() -> Counter:
         application__isnull=False,
     ).values_list("application__public_ref", flat=True):
         refs.add(key)  # an item whose rows are gone is closed here
-    for application in Application.objects.filter(public_ref__in=refs).order_by("pk"):
-        try:
-            with (
-                transaction.atomic()
-            ):  # a savepoint: one bad case never aborts the sweep
-                _case_held(application, counts)
-        except Exception as exc:
-            logger.error(
-                "held release: case %s failed: %s",
-                application.reference,
-                type(exc).__name__,
-            )
-            counts["check_failed"] += 1
+    cases = list(Application.objects.filter(public_ref__in=refs).order_by("pk"))
+    after = [c for c in cases if c.pk > _resume_after]
+    cases = after + [c for c in cases if c.pk <= _resume_after]
+    examined = 0
+    _resume_after = 0
+    with held.step_lock_timeout():
+        for position, application in enumerate(cases):
+            if examined >= held.MAX_EXAMINED:
+                counts["examine_deferred"] += len(cases) - position
+                break
+            _resume_after = application.pk
+            try:
+                with (
+                    transaction.atomic()
+                ):  # a savepoint: one bad case never aborts the sweep
+                    examined += _case_held(application, counts)
+            except Exception as exc:
+                if getattr(exc.__cause__, "sqlstate", "") == "55P03":
+                    # a lock the item bookkeeping needed: transient, the next sweep takes the case
+                    counts[f"case:{held.LOCK_UNAVAILABLE}"] += 1
+                    continue
+                logger.error(
+                    "held release: case %s failed: %s",
+                    application.reference,
+                    type(exc).__name__,
+                )
+                counts["check_failed"] += 1
+        else:
+            _resume_after = 0  # a whole pass: start from the first case again
     return counts
 
 

@@ -1,9 +1,11 @@
 """Shared helpers for the bbl.12 release tests, kept out of any test module so importing them adds no test module to
 `scripts/select_tests.py`'s reach graph. Synthetic only."""
 
+import threading
 import time
 from datetime import timedelta
 
+from django.db import DatabaseError, connection, transaction
 from django.db.models.functions import Now
 
 from correspondence.models import StaffItem
@@ -83,3 +85,40 @@ def assert_wait_item_never_blocks_the_release(row, app, monkeypatch):
     assert freed.released, freed
     row.refresh_from_db()
     assert (row.status, row.last_error) == ("queued", "")
+
+
+def held_elsewhere(model, pk, *, nowait=False):
+    """Hold `model` row `pk` in another transaction until released; returns (release, thread). With `nowait` instead,
+    returns whether the row is locked by someone else (a probe in its own connection)."""
+    if nowait:
+        result = []
+
+        def probe():
+            try:
+                with transaction.atomic():
+                    model.objects.select_for_update(nowait=True).get(pk=pk)
+                result.append(False)
+            except DatabaseError:
+                result.append(True)
+            finally:
+                connection.close()
+
+        thread = threading.Thread(target=probe)
+        thread.start()
+        thread.join(30)
+        return result[0]
+    held, release = threading.Event(), threading.Event()
+
+    def holder():
+        try:
+            with transaction.atomic():
+                model.objects.select_for_update().get(pk=pk)
+                held.set()
+                release.wait(30)
+        finally:
+            connection.close()
+
+    thread = threading.Thread(target=holder)
+    thread.start()
+    assert held.wait(30)
+    return release, thread
