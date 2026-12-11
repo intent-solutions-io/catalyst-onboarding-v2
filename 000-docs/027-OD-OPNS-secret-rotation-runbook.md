@@ -17,8 +17,7 @@ repository.
 1. Record why: routine (an interval came due) or **leak** (the value may be known to someone else). A leak follows
    the leak column below, never the routine one. Decide this before touching anything: a value that appeared in a
    terminal, a transcript, a log or a chat is a leak even when nobody else is known to have seen it, and a leaked
-   key is never kept as a fallback (section 3). If an owner accepts a departure, record it with its reason and
-   bound before the rotation starts (report 142).
+   key is never kept as a fallback (section 3).
    Diagnostics never print secrets: print only named, non-secret settings, never loop over settings or the
    environment by prefix or pattern, and for any name containing KEY, SECRET, TOKEN or PASSWORD print only whether
    it is set or its length (report 142).

@@ -39,8 +39,8 @@ old key until about 20:00Z, because the secrets materializer is a `oneshot` unit
 so the retire script's `systemctl start` did nothing. The fix switched the script to `systemctl restart`,
 re-materialized the secrets and recreated web and worker. Both processes then loaded zero fallback keys.
 
-What the organization can now do: the exposed key is no longer accepted anywhere (Existing, verified
-in-process on 2026-12-10). The host has a rotate-and-retire tool for the link-signing key. That tool is
+What the organization can now do: the exposed key is no longer accepted by the running web and worker processes
+(Existing, verified in-process on 2026-12-10; the one-off `migrate` container is Unknown, see section 4). The host has a rotate-and-retire tool for the link-signing key. That tool is
 not yet reproducible from the repository (see section 7).
 
 ## 2. Scope — planned, completed, deferred
@@ -60,8 +60,8 @@ report and its register entry are the first tracked record.
 ## 3. Architecture and tradeoffs
 
 **What the key protects.** `CATALYST_VERIFICATION_KEY` signs confirmation links. Django's `Signer` accepts
-`CATALYST_VERIFICATION_FALLBACK_KEYS` (`config/settings.py:270-278`). Verification links sign an
-application's public id (`applications/links.py:17`). Mail-action confirmation links sign a message's
+`CATALYST_VERIFICATION_FALLBACK_KEYS` (`config/settings.py:270-278`). Verification links sign a
+challenge's public id (`applications/links.py:27-28`). Mail-action confirmation links sign a message's
 `send_ref` under their own salt (`correspondence/proofs.py:35-40`, `:190`). Runbook 027 §2 states that
 password-setup and withdrawal links are random tokens stored as hashes, so this key does not affect them.
 
@@ -87,7 +87,7 @@ recorded reasons are the forgery analysis and keeping links that applicants alre
   about 5 hours under the leak column. About 8 of those hours came from the retire defect.
 - **Owner authority:** "GO ROTATE" is classified **Recorded but independently unverified** (009 §2.1). Only
   the bead records it. The bead does not show whether the owner explicitly approved departing from
-  027 §3, so that is **Unknown**. Runbook 027 was not amended to allow the departure.
+  027 §3, so that is **Unknown**. Runbook 027 does not allow the departure; with this report 027 §1 makes the leak decision explicit and keeps a leaked key out of the fallback list.
 
 **Bounded retirement.** An hourly retire step removed the fallback once no challenge created before the
 rotation was still unused, unsuperseded and unexpired. That is at most `CATALYST_CHALLENGE_LIFETIME_SECONDS`
@@ -135,7 +135,7 @@ taken inside the serving processes, recording counts and booleans only.
 
 | Lesson | Where it lives now | Where it should live |
 |---|---|---|
-| Production diagnostics print named, non-secret settings only, never a prefix match | The bead and operator-local memory. A search of tracked Markdown on 2026-12-11 found no such rule | A tracked rule in 009 (or AGENTS.md and CLAUDE.md) and, ideally, a diagnostic command that prints an allow-list. Proposed; no bead in the evidence |
+| Production diagnostics print named, non-secret settings only, never a prefix match | Runbook 027 §1 (added with this report); before that only the bead and operator-local memory | A tracked rule in 009 (or AGENTS.md and CLAUDE.md) and, ideally, a diagnostic command that prints an allow-list. Proposed; no bead in the evidence |
 | Verify a secret change in the running process (counts and lengths only, never the value), not from the source file or the script's log | The bead close reason | Runbook 027 §1 step 3 and §3. Proposed |
 | Re-materializing secrets needs `systemctl restart` for a `oneshot` unit with `RemainAfterExit` | The fixed host script | Runbook 027 and the host-request document (doc 141 or a 032 entry). Proposed |
 | A leaked link key kept as a fallback needs a recorded decision and a bounded window | The bead | An amendment to 027 §3 if the owner wants the option kept. Proposed |
@@ -151,8 +151,10 @@ states "named non-secret settings only, never a prefix dump".
   still enabled after closure is **Unknown**.
 - **Reproducibility gap:** rebuilding the host from the repository today would lose this tooling until
   `dy7.21` captures it, as its note requires.
-- **Applicant effect:** none recorded. Links signed before the rotation stayed valid until retirement by
-  design, and retirement ran only once none was open.
+- **Applicant effect:** none recorded. Verification links signed before the rotation stayed valid until
+  retirement by design, and retirement ran only once no verification challenge was open. Mail-action
+  confirmation proofs use the same key with a 24 hour lifetime (`correspondence/proofs.py`); the retire check did
+  not cover them, so a proof issued shortly before the retire could have stopped verifying early (none reported).
 - **Money cost:** none recorded. Not measured.
 - **Attention burden:** one extra hourly host timer while it remains enabled (state Unknown).
 - **Recovery objectives:** no change to the database recovery-point objective (RPO) or recovery-time
@@ -175,9 +177,11 @@ Dependency-ordered. None of these has a bead in the gathered evidence unless one
 
 1. Capture the rotate and retire tooling and the materializer change in the host-request document so the
    host can be rebuilt from the repository (`catalyst-v2-dy7.21`).
-2. Amend runbook 027. Add verification inside the running process, the `restart` requirement, and a
-   decision on whether a leaked link key may ever be a bounded fallback. Proposed.
-3. Add the named-settings-only diagnostics rule to a tracked standard. Proposed.
+2. Runbook 027 §1 is amended with this report (an explicit leak-versus-routine decision before any rotation, and
+   the named-settings-only diagnostics rule). Still open: in-process verification wording and the `restart`
+   requirement in 027 §3, and the owner's decision on whether a leaked key may ever be a bounded fallback (027
+   keeps "never" until then).
+3. Optionally, a diagnostic command that prints an allow-list of named settings. Proposed.
 4. Decide whether to run `catalyst_close_links --leaked-key-sha256` now that the key is in no fallback
    list. Key-leak response stays with the owner (class 4) under 011 §5 as amended by
    [#307](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/307).
@@ -193,7 +197,7 @@ Dependency-ordered. None of these has a bead in the gathered evidence unless one
 | Engineering verification | In-process observations on the bead (section 4). No CI applies |
 | Architecture impact | No code change. Host secrets tooling added outside the repository |
 | Production impact | Code: none. Merge: none. Deployment: none. Secret change applied 06:01Z and completed about 20:00Z. Operationally verified in web and worker |
-| Remaining risks | Unrecorded smoke and `migrate` state; untracked host tooling; 027 not amended; no use review |
+| Remaining risks | Unrecorded smoke and `migrate` state; untracked host tooling; 027 §3 not yet amended for in-process verification; no use review |
 | Governance compliance | Owner GO recorded on the bead (Recorded but independently unverified); the 027 §3 deviation is not separately approved in the evidence |
 | Owner decisions | Whether to run `catalyst_close_links`; whether 027 should allow a bounded leaked-key fallback |
 | Completion | Rotation complete. Follow-ups open (section 9) |
