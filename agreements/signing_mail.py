@@ -17,7 +17,7 @@ instance and series; automation is not paused (the mail waits); the agreements a
 requested; the instance is issued and the applicant has not signed; the recipient is still the verified address; no hard
 bounce is open (9kg.3); the case has not ended (bbl.18.5: declined, withdrawn and closed cases are sent nothing, even where
 the envelope is still issued); and, for a reminder copy (series 1 or later, never the first delivery), no person owes the
-applicant an answer (bbl.18.5, `staff_items.person_owes_applicant`: the send waits, queued, attempt refunded). The provider
+applicant an answer (bbl.18.5, `staff_items.person_owed`: the send waits, queued, attempt refunded, one hold event per episode). The provider
 read at send time is the last word: a recipient already SIGNED gets no link.
 
 An outbound attempt is durably reserved before SMTP. An interrupted or ambiguous dispatch holds every later
@@ -53,6 +53,8 @@ from correspondence.staff_items import identity_held
 from correspondence.messages import only_duplicate_key, verified_address
 from correspondence.models import OutboundMessage
 from correspondence.staff_items import (
+    HUMAN_REPLY_PENDING,
+    RESERVED_ITEM_OPEN,
     event,
     hard_bounce_open,
     open_item,
@@ -512,6 +514,13 @@ class SendSigningLink:
                 envelope_expectation(instance, self.kind, claim.id),
             )
 
+    def _record_hold(self, claim) -> None:
+        from correspondence.reminders import record_hold
+
+        application = Application.objects.filter(public_ref=claim.subject_id).first()
+        if application is not None:
+            record_hold(application, claim)
+
     def _stop(self, claim, decision: Stop, *, refund: bool = True) -> None:
         """A deferral (QUEUED) refunds the attempt when nothing was tried (a pause, a bounce, unapproved wording), and
         counts it when the provider read failed, so an outage ends with staff told, never a silent loop."""
@@ -521,6 +530,7 @@ class SendSigningLink:
                 if decision.due_seconds is None
                 else timedelta(seconds=decision.due_seconds)
             )
+            held = decision.reason in (HUMAN_REPLY_PENDING, RESERVED_ITEM_OPEN)
             ledger.finish(
                 claim,
                 self,
@@ -528,6 +538,8 @@ class SendSigningLink:
                 error=decision.reason,
                 refund_attempt=refund,
                 due_in=due,
+                # bbl.18.5: the one event per hold episode that the production-health age of a long hold reads
+                write=(lambda: self._record_hold(claim)) if held else None,
             )
             return
         name = (

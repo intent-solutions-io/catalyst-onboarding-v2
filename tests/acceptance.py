@@ -3256,7 +3256,7 @@ P6_SUPPORTING = {
         "test_system_authority::test_a285_each_system_action_resolves_to_bob_at_its_039_tier",
         "test_staff_roles::test_a285_the_decision_record_names_every_system_run_action",
     ],
-    "bbl.18.5 automated mail waits while a person owes the applicant an answer, and an orphaned reply is handed to a person": [
+    "bbl.18.5 (004 J-08 and 016 section 5: no automated mail while a committed trusted reply awaits processing or a reserved item is open) automated mail waits while a person owes the applicant an answer, and an orphaned reply is handed to a person": [
         "test_signing_reminder::test_bbl18_5_remind_signing_holds_for_unprocessed_reply",
         "test_signing_reminder::test_bbl18_5_remind_signing_holds_for_open_reserved_item",
         "test_signing_reminder::test_bbl18_5_remind_signing_still_sends_when_nothing_is_owed",
@@ -3272,6 +3272,15 @@ P6_SUPPORTING = {
         "test_coordinator::test_bbl18_5_reown_reply_opens_one_item_then_escalates",
         "test_countersign_release::test_bbl18_5_countersign_holds_on_identity_conflict",
         "test_coordinator::test_bbl18_5_health_reports_unowned_reply",
+        "test_signing_reminder::test_bbl18_5_a_second_hold_episode_writes_a_second_event",
+        "test_signing_reminder::test_bbl18_5_an_unprocessed_trusted_withdrawal_holds_reminder_and_lapse_on_an_open_case",
+        "test_signing_reminder::test_bbl18_5_an_untrusted_sender_is_held_through_its_review_item_not_the_message",
+        "test_signing_reminder::test_bbl18_5_lapse_holds_for_open_reserved_item",
+        "test_signing_reminder::test_bbl18_5_send_signing_link_series1_defers_for_open_reserved_item",
+        "test_reminders::test_bbl18_5_question_reminder_holds_for_open_reserved_item_but_the_staff_escalation_does_not",
+        "test_countersign_release::test_bbl18_5_a_held_countersign_makes_no_provider_read_and_no_journal_entry",
+        "test_coordinator::test_bbl18_5_health_reports_mail_held_for_a_person_longer_than_72_hours",
+        "test_coordinator::test_bbl18_5_the_explanation_names_staff_as_the_owner_of_an_unowned_reply",
     ],
     "a28.3 S1 Bob resolves moot routine staff items through a delegated allow-listed resolver": [
         "test_item_resolver::test_a283_application_closed_resolves_only_on_a_terminal_case",

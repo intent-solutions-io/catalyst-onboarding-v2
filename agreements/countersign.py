@@ -386,6 +386,16 @@ class CountersignAgreement:
             ),
         )
 
+    def _identity_hold(self, claim) -> None:
+        ledger.finish(
+            claim,
+            self,
+            status=Status.QUEUED,
+            error="identity_held",
+            refund_attempt=True,
+            due_in=timedelta(seconds=settings.CATALYST_RELEASE_RECHECK_SECONDS),
+        )
+
     def _check_before_write(self, claim):
         from .handlers import onboarding_problem, paused
 
@@ -428,6 +438,11 @@ class CountersignAgreement:
         if reason:
             ledger.finish(claim, self, status=Status.DONE, error=reason)
             return
+        if identity_held(instance.application):
+            # bbl.18.5: held before any provider read or journal entry, so a held case costs nothing each cycle. The same
+            # dispatch hold as `_check_before_write`: the row waits and looks again, never ends.
+            self._identity_hold(claim)
+            return
         try:
             env = provider.read(
                 instance.envelope_id
@@ -468,6 +483,10 @@ class CountersignAgreement:
                     ledger.finish(
                         claim, self, status=Status.FAILED, error="instance_not_found"
                     )
+                    return
+                if identity_held(instance.application):
+                    # a hold that opened during the read: no claim is taken and nothing is journaled
+                    self._identity_hold(claim)
                     return
                 from .handlers import onboarding_problem
 

@@ -5,6 +5,7 @@ Synthetic only, against the scripted SMTP and IMAP servers of tests/test_inbound
 setting `due_at` to the completed-collection watermark, so the watermark rule (4.1) is always exercised.
 """
 
+import types
 import uuid
 from datetime import datetime, time, timedelta, timezone
 from importlib import import_module
@@ -1699,5 +1700,48 @@ def test_bbl18_5_question_reminder_holds_for_unlinked_human_reply(remind):
         held.count() == 1 and held.get().data["reason"] == "human_reply_pending"
     )  # one event for the episode
     InboundMessage.objects.filter(pk=message.pk).update(status="processed")
+    fire()
+    assert states(question)[0] == ("1", "done") and len(reminder_mails(remind)) == 1
+
+
+def test_bbl18_5_question_reminder_holds_for_open_reserved_item_but_the_staff_escalation_does_not(
+    remind,
+):
+    """A reserved item holds mail to the applicant; the internal staff escalation (mail=False) never waits for one."""
+    from correspondence.staff_items import open_item, resolve_item
+
+    question, _ = sent_question(remind)
+    item = open_item(
+        "reply_needs_review",
+        "inbound:00000000-0000-0000-0000-00000000bb20",
+        application=remind.app,
+    )
+    fire()
+    [action] = actions(question)
+    assert (action.status, action.last_error, action.attempts) == (
+        "queued",
+        "reserved_item_open",
+        0,
+    )
+    assert reminder_mails(remind) == []
+    # the escalation row, made due, is decided without the hold
+    escalate = PendingAction.objects.create(
+        kind="escalate_unanswered",
+        subject_type="application",
+        subject_id=remind.app.public_ref,
+        input_ref=str(question.public_id),
+        idempotency_key=f"escalate_unanswered:synthetic:{question.public_id}",
+    )
+    decision = reminders.EscalateUnanswered().decide(
+        types.SimpleNamespace(
+            id=escalate.pk,
+            subject_id=remind.app.public_ref,
+            input_ref=str(question.public_id),
+            kind="escalate_unanswered",
+            final=False,
+        )
+    )
+    assert decision.reason != "reserved_item_open"
+    resolve_item(item, code="answered", actor_ref="synthetic-staff")
     fire()
     assert states(question)[0] == ("1", "done") and len(reminder_mails(remind)) == 1

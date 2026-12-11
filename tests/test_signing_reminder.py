@@ -494,6 +494,7 @@ def test_bbl18_5_remind_signing_holds_for_unprocessed_reply(service, monkeypatch
         "action": "remind_signing",
         "pending_action": reminder.pk,
         "reason": "human_reply_pending",
+        "cause": f"inbound:{message.public_id}",
     }
     processed(message)
     due_now("remind_signing")
@@ -706,3 +707,134 @@ def test_bbl18_5_paused_case_gets_no_signing_reminder(service, monkeypatch):
         idempotency_key=signing_mail.action_key(instance, 4)
     )
     assert link.status == "queued" and len(link_mails()) == sent_before
+
+
+def test_bbl18_5_a_second_hold_episode_writes_a_second_event(service, monkeypatch):
+    """The event is per hold episode, keyed to its cause: a reply dealt with and a new reply arriving is a new episode."""
+    app = issued(service, monkeypatch)
+    instance = nda(app)
+    first = a_reply(app)
+    due_now("remind_signing")
+    due_now("remind_signing")
+    assert [e.data["cause"] for e in held_events(app)] == [f"inbound:{first.public_id}"]
+    processed(first)
+    second = a_reply(app)  # a new question arrives before the held row looks again
+    due_now("remind_signing")
+    due_now("remind_signing")
+    assert [e.data["cause"] for e in held_events(app)] == [
+        f"inbound:{first.public_id}",
+        f"inbound:{second.public_id}",
+    ]
+    assert reminders_for(instance)[0].status == "queued"
+
+
+def test_bbl18_5_an_unprocessed_trusted_withdrawal_holds_reminder_and_lapse_on_an_open_case(
+    service, monkeypatch
+):
+    """The incident path: the applicant's withdrawal sits as an unprocessed trusted message and the case is not closed."""
+    from correspondence.models import InboundMessage
+
+    app = issued(service, monkeypatch)
+    instance = nda(app)
+    sent_before = len(link_mails())
+    withdrawal = a_reply(app)
+    InboundMessage.objects.filter(pk=withdrawal.pk).update(
+        derived_text="I would like to withdraw my application."
+    )
+    signing_reminder.schedule_lapse(instance)
+    approve_lapse_wording(service)
+    collection_complete()
+    due_now("remind_signing")
+    due_now("lapse")
+    assert (
+        Application.objects.get(pk=app.pk).stage == "agreements"
+    )  # not closed, not withdrawn
+    [reminder] = reminders_for(instance)
+    [lapse] = lapses()
+    assert [(x.status, x.last_error) for x in (reminder, lapse)] == [
+        ("queued", "human_reply_pending")
+    ] * 2
+    assert (
+        len(link_mails()) == sent_before
+        and not ApprovedMessage.objects.filter(
+            application=app, kind="lapse_note"
+        ).exists()
+    )
+
+
+def test_bbl18_5_an_untrusted_sender_is_held_through_its_review_item_not_the_message(
+    service, monkeypatch
+):
+    from correspondence.staff_items import RESERVED_REASONS
+
+    assert {
+        "reply_unverified",
+        "reply_auth_failed",
+        "sender_mismatch",
+    } <= RESERVED_REASONS
+    app = issued(service, monkeypatch)
+    instance = nda(app)
+    a_reply(
+        app, trust="unverified"
+    )  # a message alone, from a sender the case does not trust, holds nothing
+    due_now("remind_signing")
+    assert reminders_for(instance)[0].status == "done"
+
+
+def test_bbl18_5_lapse_holds_for_open_reserved_item(s, monkeypatch):
+    from correspondence.staff_items import open_item, resolve_item
+
+    app = issued(s, monkeypatch)
+    instance = nda(app)
+    item = open_item(
+        "reply_needs_review",
+        "inbound:00000000-0000-0000-0000-00000000bb19",
+        application=app,
+    )
+    signing_reminder.schedule_lapse(instance)
+    approve_lapse_wording(s)
+    collection_complete()
+    due_now("lapse")
+    [lapse] = lapses()
+    assert (lapse.status, lapse.last_error, lapse.attempts) == (
+        "queued",
+        "reserved_item_open",
+        0,
+    )
+    assert (
+        Application.objects.get(pk=app.pk).stage == "agreements"
+        and len(held_events(app)) == 1
+    )
+    resolve_item(item, code="answered", actor_ref="synthetic-staff")
+    due_now("lapse")
+    assert Application.objects.get(pk=app.pk).stage == "lapsed"
+
+
+def test_bbl18_5_send_signing_link_series1_defers_for_open_reserved_item(
+    service, monkeypatch
+):
+    from correspondence.staff_items import open_item, resolve_item
+
+    app = issued(service, monkeypatch)
+    instance = nda(app)
+    sent_before = len(link_mails())
+    item = open_item("identity_conflict", "synthetic-bbl18-5-link", application=app)
+    signing_mail.enqueue_signing_link(instance, series=1)
+    run_worker()
+    link = PendingAction.objects.get(
+        idempotency_key=signing_mail.action_key(instance, 1)
+    )
+    assert (link.status, link.last_error, link.attempts) == (
+        "queued",
+        "reserved_item_open",
+        0,
+    )
+    assert len(link_mails()) == sent_before
+    assert [e.data["cause"] for e in held_events(app)] == [f"item:{item.public_id}"]
+    resolve_item(item, code="reviewed", actor_ref="synthetic-staff")
+    PendingAction.objects.filter(pk=link.pk).update(due_at=Now())
+    run_worker()
+    assert (
+        PendingAction.objects.get(pk=link.pk).status == "done"
+        and len(link_mails()) == sent_before + 1
+    )

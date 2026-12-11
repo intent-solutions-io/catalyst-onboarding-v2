@@ -44,7 +44,7 @@ from .models import (
 from .outbound import _freeze, current_template_version, enqueue_send, verified_address
 from .rendering import TemplateRefused, render
 from .scheduling import ESCALATE, REMIND
-from .staff_items import event, open_item, person_owes_applicant
+from .staff_items import event, open_item, person_owed
 
 Status = PendingAction.Status
 REMINDER_TEMPLATE = "question_reminder"
@@ -105,38 +105,51 @@ class Decision:
 HELD_FOR_PERSON = "automated_mail_held_for_person"
 
 
+def record_hold(application, claim) -> None:
+    """Inside the finishing transaction: one `automated_mail_held_for_person` event per action and hold episode. The
+    episode is the cause (`staff_items.person_owed`: the oldest waiting reply or reserved item), so a second reply or a
+    second item after the first was dealt with is a new episode with its own event, while every later look at the same
+    one writes nothing. The event's time is when the episode began (the production-health age of a long hold reads it)."""
+    reason, cause = person_owed(application)
+    if not reason:
+        return
+    if ApplicationEvent.objects.filter(
+        application=application,
+        kind=HELD_FOR_PERSON,
+        data__pending_action=claim.id,
+        data__cause=cause,
+    ).exists():
+        return
+    event(
+        application,
+        HELD_FOR_PERSON,
+        {
+            "action": claim.kind,
+            "pending_action": claim.id,
+            "reason": reason,
+            "cause": cause,
+        },
+        actor_ref=f"pending_action:{claim.id}",
+    )
+
+
 def owed_hold(claim, application) -> Decision | None:
-    """bbl.18.5 (004 J-08, 016 section 5): while a person owes the applicant an answer (a reply of theirs awaits processing,
-    or a reserved staff item is open: `staff_items.person_owes_applicant`), an automated reminder, closing note or link
+    """bbl.18.5 (004 J-08, 016 section 5): while a person owes the applicant an answer (a trusted reply of theirs awaits
+    processing, or a reserved staff item is open: `staff_items.person_owed`), an automated reminder, closing note or link
     resend waits. The deferral has the shape of an automation pause: the row stays queued, the attempt is refunded, nothing
     is sent, cancelled or marked done, and the same row looks again after `CATALYST_HARD_BOUNCE_RECHECK_SECONDS` (a person
     paces this wait, as for an open hard bounce, so an hourly look suffices and no work is burned in between). The reason
-    is on the row; one `automated_mail_held_for_person` event per action and reason (never one per look) tells the history.
-    None when nobody owes the applicant anything."""
-    reason = person_owes_applicant(application)
+    is on the row; one `automated_mail_held_for_person` event per action and hold episode (`record_hold`, never one per
+    look) tells the history. None when nobody owes the applicant anything."""
+    reason, _ = person_owed(application)
     if not reason:
         return None
-
-    def write():
-        if not ApplicationEvent.objects.filter(
-            application=application,
-            kind=HELD_FOR_PERSON,
-            data__pending_action=claim.id,
-            data__reason=reason,
-        ).exists():
-            event(
-                application,
-                HELD_FOR_PERSON,
-                {"action": claim.kind, "pending_action": claim.id, "reason": reason},
-                actor_ref=f"pending_action:{claim.id}",
-            )
-
     return Decision(
         Status.QUEUED,
         reason,
         refund=True,
         due_in=timedelta(seconds=settings.CATALYST_HARD_BOUNCE_RECHECK_SECONDS),
-        write=write,
+        write=lambda: record_hold(application, claim),
     )
 
 
@@ -215,11 +228,12 @@ class _QuestionAction:
                 refund=True,
                 due_in=timedelta(seconds=settings.CATALYST_WORKER_POLL_SECONDS),
             )
-        owed = owed_hold(
-            claim, application
-        )  # bbl.18.5: a reply that is not linked to this question, or a reserved item
-        if owed is not None:
-            return owed
+        if mail:
+            # bbl.18.5: only mail to the applicant waits for a person's answer. The staff escalation is internal: it
+            # never waits on one.
+            owed = owed_hold(claim, application)
+            if owed is not None:
+                return owed
         now = db_now()
         due_at = (
             PendingAction.objects.filter(pk=claim.id)

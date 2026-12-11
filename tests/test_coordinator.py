@@ -877,3 +877,59 @@ def test_bbl18_5_health_reports_unowned_reply(case):
     assert reply_health()["unowned_human_replies"] == 1
     set_stage(env, app, "withdrawn")  # a case that ended is not reported
     assert reply_health()["unowned_human_replies"] == 0
+
+
+def test_bbl18_5_health_reports_mail_held_for_a_person_longer_than_72_hours(case):
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from correspondence.health import reply_health
+
+    env, app = case
+
+    def held_row(key, reason, hours):
+        row = PendingAction.objects.create(
+            kind="remind_signing",
+            subject_type="application",
+            subject_id=app.public_ref,
+            input_ref=f"00000000-0000-0000-0000-00000000bb21:{key}",
+            idempotency_key=f"remind_signing:00000000-0000-0000-0000-00000000bb21:{key}",
+        )
+        PendingAction.objects.filter(pk=row.pk).update(
+            status="queued", last_error=reason
+        )
+        ApplicationEvent.objects.create(
+            application=app,
+            kind="automated_mail_held_for_person",
+            actor_type="system",
+            actor_ref=f"pending_action:{row.pk}",
+            occurred_at=timezone.now() - timedelta(hours=hours),
+            data={
+                "action": "remind_signing",
+                "pending_action": row.pk,
+                "reason": reason,
+                "cause": f"item:{key}",
+            },
+        )
+        return row
+
+    held_row("1", "human_reply_pending", 10)  # a hold of ten hours is the expected wait
+    report = reply_health()
+    assert report["mail_held_for_person_over_72h"] == 0
+    assert "mail_held_for_person" not in report["anomalies"]
+    held_row("2", "reserved_item_open", 80)
+    report = reply_health()
+    assert report["mail_held_for_person_over_72h"] == 1
+    assert report["oldest_mail_held_for_person_seconds"] >= 80 * 3600 - 5
+    assert "mail_held_for_person" in report["anomalies"]
+    assert app.reference not in json.dumps(report)
+
+
+def test_bbl18_5_the_explanation_names_staff_as_the_owner_of_an_unowned_reply(case):
+    from config.onboarding_outcomes import case_explanation
+
+    env, app = case
+    unowned_reply(app)
+    [row] = [r for r in case_explanation(app) if r["code"] == "reply_unowned"]
+    assert row["owner"] == "Staff"

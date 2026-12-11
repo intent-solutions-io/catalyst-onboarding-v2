@@ -1379,3 +1379,37 @@ def test_bbl18_5_countersign_holds_on_identity_conflict(cs, monkeypatch):
     assert countersign_actions().get().status == "done"
     assert cs.fake.envelopes[instance.envelope_id]["_countersigned"] == [COMPANY]
     assert len(trpc(cs, "recipient.completeDocumentWithToken")) == 1
+
+
+def test_bbl18_5_a_held_countersign_makes_no_provider_read_and_no_journal_entry(
+    cs, monkeypatch
+):
+    """The identity hold is checked before the first provider read and before the `begun` entry: a held case costs nothing
+    each cycle, and the row waits and looks again."""
+    app = issued(cs, monkeypatch)
+    instance = applicant_signs(cs, app)
+    item = open_item("identity_conflict", "synthetic-bbl18-5-early", application=app)
+    reads = []
+
+    class Counting:
+        def __getattr__(self, name):
+            return getattr(provider, name)
+
+        def read(self, *args, **kwargs):
+            reads.append(args)
+            return provider.read(*args, **kwargs)
+
+    monkeypatch.setattr(countersign, "provider", Counting())
+    with transaction.atomic():
+        countersign.enqueue(
+            AgreementInstance.objects.select_related("application").get(pk=instance.pk)
+        )
+    run_worker()
+    action = countersign_actions().get()
+    assert (action.status, action.last_error) == ("queued", "identity_held")
+    assert reads == [] and journal_entries() == []
+    assert not trpc(cs, "envelope.field.sign")
+    resolve_item(item, code="reviewed", actor_ref="test")
+    due_now(countersign.COUNTERSIGN)
+    run_worker()
+    assert countersign_actions().get().status == "done" and len(reads) >= 1

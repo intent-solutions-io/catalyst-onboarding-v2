@@ -18,7 +18,6 @@ from workflow import journal
 
 from .common import Refused
 from .models import (
-    AUTOMATED_CLASSIFICATIONS,
     InboundMessage,
     StaffItem,
     StaffItemResolution,
@@ -299,40 +298,62 @@ def technical_items():
 # that answer (the signing reminder, the lapse note, the question reminder) waits. Reasons that reserve the case for a
 # person: the protective and identity items, the review of a reply, and every Tier 3 agent item (`agent_*` that is not
 # technical, `technical_items`).
-RESERVED_REASONS = PROTECTIVE_REASONS | frozenset(IDENTITY_HOLDS) | REPLY_REVIEW_REASONS
+# The same reasons as the inactivity closure's list (`lifecycle._without_open_closure_concerns`), so a case that may not be
+# closed for silence is also not mailed while it waits: protective, identity, the review of a reply, a reply from a known
+# applicant that matched no case, an address-change reply, and the Tier 3 agent items. A sender that is not trusted
+# (`reply_unverified`, `reply_auth_failed`, `sender_mismatch`) is covered here through its own review item.
+RESERVED_REASONS = (
+    PROTECTIVE_REASONS
+    | frozenset(IDENTITY_HOLDS)
+    | REPLY_REVIEW_REASONS
+    | frozenset({"unmatched_known_applicant", "address_change_reply"})
+)
 HUMAN_REPLY_PENDING = "human_reply_pending"
 RESERVED_ITEM_OPEN = "reserved_item_open"
 
 
-def person_owes_applicant(application) -> str:
-    """Why a person (not Bob) still owes this applicant something, as a reason code, or an empty string.
+def person_owed(application) -> tuple[str, str]:
+    """`(reason, cause)`: why a person (not Bob) still owes this applicant something, and what the hold is about, or two
+    empty strings. The cause names the hold episode: `inbound:<message>` for the oldest reply still waiting, or
+    `item:<item>` for the oldest reserved item, so a new reply or a new item is a new episode and the same one is not.
 
-    `human_reply_pending`: a message from the applicant that a person did not write off as automatic (not an automatic
-    reply, bounce or own copy) is still `received` or `awaiting_processing`: the same test as the inactivity closure
-    (`lifecycle._without_open_closure_concerns`). `reserved_item_open`: an open staff item holds the case for a person
-    (`RESERVED_REASONS`, or a Tier 3 agent item). Read only; it never settles, resolves or sends anything."""
-    if (
+    `human_reply_pending`: a human message from the applicant that the case may act on (`trusted`, or `staff_associated`:
+    016 section 5, "a committed trusted reply"; the same filter as `unowned_human_replies`) is still `received` or
+    `awaiting_processing`. A sender that is not trusted is covered by its own review item (`RESERVED_REASONS`).
+    `reserved_item_open`: an open staff item holds the case for a person (`RESERVED_REASONS`, or a Tier 3 agent item).
+    Read only; it never settles, resolves or sends anything."""
+    message = (
         InboundMessage.objects.filter(
             application=application,
             status__in=(
                 InboundMessage.Status.RECEIVED,
                 InboundMessage.Status.AWAITING_PROCESSING,
             ),
+            classification="human",
+            trust_decision__in=("trusted", "staff_associated"),
         )
-        .exclude(classification__in=AUTOMATED_CLASSIFICATIONS)
-        .exists()
-    ):
-        return HUMAN_REPLY_PENDING
-    if (
+        .order_by("pk")
+        .first()
+    )
+    if message is not None:
+        return HUMAN_REPLY_PENDING, f"inbound:{message.public_id}"
+    item = (
         StaffItem.objects.filter(application=application, status=StaffItem.Status.OPEN)
         .filter(
             Q(reason_code__in=RESERVED_REASONS)
             | (Q(reason_code__startswith="agent_") & ~technical_items())
         )
-        .exists()
-    ):
-        return RESERVED_ITEM_OPEN
-    return ""
+        .order_by("pk")
+        .first()
+    )
+    if item is not None:
+        return RESERVED_ITEM_OPEN, f"item:{item.public_id}"
+    return "", ""
+
+
+def person_owes_applicant(application) -> str:
+    """The reason of `person_owed`, or an empty string when nobody owes the applicant anything."""
+    return person_owed(application)[0]
 
 
 def settle_outcome(

@@ -29,6 +29,8 @@ from .staff_items import unowned_human_replies
 
 # bbl.18.5: how long a person's reply may wait with no owner before it is reported as an anomaly.
 UNOWNED_REPLY_BOUND = timedelta(hours=24)
+# bbl.18.5: how long automated mail may wait for a person (a trusted reply or a reserved item) before it is reported.
+HELD_FOR_PERSON_BOUND = timedelta(hours=72)
 
 SEND_KINDS = ("send_message", "send_staff_message")
 
@@ -180,11 +182,38 @@ def reply_health() -> dict:
         if unowned
         else None
     )
-    report["anomalies"] = sorted(
-        k
-        for k in ("reply_pending_without_link", "pending_link_not_awaiting")
-        if report[k]
-    ) + (["unowned_human_reply"] if unowned else [])
+    # bbl.18.5: automated mail that has waited for a person longer than the bound. The age is that of the hold episode, from
+    # the `automated_mail_held_for_person` event written when it began (the latest one for the row), not from the row,
+    # which every look touches. Counts and an age only.
+    now = timezone.now()
+    held_since = []
+    for row_id in PendingAction.objects.filter(
+        status=PendingAction.Status.QUEUED,
+        last_error__in=("human_reply_pending", "reserved_item_open"),
+    ).values_list("pk", flat=True):
+        began = (
+            ApplicationEvent.objects.filter(
+                kind="automated_mail_held_for_person", data__pending_action=row_id
+            )
+            .order_by("-id")
+            .values_list("occurred_at", flat=True)
+            .first()
+        )
+        if began is not None and now - began > HELD_FOR_PERSON_BOUND:
+            held_since.append(began)
+    report["mail_held_for_person_over_72h"] = len(held_since)
+    report["oldest_mail_held_for_person_seconds"] = (
+        int((now - min(held_since)).total_seconds()) if held_since else None
+    )
+    report["anomalies"] = (
+        sorted(
+            k
+            for k in ("reply_pending_without_link", "pending_link_not_awaiting")
+            if report[k]
+        )
+        + (["unowned_human_reply"] if unowned else [])
+        + (["mail_held_for_person"] if held_since else [])
+    )
     return report
 
 
