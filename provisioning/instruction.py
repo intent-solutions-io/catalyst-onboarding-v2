@@ -18,7 +18,12 @@ staff account and never to Bob.
   time the instruction was received, the owner's approval reference and `legal_effect: not_determined`. The locator is
   an opaque label (a mailbox folder reference, a ticket number), never message content, an address or a name.
 - Idempotent on (case, instruction, evidence locator): the same triple again changes nothing and reports
-  `already_recorded`. A terminal case is refused (`already_closed`) after that check.
+  `already_recorded`. A terminal case is refused (`already_closed`) after that check, and a withdrawal is refused while an
+  identity hold is open on the case (`refused_identity_hold`: closing it would settle a case whose identity is in question;
+  a pause stays allowed). The apply transaction runs under a `lock_timeout` (`refused_lock_timeout`), and its report is
+  assessed under the case lock.
+- The pause it records carries the owner-command actor, so staff resume it only as they resume a system pause (a
+  decision-maker's review and a note: `staff_actions.is_system_pause`), and a restore replays it with that actor.
 
 It sends nothing to the applicant and queues no message. It is not a Bob action: it is not in the standing backfill
 allow-list (`config.authority.STANDING_BACKFILL_COMMANDS`), and the management command is the only caller.
@@ -27,19 +32,24 @@ allow-list (`config.authority.STANDING_BACKFILL_COMMANDS`), and the management c
 import re
 from datetime import UTC, datetime
 
-from django.db import transaction
+from django.db import OperationalError, connection, transaction
 from django.utils import timezone
 
 from applications.models import TERMINAL_STAGES, Application, ApplicationEvent
-from config import authority
 from correspondence import scheduling
-from correspondence.staff_items import NoteRefused
+from correspondence.staff_items import NoteRefused, identity_held
 from workflow.models import PendingAction
 
 from . import closure, services
 
+# This service's own actor. It is deliberately not in `config.authority.OWNER_COMMAND_ACTORS`, the set
+# `registered_actor` accepts for the backfill services (retrust, settle, address change, password welcome): none of
+# them can ever write in this name, and this service writes in no other.
 ACTOR = "owner_command:record_applicant_instruction"
 ACTOR_TYPE = ApplicationEvent.ActorType.SYSTEM
+LOCK_TIMEOUT = "5s"
+REFUSED_IDENTITY_HOLD = "refused_identity_hold"
+REFUSED_LOCK_TIMEOUT = "refused_lock_timeout"
 EVENT = "applicant_instruction_recorded"
 INSTRUCTIONS = ("pause", "withdraw")
 # An opaque locator, the same label shape the other owner commands accept for an approval reference. No space, no
@@ -121,6 +131,8 @@ def assess(application, instruction: str, evidence_ref: str) -> dict:
         outcome = "already_recorded"
     elif application.stage in TERMINAL_STAGES:
         outcome = "refused_already_closed"
+    elif instruction == "withdraw" and identity_held(application):
+        outcome = REFUSED_IDENTITY_HOLD
     else:
         outcome = "would_apply"
     return {
@@ -128,6 +140,7 @@ def assess(application, instruction: str, evidence_ref: str) -> dict:
         "instruction": instruction,
         "stage": application.stage,
         "paused": _paused(application),
+        "identity_held": identity_held(application),
         "live_unsigned_agreements": _unsigned_live(application).count(),
         "queued_followups": PendingAction.objects.filter(
             kind__in=FOLLOW_UPS,
@@ -146,51 +159,60 @@ def record(
     received_at: datetime,
     reason: str,
     approval_ref: str,
-) -> str:
-    """Write the instruction in one transaction under the case lock. Returns `recorded` or `already_recorded`; raises
-    `Refused` (or the closure's own refusal) with a code, and then nothing was written."""
+) -> dict:
+    """Write the instruction in one transaction under the case lock and return the report, assessed under that lock
+    (so what is printed is what was true when it was written), with outcome `recorded` or `already_recorded`. Raises
+    `Refused` with a code, and then nothing was written: a terminal case, a withdrawal under an identity hold, the
+    closure's own refusal, or the lock not granted within `LOCK_TIMEOUT` (`refused_lock_timeout`)."""
     from correspondence import staff_actions
 
-    actor, actor_type = authority.registered_actor(ACTOR, ACTOR_TYPE)
-    with transaction.atomic():
-        application = Application.objects.select_for_update(of=("self",)).get(
-            pk=find(reference).pk
-        )
-        if _recorded(application, instruction, evidence_ref):
-            return "already_recorded"
-        if application.stage in TERMINAL_STAGES:
-            raise Refused("already_closed")
-        if instruction == "pause":
-            staff_actions.pause_locked(
-                application,
-                reason,
-                actor,
-                ApplicationEvent.ActorType(actor_type),
-                by="owner_command",
-                note_repeat=False,
-            )
-        else:
-            try:
-                closure._commit_closure(
-                    application,
-                    "withdrawn",
-                    reason,
-                    actor,
-                    ApplicationEvent.ActorType(actor_type),
+    try:
+        with transaction.atomic():
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT set_config('lock_timeout', %s, true)", [LOCK_TIMEOUT]
                 )
-            except services.Refused as exc:
-                raise Refused(str(exc)) from None
-        ApplicationEvent.objects.create(
-            application=application,
-            kind=EVENT,
-            actor_type=actor_type,
-            actor_ref=actor,
-            data={
-                "instruction": instruction,
-                "evidence_ref": evidence_ref,
-                "received_at": received_at.isoformat(),
-                "approval_ref": approval_ref,
-                "legal_effect": "not_determined",
-            },
-        )
-    return "recorded"
+            application = Application.objects.select_for_update(of=("self",)).get(
+                pk=find(reference).pk
+            )
+            report = assess(application, instruction, evidence_ref)
+            if report["outcome"] == "already_recorded":
+                return report
+            if report["outcome"] == "refused_already_closed":
+                raise Refused("already_closed")
+            if report["outcome"] == REFUSED_IDENTITY_HOLD:
+                raise Refused(REFUSED_IDENTITY_HOLD)
+            if instruction == "pause":
+                staff_actions.pause_locked(
+                    application,
+                    reason,
+                    ACTOR,
+                    ACTOR_TYPE,
+                    by="owner_command",
+                    note_repeat=False,
+                )
+            else:
+                try:
+                    closure._commit_closure(
+                        application, "withdrawn", reason, ACTOR, ACTOR_TYPE
+                    )
+                except services.Refused as exc:
+                    raise Refused(str(exc)) from None
+            ApplicationEvent.objects.create(
+                application=application,
+                kind=EVENT,
+                actor_type=ACTOR_TYPE,
+                actor_ref=ACTOR,
+                data={
+                    "instruction": instruction,
+                    "evidence_ref": evidence_ref,
+                    "received_at": received_at.isoformat(),
+                    "approval_ref": approval_ref,
+                    "legal_effect": "not_determined",
+                },
+            )
+    except OperationalError as exc:
+        if getattr(exc.__cause__, "sqlstate", None) == "55P03":  # lock_not_available
+            raise Refused(REFUSED_LOCK_TIMEOUT) from None
+        raise
+    return {**report, "outcome": "recorded"}

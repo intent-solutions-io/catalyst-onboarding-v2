@@ -66,13 +66,12 @@ class Command(BaseCommand):
             approval_ref = (approval_ref or "").strip()
             if apply:
                 approval_ref = service.label(approval_ref, "approval_ref_needed")
-            application = service.find(case)
-            report = service.assess(application, instruction, evidence_ref)
-            if apply:
-                outcome = service.record(
+            if apply:  # the report is assessed again under the case lock
+                report = service.record(
                     case, instruction, evidence_ref, when, reason, approval_ref
                 )
-                report = {**report, "outcome": outcome}
+            else:
+                report = service.assess(service.find(case), instruction, evidence_ref)
         except (service.Refused, services.Refused) as refused:
             raise CommandError(f"refused ({refused}); nothing was recorded") from None
         report["mode"] = "apply" if apply else "dry_run"

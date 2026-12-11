@@ -263,8 +263,11 @@ date, the approval reference and `legal_effect: not_determined`: the command dec
 whether an NDA is terminated, or on what date); that stays with counsel. It sends nothing to the applicant. It is
 attributed to `owner_command:record_applicant_instruction` (never a staff account or Bob), is owner-only (it is not in
 Bob's standing backfill allow-list), and repeating the same case, instruction and locator changes nothing
-(`already_recorded`). A terminal case is refused (`already_closed`). A pause it records is an ordinary pause that staff
-can resume.
+(`already_recorded`). A terminal case is refused (`already_closed`). A withdrawal (not a pause) is also refused while an
+identity hold is open on the case (`refused_identity_hold`; resolve the hold first). The apply runs under a five-second
+lock timeout and answers `refused_lock_timeout` if the case is busy: run it again. A pause it records is attributed to
+the owner command, so staff cannot lift it alone: lifting it needs the same decision-maker review and resume note as a
+system pause, and a restore replays it with the same attribution.
 
 ## 8. Not verified, and gaps found while writing
 

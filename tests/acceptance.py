@@ -3302,6 +3302,13 @@ P6_SUPPORTING = {
         "test_applicant_instruction::test_bbl186_the_other_inputs_are_checked_before_anything_is_written",
         "test_applicant_instruction::test_bbl186_nothing_is_sent_to_the_applicant_and_no_send_is_queued",
         "test_applicant_instruction::test_bbl186_the_command_is_owner_only_and_never_bobs_or_a_user",
+        "test_applicant_instruction::test_bbl186_the_actor_is_not_one_the_shared_backfill_services_accept",
+        "test_applicant_instruction::test_bbl186_a_withdrawal_is_refused_under_an_identity_hold_but_a_pause_is_not",
+        "test_applicant_instruction::test_bbl186_the_printed_report_is_assessed_under_the_lock_before_the_change",
+        "test_applicant_instruction::test_bbl186_a_busy_case_ends_as_a_clean_lock_timeout_refusal",
+        "test_applicant_instruction::test_bbl186_an_owner_recorded_pause_is_lifted_only_with_a_decision_makers_review",
+        "test_applicant_instruction::test_bbl186_the_journal_keeps_who_recorded_an_owner_pause",
+        "test_post_restore::test_bbl186_an_owner_command_pause_after_the_backup_is_replayed_with_its_actor",
     ],
     "a28.3 S1 Bob resolves moot routine staff items through a delegated allow-listed resolver": [
         "test_item_resolver::test_a283_application_closed_resolves_only_on_a_terminal_case",

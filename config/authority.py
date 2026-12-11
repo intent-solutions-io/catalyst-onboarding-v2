@@ -225,9 +225,6 @@ OWNER_COMMAND_ACTORS = frozenset(
         "owner_command:correspondence_retrust",
         "owner_command:provisioning_setup_resume",
         "owner_command:correspondence_offer_address_change",
-        # bbl.18.6: owner-only. Registered so the pair is recognised, never added to `STANDING_BACKFILL_COMMANDS`:
-        # Bob does not record an applicant's instruction.
-        "owner_command:record_applicant_instruction",
         "settle_reviewed_reply",
     }
 )

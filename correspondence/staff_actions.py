@@ -456,10 +456,12 @@ def pause_locked(
                 actor_ref=actor,
             )
         return existing, False
+    # An owner-command pause journals its actor too, so a restore keeps who paused it (the staff entry is unchanged).
+    who = {} if by == "staff" else {"actor": actor}
     journal.prepare(
         "automation_pause",
         f"pause:{application.public_ref}",
-        {"state": "paused", "by": by},
+        {"state": "paused", "by": by, **who},
     )
     row = AutomationPause.objects.create(
         subject_type="application",
@@ -478,7 +480,7 @@ def pause_locked(
     journal.record(
         "automation_pause",
         f"pause:{application.public_ref}",
-        {"state": "paused", "by": by, "phase": "done"},
+        {"state": "paused", "by": by, "phase": "done", **who},
     )
     return row, True
 
@@ -497,12 +499,17 @@ PAUSE_CAUSES = (
 SYSTEM_RESUME_REASON_MIN = 10
 
 
+OWNER_COMMAND_PREFIX = "owner_command:"
+
+
 def is_system_pause(row) -> bool:
-    # The old importer used a non-system spelling. Its pause has the same handover-review requirement.
+    # The old importer used a non-system spelling. Its pause has the same handover-review requirement. So has a pause
+    # the owner recorded for an applicant's instruction (bbl.18.6): staff do not lift it on their own.
     return (
         row.actor_ref == "import:first-generation"
         or row.actor_ref == "system"
         or row.actor_ref.startswith("system:")
+        or row.actor_ref.startswith(OWNER_COMMAND_PREFIX)
     )
 
 

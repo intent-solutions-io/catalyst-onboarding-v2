@@ -17,8 +17,10 @@ from applications.models import Application, ApplicationEvent
 from config import authority
 from correspondence import staff_actions
 from correspondence.models import ApprovedMessage, OutboundMessage
-from correspondence.roles import OPERATOR
-from provisioning import closure
+from correspondence.outbound import Refused
+from correspondence.roles import DECISION_MAKER, OPERATOR
+from correspondence.staff_items import open_item
+from provisioning import closure, instruction
 from tests.test_outbound import staff
 from tests.test_signing_reminder import (  # noqa: F401  (fixture chain and helpers)
     a,
@@ -94,6 +96,7 @@ def test_bbl186_a_dry_run_reports_counts_and_codes_and_writes_nothing(s, monkeyp
         "instruction": "withdraw",
         "stage": "agreements",
         "paused": False,
+        "identity_held": False,
         "live_unsigned_agreements": 1,
         "queued_followups": 2,
         "outcome": "would_apply",
@@ -191,6 +194,16 @@ def test_bbl186_the_staff_pause_is_unchanged_by_the_shared_step(s, monkeypatch):
         {"reason": "Checking again to be sure"},
     )
     assert len(events(app, "automation_paused")) == 1
+    from workflow import journal
+
+    assert [
+        e.data
+        for e in journal.read()
+        if e.kind == "automation_pause" and e.key == f"pause:{app.public_ref}"
+    ] == [
+        {"state": "paused", "by": "staff", "phase": "prepare"},
+        {"state": "paused", "by": "staff", "phase": "done"},
+    ]  # the staff entry carries no actor, as before
 
 
 def test_bbl186_a_withdrawal_closes_the_case_cancels_follow_ups_and_stops_the_envelope(
@@ -250,9 +263,9 @@ def test_bbl186_a_terminal_case_is_refused_and_nothing_is_written(s, monkeypatch
     assert (
         run(app, "withdraw")["outcome"] == "refused_already_closed"
     )  # the dry run says so
-    for instruction in ("withdraw", "pause"):
+    for kind in ("withdraw", "pause"):
         with pytest.raises(CommandError, match="already_closed"):
-            run(app, instruction, apply=True)
+            run(app, kind, apply=True)
     assert writes(app) == before and recorded(app) == []
 
 
@@ -348,10 +361,102 @@ def test_bbl186_the_command_is_owner_only_and_never_bobs_or_a_user(s):
         not in authority.STANDING_BACKFILL_COMMANDS
     )
     assert "catalyst_record_applicant_instruction" not in standing_backfill.COMMANDS
-    assert ACTOR in authority.OWNER_COMMAND_ACTORS
-    assert authority.registered_actor(ACTOR, "system") == (ACTOR, "system")
-    for kind in ("agent", "staff", "applicant"):  # the owner pair under another type
-        with pytest.raises(ValueError):
-            authority.registered_actor(ACTOR, kind)
     assert not ACTOR.startswith(("user:", "agent:bob:"))
     assert ACTOR != authority.actor_ref("standing_backfill")
+    assert instruction.ACTOR == ACTOR and instruction.ACTOR_TYPE == "system"
+
+
+def test_bbl186_the_actor_is_not_one_the_shared_backfill_services_accept(s):
+    """The reference is this service's own constant: `registered_actor`, which the retrust, settle, address-change and
+    password-welcome services call, refuses it under every actor type."""
+    assert ACTOR not in authority.OWNER_COMMAND_ACTORS
+    for kind in ("system", "agent", "staff", "applicant"):
+        with pytest.raises(ValueError):
+            authority.registered_actor(ACTOR, kind)
+    for ref in (
+        authority.OWNER_COMMAND_ACTORS
+    ):  # and no other owner command's reference is written here
+        assert ref != ACTOR
+
+
+def test_bbl186_a_withdrawal_is_refused_under_an_identity_hold_but_a_pause_is_not(
+    s, monkeypatch
+):
+    app = issued(s, monkeypatch)
+    open_item("identity_conflict", f"identity:{app.pk}", application=app)
+    before = writes(app)
+    dry = run(app)
+    assert dry["outcome"] == "refused_identity_hold" and dry["identity_held"] is True
+    with pytest.raises(CommandError, match="refused_identity_hold"):
+        run(app, "withdraw", apply=True)
+    assert writes(app) == before and recorded(app) == []
+    assert Application.objects.get(pk=app.pk).stage == "agreements"
+    paused = run(app, "pause", apply=True)
+    assert paused["outcome"] == "recorded" and paused["identity_held"] is True
+    assert AutomationPause.objects.filter(subject_id=app.public_ref).count() == 1
+
+
+def test_bbl186_the_printed_report_is_assessed_under_the_lock_before_the_change(
+    s, monkeypatch
+):
+    app = issued(s, monkeypatch)
+    signing_reminder.schedule_lapse(nda(app))
+    report = run(app, apply=True)
+    assert (report["stage"], report["live_unsigned_agreements"]) == ("agreements", 1)
+    assert (report["queued_followups"], report["outcome"]) == (2, "recorded")
+
+
+def test_bbl186_a_busy_case_ends_as_a_clean_lock_timeout_refusal(s, monkeypatch):
+    app = issued(s, monkeypatch)
+    monkeypatch.setattr(instruction, "LOCK_TIMEOUT", "200ms")
+    holder = s.committed.connect("app")
+    holder.execute(
+        "SELECT id FROM applications_application WHERE id = %s FOR UPDATE", [app.pk]
+    )
+    before = writes(app)
+    try:
+        with pytest.raises(CommandError, match="refused_lock_timeout"):
+            run(app, "pause", apply=True)
+    finally:
+        holder.rollback()
+        holder.close()
+    assert writes(app) == before and recorded(app) == []
+    assert (
+        run(app, "pause", apply=True)["outcome"] == "recorded"
+    )  # nothing was left held
+
+
+def test_bbl186_an_owner_recorded_pause_is_lifted_only_with_a_decision_makers_review(
+    s, monkeypatch
+):
+    app = issued(s, monkeypatch)
+    run(app, "pause", apply=True)
+    row = AutomationPause.objects.get(subject_id=app.public_ref)
+    assert staff_actions.is_system_pause(row)
+    operator = staff(s, "owner-pause-operator", OPERATOR)
+    decider = staff(s, "owner-pause-decider", OPERATOR, DECISION_MAKER)
+    with pytest.raises(Refused, match="decision_maker_review_required"):
+        staff_actions.resume(app.pk, operator, "Looks fine to me now")
+    with pytest.raises(Refused, match="reason_needed"):
+        staff_actions.resume(app.pk, decider, "ok")
+    assert AutomationPause.objects.filter(subject_id=app.public_ref).exists()
+    staff_actions.resume(app.pk, decider, "The applicant confirmed they wish to go on")
+    assert not AutomationPause.objects.filter(subject_id=app.public_ref).exists()
+    [resumed] = events(app, "automation_resumed")
+    assert resumed.data["paused_by"] == ACTOR and resumed.data["system_pause"] is True
+
+
+def test_bbl186_the_journal_keeps_who_recorded_an_owner_pause(s, monkeypatch):
+    from workflow import journal
+
+    owner_case = issued(s, monkeypatch)
+    run(owner_case, "pause", apply=True)
+    mine = [
+        e
+        for e in journal.read()
+        if e.kind == "automation_pause" and e.key == f"pause:{owner_case.public_ref}"
+    ]
+    assert [e.data for e in mine] == [
+        {"state": "paused", "by": "owner_command", "actor": ACTOR, "phase": "prepare"},
+        {"state": "paused", "by": "owner_command", "actor": ACTOR, "phase": "done"},
+    ]
