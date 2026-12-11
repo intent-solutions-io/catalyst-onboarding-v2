@@ -233,7 +233,11 @@ def test_bbl141_text_that_cannot_be_encoded_is_a_reveal_error_not_a_crash(wrappi
     )
 
 
-def test_bbl141_the_sealing_functions_hide_their_locals_from_crash_reports():
+def test_bbl141_the_sealing_functions_hide_their_locals_from_crash_reports(wrapping):
+    # Django 5.2's sensitive_variables sets the marker on the wrapper when it is first called, so call both functions
+    # here rather than depend on an earlier test having called them (hosted shards run this test first).
+    blob, token, public_id, digest = sealed()
+    reveal.open_sealed(blob, token=token, public_id=public_id, token_sha256=digest)
     for function in (reveal.seal, reveal.open_sealed):
         assert function.sensitive_variables == "__ALL__"
 
