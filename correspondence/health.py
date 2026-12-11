@@ -23,6 +23,7 @@ from .models import (
     QuestionReplyLink,
     StaffItem,
 )
+from .lifecycle import collector_freshness
 from .scheduling import REMINDER_KINDS
 from .common import DECIDABLE
 from .staff_items import unowned_human_replies
@@ -97,10 +98,7 @@ def send_health() -> dict:
 def collector_health() -> dict:
     """G1 (2B.2): a stale completed-collection watermark, blocked cursors, a broken chain (an unblocked cursor
     with no queued or running pass), and consecutive failures."""
-    stale_before = Now() - timedelta(
-        seconds=settings.CATALYST_MAIL_POLL_SECONDS
-        * settings.CATALYST_MAIL_COLLECTOR_STALE_FACTOR
-    )
+    stale_before = Now() - collector_freshness()
     cursors = MailboxCursor.objects.all()
     live = PendingAction.objects.filter(
         kind="collect", status__in=("queued", "running")

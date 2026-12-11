@@ -20,6 +20,7 @@ from django.db.models.functions import Now
 from applications.models import Application, ApplicationEvent
 from correspondence import outbound, processing, reminders, scheduling, staff_actions  # noqa: F401
 from correspondence.health import mail_behaviour_health, reminder_health
+from correspondence.lifecycle import collector_freshness
 from correspondence.models import (
     ApprovedMessage,
     MailboxCursor,
@@ -308,6 +309,9 @@ def test_p2_29_quiet_hours_wrap_midnight(settings, start, end, hour, inside):
 def test_p2_28_a_reminder_waits_for_a_complete_collection_after_its_due_time(remind):
     question, _ = sent_question(remind)
     cursor = MailboxCursor.objects.get()
+    MailboxCursor.objects.filter(pk=cursor.pk).update(
+        complete_through_at=Now() - 2 * collector_freshness()
+    )  # bbl.17: a collector really behind (beyond its freshness window), not one that is merely a poll behind the clock
     for attempt in (1, 2, 3):
         PendingAction.objects.filter(kind="remind").update(
             due_at=Now()
@@ -1745,3 +1749,296 @@ def test_bbl18_5_question_reminder_holds_for_open_reserved_item_but_the_staff_es
     resolve_item(item, code="answered", actor_ref="synthetic-staff")
     fire()
     assert states(question)[0] == ("1", "done") and len(reminder_mails(remind)) == 1
+
+
+# --- bbl.17: a healthy collector never blocks a reminder; a collector really behind still does --------------------
+
+
+@pytest.fixture
+def poll(settings):
+    """The shipped collector cadence (a 60 s poll, a stale factor of 3: a 180 s window), whatever the test settings say."""
+    settings.CATALYST_MAIL_POLL_SECONDS = 60
+    settings.CATALYST_MAIL_COLLECTOR_STALE_FACTOR = 3
+    return settings
+
+
+def claim_at_due(clock, *, watermark_before_due=40, lag=3, kind=None):
+    """Run one pass, then make the queued reminder-chain actions (all, or of `kind`) due one second ago and claim them the
+    way a worker does: the handler's clock reads `lag` seconds after the due time T, and every cursor's completed watermark
+    is `watermark_before_due` seconds before T (a healthy 60 s poll leaves the last completed pass start about 40 s back).
+    The row is therefore claimed after its due time and before any later pass has completed, the production shape that
+    `fire()` (due exactly at the watermark) hides."""
+    collect()
+    rows = PendingAction.objects.filter(
+        kind__in=[kind] if kind else scheduling.REMINDER_KINDS, status="queued"
+    )
+    rows.update(due_at=Now() - timedelta(seconds=1))
+    due = rows.order_by("id").values_list("due_at", flat=True).first()
+    MailboxCursor.objects.update(
+        complete_through_at=due - timedelta(seconds=watermark_before_due)
+    )
+    clock.now = due + timedelta(seconds=lag)
+    run_worker()
+    clock.now = None
+
+
+def collector_stale_items():
+    return StaffItem.objects.filter(reason_code="collector_stale")
+
+
+def test_bbl17_healthy_collector_does_not_defer_a_reminder_claimed_at_its_due_time(
+    remind, clock, poll
+):
+    """Due at T, claimed at T+3 s, the last completed pass started at T-40 s: the collector is healthy, so the reminder goes."""
+    question, _ = sent_question(remind)
+    claim_at_due(clock, watermark_before_due=40, lag=3)
+    assert states(question)[0] == ("1", "done")
+    assert len(reminder_mails(remind)) == 1
+    assert not collector_stale_items().exists()
+    assert actions(question)[0].last_error != "watermark_stale"
+
+
+def test_bbl17_retry_chain_never_opens_collector_stale_with_a_pass_every_poll(
+    remind, clock, poll
+):
+    # The deferral chain of production, as arithmetic: each deferral moves the due time to the claim plus the retry, the
+    # collector completes a 20 s pass every 60 s, and the row is claimed 3 s after it falls due. The watermark (a pass
+    # start) is always before the due time (so the old comparison was stale on every claim) and always inside the window.
+    collect()
+    base = reminders.db_now()
+    due = base
+    for _ in range(8):
+        claim = due + timedelta(seconds=3)
+        offset = (claim - base).total_seconds()
+        start = base + timedelta(seconds=7 + 60 * int((offset - 7 - 20) // 60))
+        MailboxCursor.objects.update(complete_through_at=start)
+        assert (
+            start < due
+        )  # `watermark < due_at`: what the retired comparison called stale
+        assert not reminders.collection_stale(due, claim)
+        due = claim + timedelta(seconds=600)
+    # And the whole chain end to end, a pass before every claim: both reminders and the escalation, no item, no deferral.
+    question, _ = sent_question(remind)
+    for expected in (
+        [("1", "done"), ("2", "queued")],
+        [("1", "done"), ("2", "done"), ("escalate", "queued")],
+        [("1", "done"), ("2", "done"), ("escalate", "done")],
+    ):
+        collect()
+        PendingAction.objects.filter(
+            kind__in=scheduling.REMINDER_KINDS, status="queued"
+        ).update(due_at=Now())  # due after the pass that just started
+        run_worker()
+        assert states(question) == expected
+    assert not collector_stale_items().exists()
+    assert not PendingAction.objects.filter(last_error="watermark_stale").exists()
+
+
+def test_bbl17_a_collector_behind_the_window_still_defers_opens_one_item_at_the_bound_and_keeps_waiting(
+    remind, clock, poll
+):
+    question, _ = sent_question(remind)
+    [row] = actions(question)
+    assert row.max_attempts == 3
+    for attempt in (1, 2):  # the bound is the third look: the first two queue no item
+        claim_at_due(clock, watermark_before_due=3600)
+        [row] = actions(question)
+        assert (row.status, row.last_error, row.attempts) == (
+            "queued",
+            "watermark_stale",
+            attempt,
+        )
+        assert not collector_stale_items().exists()
+    claim_at_due(
+        clock, watermark_before_due=3600
+    )  # the final look: one item, attempt refunded
+    [row] = actions(question)
+    assert (row.status, row.last_error, row.attempts) == (
+        "queued",
+        "watermark_stale",
+        2,
+    )
+    [item] = collector_stale_items()
+    assert item.dedupe_key == f"remind:{question.public_id}:1"
+    assert item.pending_action_id == row.pk
+    claim_at_due(
+        clock, watermark_before_due=3600
+    )  # more claims while it stays behind: still one item, still waiting
+    claim_at_due(clock, watermark_before_due=3600)
+    assert collector_stale_items().count() == 1
+    assert states(question)[0] == ("1", "queued") and reminder_mails(remind) == []
+    fire()  # a completed pass releases it: exactly one reminder
+    assert states(question)[0] == ("1", "done")
+    assert len(reminder_mails(remind)) == 1
+    assert ApprovedMessage.objects.filter(kind="reminder").count() == 1
+
+
+def test_bbl17_window_boundary(remind, poll):
+    """The oldest watermark must reach the earlier of the due time and the collector's own window before the claim."""
+    collect()
+    window = collector_freshness()
+    assert window == timedelta(
+        seconds=180
+    )  # 60 s poll times the stale factor of 3: health's definition
+    now = reminders.db_now()
+    due = now - timedelta(seconds=3)
+
+    def stale(watermark, due_at=due):
+        MailboxCursor.objects.update(complete_through_at=watermark)
+        return reminders.collection_stale(due_at, now)
+
+    assert stale(now - window) is False  # exactly at the window
+    assert stale(now - window - timedelta(seconds=1)) is True  # one second beyond it
+    assert stale(now - window + timedelta(seconds=1)) is False
+    early = now - timedelta(
+        seconds=600
+    )  # a due time older than the window: the due time is the bar
+    assert stale(early, due_at=early) is False
+    assert stale(early - timedelta(seconds=1), due_at=early) is True
+    # a call without a claim time reads the database clock
+    MailboxCursor.objects.update(complete_through_at=Now())
+    assert (
+        reminders.collection_stale(reminders.db_now() - timedelta(seconds=1)) is False
+    )
+    MailboxCursor.objects.update(complete_through_at=Now() - timedelta(hours=1))
+    assert reminders.collection_stale(reminders.db_now() - timedelta(seconds=1)) is True
+
+
+def test_bbl17_a_never_completed_or_second_cursor_keeps_the_watermark_stale(
+    remind, clock, poll
+):
+    question, _ = sent_question(remind)
+    collect()
+    MailboxCursor.objects.create(
+        mailbox_ref="applicants",
+        folder="Other",
+        state="ok",
+        complete_through_at=Now() - timedelta(hours=1),
+    )  # a second cursor with an old watermark: the MIN rule
+    due = reminders.db_now() - timedelta(seconds=1)
+    assert reminders.collection_stale(due, reminders.db_now()) is True
+    PendingAction.objects.filter(kind="remind").update(
+        due_at=Now() - timedelta(seconds=1)
+    )
+    run_worker()
+    assert actions(question)[0].last_error == "watermark_stale"
+    MailboxCursor.objects.filter(folder="Other").update(complete_through_at=Now())
+    assert reminders.collection_stale(due, reminders.db_now()) is False
+    MailboxCursor.objects.filter(folder="Other").update(
+        complete_through_at=None, state="resync"
+    )  # resyncing and never completed: stale however fresh the other watermark is
+    assert reminders.collection_stale(due, reminders.db_now()) is True
+
+
+def test_bbl17_escalation_judges_the_collector_by_its_window_too(remind, clock, poll):
+    question, _ = sent_question(remind)
+    fire()
+    fire()
+    assert states(question)[2] == ("escalate", "queued")
+    claim_at_due(
+        clock, kind="escalate_unanswered"
+    )  # healthy: due T, claimed T+3 s, watermark T-40 s
+    assert states(question)[2] == ("escalate", "done")
+    assert StaffItem.objects.filter(
+        reason_code="escalate_unanswered", dedupe_key=f"question:{question.public_id}"
+    ).exists()
+    assert not collector_stale_items().exists()
+
+
+def test_bbl17_escalation_behind_the_window_opens_one_item_at_the_bound(
+    remind, clock, poll
+):
+    question, _ = sent_question(remind)
+    fire()
+    fire()
+    for _ in range(4):
+        claim_at_due(clock, kind="escalate_unanswered", watermark_before_due=3600)
+    [escalation] = actions(question, "escalate_unanswered")
+    assert (escalation.status, escalation.last_error) == ("queued", "watermark_stale")
+    [item] = collector_stale_items()
+    assert item.dedupe_key == f"escalate_unanswered:{question.public_id}"
+    fire()
+    assert states(question)[2] == ("escalate", "done")
+
+
+def test_bbl17_lapse_is_not_blocked_by_a_healthy_collector(parity, clock, poll):
+    question, _ = sent_question(parity)
+    fire()
+    claim_at_due(clock, kind="lapse", watermark_before_due=40, lag=3)
+    assert stage(parity) == "lapsed"
+    assert len(mails(parity, LAPSE_SUBJECT)) == 1
+    assert not collector_stale_items().exists()
+
+
+def test_bbl17_lapse_behind_the_window_defers_and_opens_one_item_at_the_bound(
+    parity, clock, poll
+):
+    question, _ = sent_question(parity)
+    fire()
+    for attempt in (1, 2, 3, 4):
+        claim_at_due(clock, kind="lapse", watermark_before_due=3600)
+        [lapse] = lapse_actions()
+        assert (lapse.status, lapse.last_error) == ("queued", "watermark_stale")
+        assert collector_stale_items().count() == (0 if attempt < 3 else 1)
+    assert stage(parity) == "awaiting_answers" and mails(parity, LAPSE_SUBJECT) == []
+    assert (
+        collector_stale_items().get().dedupe_key
+        == f"lapse:question:{question.public_id}"
+    )
+    fire(kind="lapse")  # a completed pass releases it
+    assert stage(parity) == "lapsed" and len(mails(parity, LAPSE_SUBJECT)) == 1
+
+
+def test_bbl17_a_person_owed_hold_burns_no_attempt_and_opens_no_stale_item(
+    remind, clock, poll
+):
+    from correspondence.models import InboundMessage
+
+    question, _ = sent_question(remind)
+    message = InboundMessage.objects.create(
+        application=remind.app,
+        mailbox_ref="applicants",
+        derived_text="A question of my own.",
+        derived_text_sha256="1" * 64,
+        classification="human",
+        trust_decision="trusted",
+        status="awaiting_processing",
+        from_matches_verified_address=True,
+    )
+    for _ in range(
+        4
+    ):  # more looks than the bound, the collector behind the window each time
+        claim_at_due(clock, watermark_before_due=3600)
+        [action] = actions(question)
+        assert (action.status, action.last_error, action.attempts) == (
+            "queued",
+            "human_reply_pending",
+            0,
+        )
+    assert not collector_stale_items().exists()
+    InboundMessage.objects.filter(pk=message.pk).update(status="processed")
+    claim_at_due(
+        clock, watermark_before_due=3600
+    )  # the hold is gone: now the stale collector is what waits
+    assert actions(question)[0].last_error == "watermark_stale"
+
+
+def test_bbl17_an_open_collector_stale_item_does_not_hold_the_reminder_it_blocked(
+    remind, clock, poll
+):
+    from correspondence.staff_items import person_owed
+
+    question, _ = sent_question(remind)
+    for _ in range(3):
+        claim_at_due(clock, watermark_before_due=3600)
+    [item] = collector_stale_items()
+    assert item.status == "open"
+    assert person_owed(remind.app) == (
+        "",
+        "",
+    )  # internal-only: not a reason to hold the case
+    claim_at_due(clock, watermark_before_due=40)  # the collector is healthy again
+    assert states(question)[0] == ("1", "done")
+    assert len(reminder_mails(remind)) == 1
+    item.refresh_from_db()
+    assert item.status == "open"  # settling it is the resolver's job, not the handler's
