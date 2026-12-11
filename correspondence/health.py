@@ -7,6 +7,7 @@ from datetime import timedelta
 from django.conf import settings
 from django.db.models import CharField, Count, Exists, Min, OuterRef
 from django.db.models.functions import Cast, Now
+from django.utils import timezone
 
 from applications.models import TERMINAL_STAGES, ApplicationEvent
 from workflow.models import AutomationPause
@@ -24,6 +25,10 @@ from .models import (
 )
 from .scheduling import REMINDER_KINDS
 from .common import DECIDABLE
+from .staff_items import unowned_human_replies
+
+# bbl.18.5: how long a person's reply may wait with no owner before it is reported as an anomaly.
+UNOWNED_REPLY_BOUND = timedelta(hours=24)
 
 SEND_KINDS = ("send_message", "send_staff_message")
 
@@ -163,11 +168,23 @@ def reply_health() -> dict:
         .exclude(inbound_message__status=InboundMessage.Status.AWAITING_PROCESSING)
         .count(),
     }
+    # bbl.18.5: a person's reply that nothing owns (no open item, no pending question link, no work of its own) and that
+    # has waited past the bound. Counts and an age only: no case, message or sender is named.
+    cutoff = timezone.now() - UNOWNED_REPLY_BOUND
+    unowned = [
+        m for m in unowned_human_replies(open_cases_only=True) if m.received_at < cutoff
+    ]
+    report["unowned_human_replies"] = len(unowned)
+    report["oldest_unowned_human_reply_seconds"] = (
+        int((timezone.now() - min(m.received_at for m in unowned)).total_seconds())
+        if unowned
+        else None
+    )
     report["anomalies"] = sorted(
         k
         for k in ("reply_pending_without_link", "pending_link_not_awaiting")
         if report[k]
-    )
+    ) + (["unowned_human_reply"] if unowned else [])
     return report
 
 

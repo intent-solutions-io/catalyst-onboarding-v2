@@ -1346,3 +1346,36 @@ def test_company_role_follows_the_approved_template_across_an_nda_version_change
     instance = of(app, "nda").get()
     assert instance.recipients.get(who="staff").role == "APPROVER"
     assert instance.recipients.filter(required=True).count() == 2
+
+
+def test_bbl18_5_countersign_holds_on_identity_conflict(cs, monkeypatch):
+    """An identity hold that opens after the first checks is a hold on this dispatch, never an end to the countersign:
+    nothing is written at the provider, the same row looks again, and once the hold is resolved it signs once."""
+    app = issued(cs, monkeypatch)
+    real = provider.countersign
+    opened = []
+
+    def hold_opens_before_the_write(*args, **kwargs):
+        if not opened:
+            opened.append(
+                open_item("identity_conflict", "synthetic-bbl18-5", application=app)
+            )
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(provider, "countersign", hold_opens_before_the_write)
+    instance = applicant_signs(cs, app)
+    reads_now()
+    action = countersign_actions().get()
+    assert (action.status, action.last_error) == ("queued", "identity_held")
+    assert not trpc(cs, "envelope.field.sign") and not trpc(
+        cs, "recipient.completeDocumentWithToken"
+    )
+    assert not ApplicationEvent.objects.filter(
+        application=app, kind="agreement_countersigned"
+    ).exists()
+    resolve_item(opened[0], code="reviewed", actor_ref="test")
+    due_now(countersign.COUNTERSIGN)
+    run_worker()
+    assert countersign_actions().get().status == "done"
+    assert cs.fake.envelopes[instance.envelope_id]["_countersigned"] == [COMPANY]
+    assert len(trpc(cs, "recipient.completeDocumentWithToken")) == 1

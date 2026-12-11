@@ -696,3 +696,184 @@ def test_bbl2_the_real_health_report_runs_inside_the_read_only_digest(case):
     out = text.getvalue()
     assert "open case(s)" in out and "Health still active:" in out
     assert "Health check failed" not in out
+
+
+# --- bbl.18.5: a reply nothing owns is handed to a person, and queued work for the case never counts as its owner -------
+
+
+def unowned_reply(app, **overrides):
+    """A trusted human message awaiting processing, with no item, no question link and no work of its own."""
+    fields = dict(
+        application=app,
+        mailbox_ref="applicants",
+        derived_text="A question about the agreement.",
+        derived_text_sha256="1" * 64,
+        classification="human",
+        trust_decision="trusted",
+        status="awaiting_processing",
+        from_matches_verified_address=True,
+    )
+    fields.update(overrides)
+    return InboundMessage.objects.create(**fields)
+
+
+def queued_reminder(app):
+    """The signing reminder: queued for the case, pinning the agreement and never the reply."""
+    return PendingAction.objects.create(
+        kind="remind_signing",
+        subject_type="application",
+        subject_id=app.public_ref,
+        input_ref="00000000-0000-0000-0000-00000000bb18:1",
+        idempotency_key="remind_signing:00000000-0000-0000-0000-00000000bb18:1",
+    )
+
+
+def test_bbl18_5_coordinator_queued_reminder_does_not_own_orphan_reply(case):
+    env, app = case
+    message = unowned_reply(app)
+    reminder = queued_reminder(app)
+    verdict = coordinator.classify(app)
+    assert (verdict.code, verdict.kind, verdict.action) == (
+        "reply_unowned",
+        coordinator.NEXT,
+        "reown_reply",
+    )
+    # the source-evidence observers classify without the record-only action: their receipts are for discovered effects
+    assert coordinator.classify(app, record_only=False).code == "work_queued"
+    # every real owner of the reply still owns it, and a message nobody should answer is not an orphan
+    item = open_item(
+        "reply_needs_review", f"inbound:{message.public_id}", application=app
+    )
+    assert coordinator.classify(app).kind != coordinator.NEXT
+    StaffItem.objects.filter(pk=item.pk).update(status="resolved")
+    work = PendingAction.objects.create(
+        kind="process_reply",
+        subject_type="application",
+        subject_id=app.public_ref,
+        input_ref=str(message.public_id),
+        idempotency_key=f"process_reply:{message.public_id}",
+    )
+    assert coordinator.classify(app).code == "work_queued"
+    PendingAction.objects.filter(pk=work.pk).update(status="done")
+    assert coordinator.classify(app).code == "reply_unowned"
+    InboundMessage.objects.filter(pk=message.pk).update(classification="automatic")
+    assert (
+        coordinator.classify(app).code == "work_queued"
+    )  # the reminder alone, as before
+    InboundMessage.objects.filter(pk=message.pk).update(
+        classification="human", trust_decision="unverified"
+    )
+    assert (
+        coordinator.classify(app).code == "work_queued"
+    )  # an untrusted one has its own protective path
+    assert PendingAction.objects.filter(pk=reminder.pk, status="queued").exists()
+
+
+def test_bbl18_5_reown_reply_opens_one_item_then_escalates(case, monkeypatch):
+    env, app = case
+    message = unowned_reply(app)
+    queued_reminder(app)
+    sent_before = app.outbound_messages.count()
+
+    def other_work():  # everything queued for the case but the coordinator's own rows
+        return (
+            PendingAction.objects.filter(subject_id=app.public_ref)
+            .exclude(kind=coordinator.KIND)
+            .count()
+        )
+
+    work_before = other_work()
+    with transaction.atomic():
+        run_coordinator(app)
+    key = f"inbound:{message.public_id}"
+    assert (
+        StaffItem.objects.filter(
+            application=app,
+            reason_code="reply_needs_review",
+            dedupe_key=key,
+            status="open",
+        ).count()
+        == 1
+    )
+    [reopened] = ApplicationEvent.objects.filter(
+        application=app, kind="reply_review_reopened"
+    )
+    assert reopened.data == {"message": str(message.public_id)}
+    assert (reopened.actor_type, reopened.actor_ref) == (
+        "agent",
+        "agent:bob:coordinator",
+    )
+    PendingAction.objects.filter(kind="remind_signing").update(status="done")
+    assert (
+        coordinator.classify(app).kind == coordinator.STAFF
+    )  # owned by the review item
+    # sends nothing and calls no model: no new outbound row, no new work beyond the coordinator's own
+    assert app.outbound_messages.count() == sent_before
+    assert work_before == other_work()
+    # staff resolve it without a response on record: the reply stays waiting and is unowned again
+    from correspondence.staff_items import resolve_item
+
+    resolve_item(
+        StaffItem.objects.get(dedupe_key=key),
+        code="answered",
+        actor_ref="synthetic-staff",
+    )
+    assert InboundMessage.objects.get(pk=message.pk).status == "awaiting_processing"
+    assert coordinator.classify(app).code == "reply_unowned"
+    monkeypatch.setattr(coordinator, "attempted_today", lambda *args: False)
+    with transaction.atomic():
+        run_coordinator(app)
+    # the second finding does not open another review item: it escalates once, through the existing path
+    assert (
+        StaffItem.objects.filter(
+            application=app, reason_code="reply_needs_review", status="open"
+        ).count()
+        == 0
+    )
+    assert (
+        ApplicationEvent.objects.filter(
+            application=app, kind="reply_review_reopened"
+        ).count()
+        == 1
+    )
+    assert (
+        StaffItem.objects.filter(
+            application=app, reason_code="agent_operational_blocker", status="open"
+        ).count()
+        == 1
+    )
+    assert coordinator.classify(app).kind == coordinator.TECHNICAL  # owned: no loop
+
+
+def test_bbl18_5_health_reports_unowned_reply(case):
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from correspondence.health import reply_health
+
+    env, app = case
+    old = timezone.now() - timedelta(hours=25)
+    unowned_reply(
+        app, received_at=timezone.now() - timedelta(hours=1)
+    )  # too young to report
+    assert reply_health()["unowned_human_replies"] == 0
+    assert "unowned_human_reply" not in reply_health()["anomalies"]
+    aged = unowned_reply(app, received_at=old)
+    report = reply_health()
+    assert (
+        report["unowned_human_replies"] == 1
+        and report["oldest_unowned_human_reply_seconds"] >= 25 * 3600 - 5
+    )
+    assert "unowned_human_reply" in report["anomalies"]
+    assert app.reference not in json.dumps(report) and str(
+        aged.public_id
+    ) not in json.dumps(report)
+    open_item(
+        "reply_needs_review", f"inbound:{aged.public_id}", application=app
+    )  # a person owns it now
+    assert reply_health()["unowned_human_replies"] == 0
+    StaffItem.objects.filter(application=app).update(status="resolved")
+    assert reply_health()["unowned_human_replies"] == 1
+    set_stage(env, app, "withdrawn")  # a case that ended is not reported
+    assert reply_health()["unowned_human_replies"] == 0

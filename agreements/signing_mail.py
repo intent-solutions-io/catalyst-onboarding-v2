@@ -15,7 +15,10 @@ event with identifiers.
 Checks before a send, with the application and instance locked: the claim holds its lease and its key names this
 instance and series; automation is not paused (the mail waits); the agreements are not stopped and no cancel is
 requested; the instance is issued and the applicant has not signed; the recipient is still the verified address; no hard
-bounce is open (9kg.3). The provider read at send time is the last word: a recipient already SIGNED gets no link.
+bounce is open (9kg.3); the case has not ended (bbl.18.5: declined, withdrawn and closed cases are sent nothing, even where
+the envelope is still issued); and, for a reminder copy (series 1 or later, never the first delivery), no person owes the
+applicant an answer (bbl.18.5, `staff_items.person_owes_applicant`: the send waits, queued, attempt refunded). The provider
+read at send time is the last word: a recipient already SIGNED gets no link.
 
 An outbound attempt is durably reserved before SMTP. An interrupted or ambiguous dispatch holds every later
 signing-link series on this envelope for reconciliation. Once the first delivery was accepted, a separately scheduled
@@ -44,12 +47,17 @@ from django.db.models.functions import Now
 from django.views.decorators.debug import sensitive_variables
 
 from applications import notices
-from applications.models import Application
+from applications.models import TERMINAL_STAGES, Application
 from config.mail import from_header, reply_to
 from correspondence.staff_items import identity_held
 from correspondence.messages import only_duplicate_key, verified_address
 from correspondence.models import OutboundMessage
-from correspondence.staff_items import event, hard_bounce_open, open_item
+from correspondence.staff_items import (
+    event,
+    hard_bounce_open,
+    open_item,
+    person_owes_applicant,
+)
 from workflow import ledger
 from workflow.models import AutomationPause, PendingAction
 
@@ -441,6 +449,9 @@ class SendSigningLink:
                 return refuse("idempotency_key_does_not_match_the_instance")
             if settings.CATALYST_AGREEMENT_DISTRIBUTION != "service":
                 return skip("provider_distributes")
+            if application.stage in TERMINAL_STAGES:
+                # bbl.18.5: a closed, declined or withdrawn case is sent nothing, even where the envelope is still issued.
+                return skip("application_closed")
             if AutomationPause.objects.filter(
                 subject_type="application", subject_id=application.public_ref
             ).exists():
@@ -454,6 +465,14 @@ class SendSigningLink:
             applicant = instance.recipients.filter(who="applicant").first()
             if applicant is None or applicant.email != verified_address(application):
                 return refuse("recipient_changed")
+            owed = person_owes_applicant(application) if series >= 1 else ""
+            if owed:
+                # bbl.18.5: a reminder copy of the link waits while a person owes the applicant an answer, including one
+                # whose reply landed after the signing reminder queued this send. The first delivery (series 0) is
+                # never held here. No attempt is burned and nothing is recorded per look; the row carries the reason.
+                return Stop(
+                    Status.QUEUED, owed, settings.CATALYST_HARD_BOUNCE_RECHECK_SECONDS
+                )
             if identity_held(application):
                 return Stop(
                     Status.QUEUED,

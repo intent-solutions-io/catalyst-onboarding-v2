@@ -39,7 +39,7 @@ from django.db.models.functions import Coalesce, Now
 from applications.models import Application, Stage
 from config import authority
 from correspondence.models import StaffItem
-from correspondence.staff_items import event, open_item, resolve_item
+from correspondence.staff_items import event, identity_held, open_item, resolve_item
 from workflow import journal, ledger
 from workflow.models import PendingAction
 
@@ -397,6 +397,10 @@ class CountersignAgreement:
                 raise _DispatchHeld("instance_not_found")
             if not automatic() or paused(instance.application):
                 raise _DispatchHeld("automation_paused")
+            if identity_held(instance.application):
+                # bbl.18.5: a hold on the dispatch (the next worker looks again), never an `eligible` refusal, which would
+                # end the countersign for good.
+                raise _DispatchHeld("identity_held")
             reason = (
                 eligible(instance)
                 or ("" if authority.system_permitted(ACTION) else "outside_authority")
