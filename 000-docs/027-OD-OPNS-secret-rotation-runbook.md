@@ -15,7 +15,12 @@ repository.
 ## 1. Before any rotation
 
 1. Record why: routine (an interval came due) or **leak** (the value may be known to someone else). A leak follows
-   the leak column below, never the routine one.
+   the leak column below, never the routine one. Decide this before touching anything: a value that appeared in a
+   terminal, a transcript, a log or a chat is a leak even when nobody else is known to have seen it, and a leaked
+   key is never kept as a fallback (section 3).
+   Diagnostics never print secrets: print only named, non-secret settings, never loop over settings or the
+   environment by prefix or pattern, and for any name containing KEY, SECRET, TOKEN or PASSWORD print only whether
+   it is set or its length (report 142).
 2. Have the deploy state at hand: the serving image is recorded, and the stack passes
    `deploy/staging/adapters/smoke.sh`.
 3. After the rotation, run the smoke again and keep its result with the rotation's record (date, class, reason,
