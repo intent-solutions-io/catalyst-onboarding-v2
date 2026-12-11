@@ -532,8 +532,8 @@ TABLES = {
     "provisioning_credentialsetup": Table(
         selector=REQUEST,
         subject={"recipient": S("provisioning_records")},
-        secret="token_sha256",
-        other="id public_id series mode state expires_at set_attempts set_started_at completed_at created_at updated_at request_id",
+        secret="token_sha256 reveal_ciphertext",  # bbl.14.1: the sealed one-time password, NULL outside a live link series
+        other="id public_id series mode state expires_at set_attempts set_started_at completed_at revealed_at created_at updated_at request_id",
     ),
     "provisioning_provisioningattempt": Table(
         other=(

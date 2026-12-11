@@ -297,19 +297,35 @@ LIVE_SETUP = (
 )
 
 
+class CredentialSetupManager(models.Manager):
+    """Never selects the sealed password unless a caller asks for it by name (`.undefer("reveal_ciphertext")` or an
+    attribute read, which loads it lazily). Two reasons: the secret is not carried through code that has no use for it,
+    and the source observer's database role (workflow 0009) may read every column of this table except that one, so an
+    ordinary whole-row ORM read must not name it."""
+
+    def get_queryset(self):
+        return super().get_queryset().defer("reveal_ciphertext")
+
+
 class CredentialSetup(models.Model):
-    """023 sections 11.2, 11.5 and 11.7 (5B.2): one credential series for a verified mailbox, in one of two modes.
+    """023 sections 11.2, 11.5 and 11.7 (5B.2): one credential series for a verified mailbox, in one of three modes.
 
     `set_your_own` (P5-D-6, the default): a set-your-own-password invitation. The token is minted by the worker at send
     time and only its SHA-256 is stored, once. `one_time_password` (the first-generation alternative, 034 row 39): the
-    worker sets a generated password, checks it by an IMAP login and sends it in the welcome; no token exists. In both
-    the recipient is the verified external address at the moment the series was opened, and is fixed, and the password
-    is never stored anywhere: it travels only in the POST or the worker's memory and the in-process credential call.
+    worker sets a generated password, checks it by an IMAP login and sends it in the welcome; no token exists.
+    `one_time_link` (bbl.14, owner decision 2026-12-11): the worker generates and sets the password and proves it by the
+    same IMAP login, but the welcome carries a one-time, expiring link; the password is sealed under the link's own token
+    (`provisioning.reveal`) into `reveal_ciphertext`, shown once on the link's page and destroyed by the database on every
+    exit from invited and presented. Nothing selects this mode until bbl.14.4. In every mode the recipient is the
+    verified external address at the moment the series was opened, and is fixed. The password is never stored in the
+    clear anywhere: it travels only in the POST or the worker's memory and the in-process credential call, and in link
+    mode additionally as an AES-256-GCM ciphertext that the stored token hash cannot open.
     """
 
     class Mode(models.TextChoices):
         SET_YOUR_OWN = "set_your_own"
         ONE_TIME_PASSWORD = "one_time_password"
+        ONE_TIME_LINK = "one_time_link"
 
     public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     request = models.ForeignKey(
@@ -326,6 +342,11 @@ class CredentialSetup(models.Model):
     )
     recipient = models.CharField(max_length=320)
     token_sha256 = models.CharField(max_length=64, blank=True, default="")
+    # bbl.14.1: the sealed password of a one_time_link series. Written once by the worker's result write (state invited),
+    # read only by the reveal page, and set to NULL by the database on every other state (migration 0011). Older images
+    # never write either column. Never selected by default (see CredentialSetupManager).
+    reveal_ciphertext = models.BinaryField(null=True, blank=True, editable=False)
+    revealed_at = models.DateTimeField(null=True, blank=True)
     state = models.CharField(max_length=24, default="invitation_pending")
     expires_at = models.DateTimeField(null=True, blank=True)
     set_attempts = models.PositiveIntegerField(default=0)
@@ -333,6 +354,8 @@ class CredentialSetup(models.Model):
     completed_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(db_default=Now())
     updated_at = models.DateTimeField(db_default=Now())
+
+    objects = CredentialSetupManager()
 
     class Meta:
         constraints = [
@@ -353,7 +376,9 @@ class CredentialSetup(models.Model):
                 condition=Q(state__in=SETUP_STATES), name="setup_state_valid"
             ),
             models.CheckConstraint(
-                condition=Q(mode__in=["set_your_own", "one_time_password"]),
+                condition=Q(
+                    mode__in=["set_your_own", "one_time_password", "one_time_link"]
+                ),
                 name="setup_mode_valid",
             ),
             # A link series carries its token once invited; a one-time-password series never has one.
@@ -366,6 +391,18 @@ class CredentialSetup(models.Model):
             models.CheckConstraint(
                 condition=Q(state="completed") | Q(completed_at__isnull=True),
                 name="setup_completed_consistent",
+            ),
+            # bbl.14.1: the sealed password exists only on a live link series, and the reveal time only on a completed
+            # one. (The trigger of migration 0011 also nulls the ciphertext on any move out of invited or presented.)
+            models.CheckConstraint(
+                condition=Q(reveal_ciphertext__isnull=True)
+                | (Q(mode="one_time_link") & Q(state__in=["invited", "presented"])),
+                name="setup_reveal_ciphertext_live",
+            ),
+            models.CheckConstraint(
+                condition=Q(revealed_at__isnull=True)
+                | (Q(mode="one_time_link") & Q(state="completed")),
+                name="setup_revealed_consistent",
             ),
         ]
 
