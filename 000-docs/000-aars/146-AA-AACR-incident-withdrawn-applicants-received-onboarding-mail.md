@@ -10,7 +10,7 @@
 | Status | Engineering complete and merged; **not deployed**. Operational containment done; operational follow-ups and the legal matter remain open |
 
 Restricted evidence (case state before containment, the case lookup, the legal handoff draft) is kept in the owner's
-private incident store with SHA-256 digests. This report uses case references only and carries no applicant data,
+private incident store with SHA-256 digests. This report carries no case references and carries no applicant data,
 correspondence or agreement content.
 
 ## 1. Summary and business value
