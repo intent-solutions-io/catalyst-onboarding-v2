@@ -165,6 +165,10 @@ def case_explanation(application, *, mail_down=None, inspect_import_history=True
             "Provider",
             "Signing was observed; independent confirmation or custody remains",
         ),
+        "reply_unowned": (
+            "Staff",
+            "An applicant's reply awaits processing and nothing owns it; the coordinator opens one review item for a person",
+        ),
         "reply_awaiting_review": (
             "Reply processing",
             "A received reply awaits interpretation or authorized review",

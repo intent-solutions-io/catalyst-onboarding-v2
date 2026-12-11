@@ -280,7 +280,7 @@ def coordinator_evidence(action, application, effect):
             f"{coordinator.KIND}:{application.public_ref}:"
         )
     )
-    verdict = coordinator.classify(application)
+    verdict = coordinator.classify(application, record_only=False)
     require(verdict.kind == coordinator.NEXT and verdict.action == effect)
     _verified(application)
     items = set(blocking_items(application).values_list("reason_code", flat=True))

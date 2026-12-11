@@ -39,7 +39,7 @@ from django.db.models.functions import Coalesce, Now
 from applications.models import Application, Stage
 from config import authority
 from correspondence.models import StaffItem
-from correspondence.staff_items import event, open_item, resolve_item
+from correspondence.staff_items import event, identity_held, open_item, resolve_item
 from workflow import journal, ledger
 from workflow.models import PendingAction
 
@@ -386,6 +386,16 @@ class CountersignAgreement:
             ),
         )
 
+    def _identity_hold(self, claim) -> None:
+        ledger.finish(
+            claim,
+            self,
+            status=Status.QUEUED,
+            error="identity_held",
+            refund_attempt=True,
+            due_in=timedelta(seconds=settings.CATALYST_RELEASE_RECHECK_SECONDS),
+        )
+
     def _check_before_write(self, claim):
         from .handlers import onboarding_problem, paused
 
@@ -397,6 +407,10 @@ class CountersignAgreement:
                 raise _DispatchHeld("instance_not_found")
             if not automatic() or paused(instance.application):
                 raise _DispatchHeld("automation_paused")
+            if identity_held(instance.application):
+                # bbl.18.5: a hold on the dispatch (the next worker looks again), never an `eligible` refusal, which would
+                # end the countersign for good.
+                raise _DispatchHeld("identity_held")
             reason = (
                 eligible(instance)
                 or ("" if authority.system_permitted(ACTION) else "outside_authority")
@@ -423,6 +437,11 @@ class CountersignAgreement:
         )
         if reason:
             ledger.finish(claim, self, status=Status.DONE, error=reason)
+            return
+        if identity_held(instance.application):
+            # bbl.18.5: held before any provider read or journal entry, so a held case costs nothing each cycle. The same
+            # dispatch hold as `_check_before_write`: the row waits and looks again, never ends.
+            self._identity_hold(claim)
             return
         try:
             env = provider.read(
@@ -464,6 +483,10 @@ class CountersignAgreement:
                     ledger.finish(
                         claim, self, status=Status.FAILED, error="instance_not_found"
                     )
+                    return
+                if identity_held(instance.application):
+                    # a hold that opened during the read: no claim is taken and nothing is journaled
+                    self._identity_hold(claim)
                     return
                 from .handlers import onboarding_problem
 

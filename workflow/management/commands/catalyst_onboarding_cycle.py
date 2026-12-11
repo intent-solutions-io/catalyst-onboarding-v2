@@ -161,7 +161,7 @@ def _request(action):
         # The coordinator asks the guard about its verdict's action; recompute it here, and
         # only for the two pre-decision stages its discovered actions can come from.
         sources.require(app.stage in (Stage.CONTACT_VERIFIED, Stage.ASSESSING))
-        effect = coordinator.classify(app).action
+        effect = coordinator.classify(app, record_only=False).action
         sources.require(effect in sources.COORDINATOR)
     elif action.kind in continuation.KINDS:
         effect, ref, scope_action = continuation.obligation(action, app)
