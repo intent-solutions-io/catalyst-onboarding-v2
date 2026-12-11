@@ -193,6 +193,10 @@ APPROVED_MIGRATIONS = {
     ("erasure", "0008_model_handoff_evidence"),
     ("provisioning", "0009_communityaccess_communityreceipt_and_more"),
     ("provisioning", "0010_community_protection"),  # 9kg.81
+    (
+        "provisioning",
+        "0011_credential_reveal",
+    ),  # bbl.14.1: the one_time_link mode's reveal columns and trigger
     ("agreements", "0014_one_current_template"),
     ("agreements", "0015_adopted_countersign_claim"),
     ("correspondence", "0027_hold_notice"),  # bgl.24: the hold_notice kind and template

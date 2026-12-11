@@ -54,6 +54,7 @@ ACTIVATE = "provision_activate"
 # The first-generation alternative to the link (034 row 39; `provisioning.password_welcome`): one round sets a
 # generated password, checks it by an IMAP login and sends the welcome that carries it. P5-D-6 stays the default.
 OTP_WELCOME = "provision_welcome_password"
+SET_YOUR_OWN = "set_your_own"
 ONE_TIME_PASSWORD = "one_time_password"
 WELCOME_TEMPLATE = "provisioning_welcome"
 ITEM_SETUP = "provisioning_setup_needs_staff"
@@ -191,6 +192,11 @@ def open_setup(
     mode = (
         settings.CATALYST_PROVISIONING_CREDENTIAL_MODE
     )  # fixed on the row: a later switch never changes a live series
+    if mode not in (SET_YOUR_OWN, ONE_TIME_PASSWORD):
+        # bbl.14.1: `one_time_link` has no worker round or welcome yet (bbl.14.3 adds both and lifts this refusal), so
+        # a setting that reached here despite the start-up guard opens no series: fail closed, staff are told.
+        core.item(ITEM_SETUP, request)
+        return None
     setup = CredentialSetup.objects.create(
         request=request, series=series, recipient=recipient, mode=mode
     )

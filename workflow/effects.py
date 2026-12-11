@@ -182,7 +182,7 @@ REGISTRY = {
             ("custody_orphan_reaped",),
         )
     },
-    "agreements.management.commands.catalyst_custody_keys:rotate_keys": {
+    "agreements.management.commands.catalyst_custody_keys:_rotate_and_verify": {
         "journal": Site(
             JOURNALED_AFTER,
             "rotation done, appended once every live document opens under the new key",

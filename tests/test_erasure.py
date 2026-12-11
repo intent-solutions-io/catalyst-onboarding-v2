@@ -1379,8 +1379,20 @@ def test_9kg_32_the_erasure_migration_reverses_and_reapplies_and_keeps_the_rows(
             dict(owner.execute(query, [list(catalog.GUARDED_FUNCTIONS)]).fetchall())
             == before
         )  # exactly as before
+        # bbl.14.1: reversing erasure also reverses provisioning 0010 and 0011 (0011 depends on 0010, which depends on
+        # erasure 0008), so the credential setup guard returns to 0008's body: the installed body with 0011's rules
+        # swapped for 0008's, and still nothing else different.
+        reveal_migration = importlib.import_module(
+            "provisioning.migrations.0011_credential_reveal"
+        )
+        mode_migration = importlib.import_module(
+            "provisioning.migrations.0008_credential_setup_mode"
+        )
         assert all(
-            definition == catalog.without_branch(installed[name])
+            definition
+            == catalog.without_branch(installed[name]).replace(
+                reveal_migration.BODY_WITH_REVEAL, mode_migration.BODY_WITH_MODE
+            )
             for name, definition in before.items()
         )
         assert (

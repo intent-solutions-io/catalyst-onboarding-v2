@@ -532,8 +532,8 @@ TABLES = {
     "provisioning_credentialsetup": Table(
         selector=REQUEST,
         subject={"recipient": S("provisioning_records")},
-        secret="token_sha256",
-        other="id public_id series mode state expires_at set_attempts set_started_at completed_at created_at updated_at request_id",
+        secret="token_sha256 reveal_ciphertext",  # bbl.14.1: the sealed one-time password, NULL outside a live link series
+        other="id public_id series mode state expires_at set_attempts set_started_at completed_at revealed_at created_at updated_at request_id",
     ),
     "provisioning_provisioningattempt": Table(
         other=(
@@ -645,6 +645,7 @@ REFUSALS = {
     "CE009": "subject_scope_ambiguous",
     "CE010": "protective_hold",
     "CE011": "shared_derivative_review",
+    "CE012": "credential_link_outstanding",
 }
 # config.backup.RESTORE_HOLD, the row a restore writes (tests pin that the two agree): the replay variant of the erase
 # function (9kg.25) runs only while it is present, so it can never skip the refusals on a database in service.
@@ -1006,6 +1007,19 @@ def erase_sql(retention_literal: str, existing: dict, replay: bool = False) -> s
   END IF;
 """
     )
+    # bbl.14.1: a sealed one-time password is a secret the erasure must not leave behind or race. The gate exists once the
+    # schema holds the column (provisioning 0011, which rebuilds this function). The replay variant omits it: it re-applies
+    # an erasure to a restored older backup, and the post-restore review (config.post_restore.close_outstanding_links)
+    # supersedes every open series there, whose state change makes the database null the ciphertext, before anything runs.
+    if not replay and "reveal_ciphertext" in existing.get(
+        "provisioning_credentialsetup", ()
+    ):
+        gates += """  IF EXISTS (SELECT 1 FROM public.provisioning_credentialsetup s
+             JOIN public.provisioning_provisioningrequest q ON q.id = s.request_id
+             WHERE q.application_id = ANY(v_apps) AND s.reveal_ciphertext IS NOT NULL) THEN
+    RAISE EXCEPTION 'erasure: a one-time credential link is still outstanding' USING ERRCODE = 'CE012';
+  END IF;
+"""
     # bgl.14: the person and the applicant file note at Twenty, once the schema has the link table (erasure 0006). The
     # parity integration adds the person and note the first generation wrote for an imported case (bgl.16): they are at
     # Twenty whether or not v2 ever projected the case, so the owner deletes them too.
