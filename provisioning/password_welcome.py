@@ -73,9 +73,17 @@ Status = PendingAction.Status
 
 ACTION = "deliver_one_time_password"  # the config.authority action (a28.5)
 TEMPLATE = "provisioning_welcome_password"
+LINK_TEMPLATE = "provisioning_welcome_link"  # bbl.14.2: its own key, so approving a link version never changes the above
+TEMPLATE_FOR_MODE = {
+    CredentialSetup.Mode.ONE_TIME_PASSWORD: TEMPLATE,
+    CredentialSetup.Mode.ONE_TIME_LINK: LINK_TEMPLATE,
+}
 VARIABLES = frozenset(
     {"display_name", "first_name", "mailbox_address", "mailbox_username", "password"}
 )  # what a version may declare
+LINK_VARIABLES = frozenset(
+    {"display_name", "first_name", "mailbox_address", "mailbox_username", "link"}
+)  # the link welcome never carries the password itself
 PASSWORD_LENGTH = 20
 ALPHABET = string.ascii_letters + string.digits
 UNCERTAIN = ("password_set_uncertain", "welcome_send_uncertain")
@@ -103,15 +111,38 @@ def generate_password() -> str:
             return candidate
 
 
-def template_problem(version) -> str:
-    """Why the approved version cannot carry a one-time password, or "". Checked before any provider call: a welcome
-    without `$password` would set a credential nobody receives."""
+def welcome_template_key(mode) -> str:
+    """The template key of the welcome a credential series in `mode` sends (KeyError for any other mode)."""
+    return TEMPLATE_FOR_MODE[mode]
+
+
+def template_problem(version, mode=CredentialSetup.Mode.ONE_TIME_PASSWORD) -> str:
+    """Why the approved version cannot carry the credential of `mode`, or "". Checked before any provider call: a
+    password welcome without `$password` would set a credential nobody receives, and a link welcome that lacks `$link`
+    (or still carries `$password`) would either send nothing usable or put the password in the mail."""
+    if mode == CredentialSetup.Mode.ONE_TIME_LINK:
+        return _link_template_problem(version)
     if version is None:
         return "no_approved_password_welcome_template"
     declared = set(version.variables)
     if "password" not in declared:
         return "welcome_template_lacks_password"
     if not declared <= VARIABLES:
+        return "welcome_template_variable_unknown"
+    if not version.secret_bearing:
+        return "welcome_template_not_secret_bearing"
+    return ""
+
+
+def _link_template_problem(version) -> str:
+    if version is None:
+        return "no_approved_link_welcome_template"
+    declared = set(version.variables)
+    if "link" not in declared:
+        return "welcome_template_lacks_link"
+    if "password" in declared:
+        return "welcome_template_declares_password"
+    if not declared <= LINK_VARIABLES:
         return "welcome_template_variable_unknown"
     if not version.secret_bearing:
         return "welcome_template_not_secret_bearing"
