@@ -52,6 +52,7 @@ from config.mail import from_header, reply_to
 from correspondence.staff_items import identity_held
 from correspondence.messages import only_duplicate_key, verified_address
 from correspondence.models import OutboundMessage
+from correspondence.reminders import record_hold, was_held
 from correspondence.staff_items import (
     HUMAN_REPLY_PENDING,
     RESERVED_ITEM_OPEN,
@@ -514,12 +515,10 @@ class SendSigningLink:
                 envelope_expectation(instance, self.kind, claim.id),
             )
 
-    def _record_hold(self, claim) -> None:
-        from correspondence.reminders import record_hold
-
+    def _record_hold(self, claim, continuing: bool) -> None:
         application = Application.objects.filter(public_ref=claim.subject_id).first()
         if application is not None:
-            record_hold(application, claim)
+            record_hold(application, claim, continuing=continuing)
 
     def _stop(self, claim, decision: Stop, *, refund: bool = True) -> None:
         """A deferral (QUEUED) refunds the attempt when nothing was tried (a pause, a bounce, unapproved wording), and
@@ -531,6 +530,9 @@ class SendSigningLink:
                 else timedelta(seconds=decision.due_seconds)
             )
             held = decision.reason in (HUMAN_REPLY_PENDING, RESERVED_ITEM_OPEN)
+            continuing = held and was_held(
+                claim
+            )  # read before the finish writes the new reason
             ledger.finish(
                 claim,
                 self,
@@ -539,7 +541,7 @@ class SendSigningLink:
                 refund_attempt=refund,
                 due_in=due,
                 # bbl.18.5: the one event per hold episode that the production-health age of a long hold reads
-                write=(lambda: self._record_hold(claim)) if held else None,
+                write=(lambda: self._record_hold(claim, continuing)) if held else None,
             )
             return
         name = (

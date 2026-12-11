@@ -105,20 +105,43 @@ class Decision:
 HELD_FOR_PERSON = "automated_mail_held_for_person"
 
 
-def record_hold(application, claim) -> None:
-    """Inside the finishing transaction: one `automated_mail_held_for_person` event per action and hold episode. The
-    episode is the cause (`staff_items.person_owed`: the oldest waiting reply or reserved item), so a second reply or a
-    second item after the first was dealt with is a new episode with its own event, while every later look at the same
-    one writes nothing. The event's time is when the episode began (the production-health age of a long hold reads it)."""
+HOLD_REASONS = ("human_reply_pending", "reserved_item_open")
+
+
+def was_held(claim) -> bool:
+    """Whether this action's previous look ended in a hold: its row still carries a hold reason in `last_error`, which only
+    a finish writes (a claim leaves it alone). Read before the finish of the look that is deciding now."""
+    return PendingAction.objects.filter(
+        pk=claim.id, last_error__in=HOLD_REASONS
+    ).exists()
+
+
+def record_hold(application, claim, *, continuing: bool) -> None:
+    """Inside the finishing transaction: the `automated_mail_held_for_person` events of one action.
+
+    `continuing` says the previous look of this action was also a hold (`was_held`, read before the finish). The event data
+    carries the `cause` (`staff_items.person_owed`: the oldest waiting reply or reserved item) and `began`:
+
+    - an unbroken hold whose cause is unchanged writes nothing on later looks;
+    - an unbroken hold whose cause changes (a reply dealt with and a new one arrives, a reply and then an item) writes
+      one event for the new cause with `began` false: it is the same wait, a new episode of it;
+    - a hold that follows a look that was not a hold (a quiet-hours or other deferral in between) writes an event with
+      `began` true, even for a cause seen before.
+
+    The wait's age is therefore measured from the latest event with `began` true for the action: the start of the unbroken
+    hold. A hold cannot end and later start again on a row that was sent or finished, because such a row is not queued."""
     reason, cause = person_owed(application)
     if not reason:
         return
-    if ApplicationEvent.objects.filter(
-        application=application,
-        kind=HELD_FOR_PERSON,
-        data__pending_action=claim.id,
-        data__cause=cause,
-    ).exists():
+    if (
+        continuing
+        and ApplicationEvent.objects.filter(
+            application=application,
+            kind=HELD_FOR_PERSON,
+            data__pending_action=claim.id,
+            data__cause=cause,
+        ).exists()
+    ):
         return
     event(
         application,
@@ -128,6 +151,7 @@ def record_hold(application, claim) -> None:
             "pending_action": claim.id,
             "reason": reason,
             "cause": cause,
+            "began": not continuing,
         },
         actor_ref=f"pending_action:{claim.id}",
     )
@@ -139,17 +163,18 @@ def owed_hold(claim, application) -> Decision | None:
     resend waits. The deferral has the shape of an automation pause: the row stays queued, the attempt is refunded, nothing
     is sent, cancelled or marked done, and the same row looks again after `CATALYST_HARD_BOUNCE_RECHECK_SECONDS` (a person
     paces this wait, as for an open hard bounce, so an hourly look suffices and no work is burned in between). The reason
-    is on the row; one `automated_mail_held_for_person` event per action and hold episode (`record_hold`, never one per
-    look) tells the history. None when nobody owes the applicant anything."""
+    is on the row; `record_hold` writes one event per cause of an unbroken hold (never one per look), and the event that
+    began the hold is what the production-health age of a long wait reads. None when nobody owes the applicant anything."""
     reason, _ = person_owed(application)
     if not reason:
         return None
+    continuing = was_held(claim)
     return Decision(
         Status.QUEUED,
         reason,
         refund=True,
         due_in=timedelta(seconds=settings.CATALYST_HARD_BOUNCE_RECHECK_SECONDS),
-        write=lambda: record_hold(application, claim),
+        write=lambda: record_hold(application, claim, continuing=continuing),
     )
 
 

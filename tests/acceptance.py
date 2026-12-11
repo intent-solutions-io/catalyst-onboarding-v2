@@ -3281,6 +3281,11 @@ P6_SUPPORTING = {
         "test_countersign_release::test_bbl18_5_a_held_countersign_makes_no_provider_read_and_no_journal_entry",
         "test_coordinator::test_bbl18_5_health_reports_mail_held_for_a_person_longer_than_72_hours",
         "test_coordinator::test_bbl18_5_the_explanation_names_staff_as_the_owner_of_an_unowned_reply",
+        "test_coordinator::test_bbl18_5_a_hold_that_changes_cause_keeps_its_first_start",
+        "test_coordinator::test_bbl18_5_a_hold_that_ended_and_began_again_is_measured_from_the_new_start",
+        "test_signing_reminder::test_bbl18_5_the_hold_events_mark_where_an_unbroken_hold_began",
+        "test_signing_reminder::test_bbl18_5_an_open_reply_unverified_item_holds_the_reminder",
+        "test_signing_reminder::test_bbl18_5_a_trusted_message_still_received_holds_the_reminder",
     ],
     "a28.3 S1 Bob resolves moot routine staff items through a delegated allow-listed resolver": [
         "test_item_resolver::test_a283_application_closed_resolves_only_on_a_terminal_case",

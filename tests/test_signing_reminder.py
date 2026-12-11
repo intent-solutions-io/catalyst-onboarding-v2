@@ -495,6 +495,7 @@ def test_bbl18_5_remind_signing_holds_for_unprocessed_reply(service, monkeypatch
         "pending_action": reminder.pk,
         "reason": "human_reply_pending",
         "cause": f"inbound:{message.public_id}",
+        "began": True,
     }
     processed(message)
     due_now("remind_signing")
@@ -838,3 +839,76 @@ def test_bbl18_5_send_signing_link_series1_defers_for_open_reserved_item(
         PendingAction.objects.get(pk=link.pk).status == "done"
         and len(link_mails()) == sent_before + 1
     )
+
+
+def test_bbl18_5_the_hold_events_mark_where_an_unbroken_hold_began(
+    service, monkeypatch
+):
+    """A cause that changes inside one hold is `began` false; a hold after a look that was not a hold is `began` true, even
+    for a cause seen before. The health age reads the latest `began` event."""
+    from correspondence.staff_items import open_item
+
+    app = issued(service, monkeypatch)
+    instance = nda(app)
+    first = a_reply(app)
+    due_now("remind_signing")
+    due_now("remind_signing")
+    processed(first)
+    item = open_item(
+        "reply_needs_review",
+        "inbound:00000000-0000-0000-0000-00000000bb23",
+        application=app,
+    )
+    due_now(
+        "remind_signing"
+    )  # the cause changed from a reply to an item: the same wait
+    PendingAction.objects.filter(pk=reminders_for(instance)[0].pk).update(
+        last_error="quiet_hours"
+    )  # a look that was not a hold in between
+    due_now("remind_signing")
+    assert [(e.data["cause"], e.data["began"]) for e in held_events(app)] == [
+        (f"inbound:{first.public_id}", True),
+        (f"item:{item.public_id}", False),
+        (f"item:{item.public_id}", True),
+    ]
+
+
+def test_bbl18_5_an_open_reply_unverified_item_holds_the_reminder(service, monkeypatch):
+    from correspondence.staff_items import open_item
+
+    app = issued(service, monkeypatch)
+    instance = nda(app)
+    sent_before = len(link_mails())
+    a_reply(
+        app, trust="unverified"
+    )  # the message alone holds nothing; its review item does
+    open_item(
+        "reply_unverified",
+        "inbound:00000000-0000-0000-0000-00000000bb24",
+        application=app,
+    )
+    due_now("remind_signing")
+    [reminder] = reminders_for(instance)
+    assert (reminder.status, reminder.last_error, reminder.attempts) == (
+        "queued",
+        "reserved_item_open",
+        0,
+    )
+    assert len(link_mails()) == sent_before
+
+
+def test_bbl18_5_a_trusted_message_still_received_holds_the_reminder(
+    service, monkeypatch
+):
+    app = issued(service, monkeypatch)
+    instance = nda(app)
+    sent_before = len(link_mails())
+    a_reply(app, status="received")
+    due_now("remind_signing")
+    [reminder] = reminders_for(instance)
+    assert (reminder.status, reminder.last_error, reminder.attempts) == (
+        "queued",
+        "human_reply_pending",
+        0,
+    )
+    assert len(link_mails()) == sent_before

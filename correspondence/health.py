@@ -182,9 +182,10 @@ def reply_health() -> dict:
         if unowned
         else None
     )
-    # bbl.18.5: automated mail that has waited for a person longer than the bound. The age is that of the hold episode, from
-    # the `automated_mail_held_for_person` event written when it began (the latest one for the row), not from the row,
-    # which every look touches. Counts and an age only.
+    # bbl.18.5: automated mail that has waited for a person longer than the bound. The age is that of the unbroken hold: from
+    # the latest `automated_mail_held_for_person` event with `began` true for the row (reminders.record_hold), so a hold
+    # whose cause changes (a reply, then an item) keeps its first start, and a hold that follows a look that was not a hold
+    # starts again. Not the row's own times, which every look touches. Counts and an age only.
     now = timezone.now()
     held_since = []
     for row_id in PendingAction.objects.filter(
@@ -193,7 +194,9 @@ def reply_health() -> dict:
     ).values_list("pk", flat=True):
         began = (
             ApplicationEvent.objects.filter(
-                kind="automated_mail_held_for_person", data__pending_action=row_id
+                kind="automated_mail_held_for_person",
+                data__pending_action=row_id,
+                data__began=True,
             )
             .order_by("-id")
             .values_list("occurred_at", flat=True)

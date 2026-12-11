@@ -910,6 +910,7 @@ def test_bbl18_5_health_reports_mail_held_for_a_person_longer_than_72_hours(case
                 "pending_action": row.pk,
                 "reason": reason,
                 "cause": f"item:{key}",
+                "began": True,
             },
         )
         return row
@@ -933,3 +934,71 @@ def test_bbl18_5_the_explanation_names_staff_as_the_owner_of_an_unowned_reply(ca
     unowned_reply(app)
     [row] = [r for r in case_explanation(app) if r["code"] == "reply_unowned"]
     assert row["owner"] == "Staff"
+
+
+def _hold_event(app, row, hours_ago, cause, began):
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    ApplicationEvent.objects.create(
+        application=app,
+        kind="automated_mail_held_for_person",
+        actor_type="system",
+        actor_ref=f"pending_action:{row.pk}",
+        occurred_at=timezone.now() - timedelta(hours=hours_ago),
+        data={
+            "action": "remind_signing",
+            "pending_action": row.pk,
+            "reason": "reserved_item_open",
+            "cause": cause,
+            "began": began,
+        },
+    )
+
+
+def _queued_hold_row(app, key):
+    row = PendingAction.objects.create(
+        kind="remind_signing",
+        subject_type="application",
+        subject_id=app.public_ref,
+        input_ref=f"00000000-0000-0000-0000-00000000bb22:{key}",
+        idempotency_key=f"remind_signing:00000000-0000-0000-0000-00000000bb22:{key}",
+    )
+    PendingAction.objects.filter(pk=row.pk).update(
+        status="queued", last_error="reserved_item_open"
+    )
+    return row
+
+
+def test_bbl18_5_a_hold_that_changes_cause_keeps_its_first_start(case):
+    from correspondence.health import reply_health
+
+    env, app = case
+    row = _queued_hold_row(app, "a")
+    _hold_event(
+        app, row, 80, "inbound:first", began=True
+    )  # a reply held it 80 hours ago ...
+    _hold_event(
+        app, row, 5, "item:second", began=False
+    )  # ... and an item took over five hours ago
+    report = reply_health()
+    assert report["mail_held_for_person_over_72h"] == 1
+    assert report["oldest_mail_held_for_person_seconds"] >= 80 * 3600 - 5
+    assert "mail_held_for_person" in report["anomalies"]
+
+
+def test_bbl18_5_a_hold_that_ended_and_began_again_is_measured_from_the_new_start(case):
+    from correspondence.health import reply_health
+
+    env, app = case
+    row = _queued_hold_row(app, "b")
+    _hold_event(
+        app, row, 100, "item:old", began=True
+    )  # a hold 100 hours ago, then the row was not held ...
+    _hold_event(
+        app, row, 5, "item:old", began=True
+    )  # ... and a new hold began five hours ago
+    report = reply_health()
+    assert report["mail_held_for_person_over_72h"] == 0
+    assert "mail_held_for_person" not in report["anomalies"]
