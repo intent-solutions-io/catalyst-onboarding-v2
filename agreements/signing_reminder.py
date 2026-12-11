@@ -9,7 +9,9 @@ values: five days, once). `schedule` is called in the transaction that records t
 `RemindSigning` (`remind_signing`, automated, redeliverable: one fenced database transaction, no provider call) locks
 the application, then the instance, and reminds only if the envelope is still issued and unsigned, the application
 still waits in `agreements`, agreements are not stopped and automation is not paused, the applicant recipient is still
-the verified address, no hard bounce is open and it is not quiet hours. The mail itself goes through
+the verified address, no hard bounce is open and it is not quiet hours. bbl.18.5: while a person owes the applicant an
+answer (a reply of theirs awaits processing, or a reserved staff item is open: staff_items.person_owes_applicant) the
+reminder waits as it does for a pause (queued, attempt refunded, nothing sent), with one event per hold episode. The mail itself goes through
 agreements.signing_mail, the seam bead bgl.8 fills: under distribution "service" it queues the link mail once more
 (`send_signing_link`, series n); under "provider" it reports `NOT_AVAILABLE` and the reminder records that the
 applicant was not reminded (`signing_reminder_withheld`, one `signing_reminder_unavailable` staff item) and schedules
@@ -194,6 +196,11 @@ class RemindSigning:
                 refund=True,
                 due_in=timedelta(seconds=settings.CATALYST_WORKER_POLL_SECONDS),
             )
+        owed = reminders.owed_hold(
+            claim, application
+        )  # bbl.18.5 (004 J-08): a person's answer comes first
+        if owed is not None:
+            return owed
         from .handlers import onboarding_problem
 
         reason = onboarding_problem(

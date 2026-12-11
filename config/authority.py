@@ -79,6 +79,9 @@ ACTIONS = {
     "close_inactive": (Tier.ADMINISTRATIVE, "E"),
     "challenge_new_address": (Tier.ADMINISTRATIVE, "G"),
     "resume_interrupted_workflow": (Tier.ADMINISTRATIVE, "H"),
+    # bbl.18.5 (class 1, record-only): an applicant's reply that awaits processing with no owner gets one
+    # `reply_needs_review` item, once; a second finding for the same reply escalates. It sends nothing and calls no model.
+    "reown_reply": (Tier.ADMINISTRATIVE, "H"),
     "execute_recorded_admission": (Tier.ADMINISTRATIVE, "H"),
     # a28.3 S1 (slice M, owner decision 2026-12-10): a moot staff item is resolved by Bob through the allow-list in
     # `correspondence.item_resolver`; a kind outside the list, and every identity-class kind, stays with a person.

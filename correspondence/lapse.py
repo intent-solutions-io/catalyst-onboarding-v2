@@ -20,7 +20,9 @@ Two triggers schedule the `lapse` action, each under its own unique key so one c
 then the question when there is one, and lapses only if every condition still holds: the stage is the one the trigger
 waits in (`awaiting_answers` for a question, `agreements` for a signing wait); the question is still asked with no
 reply pending, or the envelope is still issued and unsigned; automation is not paused; nothing trusted came from the
-applicant since the action was scheduled; it is not quiet hours; and the completed-collection watermark is past the
+applicant since the action was scheduled; no person owes the applicant an answer (bbl.18.5: a reply awaiting processing or
+a reserved open item defers the note, as for a pause; a reply since the action was scheduled still cancels it); it is not
+quiet hours; and the completed-collection watermark is past the
 due time (016 4.1), so an uncollected reply cannot be mistaken for silence. Then, in that transaction, the stage moves
 to `lapsed` (applications.stages.transition records the stage it came from), the closing note is frozen from the
 approved `lapse_note` template and its send queued (016 A2, A3). No approved version, or no verified address, defers the
@@ -238,6 +240,11 @@ class Lapse:
             application, quiet_since(application, claim.id, row["created_at"])
         ):
             return Decision(Status.CANCELLED, "applicant_replied")
+        owed = reminders.owed_hold(
+            claim, application
+        )  # bbl.18.5: a cancel (above) wins; a held reply or item defers
+        if owed is not None:
+            return owed
         now = reminders.db_now()
         quiet = quiet_until(now)
         if (

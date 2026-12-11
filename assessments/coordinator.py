@@ -13,6 +13,10 @@ Three pieces, all deterministic (no model call here):
 - `reconcile_sweep` (ledger action, every CATALYST_RECONCILE_SECONDS) classifies every open case and queues
   `coordinate_case` for those with a next action or nothing; `catalyst_reconcile --dry-run` prints the same table.
 
+bbl.18.5: a reply that awaits processing with no owner (no open item, no pending question link, no work of its own) is
+`reply_unowned`, checked before queued work is read as ownership: Bob opens one `reply_needs_review` item for it
+(`reown_reply`, record only, in `RECORD_ONLY`), and a second finding for the same reply escalates instead of looping.
+
 Actions owned by sibling slices are reached through `CAPABILITIES`: a missing module is recorded as
 `capability_not_deployed` and changes nothing, so this loop works before those slices ship and uses them once they do.
 """
@@ -42,8 +46,11 @@ from correspondence.models import MailboxCursor, Question, StaffItem
 from correspondence.staff_items import (
     INTERNAL_ONLY,
     blocking_items,
+    event as staff_event,
     open_item,
     resolve_item,
+    technical_items,  # bbl.18.5: moved to staff_items so the reminder holds share it; still `coordinator.technical_items`
+    unowned_human_replies,
 )
 from workflow import ledger, standing_backfill
 from workflow.models import AutomationPause, PendingAction
@@ -110,13 +117,20 @@ def _open_items(application):
     return blocking_items(application)
 
 
-def classify(application, *, mail_down=None, inspect_import_history=True) -> Verdict:
-    """Primary dispatch condition. Each mutation still enforces its domain prerequisites."""
+def classify(
+    application, *, mail_down=None, inspect_import_history=True, record_only=True
+) -> Verdict:
+    """Primary dispatch condition. Each mutation still enforces its domain prerequisites.
+
+    `record_only=False` leaves out the actions that only write the case's own records (`RECORD_ONLY`: bbl.18.5's
+    `reown_reply`). The source-evidence observers ask it that way: they scope a receipt for a discovered effect, a
+    record-only action needs none, and they read under a role that cannot see correspondence."""
     return next(
         _conditions(
             application,
             mail_down=mail_down,
             inspect_import_history=inspect_import_history,
+            record_only=record_only,
         ),
         Verdict(f"unowned_{application.stage}", NONE),
     )
@@ -236,7 +250,7 @@ def _recovered_assessment(application):
     return item
 
 
-def _conditions(application, *, mail_down, inspect_import_history):
+def _conditions(application, *, mail_down, inspect_import_history, record_only=True):
     from .models import AssessmentRun
 
     stage = application.stage
@@ -358,6 +372,18 @@ def _conditions(application, *, mail_down, inspect_import_history):
                     Status.UNCERTAIN,
                 ):
                     yield Verdict("verification_send_needs_recovery", TECHNICAL)
+    if record_only and not done:
+        # bbl.18.5: queued work for the case (a reminder, say) pins its agreement, never the applicant's reply, so it must
+        # not stand in for an owner of that reply. A reply with no open item, no pending question link and no work of its
+        # own is Bob's to hand to a person, before the queued rows below are read as ownership.
+        orphans = unowned_human_replies(application)
+        if orphans:
+            yield Verdict(
+                "reply_unowned",
+                NEXT,
+                action="reown_reply",
+                detail={"replies": len(orphans)},
+            )
     if pending:
         yield Verdict("work_queued", QUEUED, detail={"kinds": pending})
     if waits:
@@ -539,6 +565,38 @@ def _continue_imported(application, claim=None):
     return "queued"
 
 
+REOWN_EVENT = "reply_review_reopened"
+
+
+def _reown_reply(application) -> str:
+    """bbl.18.5 (record only): open one `reply_needs_review` item for each reply of this case that awaits processing and
+    nothing owns, and record `reply_review_reopened` for it. A reply already reopened once is not opened again: the case
+    stays unowned, so the coordinator escalates it through its one existing path instead of looping. Sends nothing, calls
+    no model."""
+    opened = already = 0
+    for message in unowned_human_replies(application):
+        ref = str(message.public_id)
+        if application.events.filter(kind=REOWN_EVENT, data__message=ref).exists():
+            already += 1
+            continue
+        open_item("reply_needs_review", f"inbound:{ref}", application=application)
+        staff_event(
+            application,
+            REOWN_EVENT,
+            {"message": ref},
+            actor_type=ApplicationEvent.ActorType.AGENT,
+            actor_ref=ACTOR,
+        )
+        opened += 1
+    if opened:
+        return "reopened"
+    return "already_reopened" if already else "nothing_to_reopen"
+
+
+# Actions that only write the case's own records: no applicant mail, no provider call, so no onboarding-guard question
+# (an action that dispatches an effect is in CAPABILITIES and is registered in workflow.onboarding_sources).
+RECORD_ONLY = {"reown_reply": _reown_reply}
+
 # action -> callable(application) -> outcome code. Each action's authority comes from config.authority.
 CAPABILITIES = {
     "requeue_missing_assessment": _requeue_assessment,
@@ -554,6 +612,7 @@ AUTHORITY_FOR = {
     "proceed_without_claims": "proceed_without_claims",
     "continue_imported_assessment": "routine_admit",
     "reprepare_legacy_review": "reprepare_legacy_review",
+    "reown_reply": "reown_reply",
 }
 
 
@@ -598,17 +657,6 @@ def attempted_today(application, verdict) -> bool:
         .annotate(day=TruncDate("occurred_at"))
         .filter(day=TruncDate(Now()))
         .exists()
-    )
-
-
-def technical_items():
-    return (
-        Q(reason_code="agent_operational_blocker")
-        | Q(
-            reason_code="agent_outside_authority", dedupe_key__startswith="coordinator:"
-        )
-        # bbl.12: Bob's own item for a row held past the history-wait limit; the escalated one (another key) is the owner's.
-        | Q(reason_code="agent_wait_exceeded", dedupe_key__startswith="held_wait:")
     )
 
 
@@ -678,7 +726,10 @@ def coordinate(application, *, claim=None) -> Verdict:
             return classify(application)
         if attempted_today(application, verdict):
             return verdict  # nothing changed since today's attempt: no new event, no second try
-        if verdict.code != "assessment_recovery_recorded":
+        if (
+            verdict.code != "assessment_recovery_recorded"
+            and verdict.action not in RECORD_ONLY
+        ):
             from workflow import onboarding_guard
 
             reason = onboarding_guard.before_dispatch(
@@ -698,6 +749,8 @@ def coordinate(application, *, claim=None) -> Verdict:
             outcome = "reconciled"
         elif verdict.action == "continue_imported_assessment":
             outcome = _continue_imported(application, claim)
+        elif verdict.action in RECORD_ONLY:
+            outcome = RECORD_ONLY[verdict.action](application)
         else:
             outcome = CAPABILITIES[verdict.action](application)
         application.refresh_from_db()
