@@ -243,10 +243,28 @@ client when the provider reopens IMAP.
 ## 7. Every production write in this runbook
 
 Each needs the owner's go when it is done: `correspondence_retrust --apply`; `provisioning_setup_resume
---apply`; stopping and starting the worker; `catalyst_mail_cursor_start --override`; the staff restart action; any host, credential or
+--apply`; `catalyst_record_applicant_instruction --apply`; stopping and starting the worker; `catalyst_mail_cursor_start --override`; the staff restart action; any host, credential or
 environment change; any redeploy; any IMAP login to the provider; staff acknowledgements, resolutions and
 pauses. Reads of the production database and of the mailbox are not writes but are still the owner's to run
 or approve.
+
+### Recording an applicant's pause or withdrawal received outside the onboarding mailbox (WRITE; owner's go)
+
+Use `catalyst_record_applicant_instruction` when an applicant tells the owner to pause or withdraw by any route Catalyst
+does not read (the owner's own mailbox, a call, a message elsewhere). Until it is recorded, the reminders, the lapse and
+the signing mail go on. Run the dry run first (`--case <CAT-XXXX-XXXX> --instruction pause|withdraw --evidence-ref
+<locator> --received-at <ISO date> --reason "<short note>"`): it prints the stage, whether the case is paused, the live
+unsigned agreements and the queued signing follow-ups, and writes nothing. `--apply --approval-ref <reference>` then
+records it in one transaction. `pause` is the staff pause step; `withdraw` is the native closure as withdrawn (unsigned
+agreements are cancelled at the provider through the ledger, the signing reminder and lapse are cancelled, access is
+revoked, a signed agreement is left alone). The evidence reference is a locator, never message content: a value with a
+space, a newline or an at-sign is refused. The event `applicant_instruction_recorded` carries the locator, the received
+date, the approval reference and `legal_effect: not_determined`: the command decides no legal question (for example
+whether an NDA is terminated, or on what date); that stays with counsel. It sends nothing to the applicant. It is
+attributed to `owner_command:record_applicant_instruction` (never a staff account or Bob), is owner-only (it is not in
+Bob's standing backfill allow-list), and repeating the same case, instruction and locator changes nothing
+(`already_recorded`). A terminal case is refused (`already_closed`). A pause it records is an ordinary pause that staff
+can resume.
 
 ## 8. Not verified, and gaps found while writing
 
