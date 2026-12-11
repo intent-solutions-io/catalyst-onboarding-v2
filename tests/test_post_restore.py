@@ -940,6 +940,41 @@ def test_9kg_33_a_resume_after_the_backup_is_replayed_with_a_staff_event_by_the_
     )
 
 
+@pytest.mark.parametrize(
+    "actor, expected",
+    [
+        (
+            "owner_command:record_applicant_instruction",
+            "owner_command:record_applicant_instruction",
+        ),
+        ("owner_command:somebody_else", "catalyst_post_restore"),
+        ("", "catalyst_post_restore"),
+    ],
+)
+def test_bbl186_an_owner_command_pause_after_the_backup_is_replayed_with_its_actor(
+    ready, tmp_path, actor, expected
+):
+    """bbl.18.6: the journal keeps who paused; the replay recreates an owner-recorded pause under the owner command's
+    own reference (so staff cannot lift it without the review a system pause needs), accepts that reference only
+    exactly, and maps anything else to the replay's own staff-style pause as before."""
+    from correspondence import staff_actions
+
+    app = ready.app
+    journal.append(
+        "automation_pause",
+        f"pause:{app.public_ref}",
+        {"state": "paused", "by": "owner_command", "actor": actor, "phase": "done"},
+    )
+    place_hold()
+    result, report = post_restore(**with_sent(tmp_path))
+    assert result.returncode == 0, result.stderr
+    row = AutomationPause.objects.get(
+        subject_type="application", subject_id=app.public_ref
+    )
+    assert row.actor_ref == expected
+    assert staff_actions.is_system_pause(row) is (expected != "catalyst_post_restore")
+
+
 def test_9kg_33_closures_and_revocations_after_the_backup_are_replayed_and_access_is_removed_again(
     cl, monkeypatch, tmp_path
 ):

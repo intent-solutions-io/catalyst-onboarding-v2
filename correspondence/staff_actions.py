@@ -426,41 +426,63 @@ def pause(application_id: int, user, reason: str) -> AutomationPause:
     actor = actor_ref(user)
     with transaction.atomic():
         application = _lock_application(application_id)
-        existing = _pause_row(application).first()
-        if existing is not None:
+        row, _ = pause_locked(
+            application, reason, actor, ApplicationEvent.ActorType.STAFF
+        )
+    return row
+
+
+def pause_locked(
+    application,
+    reason: str,
+    actor: str,
+    actor_type,
+    by: str = "staff",
+    note_repeat: bool = True,
+) -> tuple[AutomationPause, bool]:
+    """The pause itself, inside the caller's transaction with the application locked and the reason already cleaned:
+    the staff service above and the owner's record of an applicant instruction (bbl.18.6) both run it, so the pause row,
+    the event and the journal entry are the same whoever acts. Returns the row and whether this call created it. A
+    case that is already paused keeps its row; `note_repeat` records the request as an event (staff) or not (the
+    owner's command, which records its own event)."""
+    existing = _pause_row(application).first()
+    if existing is not None:
+        if note_repeat:
             event(
                 application,
                 "automation_pause_requested_while_paused",
                 {"reason": reason},
-                actor_type=ApplicationEvent.ActorType.STAFF,
+                actor_type=actor_type,
                 actor_ref=actor,
             )
-            return existing
-        journal.prepare(
-            "automation_pause",
-            f"pause:{application.public_ref}",
-            {"state": "paused", "by": "staff"},
-        )
-        row = AutomationPause.objects.create(
-            subject_type="application",
-            subject_id=application.public_ref,
-            reason=reason,
-            actor_ref=actor,
-        )
-        # The reason lives in the append-only history too: resume deletes the pause row (2B.4 review).
-        event(
-            application,
-            "automation_paused",
-            {"by": "staff", "reason": reason},
-            actor_type=ApplicationEvent.ActorType.STAFF,
-            actor_ref=actor,
-        )
-        journal.record(
-            "automation_pause",
-            f"pause:{application.public_ref}",
-            {"state": "paused", "by": "staff", "phase": "done"},
-        )
-    return row
+        return existing, False
+    # An owner-command pause journals its actor too, so a restore keeps who paused it (the staff entry is unchanged).
+    who = {} if by == "staff" else {"actor": actor}
+    journal.prepare(
+        "automation_pause",
+        f"pause:{application.public_ref}",
+        {"state": "paused", "by": by, **who},
+    )
+    row = AutomationPause.objects.create(
+        subject_type="application",
+        subject_id=application.public_ref,
+        reason=reason,
+        actor_ref=actor,
+    )
+    # The reason lives in the append-only history too: resume deletes the pause row (2B.4 review).
+    event(
+        application,
+        "automation_paused",
+        {"by": by, "reason": reason},
+        actor_type=actor_type,
+        actor_ref=actor,
+    )
+    journal.record(
+        "automation_pause",
+        f"pause:{application.public_ref}",
+        {"state": "paused", "by": by, "phase": "done", **who},
+    )
+    return row, True
 
 
 # 9kg.2: the staff items whose cause set a system safety pause (each pause's reason is its item's reason code). A
@@ -477,12 +499,17 @@ PAUSE_CAUSES = (
 SYSTEM_RESUME_REASON_MIN = 10
 
 
+OWNER_COMMAND_PREFIX = "owner_command:"
+
+
 def is_system_pause(row) -> bool:
-    # The old importer used a non-system spelling. Its pause has the same handover-review requirement.
+    # The old importer used a non-system spelling. Its pause has the same handover-review requirement. So has a pause
+    # the owner recorded for an applicant's instruction (bbl.18.6): staff do not lift it on their own.
     return (
         row.actor_ref == "import:first-generation"
         or row.actor_ref == "system"
         or row.actor_ref.startswith("system:")
+        or row.actor_ref.startswith(OWNER_COMMAND_PREFIX)
     )
 
 
