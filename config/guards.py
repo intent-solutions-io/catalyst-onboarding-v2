@@ -1020,7 +1020,13 @@ PROVISIONING_TEST_ONLY = (
     "CATALYST_PROVISIONING_IMAP_HOST",
 )
 NAMING_POLICIES = ("first_last", "first_name")
+# bbl.14.1: `one_time_link` exists in the data model and the sealing module but is not selectable yet: the reveal page
+# it depends on arrives in bbl.14.4, which adds it here (and its welcome template and worker round arrive in 14.2 and
+# 14.3). Until then the setting refuses it, so no series can be opened in that mode.
 CREDENTIAL_MODES = ("set_your_own", "one_time_password")
+LINK_MODE = "one_time_link"
+# The process kinds that seal (worker) or open (web) a link series' password, and so need the custody wrapping key.
+LINK_MODE_KINDS = ("web", "worker")
 
 
 def provisioning_problems(settings, environ: Mapping[str, str]) -> list[str]:
@@ -1076,6 +1082,7 @@ def provisioning_problems(settings, environ: Mapping[str, str]) -> list[str]:
         problems.append(
             "CATALYST_PROVISIONING_CREDENTIAL_MODE must be set_your_own or one_time_password"
         )
+    problems += link_mode_problems(settings, _process_kind())
     if not synthetic(environment) and not parity.enabled(settings):
         for name in PROVISIONING_TEST_ONLY:
             if getattr(settings, name, ""):
@@ -1110,6 +1117,32 @@ def provisioning_problems(settings, environ: Mapping[str, str]) -> list[str]:
     if not (isinstance(limit, int) and 1 <= limit <= 9600):
         problems.append("CATALYST_PROVISIONING_SEND_LIMIT must be between 1 and 9600")
     return problems
+
+
+def link_mode_problems(settings, kind: str) -> list[str]:
+    """bbl.14.1: the one-time-link credential mode seals the generated password under a key derived from the custody
+    wrapping key (provisioning.reveal), so a web or worker process in that mode refuses to start without a valid one,
+    judged exactly as `agreements.keystore.wrapping_key` judges it (64 lower-case hex characters). Not reachable while
+    CREDENTIAL_MODES refuses the mode (bbl.14.4 makes it selectable); the fetcher, the post-restore step and the source
+    observer never hold the key (custody_key_problems) and never run the round."""
+    if (
+        getattr(settings, "CATALYST_PROVISIONING_CREDENTIAL_MODE", "") != LINK_MODE
+        or kind not in LINK_MODE_KINDS
+        or getattr(settings, "CATALYST_PROCESS_ROLE", "") in CUSTODY_KEY_DENIED_ROLES
+    ):
+        return []
+    secret = str(getattr(settings, "CATALYST_CUSTODY_WRAPPING_KEY", "") or "")
+    if not secret:
+        return [
+            "CATALYST_PROVISIONING_CREDENTIAL_MODE one_time_link needs CATALYST_CUSTODY_WRAPPING_KEY (the sealed "
+            "password's key is derived from it)"
+        ]
+    if not re.fullmatch(r"[0-9a-f]{64}", secret):
+        return [
+            "CATALYST_PROVISIONING_CREDENTIAL_MODE one_time_link needs a valid CATALYST_CUSTODY_WRAPPING_KEY "
+            "(64 lower-case hex characters)"
+        ]
+    return []
 
 
 def _live_host_problems(settings) -> list[str]:
