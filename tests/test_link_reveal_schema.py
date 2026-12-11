@@ -813,6 +813,41 @@ def test_bbl141_migration_0011_reverses_to_0010_and_returns(privileged_reset):
     assert body() == before
 
 
+def test_bbl141_the_source_grant_survives_a_reverse_and_reapply_of_the_workflow_grants(
+    privileged_reset,
+):
+    """Workflow 0009's reverse revokes the whole table for the source role, so 0011's own grant of `revealed_at`
+    must always be applied after 0009; a reverse and reapply of the graph (the erasure and release tests do this to
+    the shared test database) must not leave the observer unable to read a whole credential setup row."""
+    import importlib
+
+    from django.conf import settings as django_settings
+
+    dependencies = importlib.import_module(
+        "provisioning.migrations.0011_credential_reveal"
+    ).Migration.dependencies
+    assert ("workflow", "0009_source_role_grants") in dependencies
+    source = django_settings.CATALYST_DB_ROLES["source"]
+    owner = privileged_reset.connect("owner", autocommit=True)
+
+    def readable(column):
+        return owner.execute(
+            "SELECT has_column_privilege(%s, 'provisioning_credentialsetup', %s, 'SELECT')",
+            [source, column],
+        ).fetchone()[0]
+
+    assert readable("revealed_at") and not readable("reveal_ciphertext")
+    try:
+        manage_as_owner("migrate", "workflow", "0008", "--verbosity", "0")
+        assert not readable(
+            "mode"
+        )  # 0009's reverse did revoke the table for the observer
+    finally:
+        manage_as_owner("migrate", "--verbosity", "0")
+    assert readable("mode") and readable("revealed_at")
+    assert not readable("reveal_ciphertext")
+
+
 # --- the guard -----------------------------------------------------------------------------------------------------
 
 
@@ -1014,7 +1049,7 @@ def test_bbl141_erasure_waits_for_an_outstanding_link_series_and_proceeds_once_i
     privileged_reset, decided
 ):
     app = subject(
-        email="link-erase@example.test", name="Link Erase"
+        email="link-erase@example.test", name="Other Example"
     )  # withdrawn: otherwise erasable
     reservation = AddressReservation.objects.create(
         application=app,

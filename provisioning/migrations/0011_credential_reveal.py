@@ -157,6 +157,10 @@ class Migration(migrations.Migration):
     dependencies = [
         ("provisioning", "0010_community_protection"),
         ("erasure", "0008_model_handoff_evidence"),
+        # workflow 0009 grants the source role its columns of this table and its reverse revokes the whole table for
+        # that role (config.db_roles.revoke_all), so a reverse and reapply of the graph would otherwise run 0009 after
+        # this migration's grant and silently drop it. Ordered after 0009, this grant is always the later one.
+        ("workflow", "0009_source_role_grants"),
     ]
 
     operations = [

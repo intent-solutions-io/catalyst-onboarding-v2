@@ -3238,6 +3238,7 @@ P6_SUPPORTING = {
         "test_link_reveal_schema::test_bbl141_an_unaffected_set_your_own_series_runs_its_flow_untouched",
         "test_link_reveal_schema::test_bbl141_grants_and_the_owner_cannot_bypass_the_trigger",
         "test_link_reveal_schema::test_bbl141_migration_0011_reverses_to_0010_and_returns",
+        "test_link_reveal_schema::test_bbl141_the_source_grant_survives_a_reverse_and_reapply_of_the_workflow_grants",
         "test_link_reveal_schema::test_bbl141_the_link_mode_setting_is_still_refused_this_slice",
         "test_link_reveal_schema::test_bbl141_a_web_or_worker_in_link_mode_needs_a_valid_wrapping_key",
         "test_link_reveal_schema::test_bbl141_the_link_mode_check_passes_with_a_key_and_ignores_other_modes_and_processes",
