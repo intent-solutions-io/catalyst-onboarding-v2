@@ -11,7 +11,7 @@ from django.apps import apps
 from correspondence import messages, outbound, proofs
 from correspondence.firstgen_wording import V2_ONLY
 from correspondence.models import MessageTemplate, MessageTemplateVersion
-from correspondence.rendering import canonical_digest
+from correspondence.rendering import TemplateRefused, canonical_digest, check_version
 from provisioning import password_welcome
 from provisioning.models import CredentialSetup
 from tests.support import manage_as_owner
@@ -23,9 +23,13 @@ PASSWORD = CredentialSetup.Mode.ONE_TIME_PASSWORD
 DEFAULT_VARIABLES = ("display_name", "mailbox_address", "link")
 
 
-def version(variables=DEFAULT_VARIABLES, secret=True):
-    """An in-memory stand-in with the three fields the gate reads."""
-    return SimpleNamespace(variables=list(variables), secret_bearing=secret)
+def version(variables=DEFAULT_VARIABLES, secret=True, body_text=None):
+    """An in-memory stand-in with the fields the gate reads. By default the body places every declared variable."""
+    if body_text is None:
+        body_text = " ".join(f"${name}" for name in variables)
+    return SimpleNamespace(
+        variables=list(variables), secret_bearing=secret, body_text=body_text
+    )
 
 
 def link_template():
@@ -128,8 +132,8 @@ def test_bbl142_a_link_version_that_declares_the_link_and_not_the_password_passe
     assert password_welcome.template_problem(version(), LINK) == ""
     full = ("display_name", "first_name", "mailbox_address", "mailbox_username", "link")
     assert password_welcome.template_problem(version(full), LINK) == ""
-    assert password_welcome.LINK_VARIABLES == set(full)
-    assert password_welcome.LINK_VARIABLES == (
+    assert password_welcome.LINK_WELCOME_VARIABLES == set(full)
+    assert password_welcome.LINK_WELCOME_VARIABLES == (
         password_welcome.VARIABLES - {"password"}
     ) | {"link"}
 
@@ -160,6 +164,47 @@ def test_bbl142_a_link_welcome_may_never_carry_the_password_even_when_it_also_de
         )
         == "welcome_template_declares_password"
     )
+
+
+def test_bbl142_a_link_version_that_declares_the_link_but_never_places_it_is_refused():
+    assert (
+        password_welcome.template_problem(
+            version(
+                DEFAULT_VARIABLES, body_text="Hello $display_name, see $mailbox_address"
+            ),
+            LINK,
+        )
+        == "welcome_template_link_unused"
+    )
+
+
+@pytest.mark.parametrize(
+    ("part", "code"),
+    [
+        ("body_text", "placeholder_outside_allow_list"),
+        ("body_html", "placeholder_outside_allow_list"),
+        ("subject", "placeholder_in_subject"),
+    ],
+)
+def test_bbl142_a_link_version_with_an_undeclared_password_anywhere_is_refused_at_approval(
+    part, code
+):
+    fields = {
+        "variables": ["display_name", "link"],
+        "body_text": "Hello $display_name, open $link",
+        "body_html": "",
+        "subject": "Welcome",
+        "secret_bearing": True,
+        "template": SimpleNamespace(secret_bearing=True),
+    }
+    fields[part] = (
+        '<p><a href="$link">open</a> $password</p>'
+        if part == "body_html"
+        else fields[part] + " $password"
+    )
+    with pytest.raises(TemplateRefused) as refused:
+        check_version(SimpleNamespace(**fields))
+    assert str(refused.value) == code
 
 
 def test_bbl142_the_password_gate_is_unchanged_for_the_default_and_the_explicit_mode():

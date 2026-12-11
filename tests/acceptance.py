@@ -3262,6 +3262,8 @@ P6_SUPPORTING = {
         "test_link_welcome_template::test_bbl142_a_link_version_that_declares_the_link_and_not_the_password_passes",
         "test_link_welcome_template::test_bbl142_a_link_version_that_cannot_carry_the_link_safely_is_refused_with_its_code",
         "test_link_welcome_template::test_bbl142_a_link_welcome_may_never_carry_the_password_even_when_it_also_declares_the_link",
+        "test_link_welcome_template::test_bbl142_a_link_version_that_declares_the_link_but_never_places_it_is_refused",
+        "test_link_welcome_template::test_bbl142_a_link_version_with_an_undeclared_password_anywhere_is_refused_at_approval",
         "test_link_welcome_template::test_bbl142_the_password_gate_is_unchanged_for_the_default_and_the_explicit_mode",
         "test_link_welcome_template::test_bbl142_a_password_version_is_not_a_link_version",
         "test_link_welcome_template::test_bbl142_only_an_approved_link_version_is_current_and_the_password_key_is_untouched",

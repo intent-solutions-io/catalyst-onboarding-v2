@@ -50,7 +50,13 @@ from applications.reference import with_reference
 from config import authority
 from config.mail import from_header, reply_to
 from correspondence.outbound import current_template_version
-from correspondence.rendering import TemplateRefused, first_name, render, render_html
+from correspondence.rendering import (
+    TemplateRefused,
+    first_name,
+    placeholders,
+    render,
+    render_html,
+)
 from workflow import ledger, onboarding_guard
 from workflow.models import PendingAction
 
@@ -81,9 +87,9 @@ TEMPLATE_FOR_MODE = {
 VARIABLES = frozenset(
     {"display_name", "first_name", "mailbox_address", "mailbox_username", "password"}
 )  # what a version may declare
-LINK_VARIABLES = frozenset(
+LINK_WELCOME_VARIABLES = frozenset(
     {"display_name", "first_name", "mailbox_address", "mailbox_username", "link"}
-)  # the link welcome never carries the password itself
+)  # what a link welcome may declare; it never carries the password itself (not models.LINK_VARIABLES)
 PASSWORD_LENGTH = 20
 ALPHABET = string.ascii_letters + string.digits
 UNCERTAIN = ("password_set_uncertain", "welcome_send_uncertain")
@@ -142,10 +148,13 @@ def _link_template_problem(version) -> str:
         return "welcome_template_lacks_link"
     if "password" in declared:
         return "welcome_template_declares_password"
-    if not declared <= LINK_VARIABLES:
+    if not declared <= LINK_WELCOME_VARIABLES:
         return "welcome_template_variable_unknown"
     if not version.secret_bearing:
         return "welcome_template_not_secret_bearing"
+    # Declaring `link` is not enough: a version that never places it would send a welcome with nothing to open.
+    if "link" not in placeholders(getattr(version, "body_text", "") or ""):
+        return "welcome_template_link_unused"
     return ""
 
 
