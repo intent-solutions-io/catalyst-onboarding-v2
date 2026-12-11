@@ -181,8 +181,12 @@ EXPAND_SAFE: dict[str, str] = {
         "fixed-identity trigger with a superset (the same identity, token and settled-state refusals, the erasure "
         "branch preserved, plus the write-once reveal and the nulling of the sealed password outside invited and "
         "presented), none of which a previous image's writes can reach; grants the application role UPDATE on the two "
-        "new columns and the source role SELECT on `revealed_at` only. The choices change on `mode` is state only. "
-        "Reversing it needs no `one_time_link` row, because the narrower mode CHECK would refuse one"
+        "new columns and the source role SELECT on `revealed_at` only. The token CHECK also exempts a one_time_link "
+        "series in set_pending (a superset; no such row exists yet), and the erase function gains a refusal for a "
+        "subject with a sealed password (CE012; none exists until the mode is selectable). The choices change on "
+        "`mode` is state only. Reversing 0011 needs no `one_time_link` row, because the narrower mode CHECK would "
+        "refuse one, and it drops the two columns, so it destroys every sealed password: an image revert after later "
+        "slices create link rows needs those slices' entries here, and the applicant is reissued a link"
     ),
     "correspondence.0023_lapse_note": (
         "widens the approved-message kind CHECK and the field's choices by one value (`lapse_note`, bgl.7) and seeds an "

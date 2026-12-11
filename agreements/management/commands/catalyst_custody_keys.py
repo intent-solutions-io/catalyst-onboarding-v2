@@ -6,7 +6,7 @@ the clear before 9kg.34, and key recovery by the named holder.
     manage.py catalyst_custody_keys --migrate --confirm
     manage.py catalyst_custody_keys --recover --expect-head <identity:seq:hash | none>
     manage.py catalyst_custody_keys --reap-orphans [--confirm] [--min-age-seconds N]
-    manage.py catalyst_custody_keys --rotate --expect-head <identity:seq:hash | none>
+    manage.py catalyst_custody_keys --rotate --expect-head <identity:seq:hash | none> [--supersede-link-series]
     manage.py catalyst_custody_keys --retire-old-key <old key id> --expect-head <identity:seq:hash | none>
 
 - `--provision`: the one step that creates the key directory and its mirror (0700) and writes each one's
@@ -40,7 +40,11 @@ the clear before 9kg.34, and key recovery by the named holder.
   interrupted run is finished by running it again: every copy is under the current key or the next one, and both are
   still held. Only when every key is rewrapped and every live document opens does it journal `custody_rotation`
   `done`. Then the owner makes the next key the current one (the secret file and the escrow), restarts the services
-  and removes the next-key file.
+  and removes the next-key file. One-time-link credential series (bbl.14) are sealed under a key derived from the
+  wrapping key, so a rotation would strand every outstanding one: it refuses (`link_series_outstanding`) while any
+  series holds a sealed password. `--supersede-link-series` supersedes those series in the same transaction as the
+  rotation (the database then destroys their ciphertext; staff reissue the links) and prints only their count
+  (`link_series_superseded`); a rotation that fails part way supersedes none.
 - `--retire-old-key <id>` (9kg.69): after the owner destroyed the old wrapping key everywhere, the escrow copy included,
   check that no key file is still under it and every live key opens under the current one, and journal the
   retirement. The old key's id is the `from_key` that `--rotate` printed.
@@ -56,6 +60,7 @@ import time
 
 from django.core.management.base import BaseCommand
 from django.db import IntegrityError, connection, transaction
+from django.db.models.functions import Now
 
 from agreements import custody_policy, keystore, storage
 from agreements.models import CustodyEnvelope, StoredDocument
@@ -101,6 +106,11 @@ class Command(BaseCommand):
             help="record that the old wrapping key (by id) is destroyed",
         )
         parser.add_argument(
+            "--supersede-link-series",
+            action="store_true",
+            help="--rotate: supersede every outstanding one-time-link series instead of refusing",
+        )
+        parser.add_argument(
             "--confirm",
             action="store_true",
             help="required with --migrate; acts with --reap-orphans",
@@ -142,10 +152,13 @@ class Command(BaseCommand):
         confirm,
         min_age_seconds,
         expect_head,
+        supersede_link_series=False,
         **options,
     ):
         if runtime.process_kind() in runtime.ENFORCED_KINDS:
             self.refuse("not_a_management_process")
+        if supersede_link_series and not rotate:
+            self.refuse("supersede_link_series_needs_rotate")
         try:
             if provision:
                 self.emit(keystore.provision(), True)
@@ -166,7 +179,7 @@ class Command(BaseCommand):
                 if not expect_head:
                     self.refuse("expect_head_required")
                 if rotate:
-                    report = rotate_keys(expect_head)
+                    report = rotate_keys(expect_head, supersede_link_series)
                     self.emit(report, report["documents_failed"] == 0)
                 else:
                     self.emit(keystore.retire(retire_old_key, expect_head), True)
@@ -400,11 +413,18 @@ def reap(confirm: bool, min_age: int) -> dict:
     return report
 
 
-def rotate_keys(expected_head: str) -> dict:
+def rotate_keys(expected_head: str, supersede_link_series: bool = False) -> dict:
     """9kg.69: rewrap (agreements.keystore.rotate), then open every live document under the next key and check its
-    hash; `custody_rotation` `done` is journaled only when all of them open. One rotation or migration at a time."""
+    hash; `custody_rotation` `done` is journaled only when all of them open. One rotation or migration at a time.
+
+    bbl.14: a one-time-link series holds its password sealed under a key derived from the wrapping key
+    (provisioning.reveal), which a rotation changes. While any series holds a sealed password the rotation refuses
+    (`link_series_outstanding`), unless `supersede_link_series` is given: those series are then superseded inside the
+    transaction that wraps the rotation (the database destroys each ciphertext on that state change), so a rotation
+    that raises leaves them as they were, and the report carries only their count."""
     from django.conf import settings
 
+    from provisioning.models import CredentialSetup
     from workflow import journal
 
     with connection.cursor() as cursor:
@@ -412,47 +432,64 @@ def rotate_keys(expected_head: str) -> dict:
         if not cursor.fetchone()[0]:
             raise keystore.KeyStoreError("custody_operation_in_progress")
     try:
-        report = keystore.rotate(expected_head)
-        destroyed = keystore.journaled_destroyed(verify=True)
-        current = settings.CATALYST_CUSTODY_WRAPPING_KEY
-        settings.CATALYST_CUSTODY_WRAPPING_KEY = (
-            settings.CATALYST_CUSTODY_NEXT_WRAPPING_KEY
-        )  # verify under the next key
-        report.update(documents_opened=0, documents_failed=0)
-        try:
-            for envelope in CustodyEnvelope.objects.select_related("document").order_by(
-                "id"
-            ):
-                if envelope.key_ref in destroyed:
-                    continue
-                document = envelope.document
-                try:
-                    storage.read(
-                        document.storage_key, document.sha256, document.size, envelope
-                    )
-                    report["documents_opened"] += 1
-                except storage.StorageError:
-                    report["documents_failed"] += 1
-        finally:
-            settings.CATALYST_CUSTODY_WRAPPING_KEY = current
-        if not report["documents_failed"]:
-            key = f"custody_rotation:{report['from_key']}:{report['to_key']}"
-            if (
-                journal.append(
-                    "custody_rotation",
-                    key,
-                    {
-                        "from_key": report["from_key"],
-                        "to_key": report["to_key"],
-                        "keys": report["keys"],
-                        "documents": report["documents_opened"],
-                        "phase": "done",
-                    },
-                )
-                is None
-            ):
-                raise keystore.KeyStoreError("journal_unavailable")
-        return report
+        with transaction.atomic():
+            armed = CredentialSetup.objects.select_for_update().filter(
+                reveal_ciphertext__isnull=False
+            )
+            superseded = 0
+            if armed.exists():
+                if not supersede_link_series:
+                    raise keystore.KeyStoreError("link_series_outstanding")
+                superseded = CredentialSetup.objects.filter(
+                    pk__in=list(armed.values_list("pk", flat=True))
+                ).update(state="superseded", updated_at=Now())
+            report = _rotate_and_verify(expected_head, settings, journal)
+            report["link_series_superseded"] = superseded
+            return report
     finally:
         with connection.cursor() as cursor:
             cursor.execute("SELECT pg_advisory_unlock(%s)", [MIGRATE_LOCK])
+
+
+def _rotate_and_verify(expected_head: str, settings, journal) -> dict:
+    report = keystore.rotate(expected_head)
+    destroyed = keystore.journaled_destroyed(verify=True)
+    current = settings.CATALYST_CUSTODY_WRAPPING_KEY
+    settings.CATALYST_CUSTODY_WRAPPING_KEY = (
+        settings.CATALYST_CUSTODY_NEXT_WRAPPING_KEY
+    )  # verify under the next key
+    report.update(documents_opened=0, documents_failed=0)
+    try:
+        for envelope in CustodyEnvelope.objects.select_related("document").order_by(
+            "id"
+        ):
+            if envelope.key_ref in destroyed:
+                continue
+            document = envelope.document
+            try:
+                storage.read(
+                    document.storage_key, document.sha256, document.size, envelope
+                )
+                report["documents_opened"] += 1
+            except storage.StorageError:
+                report["documents_failed"] += 1
+    finally:
+        settings.CATALYST_CUSTODY_WRAPPING_KEY = current
+    if not report["documents_failed"]:
+        key = f"custody_rotation:{report['from_key']}:{report['to_key']}"
+        if (
+            journal.append(
+                "custody_rotation",
+                key,
+                {
+                    "from_key": report["from_key"],
+                    "to_key": report["to_key"],
+                    "keys": report["keys"],
+                    "documents": report["documents_opened"],
+                    "phase": "done",
+                },
+            )
+            is None
+        ):
+            raise keystore.KeyStoreError("journal_unavailable")
+    return report

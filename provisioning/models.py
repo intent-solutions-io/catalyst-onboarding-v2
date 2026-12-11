@@ -381,9 +381,12 @@ class CredentialSetup(models.Model):
                 ),
                 name="setup_mode_valid",
             ),
-            # A link series carries its token once invited; a one-time-password series never has one.
+            # A link series carries its token once invited; a one-time-password series never has one. A one_time_link
+            # series is also exempt in set_pending (bbl.14.1): the worker commits set_pending before any token exists
+            # (password_welcome), so a timed-out round can be swept; the token and expiry arrive with `invited`.
             models.CheckConstraint(
                 condition=Q(mode="one_time_password")
+                | (Q(mode="one_time_link") & Q(state="set_pending"))
                 | ~Q(state__in=["invited", "presented", "set_pending", "completed"])
                 | (~Q(token_sha256="") & Q(expires_at__isnull=False)),
                 name="setup_invited_has_token",

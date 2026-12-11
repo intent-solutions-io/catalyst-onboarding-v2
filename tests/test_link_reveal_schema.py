@@ -12,14 +12,18 @@ from types import SimpleNamespace
 
 import pytest
 from django.core import mail
+from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.db import DatabaseError, transaction
 from django.db.models.functions import Now
 from django.utils import timezone
 from psycopg import errors
 
+from agreements import keystore
 from applications.models import Application
 from config import guards, runtime
-from erasure import catalog
+from correspondence.models import StaffItem
+from erasure import catalog, service
 from provisioning import core, credentials, reveal
 from provisioning.models import (
     AddressReservation,
@@ -40,13 +44,23 @@ from tests.test_provisioning import (  # noqa: F401  (fixture chain and helpers)
     run_worker,
     tls,
 )
+from tests.test_custody_encryption import command, custody  # noqa: F401  (fixture)
+from tests.test_custody_rotation import documents, head, wrapped_ids
+from tests.test_erasure import decided, erase, subject  # noqa: F401
 from tests.test_parity_mxroute import mx  # noqa: F401
+from workflow import journal
 from workflow.models import PendingAction
 
 PASSWORD = "Synthetic-Pass-0042x"  # gitleaks:allow (synthetic; never a real credential)
 WRAPPING = "ab" * 31 + "cd"  # 64 lower-case hex, synthetic
 OTHER_WRAPPING = "12" * 31 + "ef"
 LINK_STATES = ("invited", "presented")
+
+
+@pytest.fixture(autouse=True)
+def keep_the_declared_process_kind(monkeypatch):
+    """The worker command declares the process a worker for good; give the next test the kind this one found."""
+    monkeypatch.setitem(runtime._declared, "kind", runtime.process_kind())
 
 
 @pytest.fixture
@@ -107,10 +121,13 @@ def code_of(call):
 
 def test_bbl141_the_wrong_token_or_a_different_key_does_not_open_it(wrapping, settings):
     blob, token, pid, digest = sealed()
+    wrong = secrets.token_urlsafe(
+        32
+    )  # a self-consistent pair that is not the sealed one
     assert (
         code_of(
             lambda: reveal.open_sealed(
-                blob, token=token + "x", public_id=pid, token_sha256=digest
+                blob, token=wrong, public_id=pid, token_sha256=sha(wrong)
             )
         )
         == "reveal_decrypt_failed"
@@ -137,14 +154,116 @@ def test_bbl141_a_ciphertext_moved_to_another_row_or_token_does_not_open(wrappin
         )
         == "reveal_decrypt_failed"
     )
-    # The row's token hash was replaced (a reissue): the old ciphertext does not authenticate against the new hash.
+    # A reissue replaces the token and its hash on the row: the old ciphertext does not open under the new pair.
+    renewed = secrets.token_urlsafe(32)
     assert (
         code_of(
             lambda: reveal.open_sealed(
-                blob, token=token, public_id=pid, token_sha256=sha("another")
+                blob, token=renewed, public_id=pid, token_sha256=sha(renewed)
             )
         )
         == "reveal_decrypt_failed"
+    )
+
+
+def test_bbl141_a_token_that_does_not_hash_to_the_rows_digest_is_refused_before_any_key_is_derived(
+    wrapping, monkeypatch
+):
+    blob, token, pid, digest = sealed()
+    derived = []
+    monkeypatch.setattr(reveal, "_row_key", lambda *a: derived.append(a))
+    for bad_token, bad_digest in (
+        (token, sha("another")),  # a different row hash
+        (token + "x", digest),  # a different token
+        (token, digest.upper()),  # not the lower-case hex the row stores
+        (token, digest[:-1]),
+        (
+            token[:42],
+            sha(token[:42]),
+        ),  # self-consistent but shorter than anything we mint
+        ("", sha("")),
+        (None, digest),
+        (token, None),
+    ):
+        assert (
+            code_of(
+                lambda: reveal.open_sealed(
+                    blob, token=bad_token, public_id=pid, token_sha256=bad_digest
+                )
+            )
+            == "reveal_token_mismatch"
+        )
+        assert (
+            code_of(
+                lambda: reveal.seal(
+                    PASSWORD, token=bad_token, public_id=pid, token_sha256=bad_digest
+                )
+            )
+            == "reveal_token_mismatch"
+        )
+    assert derived == []
+
+
+def test_bbl141_text_that_cannot_be_encoded_is_a_reveal_error_not_a_crash(wrapping):
+    blob, token, pid, digest = sealed()
+    lone = "\ud800" * 43  # a lone surrogate cannot be encoded as UTF-8
+    assert (
+        code_of(
+            lambda: reveal.seal(
+                PASSWORD, token=lone, public_id=pid, token_sha256=digest
+            )
+        )
+        == "reveal_token_mismatch"
+    )
+    assert (
+        code_of(
+            lambda: reveal.seal(
+                "pass\ud800word", token=token, public_id=pid, token_sha256=digest
+            )
+        )
+        == "reveal_blob_invalid"
+    )
+    assert (
+        code_of(
+            lambda: reveal.open_sealed(
+                blob, token=token, public_id="\u00e9", token_sha256=digest
+            )
+        )
+        == "reveal_key_unavailable"
+    )
+
+
+def test_bbl141_the_sealing_functions_hide_their_locals_from_crash_reports():
+    for function in (reveal.seal, reveal.open_sealed):
+        assert function.sensitive_variables == "__ALL__"
+
+
+KNOWN_TOKEN = "Zm9vYmFy" * 6
+KNOWN_ROW = uuid.UUID("00000000-0000-4000-8000-000000000001")
+KNOWN_BLOB = (  # derived independently of this module from the construction in its docstring
+    "01000102030405060708090a0bcdc1b1a2ecaf057d77a0a2f6eb292af0d0ff7f9d64be0e9ad1659e3d6e09372b55624dfd"
+)
+
+
+def test_bbl141_a_known_answer_pins_the_key_derivation_labels_and_associated_data(
+    wrapping, monkeypatch
+):
+    """A refactor of the HKDF labels, salt order or AAD would strand every live link: this fails the build instead."""
+    monkeypatch.setattr(reveal, "_nonce", lambda: bytes(range(12)))
+    digest = sha(KNOWN_TOKEN)
+    assert digest == "9a9af8bb4d263986a4a8a8888fd23e6b3111ce97fbe667e10fb175120e726460"
+    made = reveal.seal(
+        PASSWORD, token=KNOWN_TOKEN, public_id=KNOWN_ROW, token_sha256=digest
+    )
+    assert made.hex() == KNOWN_BLOB
+    assert (
+        reveal.open_sealed(
+            bytes.fromhex(KNOWN_BLOB),
+            token=KNOWN_TOKEN,
+            public_id=KNOWN_ROW,
+            token_sha256=digest,
+        )
+        == PASSWORD
     )
 
 
@@ -194,20 +313,37 @@ def test_bbl141_a_tampered_or_malformed_blob_does_not_open(wrapping):
 def test_bbl141_a_reader_of_the_database_alone_cannot_open_it(wrapping):
     """What a database or backup reader holds: the public id, the token's SHA-256 and the ciphertext. The key needs the
     unhashed token, so the hash (or any guess built from the row) opens nothing, and neither does the wrapping key
-    alone with no token."""
+    alone with no token. A guess is tried with a digest that matches it, so the digest check is not what stops it."""
     blob, token, pid, digest = sealed()
-    for guess in (digest, digest[:43], str(pid), "", WRAPPING):
-        code = code_of(
-            lambda: reveal.open_sealed(
-                blob, token=guess, public_id=pid, token_sha256=digest
+    for guess in (
+        digest,
+        digest + digest[:-21],
+        str(pid) * 2,
+        WRAPPING + WRAPPING[:-21],
+    ):
+        assert len(guess) >= reveal.MIN_TOKEN_CHARS
+        assert (
+            code_of(
+                lambda: reveal.open_sealed(
+                    blob, token=guess, public_id=pid, token_sha256=sha(guess)
+                )
             )
+            == "reveal_decrypt_failed"
         )
-        assert code in ("reveal_decrypt_failed", "reveal_key_unavailable")
+        assert (  # offered with the row's own digest it is refused outright
+            code_of(
+                lambda: reveal.open_sealed(
+                    blob, token=guess, public_id=pid, token_sha256=digest
+                )
+            )
+            == "reveal_token_mismatch"
+        )
     assert PASSWORD not in repr(blob)
 
 
 def test_bbl141_unusable_inputs_to_seal_are_refused_without_echoing_them(wrapping):
-    token, pid = "t" * 40, uuid.uuid4()
+    token = secrets.token_urlsafe(32)
+    pid = uuid.uuid4()
     for password in ("", None, "x" * 300):
         assert (
             code_of(
@@ -220,18 +356,10 @@ def test_bbl141_unusable_inputs_to_seal_are_refused_without_echoing_them(wrappin
     assert (
         code_of(
             lambda: reveal.seal(
-                PASSWORD, token="", public_id=pid, token_sha256=sha(token)
-            )
-        )
-        == "reveal_key_unavailable"
-    )
-    assert (
-        code_of(
-            lambda: reveal.seal(
                 PASSWORD, token=token, public_id=pid, token_sha256="short"
             )
         )
-        == "reveal_key_unavailable"
+        == "reveal_token_mismatch"
     )
 
 
@@ -495,6 +623,83 @@ def test_bbl141_revealed_at_is_written_once():
 
 
 @pytest.mark.django_db
+def test_bbl141_revealed_at_is_set_only_by_the_update_that_completes_a_live_series():
+    now = timezone.now()
+    for state in ("invited", "presented"):
+        live = setup_row(state=state, ciphertext=blob())
+        with refused("written once"):  # in place, without completing
+            update(live, revealed_at=now)
+        assert update(live, state="completed", completed_at=now, revealed_at=now) == 1
+    # A series that completed without being revealed cannot be marked revealed afterwards.
+    unrevealed = setup_row(state="invited", ciphertext=blob())
+    update(unrevealed, state="completed", completed_at=now)
+    with refused("written once"):
+        update(unrevealed, revealed_at=now)
+    # Nor can a series leave through any other state carrying one (the CHECK, then the trigger, hold it).
+    for end in ("expired", "superseded", "cancelled"):
+        row = setup_row(state="invited", ciphertext=blob())
+        with refused():
+            update(row, state=end, revealed_at=now)
+    pending = setup_row(state="invitation_pending")
+    with refused("written once"):
+        update(pending, revealed_at=now)
+
+
+@pytest.mark.django_db
+def test_bbl141_the_workers_sequence_runs_from_a_token_less_series_to_a_live_link():
+    """The worker commits set_pending before any token exists (password_welcome), then writes the token, the expiry and
+    the sealed password in one UPDATE to invited. The helper's token pre-fill is deliberately not used."""
+    row = setup_row(state="invitation_pending")
+    assert row.token_sha256 == "" and row.expires_at is None
+    assert update(row, state="set_pending", set_started_at=Now(), set_attempts=1) == 1
+    swept = CredentialSetup.objects.get(pk=row.pk)
+    assert (swept.state, swept.token_sha256) == (
+        "set_pending",
+        "",
+    )  # a timed-out round can still be swept
+    token = secrets.token_urlsafe(32)
+    assert (
+        update(
+            row,
+            state="invited",
+            token_sha256=sha(token),
+            expires_at=timezone.now() + timedelta(hours=1),
+            reveal_ciphertext=blob(1),
+        )
+        == 1
+    )
+    live = CredentialSetup.objects.get(pk=row.pk)
+    assert (live.state, live.token_sha256) == ("invited", sha(token))
+    assert stored(row) == blob(1)
+    # The recovery the sweep depends on: a set_pending series with no token can still be superseded or made uncertain.
+    stuck = setup_row(state="invitation_pending")
+    update(stuck, state="set_pending")
+    assert update(stuck, state="set_uncertain") == 1
+
+
+@pytest.mark.django_db
+def test_bbl141_the_token_less_set_pending_exemption_is_only_for_a_link_series():
+    for mode in ("set_your_own", "one_time_password"):
+        row = setup_row(mode=mode, state="invitation_pending")
+        if mode == "set_your_own":
+            with refused("setup_invited_has_token"):
+                update(row, state="set_pending")
+        else:
+            assert (
+                update(row, state="set_pending") == 1
+            )  # the password mode never had one (0008)
+    link = setup_row(state="invitation_pending")
+    update(link, state="set_pending")
+    for end in ("invited", "completed"):
+        with refused("setup_invited_has_token"):
+            update(
+                link, state=end
+            )  # no token and expiry: the live and completed states still need them
+    with refused("setup_invited_has_token"):
+        update(link, state="invited", reveal_ciphertext=blob())
+
+
+@pytest.mark.django_db
 def test_bbl141_the_earlier_rules_of_the_trigger_still_hold_for_every_mode():
     for mode in ("set_your_own", "one_time_password", "one_time_link"):
         row = setup_row(mode=mode, state="invited", token_sha256=sha("fixed-" + mode))
@@ -694,38 +899,251 @@ def test_bbl141_the_link_mode_check_is_wired_into_the_provisioning_guard(
 # --- the password-bearing path refuses a link series --------------------------------------------------------------
 
 
-def test_bbl141_a_link_series_never_takes_the_plaintext_password_welcome(
-    otp, monkeypatch, settings, wrapping
-):
-    """Even if a one-time-password welcome action were queued for a link series, the handler refuses it before it
-    sets a password or sends anything: the check is equality with the one-time-password mode, not 'a worker mode'."""
+def link_series_for(otp, monkeypatch):
+    """An approved mailbox whose own one-time-password series is cancelled and replaced, by direct insert (open_setup
+    refuses the mode), by a link series with no token: what a later slice's opener would leave."""
     password_template(otp)
     enqueue = core.enqueue
-
-    def hold_invitation(kind, request, key, **kwargs):
-        if kind in (credentials.INVITE, credentials.OTP_WELCOME):
-            kwargs["due_in"] = timedelta(days=1)
-        return enqueue(kind, request, key, **kwargs)
-
-    monkeypatch.setattr(core, "enqueue", hold_invitation)
-    settings.CATALYST_PROVISIONING_CREDENTIAL_MODE = (
-        "one_time_link"  # past the start-up guard, which tests skip
+    held = (credentials.INVITE, credentials.OTP_WELCOME)
+    monkeypatch.setattr(
+        core,
+        "enqueue",
+        lambda kind, request, key, **kw: enqueue(
+            kind,
+            request,
+            key,
+            **({**kw, "due_in": timedelta(days=1)} if kind in held else kw),
+        ),
     )
     app, request = approved(otp, monkeypatch)
     run_worker()
-    setup = CredentialSetup.objects.get(request=request)
-    assert (setup.mode, setup.state) == ("one_time_link", "invitation_pending")
     monkeypatch.setattr(core, "enqueue", enqueue)
-    action = core.enqueue(
-        credentials.OTP_WELCOME, request, f"otp_welcome:{setup.public_id}:0"
+    first = CredentialSetup.objects.get(request=request)
+    update(first, state="cancelled")
+    link = CredentialSetup.objects.create(
+        request=request,
+        series=1,
+        recipient=first.recipient,
+        mode="one_time_link",
     )
+    return app, request, link
+
+
+def test_bbl141_a_link_series_never_takes_the_plaintext_password_welcome(
+    otp, monkeypatch
+):
+    """Even if a one-time-password welcome action were queued for a link series, the handler refuses it before it
+    sets a password or sends anything: the check is equality with the one-time-password mode, not 'a worker mode'."""
+    app, request, link = link_series_for(otp, monkeypatch)
+    welcome_ref = f"otp_welcome:{link.public_id}:1"
+    core.enqueue(credentials.OTP_WELCOME, request, welcome_ref)
     calls_before = len(otp.stub.calls)
     mails_before = len(mail.outbox)
     run_worker()
-    action = PendingAction.objects.get(kind=credentials.OTP_WELCOME)
+    action = PendingAction.objects.get(
+        kind=credentials.OTP_WELCOME,
+        idempotency_key=welcome_ref,  # gitleaks:allow (a synthetic action reference)
+    )
     assert (action.status, action.last_error) == ("done", "nothing_to_send")
     assert (
         len(otp.stub.calls) == calls_before
     )  # no password was set and the host was not called
     assert len(mail.outbox) == mails_before
-    assert CredentialSetup.objects.get(pk=setup.pk).state == "invitation_pending"
+    assert CredentialSetup.objects.get(pk=link.pk).state == "invitation_pending"
+
+
+def test_bbl141_opening_a_series_in_link_mode_is_refused_and_leaves_no_row(
+    otp, monkeypatch, settings
+):
+    """The start-up guard refuses the setting; if one reached open_setup anyway it fails closed until bbl.14.3."""
+    password_template(otp)
+    settings.CATALYST_PROVISIONING_CREDENTIAL_MODE = "one_time_link"
+    app, request = approved(otp, monkeypatch)
+    run_worker()
+    assert not CredentialSetup.objects.filter(request=request).exists()
+    assert not PendingAction.objects.filter(
+        kind__in=(credentials.INVITE, credentials.OTP_WELCOME)
+    ).exists()
+    assert "PATCH" not in {m for m, _ in otp.stub.calls}  # no password was set
+    assert StaffItem.objects.filter(
+        reason_code=credentials.ITEM_SETUP, application=app
+    ).exists()
+
+
+@pytest.mark.parametrize("mode", ["set_your_own", "one_time_password"])
+def test_bbl141_the_two_released_modes_still_open_a_series(
+    otp, monkeypatch, settings, mode
+):
+    password_template(otp)
+    settings.CATALYST_PROVISIONING_CREDENTIAL_MODE = mode
+    app, request = approved(otp, monkeypatch)
+    run_worker()
+    assert CredentialSetup.objects.get(request=request).mode == mode
+
+
+# --- the worker start-up -------------------------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_bbl141_the_worker_refuses_to_start_in_link_mode_without_a_valid_wrapping_key(
+    settings,
+):
+    """The start-up guards ran before the worker declared its kind, so the command re-checks after declaring it."""
+    settings.CATALYST_PROVISIONING_CREDENTIAL_MODE = "one_time_link"
+    for key in ("", "not-a-key"):
+        settings.CATALYST_CUSTODY_WRAPPING_KEY = key
+        with pytest.raises(CommandError, match="CATALYST_CUSTODY_WRAPPING_KEY"):
+            call_command("run_worker", "--exit-when-idle")
+    assert runtime.process_kind() == "worker"  # it got as far as declaring itself
+
+
+# --- erasure ------------------------------------------------------------------------------------------------------
+
+
+def test_bbl141_the_erase_function_refuses_a_subject_with_a_sealed_password_and_the_replay_does_not():
+    existing = {"provisioning_credentialsetup": {"reveal_ciphertext", "request_id"}}
+    assert "CE012" in catalog.erase_sql("'retention'", existing)
+    assert "CE012" not in catalog.erase_sql("'retention'", existing, replay=True)
+    assert "CE012" not in catalog.erase_sql(
+        "'retention'", {}
+    )  # a schema before 0011 has no such column
+    assert catalog.REFUSALS["CE012"] == "credential_link_outstanding"
+
+
+def test_bbl141_erasure_waits_for_an_outstanding_link_series_and_proceeds_once_it_is_superseded(
+    privileged_reset, decided
+):
+    app = subject(
+        email="link-erase@example.test", name="Link Erase"
+    )  # withdrawn: otherwise erasable
+    reservation = AddressReservation.objects.create(
+        application=app,
+        local_part="link.erase",
+        domain="example.test",
+        basis="naming_rule",
+    )
+    request = ProvisioningRequest.objects.create(
+        application=app,
+        reservation=reservation,
+        method="api",
+        quota_mb=1,
+        send_limit=1,
+        prerequisite_digest="0" * 64,
+    )
+    token = secrets.token_urlsafe(32)
+    row = CredentialSetup.objects.create(
+        request=request,
+        series=0,
+        recipient="link-erase@example.test",
+        mode="one_time_link",
+        state="invited",
+        token_sha256=sha(token),
+        expires_at=timezone.now() + timedelta(hours=1),
+        reveal_ciphertext=blob(1),
+    )
+    with pytest.raises(service.Refused, match="credential_link_outstanding"):
+        erase(privileged_reset, app.public_ref)
+    assert stored(row) == blob(1)  # refused: nothing changed
+    update(
+        row, state="superseded"
+    )  # what closure and the restore review do; the trigger nulls the secret
+    assert stored(row) is None
+    assert erase(privileged_reset, app.public_ref).status == "erased"
+
+
+# --- custody key rotation -----------------------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_bbl141_rotation_refuses_while_a_link_series_holds_a_sealed_password(
+    custody, settings
+):
+    """bbl.14: a link series is sealed under a key derived from the wrapping key, which a rotation changes."""
+    kept = documents(1)
+    link = setup_row(state="invited", ciphertext=blob(1))
+    old = keystore.wrapping_key()
+    settings.CATALYST_CUSTODY_NEXT_WRAPPING_KEY = secrets.token_hex(32)
+    code, report = command("catalyst_custody_keys", "--rotate", "--expect-head", head())
+    assert code == 1 and report["refused"] == "link_series_outstanding", report
+    assert wrapped_ids(kept[0].envelope.key_ref) == {
+        keystore.wrapping_key_id(old)
+    }  # nothing was rewrapped
+    assert not [
+        e for e in journal.read() if e.kind == "custody_rotation"
+    ]  # not even a prepare entry
+    assert stored(link) == blob(1)  # and the series is untouched
+
+
+@pytest.mark.django_db
+def test_bbl141_rotation_with_the_flag_supersedes_the_series_and_prints_only_their_count(
+    custody, settings
+):
+    kept = documents(2)
+    links = [
+        setup_row(state="invited", ciphertext=blob(1)),
+        setup_row(state="presented", ciphertext=blob(2)),
+    ]
+    already_done = setup_row(state="completed", completed_at=timezone.now())
+    settings.CATALYST_CUSTODY_NEXT_WRAPPING_KEY = secrets.token_hex(32)
+    code, report = command(
+        "catalyst_custody_keys",
+        "--rotate",
+        "--supersede-link-series",
+        "--expect-head",
+        head(),
+    )
+    assert code == 0, report
+    assert report["link_series_superseded"] == 2 and report["rewrapped"] == 4
+    assert all(
+        CredentialSetup.objects.get(pk=link.pk).state == "superseded" for link in links
+    )
+    assert all(
+        stored(link) is None for link in links
+    )  # the database destroyed the ciphertext on that state change
+    assert (
+        CredentialSetup.objects.get(pk=already_done.pk).state == "completed"
+    )  # a settled series is not touched
+    assert all(
+        keystore.wrapping_key_id(
+            bytes.fromhex(settings.CATALYST_CUSTODY_NEXT_WRAPPING_KEY)
+        )
+        in wrapped_ids(d.envelope.key_ref)
+        for d in kept
+    )
+    assert set(report) >= {"link_series_superseded"} and not any(
+        isinstance(v, str) and ("@" in v or "example.test" in v)
+        for v in report.values()
+    )
+
+
+@pytest.mark.django_db
+def test_bbl141_a_rotation_that_fails_part_way_supersedes_no_link_series(
+    custody, settings, monkeypatch
+):
+    documents(1)
+    link = setup_row(state="invited", ciphertext=blob(1))
+    settings.CATALYST_CUSTODY_NEXT_WRAPPING_KEY = secrets.token_hex(32)
+
+    def crash(*args, **kwargs):
+        raise KeyboardInterrupt  # the operator's terminal closed mid-run
+
+    monkeypatch.setattr(keystore, "_replace", crash)
+    with pytest.raises(KeyboardInterrupt):
+        command(
+            "catalyst_custody_keys",
+            "--rotate",
+            "--supersede-link-series",
+            "--expect-head",
+            head(),
+        )
+    assert CredentialSetup.objects.get(pk=link.pk).state == "invited" and stored(
+        link
+    ) == blob(1)
+
+
+@pytest.mark.django_db
+def test_bbl141_the_supersede_flag_is_only_for_a_rotation(custody):
+    code, report = command(
+        "catalyst_custody_keys", "--status", "--supersede-link-series"
+    )
+    assert code == 1 and report["refused"] == "supersede_link_series_needs_rotate"

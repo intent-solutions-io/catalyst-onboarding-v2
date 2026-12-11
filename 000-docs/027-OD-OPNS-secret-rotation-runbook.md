@@ -114,6 +114,12 @@ or an off-site copy): after the old wrapping key is destroyed, no key opens the 
      was journaled done, and while any key file is still under the old key, a destroyed key's file remains, or a
      stray file is in a key directory. Then it journals the retirement, which is your attestation that the old key
      is destroyed.
+- **One-time credential link series** (bbl.14): a link series holds the mailbox password sealed under a key derived from
+  the custody wrapping key, so a rotation would strand every one that is outstanding. `--rotate` therefore refuses
+  with `link_series_outstanding` while any series holds a sealed password. Wait for them to be revealed or to expire,
+  or, in a suspected leak, run it with `--supersede-link-series`: the outstanding series are superseded in the same
+  transaction as the rotation (the database destroys their sealed passwords), only their count is printed, and each
+  affected member gets a fresh link through reissue (bbl.14.5).
 - **A key directory lost during a rotation:** `--recover` holds one wrapping key, so it copies only the copies that
   key opens and reports the rest as unrecoverable. Run `--recover` once with the old key current, then once with the
   next key as the current key, and then run the rotation again.

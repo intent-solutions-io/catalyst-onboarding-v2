@@ -7,7 +7,7 @@
 #
 # The trigger of 0004/0008 is replaced (the audited erasure branch preserved the way 0008 does) so that the database,
 # not the application, keeps the secret short-lived and the reveal single:
-# - `revealed_at` is write-once;
+# - `revealed_at` is write-once, and is set only by the UPDATE that completes a live (invited or presented) series;
 # - `reveal_ciphertext` is armed exactly once, by the worker's result write: from NULL to a value only when the row is a
 #   one_time_link series, was never revealed, and moves from a state before the link was live (invitation_pending,
 #   invitation_sending, set_pending) to `invited`. After that it may only become NULL. A row cleared in place (still
@@ -15,19 +15,33 @@
 #   link row may not move back to a pre-link state, which would let it be armed again. A settled series is already
 #   immutable (0004), so a cleared terminal row cannot be re-armed either;
 # - BEFORE the row is written, any state other than invited or presented has its ciphertext set to NULL. The trigger is
-#   BEFORE UPDATE (0004), so the assignment to NEW takes effect and is what the CHECK sees: the secret is destroyed on
-#   every exit (reveal, expiry, supersede, cancel, closure, restore review) without any caller remembering to.
-# A row inserted directly is held by the CHECKs alone (ciphertext only on a live link row, revealed_at only on a
-# completed one).
+#   BEFORE UPDATE (0004), so the assignment to NEW takes effect and is what the CHECK sees: the database destroys the
+#   ciphertext on every state exit (reveal, supersede, cancel, closure, restore review, expiry) without any caller
+#   remembering to. Expiry is the one exit that is not automatic: a series past `expires_at` keeps its ciphertext until
+#   the `setup_expire` job moves it to `expired` (a health alarm for a late one arrives with bbl.14.5).
+# The trigger is a guard against bugs and partial write primitives (a mistaken UPDATE, a replayed or truncated write, an
+# injected statement that cannot name every column); it is not a defence against a compromised application role, which
+# can still read what it may select and write what it may update. A row inserted directly is held by the CHECKs alone
+# (ciphertext only on a live link row, revealed_at only on a completed one).
+#
+# `setup_invited_has_token` also exempts a one_time_link series in `set_pending` (the worker commits set_pending before
+# the token exists so a timed-out round can be swept; the token, expiry and ciphertext arrive in the one UPDATE to
+# `invited`). Every row the previous release writes is held to the rule as before.
+#
+# Erasure: a subject whose credential setups still hold a sealed password is refused (CE012), the gate being generated
+# into the erase function (erasure.catalog), so this migration rebuilds the erasure functions as 0010 does.
 #
 # Grants: the application role may UPDATE exactly the two new columns (it already has whole-table SELECT and INSERT).
 # The source observer's role reads this table by column and its ORM reads select every model column, so it gets
 # `revealed_at` (a time, like the neighbouring completed_at) and never `reveal_ciphertext`; CredentialSetupManager
-# defers that column so a whole-row read never names it. The reverse revokes exactly these privileges.
+# defers that column so a whole-row read never names it. The reverse revokes exactly these privileges. Reversing the
+# migration drops both columns and so destroys every sealed password; nothing but a reissue recovers a link.
 import importlib
 
 from django.conf import settings
 from django.db import migrations, models
+
+from erasure import catalog
 
 SETUP = "provisioning_credentialsetup"
 COLUMNS = ("reveal_ciphertext", "revealed_at")
@@ -49,6 +63,8 @@ BODY_WITH_REVEAL = """
           USING ERRCODE = 'insufficient_privilege';
       END IF;
       IF (OLD.revealed_at IS NOT NULL AND NEW.revealed_at IS DISTINCT FROM OLD.revealed_at)
+         OR (NEW.revealed_at IS NOT NULL AND OLD.revealed_at IS NULL
+             AND NOT (OLD.state IN ('invited', 'presented') AND NEW.state = 'completed'))
          OR (NEW.reveal_ciphertext IS NOT NULL
              AND NEW.reveal_ciphertext IS DISTINCT FROM OLD.reveal_ciphertext
              AND NOT (OLD.reveal_ciphertext IS NULL
@@ -107,8 +123,41 @@ def grant_reverse(apps, schema_editor):
     )
 
 
+def _rebuild(schema_editor, reveal_present):
+    """Regenerate the erase functions and the checker from the catalog for the columns that exist at this point
+    (`reveal_present` False on the way back, before the columns are dropped), as 0010 does."""
+    with schema_editor.connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT table_name,column_name FROM information_schema.columns WHERE table_schema='public'"
+        )
+        existing = {}
+        for table, column in cursor.fetchall():
+            if reveal_present or not (table == SETUP and column in COLUMNS):
+                existing.setdefault(table, set()).add(column)
+        cursor.execute(
+            "SELECT quote_literal(%s)", [settings.CATALYST_DB_ROLES["retention"]]
+        )
+        retention = cursor.fetchone()[0]
+    schema_editor.execute(catalog.checker_sql(retention, existing), params=None)
+    schema_editor.execute(catalog.erase_sql(retention, existing), params=None)
+    schema_editor.execute(
+        catalog.erase_sql(retention, existing, replay=True), params=None
+    )
+
+
+def rebuild_forward(apps, schema_editor):
+    _rebuild(schema_editor, reveal_present=True)
+
+
+def rebuild_reverse(apps, schema_editor):
+    _rebuild(schema_editor, reveal_present=False)
+
+
 class Migration(migrations.Migration):
-    dependencies = [("provisioning", "0010_community_protection")]
+    dependencies = [
+        ("provisioning", "0010_community_protection"),
+        ("erasure", "0008_model_handoff_evidence"),
+    ]
 
     operations = [
         migrations.AddField(
@@ -147,6 +196,27 @@ class Migration(migrations.Migration):
                 name="setup_mode_valid",
             ),
         ),
+        migrations.RemoveConstraint(
+            model_name="credentialsetup", name="setup_invited_has_token"
+        ),
+        migrations.AddConstraint(
+            model_name="credentialsetup",
+            constraint=models.CheckConstraint(
+                condition=models.Q(("mode", "one_time_password"))
+                | (
+                    models.Q(("mode", "one_time_link"))
+                    & models.Q(("state", "set_pending"))
+                )
+                | ~models.Q(
+                    ("state__in", ["invited", "presented", "set_pending", "completed"])
+                )
+                | (
+                    ~models.Q(("token_sha256", ""))
+                    & models.Q(("expires_at__isnull", False))
+                ),
+                name="setup_invited_has_token",
+            ),
+        ),
         migrations.AddConstraint(
             model_name="credentialsetup",
             constraint=models.CheckConstraint(
@@ -174,4 +244,5 @@ class Migration(migrations.Migration):
             previous._replace(previous.BODY_WITH_MODE),
         ),
         migrations.RunPython(grant_forward, grant_reverse),
+        migrations.RunPython(rebuild_forward, rebuild_reverse),
     ]
