@@ -27,20 +27,22 @@ security.sast: required   # PROPOSED: Bandit or CodeQL on every PR
 
 ## Installed gates (observational)
 
+L0: @intentsolutions/audit-harness v3.0.0 (vendored, scripts/audit-harness)
 L1: staged hook `scripts/install_fast_checks.py` (ruff format + check, whitespace) chained after the Beads hooks; CI shards + required `runtime`, `docs`, image `build`; merge guard `safe-merge` outside the repo
-L2: ruff 0.17.6 (default rules E4 E7 E9 F), gitleaks 8.30.1 over history, pip-audit over all locked requirement files, Grype image scan, markdownlint-cli2 + doc index check; no type checker
-L3: pytest 9.2 + pytest-django against PostgreSQL 16.15 by digest (`scripts/test.sh`, `compose.yaml`); architecture as tests (`tests/test_effect_registry.py`, `tests/test_dispatch_coverage.py`, `tests/test_pydanticai_boundary.py`); no coverage, mutation, CRAP or property tests
+L2: ruff 0.17.6 (default rules E4 E7 E9 F), gitleaks 8.30.1 over history, pip-audit over all locked requirement files, Grype image scan, markdownlint-cli2 + doc index check; no type checker (deliberate, pyproject.toml; waiver to be pinned)
+L3: pytest 9.2 + pytest-django against PostgreSQL 16.15 by digest (`scripts/test.sh`, `compose.yaml`); architecture as tests (`tests/test_effect_registry.py`, `tests/test_dispatch_coverage.py`, `tests/test_pydanticai_boundary.py`); coverage.py measured in the CI shards (advisory, no floor yet); no mutation, CRAP or property tests
 L4-integration: real database, worker child processes, loopback SMTP and IMAP servers
 L4-migration: approved migration set, `makemigrations --check`, EXPAND_SAFE review (`config/release.py`), reverse-and-reapply tests
 L4-contract: hand-modelled provider fakes (Documenso, MXroute, Twenty, MiniMax test models); no schema verification
-L5-security: guard, throttle, egress, two-factor, injection-marker and personal-data tests; no SAST
+L5-security: guard, throttle, egress, two-factor, injection-marker and personal-data tests; SAST: CodeQL (advisory, `.github/workflows/codeql.yml`)
 L6-smoke: `scripts/live_canary.py`, `scripts/staging_check.sh` (run by hand)
 L7: `tests/acceptance.py` register enforced by `tests/conftest.py`, `scripts/ci_shards.py`, `tests/test_acceptance.py`
 
 ## Frameworks (observational)
 
 unit: pytest 9.2
-coverage: none
+coverage: coverage.py 7.17.5 (advisory, measured in CI; floor set from the first baseline)
+SAST: CodeQL (advisory)
 mutation: none
 e2e: pytest journey tests over Django HTTP; Playwright phone-width check (`browser.yml`, dispatch only)
 bdd: none
