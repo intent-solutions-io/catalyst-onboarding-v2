@@ -1,0 +1,47 @@
+name: CodeQL
+
+# Bead catalyst-v2-6dt.32.5 (tests/TESTING.md L5): static application security testing with GitHub CodeQL for the
+# Python code. Advisory: this workflow's job is not a required check, and it is not named in scripts/ci_lane.py,
+# scripts/require_green_ci.py or scripts/apply-github-protections.sh, so it can neither block a merge nor be read as
+# merge evidence. Findings appear under Security, Code scanning. Whether a finding class should ever gate a merge is an
+# owner decision to take after the first results are read. The repository is public, so code scanning needs no extra
+# licence. No secret is read and nothing is uploaded except the analysis results (security-events: write).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "17 5 * * 1" # weekly, Monday 05:17 UTC, so new query packs see unchanged code too
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  analyze:
+    name: CodeQL analysis (python; advisory)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: python
+          build-mode: none
+
+      - name: Analyze
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: "/language:python"

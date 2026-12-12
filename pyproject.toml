@@ -28,3 +28,31 @@ select = ["E4", "E7", "E9", "F"]
 # Test modules import fixtures from other test modules so pytest registers them (the `# noqa: F401 (fixture chain)`
 # imports), then name those fixtures as test parameters; ruff reads each such parameter as a redefinition.
 "tests/*" = ["F811"]
+
+# Coverage measurement (bead catalyst-v2-6dt.32.5, tests/TESTING.md L3). Advisory: CI measures each shard under
+# `python -m coverage run -m pytest` and combines the shards' data in the runtime job's summary. No fail_under yet:
+# the floor is set from the first measured baseline, never guessed. Local runs are unchanged (plain pytest).
+# `parallel` writes one data file per process, so the four shards and any child process never overwrite each other.
+[tool.coverage.run]
+source = [
+  "accounts",
+  "applications",
+  "workflow",
+  "correspondence",
+  "assessments",
+  "agreements",
+  "provisioning",
+  "config",
+  "erasure",
+  "firstgen",
+  "crm",
+]
+branch = true
+parallel = true
+# Relative paths, so data recorded in the shard containers combines on the runtime job's different checkout path.
+relative_files = true
+omit = ["*/migrations/*", "*/tests/*"]
+
+[tool.coverage.report]
+skip_covered = true
+show_missing = true

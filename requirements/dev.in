@@ -3,3 +3,6 @@
 -r base.in
 pytest==9.2.0
 pytest-django==4.14.0
+# 6dt.32.5 (L3 measurement, advisory): statement and branch coverage measured in the CI shards. 7.17.5 was released
+# 2026-11-23, the newest at least two weeks old on 2026-12-12 (7.18.0 is newer); it supports Python 3.14.
+coverage==7.17.5
