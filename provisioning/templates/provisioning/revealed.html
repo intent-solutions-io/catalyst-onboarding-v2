@@ -1,0 +1,9 @@
+{% extends "applications/base.html" %}
+{% block title %}Your mailbox password{% endblock %}
+{% block content %}
+<h1>Your mailbox password</h1>
+<p>Copy it now. This page is shown once and the link will not work again. We cannot show the password a second time and nobody at Intent Solutions keeps it.</p>
+<p class="lead"><code id="mailbox-password">{{ password }}</code></p>
+<p>Sign in with your new mailbox address and this password, then change it to one only you know.</p>
+{% if webmail_url %}<p><a href="{{ webmail_url }}" rel="noreferrer">Open webmail</a></p>{% endif %}
+{% endblock %}

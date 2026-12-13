@@ -507,7 +507,9 @@ CATALYST_PROVISIONING_NAMING_POLICY = (
 CATALYST_PROVISIONING_NAMING_HOST_CHECK = (
     False  # read each candidate at the host (mailboxes, forwarders) before reserving it
 )
-CATALYST_PROVISIONING_CREDENTIAL_MODE = "set_your_own"  # P5-D-6, the default; "one_time_password" is the alternative (row 39)
+CATALYST_PROVISIONING_CREDENTIAL_MODE = "set_your_own"  # P5-D-6, the default; "one_time_password" is the alternative (row 39); "one_time_link" shows the worker-set password once on a link's page (bbl.14)
+# bbl.14.4: where the reveal page's webmail link goes; empty shows no link. An https URL (config.guards.webmail_url_problems).
+CATALYST_PROVISIONING_WEBMAIL_URL = ""
 CATALYST_PROVISIONING_API_URL = ""  # the mail host's API origin: https on a .test host, or http on loopback, in test and staging
 CATALYST_PROVISIONING_API_SERVER = ""  # the X-Server header
 CATALYST_PROVISIONING_API_ACCOUNT = (

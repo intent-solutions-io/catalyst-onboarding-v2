@@ -47,6 +47,9 @@ SERVICE_REPLY = "service_correspondence"
 MEMBER_SERVICE_REPLY = "member_service_correspondence"
 # dy7.11.8 slice 2: a person records that they created the approved checklist mailbox.
 CHECKLIST_CREATE = "provision_checklist_create"
+# bbl.14.4: the applicant opens the one-time link and sees the mailbox password their own guarded welcome round set and
+# delivered. The page performs no provider call and sends nothing; it hands the applicant a credential once.
+REVEAL = "provision_reveal_password"
 JOURNEY = {RECEIPT, EVIDENCE, ASSESS, ROUTINE, *COORDINATOR, SERVICE_REPLY}
 EFFECTS = {VERIFY, QUESTION, NDA, *CREDENTIALS, *NDA_STEPS, *CONTINUATION, *JOURNEY}
 ENVELOPE_STATUS = {
@@ -138,6 +141,11 @@ EXEMPT = {
     CHECKLIST_CREATE: (
         "records a human act already authorised by an approval that passed the strict guard; credential "
         "delivery is still guarded. The guard exempts it only for a request whose approval event exists"
+    ),
+    REVEAL: (
+        "the applicant retrieves, once, a credential their own guarded welcome round already set and delivered as a link "
+        "(no provider call, nothing sent). The guard exempts it only for a series whose own welcome-sent event exists, and "
+        "it still runs the identity, ambiguity, membership and operator-hold checks"
     ),
 }
 CATEGORIES = {"discovered": DISCOVERED, "held": HELD, "exempt": EXEMPT}

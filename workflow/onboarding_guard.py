@@ -28,6 +28,7 @@ from .onboarding_sources import (
     CHECKLIST_CREATE,
     CONTINUATION,
     MEMBER_SERVICE_REPLY,
+    REVEAL,
     SERVICE_REPLY,
     category,
 )
@@ -40,6 +41,8 @@ UNCLASSIFIED = "onboarding_effect_unclassified"
 AMBIGUOUS = "onboarding_identity_ambiguous"
 # dy7.11.8 slice 2: the checklist record is exempt only for an approved request with its approval event.
 CHECKLIST_UNAPPROVED = "onboarding_checklist_approval_missing"
+# bbl.14.4: the reveal is exempt only for a link series whose own welcome round was sent and armed.
+REVEAL_UNSENT = "onboarding_reveal_welcome_missing"
 # dy7.11.2: a staff message to an existing member or a prior mailbox owner is the registry's
 # held effect. The refusal names it, so it reads as a suppression, not a wait for evidence.
 MEMBER_SERVICE_HELD = f"onboarding_held_{MEMBER_SERVICE_REPLY}"
@@ -193,6 +196,36 @@ def _approved_checklist_request(application, input_ref):
     ):
         return None
     return request
+
+
+def _welcome_sent(application, input_ref):
+    """The link series `input_ref` names is this case's own, and its welcome round was sent and armed: the series'
+    `provisioning_welcome_password_sent` event says `delivery: link, armed: true` for its request and series."""
+    try:
+        ref = UUID(str(input_ref))
+    except ValueError:
+        return False
+    setup = (
+        CredentialSetup.objects.filter(
+            public_id=ref,
+            mode=CredentialSetup.Mode.ONE_TIME_LINK,
+            request__application=application,
+            request__reservation__application=application,
+            request__reservation__released_at__isnull=True,
+        )
+        .select_related("request")
+        .first()
+    )
+    return (
+        setup is not None
+        and application.events.filter(
+            kind="provisioning_welcome_password_sent",
+            data__request=str(setup.request.public_id),
+            data__series=setup.series,
+            data__delivery="link",
+            data__armed=True,
+        ).exists()
+    )
 
 
 def _new_mailbox(application, effect, input_ref):
@@ -493,6 +526,15 @@ def problem(
                 application.provisioning_requests.exclude(pk=request.pk)
             ).exists():
                 return "onboarding_prior_mailbox"
+        if effect == REVEAL:
+            # Exempt from the receipt only, as the checklist record is: the person who opens their own link is the
+            # one our welcome round already served. The duplicate-onboarding rule still has the guard recheck the
+            # individual (a member or a mailbox this case already had refuses) and the specific obligation: this
+            # series' own welcome must have been sent and armed. A missing event never establishes anything.
+            if not _welcome_sent(application, input_ref):
+                return REVEAL_UNSENT
+            if reason := _member_problem(application, aliases, effect):
+                return reason
         return INVALID if hold_active() else ""
     service_reply = False
     member_service = False

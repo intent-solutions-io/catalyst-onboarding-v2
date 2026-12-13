@@ -1386,7 +1386,7 @@ def test_bgl10_live_host_settings_are_refused_outside_test_and_staging_and_bound
         ),
         (
             {"CATALYST_PROVISIONING_CREDENTIAL_MODE": "emailed"},
-            "set_your_own or one_time_password",
+            "set_your_own, one_time_password or one_time_link",
         ),
         (
             {"CATALYST_PROVISIONING_ADAPTER": "provisioning.mxroute.MXrouteHost"},

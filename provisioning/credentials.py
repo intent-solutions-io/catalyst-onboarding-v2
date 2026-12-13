@@ -15,12 +15,16 @@
 - `Activate` (`provision_activate`, automated): B6's fresh Documenso read, then in one transaction the prerequisites,
   verified provisioning and a completed setup; the stage `provisioning -> active`, and the approved welcome is frozen
   and queued for the P2 sender, which sends later, outside the transaction.
+- `reveal_password` (the applicant's POST on a `one_time_link` series, bbl.14.4): the link's page shows the worker-set
+  mailbox password once. The series completes in the same transaction that opens the sealed password, and activation
+  is queued; a GET only presents the page and consumes nothing.
 
 "Invitation accepted by the mail server", "link presented", "credential set" and "access ready" are four facts;
 only the last allows activation.
 """
 
 import hashlib
+import hmac
 import logging
 import secrets
 from datetime import timedelta
@@ -39,9 +43,9 @@ from applications.stages import transition
 from config.mail import from_header, reply_to
 from correspondence.messages import verified_address
 from workflow import ledger, onboarding_guard
-from workflow.models import PendingAction
+from workflow.models import AutomationPause, PendingAction
 
-from . import adapter, core
+from . import adapter, core, reveal
 from .handlers import _Action
 from .models import LIVE_SETUP, CredentialSetup, ProvisioningRequest
 
@@ -60,6 +64,7 @@ ONE_TIME_LINK = "one_time_link"
 WELCOME_TEMPLATE = "provisioning_welcome"
 ITEM_SETUP = "provisioning_setup_needs_staff"
 ITEM_ACTIVATION = "provisioning_activation_blocked"
+REVEAL_EFFECT = "provision_reveal_password"  # the onboarding guard's name for the reveal (an EXEMPT effect, not a ledger kind)
 SUBJECT = "Set the password for your new mailbox"
 BODY = (
     "Hello {name},\n\nYour mailbox has been created. Choose its password here (the link works once and expires):\n\n"
@@ -193,17 +198,17 @@ def open_setup(
     mode = (
         settings.CATALYST_PROVISIONING_CREDENTIAL_MODE
     )  # fixed on the row: a later switch never changes a live series
-    if mode not in (SET_YOUR_OWN, ONE_TIME_PASSWORD):
-        # bbl.14.1: `one_time_link` stays unopenable until the reveal page exists (bbl.14.4 lifts this refusal and the
-        # start-up guard's); the worker round that sends its link exists since bbl.14.3. A setting that reached here
-        # despite the start-up guard opens no series: fail closed, staff are told.
+    if mode not in (SET_YOUR_OWN, ONE_TIME_PASSWORD, ONE_TIME_LINK):
+        # A setting that reached here despite the start-up guard opens no series: fail closed, staff are told.
         core.item(ITEM_SETUP, request)
         return None
     setup = CredentialSetup.objects.create(
         request=request, series=series, recipient=recipient, mode=mode
     )
     core.set_status(request, "setup_pending")
-    if mode == ONE_TIME_PASSWORD:
+    if mode in (ONE_TIME_PASSWORD, ONE_TIME_LINK):
+        # bbl.14.4: a link series takes the worker round too (set, prove by IMAP login, then the link welcome), never
+        # the invitation handler, which refuses it.
         core.enqueue(OTP_WELCOME, request, f"otp_welcome:{setup.public_id}:{series}")
     else:
         core.enqueue(INVITE, request, f"setup_invite:{setup.public_id}:{series}")
@@ -288,6 +293,18 @@ class SendSetupInvitation(_Action):
                     )
                     ledger.finish(
                         claim, self, status=Status.DONE, error="earlier_send_unknown"
+                    )
+                    return
+                if setup.mode == ONE_TIME_LINK:
+                    # bbl.14.4: a link series is sent by the worker round (`provision_welcome_password`) only. This
+                    # handler would mint a set-your-own token for it; it sends nothing, and staff are told because the
+                    # series was routed here by mistake and would otherwise wait unseen.
+                    core.item(ITEM_SETUP, request, claim_id=claim.id)
+                    ledger.finish(
+                        claim,
+                        self,
+                        status=Status.DONE,
+                        error="link_series_not_invitable",
                     )
                     return
                 if (
@@ -401,17 +418,20 @@ class SetupRefused(Exception):
     """One uniform refusal for an unknown, used, expired, cancelled or superseded link (no enumeration)."""
 
 
-def live_setup(token: str):
-    """The setup a token opens, or None. Never consumes the token (a GET or a link preview is harmless)."""
+def live_setup(token: str, *, link: bool = False):
+    """The setup a token opens, or None. Never consumes the token (a GET or a link preview is harmless).
+
+    `link=False` is the set-your-own page: a `one_time_link` series is never returned, so its token can neither be
+    used to choose a password nor tell a caller that the token is real. `link=True` is the reveal page and returns
+    only a `one_time_link` series (bbl.14.4)."""
     if not token or len(token) > 100:
         return None
+    rows = CredentialSetup.objects.select_related(
+        "request__application", "request__reservation"
+    ).filter(token_sha256=token_hash(token), state__in=("invited", "presented"))
     setup = (
-        CredentialSetup.objects.select_related(
-            "request__application", "request__reservation"
-        )
-        .filter(token_sha256=token_hash(token), state__in=("invited", "presented"))
-        .first()
-    )
+        rows.filter(mode=ONE_TIME_LINK) if link else rows.exclude(mode=ONE_TIME_LINK)
+    ).first()
     if (
         setup is None
         or setup.request.stop_requested_at is not None
@@ -445,6 +465,8 @@ def set_password(token: str, password: str) -> str:
         setup = CredentialSetup.objects.select_for_update(of=("self",)).get(pk=setup.pk)
         if (
             setup.state not in ("invited", "presented")
+            or setup.mode
+            == ONE_TIME_LINK  # bbl.14.4: a link series has no password to choose
             or setup.token_sha256 != token_hash(token)
             or onboarding_guard.problem(
                 application, "provision_set_password", input_ref=str(setup.public_id)
@@ -535,6 +557,138 @@ def set_password(token: str, password: str) -> str:
     if outcome == "refused":  # raised after the commit, so the recorded outcome stands
         raise SetupRefused
     return outcome
+
+
+class _RevealUnreadable(Exception):
+    """The sealed password of a live link series could not be opened; `code` is a `provisioning.reveal` reason code
+    (never a value). Raised inside the reveal transaction so nothing it began is kept."""
+
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+def _restore_hold() -> bool:
+    """A restored database holds the whole pipeline until the post-restore review has superseded every outstanding link
+    (`config.post_restore`). A link that is live in a restored row may have been opened before the backup was taken."""
+    from config.backup import RESTORE_HOLD
+
+    return AutomationPause.objects.filter(
+        subject_type=RESTORE_HOLD[0], subject_id=RESTORE_HOLD[1]
+    ).exists()
+
+
+@sensitive_variables("token", "password", "ciphertext")
+def reveal_password(token: str) -> str:
+    """The reveal page's POST (bbl.14.4; owner decision 2026-12-11): the mailbox password of a `one_time_link` series,
+    shown once, and the member becomes active.
+
+    One transaction, in the project's lock order (application, request, setup): every check is made again under the
+    lock (state live, token hash equal in constant time, expiry on the database clock, request still awaiting the
+    credential, case still in provisioning, no restore hold, the effect boundary, the current verified recipient and the
+    onboarding guard), the sealed password is opened in memory with the unhashed token, and only then is the series
+    completed (the database destroys the ciphertext in the same statement, migration 0011), the request marked
+    `setup_complete`, `provision_activate` queued (the existing activation, with its own fresh Documenso read and
+    checks) and `provisioning_password_revealed` recorded. A second POST, or a concurrent one, finds the series
+    completed and is refused: exactly one reveal. No grace and no second view.
+
+    A password that cannot be opened (a custody key that changed, a blob that does not authenticate, a missing one) does
+    not consume the link: the transaction is rolled back, a second small transaction opens one staff item and records
+    the reason code once per series, and the caller gets the same refusal as any other. Every refusal is
+    `SetupRefused`; the password is only ever the return value and is never stored, logged or journaled here."""
+    found = live_setup(token, link=True)
+    if found is None:
+        raise SetupRefused
+    digest = token_hash(token)
+    unreadable = ""
+    try:
+        with transaction.atomic():
+            application, request = core.lock(
+                found.request.application_id, found.request_id
+            )
+            setup = CredentialSetup.objects.select_for_update(of=("self",)).get(
+                pk=found.pk
+            )
+            if (
+                setup.mode != ONE_TIME_LINK
+                or setup.state not in ("invited", "presented")
+                or not hmac.compare_digest(setup.token_sha256.encode(), digest.encode())
+                or CredentialSetup.objects.filter(
+                    pk=setup.pk, expires_at__lte=Now()
+                ).exists()
+                or request.status != "setup_pending"
+                or request.stop_requested_at is not None
+                or application.stage != Stage.PROVISIONING
+                or _restore_hold()
+                or core.database_problem(application, request)
+                or recipient_problem(application, setup)
+                or onboarding_guard.problem(
+                    application, REVEAL_EFFECT, input_ref=str(setup.public_id)
+                )
+            ):
+                raise SetupRefused
+            ciphertext = (
+                CredentialSetup.objects.filter(pk=setup.pk)
+                .values_list("reveal_ciphertext", flat=True)
+                .get()
+            )
+            try:
+                if ciphertext is None:
+                    raise reveal.RevealError(reveal.INVALID)
+                password = reveal.open_sealed(
+                    ciphertext,
+                    token=token,
+                    public_id=setup.public_id,
+                    token_sha256=setup.token_sha256,
+                )
+            except reveal.RevealError as exc:
+                raise _RevealUnreadable(exc.code) from None
+            if not CredentialSetup.objects.filter(
+                pk=setup.pk, state__in=("invited", "presented")
+            ).update(
+                state="completed",
+                completed_at=Now(),
+                revealed_at=Now(),
+                updated_at=Now(),
+            ):
+                raise SetupRefused
+            core.set_status(request, "setup_complete")
+            core.enqueue(ACTIVATE, request, f"activate:{request.public_id}")
+            core.record(
+                application,
+                "provisioning_password_revealed",
+                {"request": str(request.public_id), "series": setup.series},
+                "applicant",
+            )
+    except _RevealUnreadable as failed:
+        unreadable = failed.code
+    if unreadable:
+        _reveal_unreadable(found, unreadable)
+        raise SetupRefused
+    return password
+
+
+def _reveal_unreadable(found, code: str) -> None:
+    """After the rolled-back reveal: one open staff item for the case, and the reason code recorded once per series."""
+    with transaction.atomic():
+        application, request = core.lock(found.request.application_id, found.request_id)
+        core.item(ITEM_SETUP, request)
+        if not application.events.filter(
+            kind="provisioning_password_reveal_failed",
+            data__request=str(request.public_id),
+            data__series=found.series,
+            data__code=code,
+        ).exists():
+            core.record(
+                application,
+                "provisioning_password_reveal_failed",
+                {
+                    "request": str(request.public_id),
+                    "series": found.series,
+                    "code": code,
+                },
+                "applicant",
+            )
 
 
 class SweepSetup(_Action):

@@ -124,6 +124,9 @@ SITES = {
     ("provisioning/credentials.py", "set_password", "problem"): {
         "provision_set_password"
     },
+    ("provisioning/credentials.py", "reveal_password", "problem"): {
+        "provision_reveal_password"
+    },
     ("provisioning/credentials.py", "Activate.run", "_onboarding_wait"): {
         "provision_activate"
     },
@@ -288,6 +291,10 @@ CLAIMLESS_EXCEPTIONS = {
     ),
     ("provisioning/credentials.py", "set_password", "problem"): (
         "the applicant's web redemption, not a staff request; held on the owner decision of dy7.11.1"
+    ),
+    ("provisioning/credentials.py", "reveal_password", "problem"): (
+        "bbl.14.4: the applicant's web reveal of the password their own guarded welcome round set; exempt (no receipt), "
+        "it has no claim because no worker action performs it, and it keeps the identity, membership and hold checks"
     ),
 }
 
@@ -470,12 +477,16 @@ def test_dy7112_the_wrapper_allowlist_is_exact_and_each_wrapper_forwards_its_cal
             assert len(call.args) >= 2 and not isinstance(call.args[1], ast.Constant)
 
 
-def test_dy7112_the_exempt_set_is_exactly_the_privacy_identity_and_approved_checklist_effects():
-    assert set(sources.EXEMPT) == {
-        "withdrawal_confirmation",
-        "identity_confirmation",
-        "provision_checklist_create",
-    }
+def test_dy7112_the_exempt_set_is_exactly_the_privacy_identity_checklist_and_reveal_effects():
+    assert (
+        set(sources.EXEMPT)
+        == {
+            "withdrawal_confirmation",
+            "identity_confirmation",
+            "provision_checklist_create",
+            "provision_reveal_password",  # bbl.14.4: the applicant opens a credential their own guarded round delivered
+        }
+    )
 
 
 def test_dy7112_the_receipt_findings_for_a_service_effect_come_from_the_registry():

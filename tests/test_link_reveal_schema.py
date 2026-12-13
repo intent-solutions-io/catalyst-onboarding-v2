@@ -781,8 +781,14 @@ def test_bbl141_grants_and_the_owner_cannot_bypass_the_trigger(
     update(row, state="cancelled")  # leave nothing live
 
 
-def test_bbl141_migration_0011_reverses_to_0010_and_returns(privileged_reset):
+def test_bbl141_migration_0011_reverses_to_0010_and_returns(privileged_reset, decided):
     owner = privileged_reset.connect("owner", autocommit=True)
+
+    def erase_body():
+        return owner.execute(
+            "SELECT prosrc FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace"
+            " WHERE n.nspname = 'public' AND p.proname = 'catalyst_erase'"
+        ).fetchone()[0]
 
     def body():
         return owner.execute(
@@ -804,6 +810,9 @@ def test_bbl141_migration_0011_reverses_to_0010_and_returns(privileged_reset):
         "reveal_ciphertext" in before
         and len(catalog.BRANCH_PATTERN.findall(before)) <= 1
     )
+    assert (
+        "reveal_ciphertext" in erase_body()
+    )  # the CE012 gate is in the current erase function
     branches = len(catalog.BRANCH_PATTERN.findall(before))
     try:
         manage_as_owner("migrate", "provisioning", "0010", "--verbosity", "0")
@@ -811,6 +820,13 @@ def test_bbl141_migration_0011_reverses_to_0010_and_returns(privileged_reset):
         earlier = body()
         assert "reveal_ciphertext" not in earlier and "NEW.mode" in earlier
         assert len(catalog.BRANCH_PATTERN.findall(earlier)) == branches
+        # The reverse rebuilt the erase function for the schema without the column: it names nothing that is gone, and
+        # (called once, on an erasable subject) it runs instead of failing on a missing column.
+        assert "reveal_ciphertext" not in erase_body()
+        reversed_subject = subject(
+            email="reverse-erase@example.test", name="Reverse Example"
+        )
+        assert erase(privileged_reset, reversed_subject.public_ref).status == "erased"
     finally:
         manage_as_owner("migrate", "--verbosity", "0")
     assert {"reveal_ciphertext", "revealed_at"} <= columns()
@@ -820,9 +836,10 @@ def test_bbl141_migration_0011_reverses_to_0010_and_returns(privileged_reset):
 def test_bbl141_the_source_grant_survives_a_reverse_and_reapply_of_the_workflow_grants(
     privileged_reset,
 ):
-    """Workflow 0009's reverse revokes the whole table for the source role, so 0011's own grant of `revealed_at`
-    must always be applied after 0009; a reverse and reapply of the graph (the erasure and release tests do this to
-    the shared test database) must not leave the observer unable to read a whole credential setup row."""
+    """Workflow 0009's reverse revokes exactly the columns it granted, so 0011's own grant of `revealed_at` is untouched
+    by reversing it, and a reverse and reapply of the graph (the erasure and release tests do this to the shared test
+    database) never leaves the observer unable to read a whole credential setup row. The two migrations need no order
+    between them (bbl.14.4 narrowed 0009's reverse and dropped 0011's dependency on it)."""
     import importlib
 
     from django.conf import settings as django_settings
@@ -830,7 +847,7 @@ def test_bbl141_the_source_grant_survives_a_reverse_and_reapply_of_the_workflow_
     dependencies = importlib.import_module(
         "provisioning.migrations.0011_credential_reveal"
     ).Migration.dependencies
-    assert ("workflow", "0009_source_role_grants") in dependencies
+    assert ("workflow", "0009_source_role_grants") not in dependencies
     source = django_settings.CATALYST_DB_ROLES["source"]
     owner = privileged_reset.connect("owner", autocommit=True)
 
@@ -843,13 +860,24 @@ def test_bbl141_the_source_grant_survives_a_reverse_and_reapply_of_the_workflow_
     assert readable("revealed_at") and not readable("reveal_ciphertext")
     try:
         manage_as_owner("migrate", "workflow", "0008", "--verbosity", "0")
-        assert not readable(
-            "mode"
-        )  # 0009's reverse did revoke the table for the observer
+        assert not readable("mode")  # 0009's reverse did revoke the columns it granted
+        assert readable("revealed_at")  # and only those
+        assert not readable("reveal_ciphertext")
     finally:
         manage_as_owner("migrate", "--verbosity", "0")
     assert readable("mode") and readable("revealed_at")
     assert not readable("reveal_ciphertext")
+
+
+def test_bbl144_the_workflow_grant_reverse_is_column_scoped():
+    """The reverse names the columns it granted and never revokes a whole table (the cause of the old coupling)."""
+    import importlib
+    import inspect
+
+    grants = importlib.import_module("workflow.migrations.0009_source_role_grants")
+    source = inspect.getsource(grants.reverse)
+    assert "REVOKE SELECT (" in source and "REVOKE ALL" not in source
+    assert "revoke_all" not in inspect.getsource(grants)
 
 
 # --- the guard -----------------------------------------------------------------------------------------------------
@@ -864,14 +892,21 @@ def values(**overrides):
     return SimpleNamespace(**{**base, **overrides})
 
 
-def test_bbl141_the_link_mode_setting_is_still_refused_this_slice(
+def test_bbl141_the_link_mode_setting_is_accepted_only_with_a_valid_wrapping_key(
     settings, monkeypatch
 ):
-    assert "one_time_link" not in guards.CREDENTIAL_MODES
+    """bbl.14.4 made the mode selectable; the wrapping-key check is what still guards it."""
+    assert "one_time_link" in guards.CREDENTIAL_MODES
     settings.CATALYST_PROVISIONING_CREDENTIAL_MODE = "one_time_link"
     settings.CATALYST_CUSTODY_WRAPPING_KEY = WRAPPING
+    monkeypatch.setitem(runtime._declared, "kind", "web")
     found = guards.provisioning_problems(settings, {})
-    assert any("must be set_your_own or one_time_password" in p for p in found), found
+    assert not any("CREDENTIAL_MODE" in p for p in found), found
+    settings.CATALYST_PROVISIONING_CREDENTIAL_MODE = "emailed"
+    found = guards.provisioning_problems(settings, {})
+    assert any(
+        "must be set_your_own, one_time_password or one_time_link" in p for p in found
+    ), found
 
 
 @pytest.mark.parametrize("kind", ["web", "worker"])
@@ -995,12 +1030,12 @@ def test_bbl141_a_link_series_never_takes_the_plaintext_password_welcome(
     assert CredentialSetup.objects.get(pk=link.pk).state == "cancelled"
 
 
-def test_bbl141_opening_a_series_in_link_mode_is_refused_and_leaves_no_row(
+def test_bbl141_a_setting_that_names_no_mode_opens_no_series_and_tells_staff(
     otp, monkeypatch, settings
 ):
-    """The start-up guard refuses the setting; if one reached open_setup anyway it fails closed until bbl.14.4."""
+    """The start-up guard refuses an unknown setting; if one reached open_setup anyway it fails closed."""
     password_template(otp)
-    settings.CATALYST_PROVISIONING_CREDENTIAL_MODE = "one_time_link"
+    settings.CATALYST_PROVISIONING_CREDENTIAL_MODE = "emailed"
     app, request = approved(otp, monkeypatch)
     run_worker()
     assert not CredentialSetup.objects.filter(request=request).exists()
@@ -1011,6 +1046,23 @@ def test_bbl141_opening_a_series_in_link_mode_is_refused_and_leaves_no_row(
     assert StaffItem.objects.filter(
         reason_code=credentials.ITEM_SETUP, application=app
     ).exists()
+
+
+def test_bbl144_opening_a_series_in_link_mode_routes_it_to_the_worker_round_never_the_invitation(
+    otp, monkeypatch, settings
+):
+    password_template(otp)
+    settings.CATALYST_PROVISIONING_CREDENTIAL_MODE = "one_time_link"
+    app, request = approved(otp, monkeypatch)
+    run_worker()
+    row = CredentialSetup.objects.get(request=request)
+    assert row.mode == "one_time_link"
+    kinds = set(
+        PendingAction.objects.filter(
+            idempotency_key__contains=str(row.public_id)
+        ).values_list("kind", flat=True)
+    )
+    assert credentials.OTP_WELCOME in kinds and credentials.INVITE not in kinds
 
 
 @pytest.mark.parametrize("mode", ["set_your_own", "one_time_password"])
@@ -1157,6 +1209,40 @@ def test_bbl141_rotation_with_the_flag_supersedes_the_series_and_prints_only_the
         isinstance(v, str) and ("@" in v or "example.test" in v)
         for v in report.values()
     )
+    # bbl.14.4: each superseded series ends visibly, in the rotation's own transaction: the history records why (a code,
+    # never a value) and one staff item per request tells staff to reissue; the settled series gets neither.
+    for link in links:
+        row = CredentialSetup.objects.select_related("request__application").get(
+            pk=link.pk
+        )
+        events = row.request.application.events.filter(
+            kind="provisioning_setup_superseded"
+        )
+        assert [e.data for e in events] == [
+            {
+                "request": str(row.request.public_id),
+                "series": row.series,
+                "code": "custody_key_rotated",
+            }
+        ]
+        assert events.get().actor_ref == "owner_command:catalyst_custody_keys"
+        assert (
+            StaffItem.objects.filter(
+                application=row.request.application,
+                reason_code=credentials.ITEM_SETUP,
+                status="open",
+            ).count()
+            == 1
+        )
+    settled = CredentialSetup.objects.select_related("request__application").get(
+        pk=already_done.pk
+    )
+    assert not settled.request.application.events.filter(
+        kind="provisioning_setup_superseded"
+    ).exists()
+    assert not StaffItem.objects.filter(
+        application=settled.request.application
+    ).exists()
 
 
 @pytest.mark.django_db
@@ -1182,6 +1268,11 @@ def test_bbl141_a_rotation_that_fails_part_way_supersedes_no_link_series(
     assert CredentialSetup.objects.get(pk=link.pk).state == "invited" and stored(
         link
     ) == blob(1)
+    row = CredentialSetup.objects.select_related("request__application").get(pk=link.pk)
+    assert not row.request.application.events.filter(
+        kind="provisioning_setup_superseded"
+    ).exists()  # the events and items roll back with the supersede
+    assert not StaffItem.objects.filter(application=row.request.application).exists()
 
 
 @pytest.mark.django_db

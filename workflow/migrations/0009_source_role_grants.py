@@ -22,6 +22,12 @@ Columns kept although free text, because the observer genuinely reads them:
 Nothing else: no INSERT, UPDATE or DELETE (so no row lock either), no sequence, no trigger, and no Django bookkeeping
 table (a management command reads neither `django_migrations` nor `django_content_type`). A column the observer
 starts reading needs its own grant here, and tests/test_source_role.py fails until then.
+
+The reverse revokes exactly the columns this migration granted (`COLUMNS` is the one list both directions read), the way
+0010 does, and never the whole table: a later migration's own column grant to the source role (provisioning 0011 grants
+`revealed_at`, bbl.14.4) is then untouched by reversing this one, so the two migrations need no order between them.
+(This migration is not deployed to production at the time of this change; the narrowing is a reverse-only edit that no
+applied database depends on.)
 """
 
 from django.conf import settings
@@ -383,9 +389,18 @@ def _select(columns):
     return "SELECT (" + ", ".join(f'"{c}"' for c in columns) + ")"
 
 
-_forward, reverse = apply_grants(
+_forward, _ = apply_grants(
     {table: {"source": [_select(columns)]} for table, columns in COLUMNS.items()}
 )
+
+
+def reverse(apps, schema_editor):
+    role = schema_editor.quote_name(settings.CATALYST_DB_ROLES["source"])
+    for table, columns in COLUMNS.items():
+        listed = ", ".join(schema_editor.quote_name(c) for c in columns)
+        schema_editor.execute(
+            f"REVOKE SELECT ({listed}) ON TABLE {schema_editor.quote_name(table)} FROM {role}"
+        )
 
 
 def forward(apps, schema_editor):
