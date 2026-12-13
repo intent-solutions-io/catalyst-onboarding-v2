@@ -9,7 +9,7 @@ and events carry identifiers and reason codes only: never an address, subject or
 import re
 import uuid
 
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, models, transaction
 from django.db.models import Q
 
 from applications.links import CONFIRM_PATH
@@ -190,8 +190,13 @@ def resolve_item(
     actor_type=ApplicationEvent.ActorType.STAFF,
 ) -> bool:
     """Compare-and-set the item from open to resolved and record the resolution. Returns False (no change)
-    if the item was already resolved."""
+    if the item was already resolved. An agent actor resolving a reply's review is held to
+    `agent_reply_resolution_refusal` first (bbl.5): it raises `Refused` and changes nothing."""
     note = clean_note(note)
+    if _agent_actor(actor_ref, actor_type) and item.reason_code in REPLY_REVIEW_REASONS:
+        refusal = agent_reply_resolution_refusal(item, code, effects or {})
+        if refusal:
+            raise Refused(refusal)
     if (
         StaffItem.objects.filter(pk=item.pk, status=StaffItem.Status.OPEN).update(
             status=StaffItem.Status.RESOLVED
@@ -221,6 +226,75 @@ def resolve_item(
     )
     settle_reviewed_reply(item)
     return True
+
+
+# bbl.5: the two resolutions Bob may give a reply's review, and what each must carry. Bob never claims an answer that was
+# not frozen for this reply, and never records a person's decision (`closed_without_outcome`, whatever its reason) as
+# his own: `response_evidence_for` counts `informational_no_response` only from a `user:` actor, and this keeps an agent
+# from writing one that would be read as a person's.
+AGENT_REPLY_RESOLUTION = "agent_answer_queued"
+AGENT_POLICY_RESOLUTION = "confirmed_by_policy"  # Bob applied the question outcomes under the materiality policy
+_LIVE_SEND_DISPOSITIONS = ("active", "accepted_by_server", "accepted_by_evidence")
+
+
+def _agent_actor(actor_ref: str, actor_type) -> bool:
+    return actor_type == ApplicationEvent.ActorType.AGENT or str(
+        actor_ref or ""
+    ).startswith("agent:")
+
+
+def agent_reply_resolution_refusal(item, code: str, effects: dict) -> str:
+    """The refusal code when an agent may not resolve this reply-review item as `code` with these effects, or an empty
+    string. Two resolutions are allowed. `confirmed_by_policy`: Bob applied the reply's question outcomes under the
+    materiality policy, so a question link of this reply is applied and the effects name the outcomes.
+    `agent_answer_queued` carries the `send_ref` of the agent answer frozen for this very reply: an `AgentReply` of
+    this case and message, status `answered`, over the same text derivative, bound to an `agent_answer` message of
+    the agent's authority whose reproducible inputs name this reply and which no failure or abandonment has closed.
+    The label `answered_by_agent`, a person's decision and any other code are refused, so an item is never marked
+    answered with nothing sent. Read only."""
+    from .models import AgentReply, QuestionReplyLink
+
+    if code not in (AGENT_REPLY_RESOLUTION, AGENT_POLICY_RESOLUTION):
+        return "agent_reply_resolution_not_allowed"
+    key = item.dedupe_key or ""
+    try:
+        message_ref = uuid.UUID(key.removeprefix("inbound:"))
+    except ValueError:
+        return "accepted_send_required"
+    if item.application_id is None or not key.startswith("inbound:"):
+        return "accepted_send_required"
+    if code == AGENT_POLICY_RESOLUTION:
+        # Bob applied the reply's question outcomes under the materiality policy (`processing._apply_outcomes`):
+        # its links are applied (in the same transaction, before this call) and the resolution names the outcomes.
+        applied = QuestionReplyLink.objects.filter(
+            inbound_message__public_id=message_ref,
+            inbound_message__application_id=item.application_id,
+            state="applied",
+        ).exists()
+        outcomes = (effects or {}).get("outcomes")
+        return (
+            ""
+            if applied and isinstance(outcomes, dict) and outcomes
+            else "applied_outcomes_required"
+        )
+    try:
+        send_ref = uuid.UUID(str((effects or {}).get("send_ref")))
+    except ValueError:
+        return "accepted_send_required"
+    bound = AgentReply.objects.filter(
+        application_id=item.application_id,
+        message__public_id=message_ref,
+        message__application_id=item.application_id,
+        status=AgentReply.Status.ANSWERED,
+        text_sha256=models.F("message__derived_text_sha256"),
+        approved_message__send_ref=send_ref,
+        approved_message__application_id=item.application_id,
+        approved_message__kind="agent_answer",
+        approved_message__authority="agent",
+        approved_message__disposition__in=_LIVE_SEND_DISPOSITIONS,
+        approved_message__reproducible_inputs__reply=str(message_ref),
+    ).exists()
+    return "" if bound else "accepted_send_required"
 
 
 # bbl.1: the review duty tied to one reply. Resolving the last of them is the reply's review outcome. Only

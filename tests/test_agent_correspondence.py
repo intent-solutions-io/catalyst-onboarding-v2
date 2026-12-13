@@ -252,6 +252,58 @@ def test_t1x7_a_covered_question_gets_a_checked_answer_signed_as_bob(b, monkeypa
     assert (done.actor_type, done.actor_ref) == ("agent", agent_reply.ACTOR)
 
 
+def test_bbl5_an_agent_review_resolution_needs_the_send_frozen_for_that_reply(
+    b, monkeypatch
+):
+    """With an answer frozen for this reply the agent resolves its review (the real path above); with no answer, or
+    with another reply's answer, it is refused and the review stays open for a person."""
+    from correspondence.staff_items import (
+        agent_reply_resolution_refusal,
+        resolve_item,
+    )
+
+    script(monkeypatch, reading(), drafted(), checked())
+    first = email(b.app, f"Hello team. {FEES} Thanks.")
+    run_worker()
+    run_worker()
+    sent = ApprovedMessage.objects.get(kind="agent_answer")
+    answered_review = StaffItem.objects.get(
+        reason_code="reply_needs_review", dedupe_key=f"inbound:{first.public_id}"
+    )
+    assert answered_review.resolution.resolution_code == "agent_answer_queued"
+    claim = {"send_ref": str(sent.send_ref)}
+    assert (
+        agent_reply_resolution_refusal(answered_review, "agent_answer_queued", claim)
+        == ""
+    )
+
+    # The same claim fails when the answer was not frozen for this reply, and when its send is closed.
+    script(monkeypatch, reading(intent="legal", questions=(TERMS,)))
+    second = email(b.app, f"Before I sign: {TERMS}")
+    run_worker()
+    run_worker()
+    other_review = StaffItem.objects.get(
+        reason_code="reply_needs_review", dedupe_key=f"inbound:{second.public_id}"
+    )
+    assert other_review.status == "open"
+    agent = {"actor_ref": agent_reply.ACTOR, "actor_type": "agent"}
+    with pytest.raises(processing.Refused, match="accepted_send_required"):
+        resolve_item(other_review, code="agent_answer_queued", effects=claim, **agent)
+    with pytest.raises(processing.Refused, match="accepted_send_required"):
+        resolve_item(other_review, code="agent_answer_queued", **agent)
+    ApprovedMessage.objects.filter(pk=sent.pk).update(disposition="operator_abandoned")
+    assert (
+        agent_reply_resolution_refusal(answered_review, "agent_answer_queued", claim)
+        == "accepted_send_required"
+    )
+    other_review.refresh_from_db()
+    second.refresh_from_db()
+    assert other_review.status == "open" and second.status == "awaiting_processing"
+    assert not StaffItem.objects.filter(
+        pk=other_review.pk, resolution__isnull=False
+    ).exists()
+
+
 def test_t1x7_a_question_no_established_entry_covers_goes_to_a_person(b, monkeypatch):
     seen = script(monkeypatch, reading(questions=(PRICE,)))
     message = email(b.app, f"Hi. {PRICE}")
