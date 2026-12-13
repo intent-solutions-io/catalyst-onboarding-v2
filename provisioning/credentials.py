@@ -100,10 +100,12 @@ def mode_for(recipient: str) -> str:
     """The credential mode a new series for this verified recipient opens in. The global setting, except for a recipient on
     the link-mode canary list (`CATALYST_PROVISIONING_LINK_MODE_RECIPIENTS`, at most three, parity profile only; bbl.14.6),
     whose series open in `one_time_link` so one synthetic case runs the real path before the global flip. Addresses are
-    compared in lower case; a malformed setting names nobody (the start-up guard refuses it first)."""
+    compared in lower case, and only an ASCII recipient can match (a look-alike character never does); a malformed
+    setting names nobody (the start-up guard refuses it first)."""
     listed = getattr(settings, "CATALYST_PROVISIONING_LINK_MODE_RECIPIENTS", ())
     if (
         recipient
+        and recipient.isascii()  # U+212A (Kelvin sign) lower-cases to ASCII "k": a look-alike never matches
         and isinstance(listed, (list, tuple))
         and recipient.strip().lower()
         in {item.strip().lower() for item in listed if isinstance(item, str)}

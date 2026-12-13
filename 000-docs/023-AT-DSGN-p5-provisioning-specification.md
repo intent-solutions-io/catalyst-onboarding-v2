@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Document | `023-AT-DSGN-p5-provisioning-specification` |
-| Version | 0.2.1 (0.1.0 prepared under D-40; 0.2.0 records the owner's P5 decisions, D-47, and corrects the MXroute research from the public API reference; 0.2.1 and 0.2.2 resolve the pre-build security and reliability reviews and their re-checks, section 11; 0.2.3 adds the one-time link credential mode to sections 11.5 and 11.8, bbl.14, owner decision 2026-12-11) |
+| Version | 0.2.3 (0.1.0 prepared under D-40; 0.2.0 records the owner's P5 decisions, D-47, and corrects the MXroute research from the public API reference; 0.2.1 and 0.2.2 resolve the pre-build security and reliability reviews and their re-checks, section 11; 0.2.3 adds the one-time link credential mode to sections 11.5 and 11.8, bbl.14, owner decision 2026-12-11) |
 | Status | **P5 decisions DECIDED by the owner 2026-10-18 (D-47) for synthetic work; 5A amended and 5B.1 to 5B.3 released for synthetic implementation against a local fake MXroute.** Not authorized: live MXroute access, any provider key, real mailboxes or passwords, real applicant data, role grants to real staff, deployment, and any live use. **GATE-P5 signed off 2026-10-18 (D-48)** for synthetic P5 (`025`). |
 | Owner | Jeremy Longshore |
 | Date | 2026-10-18 |

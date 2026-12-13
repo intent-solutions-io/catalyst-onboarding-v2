@@ -4,8 +4,8 @@
 > carried that password in plain text, which conflicts with the owner's standing rule against emailing a plaintext
 > password. On 2026-12-11 the owner decided to keep generating and proving the password the same way but to deliver
 > it through a one-time, expiring link whose page shows it once. This report covers the six slices that built that
-> delivery, the reviews and CI failures along the way, and the rollout gates that are still open. **Nothing is deployed
-> and production still emails the password.**
+> delivery, the reviews and CI failures along the way, and the rollout gates that are still open. **Nothing is deployed.**
+> As last recorded on 2026-12-10 (not re-read for this report), production emails the password.
 
 - **Lane:** full
 - **Epic or milestone:** Stop emailing a generated mailbox password in plaintext: deliver it through a one-time,
@@ -113,7 +113,7 @@ with the required checks passed on the exact head.
 | 4 | 21 modules `666 passed, 154 warnings in 2711.34s`; after a test-only change, 76 passed; after review fixes `159 passed, 29 warnings in 455.06s` |
 | 5 | 19 modules 522 passed, 3 failed (2 fixed; 1 the known flaky `test_9kg_57`, bead `bbl.20`); then `78 passed, 23 warnings in 569.50s`; after review fixes `137 passed, 26 warnings in 1220.65s` |
 | 2 | no local count is recorded on the bead (**Unknown**); hosted CI passed |
-| 6 | 15 modules (the new `test_link_canary` with 36 tests, link schema, reissue, welcome and reveal, parity activation, system health, start-up, worker, acceptance, selector, personal-data scan, staff roles, standing backfill, effect registry): `491 passed, 97 warnings in 1572.97s (0:26:12)`. A first attempt at the worker start-up test hung because it ran the real worker command without the role-checked fixture the worker tests use; fixed before this run (section 5). After the last edit to this report: personal-data scan, staff roles, acceptance and selector modules `79 passed in 303.46s (0:05:03)`, and the documents check clean (no Markdown lint findings, every filed document indexed) |
+| 6 | 15 modules (the new `test_link_canary` with 36 tests, link schema, reissue, welcome and reveal, parity activation, system health, start-up, worker, acceptance, selector, personal-data scan, staff roles, standing backfill, effect registry): `491 passed, 97 warnings in 1572.97s (0:26:12)`. A first attempt at the worker start-up test hung because it ran the real worker command without the role-checked fixture the worker tests use; fixed before this run (section 5). After the last edit to this report: personal-data scan, staff roles, acceptance and selector modules `79 passed in 303.46s (0:05:03)`, and the documents check clean (no Markdown lint findings, every filed document indexed). Review follow-up commit (ASCII-only canary match plus document corrections): canary, acceptance and selector modules `77 passed, 6 warnings in 141.45s (0:02:21)`; the personal-data scan and staff-roles modules passed in the same follow-up lane before a test-only edit (`115 passed, 1 failed` for that lane: the one failure was a wrong assertion in the new test, removed, and the three modules above re-run) |
 
 **Independent reviews** (project specialists, read-only; every approval below is on the bead):
 
@@ -134,7 +134,8 @@ with the required checks passed on the exact head.
 - Slice 4: `catalyst-django-data` approved (rotation lock order, a state guard on the supersede); `catalyst-security-privacy`
   approved with conditions: a real two-connection race test (one 200 with the password, one uniform 404) in place of a
   deterministic stale-lookup test, and the acting-CTO decisions recorded (reveal EXEMPT from the seven-source receipt; web
-  holds the custody wrapping key; a lost reveal is recovered by a fresh link and a fresh password).
+  holds the custody wrapping key). The acting CTO also confirmed the owner's decision of 2026-12-11 that a lost link or
+  reveal is recovered by a fresh link with a fresh password.
 - Slice 5: `catalyst-security-privacy` and `catalyst-workflow-correspondence` approved; fixes in `16ca7c4`: actor checks narrowed
   to the command's own actor (`owner_command:provisioning_link_reissue`), a dry run that runs the delivery-history and recipient
   checks and rolls back (so the census never reports a case `--apply` would refuse), a held activation counted in the
@@ -176,7 +177,12 @@ client, no production read. The wording draft is not approved.
 - Security reviews turned "deterministic stale lookup" concurrency tests into real two-connection tests; for any reveal-like
   compare-and-set, write the two-connection test first.
 - Gates written on the next slice's bead (for example the slice 1 findings that slice 3 and 4 had to meet) kept every review
-  finding owned; each was closed with a test, not a note.
+  finding owned. Most were closed with a test. Closed by a code or document change that the bead notes record, without a
+  dedicated test of their own: the slice 1 rotation-supersede gate (M1: record `provisioning_setup_superseded` and open a staff
+  item in the same transaction; done in slice 4, the notes do not name a test), L3 and L4 (a migration-reverse assertion and
+  an erasure-replay docstring), the reveal path's redaction and no-store gate (14.4; `tests/test_reveal.py` pins the three
+  redaction layers, but the notes do not say it was written for this gate) and the journal-registry prose for the welcome
+  effect (a documentation gap). Whether each was verified beyond that is **Unknown** where the beads do not say.
 - A setting is verified in the running process (`bbl.8`); this slice makes that a start-up line and a health field instead of
   a runbook step.
 - Where each lives: `038` section 9 (rollout, abort, rollback), `027` (rotation), `039` slices K and N, `011` (decision),
@@ -216,24 +222,43 @@ release and the owner's go.
 
 ## 9. Next steps
 
-Reserved or operational, none done, in order (each needs its own go; `038` section 9):
+Gates a to g, in order (the same letters as `038` section 9). Gate a is engineering and completes when the slice 6 pull
+request merges; gates b to g are reserved or operational, none done, and each needs its own go.
 
-1. **Owner wording approval** of `provisioning_welcome_link` (`approve_template_version`; class 4). Draft prepared privately,
-   not approved.
-2. **Rehearsal** on the dev-box staging with synthetic recipients and the browser check on a phone-sized screen.
-3. **Release** of the image through the release package.
-4. **Canary** of one synthetic recipient through `CATALYST_PROVISIONING_LINK_MODE_RECIPIENTS`: GET twice, POST once, IMAP login
-   with the shown password, second POST refused, ciphertext NULL, activation follows, logs clean.
-5. **Flip** the parity profile to `one_time_link` and confirm the effective mode in both running processes.
-6. **Watch** the first ten members; abort on a reveal 5xx or decrypt failure, a link round held past the source-wait bound, a
-   secret in a log, a duplicate welcome, or two of the first ten unopened at expiry with no working re-send.
-7. After a dry-run census, the acting CTO may enable Bob's `provisioning_link_reissue` by name (class 2 enablement).
-8. Follow-on beads: `dy7.11.3` (active member's lost-password reset, now unblocked by the reveal page), `dy7.11.12` (re-scope the
+- **a. Build:** slices 1 to 6 merged. Incomplete until slice 6 merges.
+- **b. Owner wording approval** of `provisioning_welcome_link` (`approve_template_version`; class 4). Draft prepared
+  privately, not approved.
+- **c. Rehearsal** on the dev-box staging with synthetic recipients and the browser check on a phone-sized screen; in the
+  production layout, web holds no mail key or egress yet the reveal works, and a restore drill shows no revealable row.
+- **d. Release** of the image through the release package, then a 48-hour soak with production still on
+  `one_time_password` and its welcomes unchanged.
+- **e. Canary** of one synthetic recipient through `CATALYST_PROVISIONING_LINK_MODE_RECIPIENTS`: GET twice, POST once, IMAP
+  login with the shown password, second POST refused, ciphertext NULL, activation follows, logs clean.
+- **f. Flip:** the parity profile and its digest change and web and worker are recreated (not restarted); the effective mode
+  is confirmed in both running processes (start-up line, and `catalyst_health` run inside the live containers).
+- **g. Watch** the first ten members (including 5xx and 429 on `/setup/` and held rows); abort on a reveal 5xx or decrypt
+  failure, a link round held past the source-wait bound, a secret in a log, a duplicate welcome, or two of the first ten
+  unopened at expiry with no working re-send.
+
+Then:
+
+- After a dry-run census, the acting CTO may enable Bob's `provisioning_link_reissue` by name (class 2 enablement).
+- Follow-on beads: `dy7.11.3` (active member's lost-password reset, now unblocked by the reveal page), `dy7.11.12` (re-scope the
    retirement of set-your-own redemption for onboarding), `bbl.20` (a flaky test seen once in slice 5).
 
-**Owner decisions needed:** the wording approval, the release, the canary and the flip. The three acting-CTO decisions of
-2026-12-13 (reveal exempt from the receipt; web holds the key; lost reveal means a fresh link and password) are recorded in
-`011` and on `bbl.14.4`.
+**Owner decisions needed:** the wording approval, the release, the canary and the flip. The lost-or-unopened-link recovery
+(a staff item, then a fresh link with a fresh password sent by an owner command that Bob may run) is the owner's decision of
+2026-12-11, confirmed by the acting CTO on 2026-12-13. The acting CTO's own decisions of 2026-12-13 are two: the reveal is
+exempt from the seven-source receipt, and web holds the custody wrapping key. Both are recorded in `011` and on `bbl.14.4`.
+
+**Remaining risks.**
+
+- **Rotation race (slice 4 review, pre-existing):** a link series armed after custody rotation's unlocked scan is not
+  superseded. The only mitigation is the `027` rule that rotation runs with web and worker stopped and only with no live link
+  rows; nothing in code enforces it.
+- **A series cancelled because the case left provisioning cannot be reissued, by design:** the case is no longer in
+  provisioning, so `provisioning_link_reissue` does not apply; an active member's lost password is the separate reset flow
+  (`dy7.11.3`).
 
 ## SDLC and CI/CD efficiency
 

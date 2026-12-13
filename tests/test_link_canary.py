@@ -270,6 +270,15 @@ def test_bbl146_an_empty_list_changes_nothing_and_a_missing_recipient_matches_no
     assert credentials.mode_for(None) == "one_time_password"
 
 
+def test_bbl146_a_look_alike_character_never_matches_a_listed_recipient(settings):
+    """U+212A (the Kelvin sign) lower-cases to ASCII "k", so without an ASCII check this recipient would match."""
+    settings.CATALYST_PROVISIONING_CREDENTIAL_MODE = "one_time_password"
+    settings.CATALYST_PROVISIONING_LINK_MODE_RECIPIENTS = ["kay@example.test"]
+    assert credentials.mode_for("kay@example.test") == "one_time_link"
+    assert credentials.mode_for("\u212aay@example.test") == "one_time_password"
+    assert credentials.mode_for("KAY@Example.test") == "one_time_link"
+
+
 def test_bbl146_the_owner_command_reissues_to_a_listed_recipient_and_refuses_an_unlisted_one(
     otp, settings, monkeypatch
 ):

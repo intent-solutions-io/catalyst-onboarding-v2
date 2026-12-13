@@ -284,43 +284,52 @@ system pause, and a restore replays it with the same attribution.
   watermark could advance over them.
 - An `unreachable` outage opens no staff item; only a scheduled health check reveals it (bead `9kg.101`).
 - The one-time link welcome of section 9 has run only in synthetic tests. No gate in it has been passed: the wording is
-  not approved, no rehearsal, release, canary or flip has happened, and production still emails the password.
+  not approved, and no rehearsal, release, canary or flip has happened. As last recorded on 2026-12-10 (not re-read for
+  this edit), production emails the password.
 
 ## 9. The one-time link welcome: rollout gates, abort and rollback (bbl.14)
 
 Owner decision of 2026-12-11 (`011`, "Owner decision on credential delivery by one-time link"): the welcome carries a
 one-time expiring link instead of the mailbox password, and the link's page shows the password once. The code is in the
 repository and inert while `CATALYST_PROVISIONING_CREDENTIAL_MODE` is not `one_time_link` and the canary list is empty.
-Every gate below is a separate act that needs the owner's go at that moment; none has been done.
+Every gate after a is a separate act that needs the owner's go at that moment; none has been done.
 
-**Gates, in order.**
+**Gates a to g, in order** (the same letters as report 147).
 
-1. **Wording.** The draft `provisioning_welcome_link` version is published as a draft; the owner approves it with
-   `approve_template_version` (class 4, `039` section 10). Until then a link round cancels the series before it sets
-   a password or sends anything, and opens a staff item.
-2. **Rehearsal** on the dev-box staging with synthetic recipients: the whole path, including the browser check of the
-   reveal page on a phone-sized screen.
-3. **Release** of the image through the release package (`032`). No setting changes with it.
-4. **Canary.** Name one synthetic recipient, the verified personal address of a synthetic case, in
-   `CATALYST_PROVISIONING_LINK_MODE_RECIPIENTS` in the parity profile (at most three entries; the custody wrapping key
-   must be present in web and worker or both refuse to start), and restart web and worker. Confirm the start-up line
-   (`credential delivery mode in force`, with `link_canary_recipients=1`) in both and `credential_mode` in
-   `catalyst_health`. Then, for that one case: open the link with GET twice (the page shows a button and consumes
-   nothing), POST once (the password is shown once), log in to the mailbox over IMAP with the password shown, POST again
-   (refused, the same answer as an unknown link), check that the sealed password is gone (`reveal_ciphertext` is NULL for
-   the series), check that activation follows (the member is active and the ready welcome is queued), and read the web,
-   worker and proxy logs for the case: no password, token or link in any of them.
-5. **Flip.** Change `CATALYST_PROVISIONING_CREDENTIAL_MODE` to `one_time_link` in the parity profile and restart.
-   Confirm the effective mode in both running processes (the start-up line and `catalyst_health`), not in the file.
-6. **Watch the first ten members:** every link opened or re-sent, no staff item left open, no duplicate welcome.
-   Bob's `provisioning_link_reissue` stays off until the acting CTO enables it after a dry-run census.
+- **a. Build.** Slices 1 to 6 merged. Complete when the slice 6 pull request (#322) merges. Engineering only; it changes
+  nothing in production.
+- **b. Wording.** The draft `provisioning_welcome_link` version is published as a draft; the owner approves it with
+  `approve_template_version` (class 4, `039` section 10). Until then a link round cancels the series before it sets
+  a password or sends anything, and opens a staff item.
+- **c. Rehearsal** on the dev-box staging with synthetic recipients: the whole path, including the browser check of the
+  reveal page on a phone-sized screen. In the production layout it also checks that the web process holds no mail key and
+  has no egress to the mail host, yet the reveal works; and a restore drill shows no revealable row.
+- **d. Release** of the image through the release package (`032`). No setting changes with it. Then a 48-hour soak with
+  production still on `one_time_password` and its welcomes unchanged.
+- **e. Canary.** Name one synthetic recipient, the verified personal address of a synthetic case, in
+  `CATALYST_PROVISIONING_LINK_MODE_RECIPIENTS` in the parity profile (at most three entries; the custody wrapping key
+  must be present in web and worker or both refuse to start). The profile is digest-bound, so change the JSON and its
+  digest and recreate web and worker. Confirm the start-up line (`credential delivery mode in force`, with
+  `link_canary_recipients=1`) in both and `credential_mode` in `catalyst_health`. Then, for that one case: open the link
+  with GET twice (the page shows a button and consumes nothing), POST once (the password is shown once), log in to the
+  mailbox over IMAP with the password shown, POST again (refused, the same answer as an unknown link), check that the
+  sealed password is gone (`reveal_ciphertext` is NULL for the series), check that activation follows (the member is active
+  and the ready welcome is queued), and read the web, worker and proxy logs for the case: no password, token or link in any
+  of them.
+- **f. Flip.** Change `CATALYST_PROVISIONING_CREDENTIAL_MODE` to `one_time_link` in the parity profile: the parity JSON and
+  its digest change, and web and worker are **recreated**, not restarted (a restart keeps the old environment and the old
+  profile). Confirm the effective mode in both running processes, not in the file: read the start-up log line of each, and
+  run `catalyst_health` inside the live web and worker containers.
+- **g. Watch the first ten members:** every link opened or re-sent, no staff item left open, no duplicate welcome, 5xx and 429
+  responses on `/setup/`, and held rows. Bob's `provisioning_link_reissue` stays off until the acting CTO enables it after a
+  dry-run census.
 
 **Abort at once** (flip back, below) on any of: a reveal answering 5xx or a decrypt failure (`reveal_decrypt_failed`);
 a link round held past the source-wait bound; any secret (a password, a token, a link) in a log; a duplicate welcome to
 one person; two of the first ten links unopened at their expiry with no working re-send.
 
-**Roll back.** Set `CATALYST_PROVISIONING_CREDENTIAL_MODE` back to `one_time_password`, remove any canary entries and
-restart. A link series already open finishes as a link series (the mode is fixed on its row), so web keeps the reveal
+**Roll back.** Set `CATALYST_PROVISIONING_CREDENTIAL_MODE` back to `one_time_password` and remove any canary entries (the
+parity JSON and its digest change; recreate web and worker). A link series already open finishes as a link series (the mode is fixed on its row), so web keeps the reveal
 page and the custody wrapping key until none is live: `catalyst_health` reports `links_outstanding` 0. Never revert the
 image while a link series is live: an older image has no reveal page, and reversing migration `provisioning/0011` destroys
 the sealed passwords. Do not rotate the custody key while a link series is outstanding (`027`).

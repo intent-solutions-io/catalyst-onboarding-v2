@@ -7,7 +7,7 @@
 | Status | **APPROVED IN SCOPE** (section 10 and dated decisions in section 4). P1-P5 and staging have their recorded synthetic sign-offs. D-53 authorized bounded wave-one production on 2026-10-29; D-54 mirrors the owner's nine parity decisions recorded in Beads on 2026-10-31, effective at activation under the swap plan and provider canaries. The full replacement workflow is not verified live. Current evidence is in `006`; open policies retain their recorded limits. |
 | Owner | Jeremy Longshore (product owner and approver) |
 | Reviewers | `catalyst-django-architect` (build design), `catalyst-independent-qa` (independent review); results in section 9 |
-| Date | 2026-10-09 (section 5 revised 2026-12-10) |
+| Date | 2026-10-09 (section 5 revised 2026-12-10; decision record added 2026-12-13) |
 | Classification | Public repository. No applicant data, agreement text, credentials, private paths or private knowledge. |
 | Conventions | Intent Blueprint Docs 3.0.0 (stable IDs, evidence status, lifecycle links); doc-filing v4.5 |
 | Supersedes | nothing; the earlier planning drafts named in section 2 were not available |
@@ -1024,27 +1024,35 @@ it here and amends the delivery half of A.
 **Decision (December 11, 2026, owner, plan approved in session; bead `bbl.14`).** Generation is unchanged: the worker sets
 a generated password at the mail host and proves it by an IMAP login. Delivery changes: the welcome carries a one-time
 expiring link and the password is not emailed. The link's page shows the password once. The member becomes active when the
-password is revealed, not when the welcome is sent. A link nobody opened, or a reveal whose response was lost, opens a staff
-item; a fresh link with a fresh password is sent by the owner command `provisioning_link_reissue`, which Bob may run for the
-stale-link item under his standing reference (`039` section 5, slice N), off until the acting CTO enables it after a census.
-The new immutable credential mode is `one_time_link`. This amends D-54's "send the one-time mailbox password in the
+password is revealed, not when the welcome is sent. A link that is unopened or lost opens a staff item, and a fresh link with
+a fresh password is sent by an owner command that Bob may run. This amends D-54's "send the one-time mailbox password in the
 welcome" and the delivery half of the December 9 decision A, and follows the owner's standing rule against emailing a
 plaintext password and the directive of December 10 (no plaintext passwords or reusable secrets by email). It was chosen
 over emailing the password (unchanged, rejected by that rule) and over a set-your-own link (retired for onboarding on
 December 9, and it would need a source receipt at click time).
 
-**Acting CTO decisions (December 13, 2026, under the December 10 delegation; recorded on bead `bbl.14.4`).**
+**Implementation of the decision (slices 5 and 6; `039` section 5, slices K and N).** The credential mode is the new
+immutable `one_time_link`. The owner command is `provisioning_link_reissue`. Bob may run it under his standing reference
+for the stale-link item only (an unopened expiry or a series whose password cannot be opened; a reveal whose response was
+lost needs the member's request and is the owner command with an approval reference), and it ships off until the acting CTO
+enables it after a dry-run census. A series is never reopened automatically.
+
+**Acting CTO decisions (December 13, 2026, under the December 10 delegation; recorded on bead `bbl.14.4`).** Two decisions,
+and a confirmation of the owner's:
 
 1. The reveal is EXEMPT from the seven-source receipt. It is retrieval with no provider call, and the receipt gate
    already ran on the worker round that set and sent the credential (`provision_welcome_password`).
 2. The web process holds the custody wrapping key, from which a separate derived key seals and opens the password (HKDF).
    Start-up guards refuse the link mode, and the canary list, without a valid key; rotation needs web and worker stopped
    (`027`).
-3. A lost reveal is recovered by a fresh link with a fresh password, never by showing the same password again.
+
+The acting CTO confirmed the owner's decision above that a lost reveal is recovered by a fresh link with a fresh password,
+never by showing the same password again.
 
 **Unchanged and limits.** The December 6 duplicate-onboarding rule applies as before: the individual and the specific
 obligation are rechecked at dispatch, nothing is blindly replayed, and a wait ends HELD, never DONE. This record does not
 approve the link welcome wording (the owner approves it with `approve_template_version`), a release, a canary, a change of
 `CATALYST_PROVISIONING_CREDENTIAL_MODE` or any production action; each is a separate act (`038` section 9 lists the gates).
-Status: the engineering slices `bbl.14.1` to `bbl.14.6` are merged or committed with synthetic tests only; production is
-**not** changed and its profile stays `one_time_password` until the owner-approved flip (report 147).
+Status: the engineering slices `bbl.14.1` to `bbl.14.6` are merged or committed with synthetic tests only; nothing is
+deployed. As last recorded on 2026-12-10 (not re-read for this record), the production profile is `one_time_password`
+and stays so until the owner-approved flip (report 147).

@@ -3357,6 +3357,7 @@ P6_SUPPORTING = {
         "test_link_canary::test_bbl146_a_listed_recipient_gets_the_link_round_under_any_global_mode",
         "test_link_canary::test_bbl146_a_recipient_who_is_not_listed_keeps_the_global_mode",
         "test_link_canary::test_bbl146_an_empty_list_changes_nothing_and_a_missing_recipient_matches_nobody",
+        "test_link_canary::test_bbl146_a_look_alike_character_never_matches_a_listed_recipient",
         "test_link_canary::test_bbl146_the_owner_command_reissues_to_a_listed_recipient_and_refuses_an_unlisted_one",
         "test_link_canary::test_bbl146_the_startup_line_names_the_mode_and_the_canary_count_and_no_address",
         "test_link_canary::test_bbl146_the_startup_logger_has_a_handler_so_the_line_is_not_dropped_in_production",
