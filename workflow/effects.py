@@ -182,7 +182,7 @@ REGISTRY = {
             ("custody_orphan_reaped",),
         )
     },
-    "agreements.management.commands.catalyst_custody_keys:rotate_keys": {
+    "agreements.management.commands.catalyst_custody_keys:_rotate_and_verify": {
         "journal": Site(
             JOURNALED_AFTER,
             "rotation done, appended once every live document opens under the new key",
@@ -290,9 +290,11 @@ REGISTRY = {
             ("uncertain_send_decided",),
         )
     },
-    "correspondence.staff_actions:pause": {
+    "correspondence.staff_actions:pause_locked": {
         "journal": Site(
-            JOURNALED_BEFORE, "a staff pause, prepared then recorded", PAUSE
+            JOURNALED_BEFORE,
+            "a pause (staff, or the owner's record of an applicant instruction), prepared then recorded",
+            PAUSE,
         )
     },
     "correspondence.staff_actions:resume": {

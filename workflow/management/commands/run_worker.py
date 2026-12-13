@@ -15,7 +15,7 @@ from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db import InterfaceError, OperationalError, connections
 
-from config import runtime
+from config import guards, runtime
 from workflow import heartbeat, ledger
 
 logger = logging.getLogger("workflow.worker")
@@ -75,6 +75,11 @@ class Command(BaseCommand):
             raise CommandError(
                 "CATALYST_CUSTODY_NEXT_WRAPPING_KEY is held only by the owner-run rotation"
             )
+        # bbl.14.1: likewise the one_time_link mode's custody wrapping key, which the guards could not judge for a worker
+        # while the process still counted as `management`.
+        problems = guards.link_mode_problems(settings, "worker")
+        if problems:
+            raise CommandError("; ".join(problems))
         if (
             settings.CATALYST_PROCESS_ROLE != "fetcher"
             and settings.CATALYST_ENV not in ("test", "development")

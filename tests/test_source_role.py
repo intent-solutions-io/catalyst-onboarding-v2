@@ -46,12 +46,15 @@ JOURNEY_GRANTS = importlib.import_module(
 )
 # dy7.10.1: the ledger's wait counters (workflow 0011), which every ORM read of a PendingAction selects.
 WAIT_GRANTS = importlib.import_module("workflow.migrations.0011_source_waits")
+# bbl.14.1: the one column of the link mode's reveal pair the observer's whole-row ORM reads of a series select
+# (provisioning 0011; `reveal_ciphertext` is never granted and the series manager never selects it).
+REVEAL_GRANTS = {("provisioning_credentialsetup", "revealed_at")}
 GRANTED = {
     (t, c)
     for module in (GRANTS, JOURNEY_GRANTS, WAIT_GRANTS)
     for t, columns in module.COLUMNS.items()
     for c in columns
-}
+} | REVEAL_GRANTS
 # Secrets the source observer never needs: it reads the database and writes its own manifest, nothing else.
 LISTS = {
     "CATALYST_ERASURE_PREVIOUS_KEYS",
@@ -1188,14 +1191,15 @@ def test_dy7112_migration_0010_grants_exactly_its_columns_and_reverses_to_0009(c
     eleven = {(t, c) for t, columns in WAIT_GRANTS.COLUMNS.items() for c in columns}
     assert ("correspondence_outboundmessage", "sent_at") in ten
     assert ten.isdisjoint(nine)
-    assert _source_readable(owner) == nine | ten | eleven
+    assert _source_readable(owner) == nine | ten | eleven | REVEAL_GRANTS
     try:
         manage_as_owner("migrate", "workflow", "0009", "--verbosity", "0")
-        # Exactly what 0010 (and 0011, which builds on it) granted is gone, and 0009's grants are untouched.
-        assert _source_readable(owner) == nine
+        # Exactly what 0010 (and 0011, which builds on it) granted is gone, and 0009's grants are untouched
+        # (provisioning 0011's own grant is another app's migration and stays).
+        assert _source_readable(owner) == nine | REVEAL_GRANTS
     finally:
         manage_as_owner("migrate", "--verbosity", "0")
-    assert _source_readable(owner) == nine | ten | eleven
+    assert _source_readable(owner) == nine | ten | eleven | REVEAL_GRANTS
 
 
 @pytest.mark.django_db

@@ -539,6 +539,8 @@ DATABASE_CONSTRAINTS = {
     "setup_invited_has_token",
     "setup_completed_consistent",
     "setup_mode_valid",  # bgl.10
+    "setup_reveal_ciphertext_live",
+    "setup_revealed_consistent",  # bbl.14.1
     "revocation_one_per_kind",
     "revocation_kind_valid",
     "revocation_state_valid",

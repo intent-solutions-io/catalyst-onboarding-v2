@@ -209,12 +209,24 @@ def replay(entries, opener) -> dict:
             if row is not None:
                 count("reflected")
                 continue
-            by = "system" if entry.data.get("by") == "system" else "staff"
+            from provisioning import instruction
+
+            if entry.data.get("by") == "system":
+                by, actor_ref = "system", f"system:{ACTOR}"
+            elif (
+                entry.data.get("by") == "owner_command"
+                and entry.data.get("actor") == instruction.ACTOR
+            ):
+                # An owner-command pause keeps its journaled actor (accepted only as the exact registered reference),
+                # so it needs the same review to lift as before the restore (staff_actions.is_system_pause).
+                by, actor_ref = "owner_command", instruction.ACTOR
+            else:
+                by, actor_ref = "staff", ACTOR
             AutomationPause.objects.create(
                 subject_type="application",
                 subject_id=public_ref,
                 reason="replayed from the effect journal after a restore",
-                actor_ref=f"system:{ACTOR}" if by == "system" else ACTOR,
+                actor_ref=actor_ref,
             )
             event(
                 application,

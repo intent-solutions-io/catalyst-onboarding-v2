@@ -50,7 +50,21 @@ _V2_OPEN, _V2_CLOSE, _UN_OPEN, _UN_CLOSE = "", "", "", ""
 _MARKERS = (_V2_OPEN, _V2_CLOSE, _UN_OPEN, _UN_CLOSE)
 _TOKEN = re.compile(r"\{\{([A-Z][A-Z0-9_]*)\}\}")
 _IDENTIFIER_CHAR = re.compile(r"[A-Za-z0-9_]")
-_VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
+_VOID = {
+    "area",
+    "base",
+    "br",
+    "col",
+    "embed",
+    "hr",
+    "img",
+    "input",
+    "link",
+    "meta",
+    "source",
+    "track",
+    "wbr",
+}
 
 
 class Refused(Exception):
@@ -58,6 +72,7 @@ class Refused(Exception):
 
 
 # ---- the mapping table (paths and names only) -----------------------------------------------------------------------
+
 
 @dataclass(frozen=True)
 class Part:
@@ -71,7 +86,9 @@ class SubjectSource:
     kind: str  # "return", "assign", "constant" or "json"
     path: str
     name: str  # the function, constant or JSON field
-    index: int = 0  # for "assign": which subject assignment in the function, in source order
+    index: int = (
+        0  # for "assign": which subject assignment in the function, in source order
+    )
 
 
 @dataclass(frozen=True)
@@ -89,7 +106,9 @@ class Mapping:
     sourced: dict = field(default_factory=dict)
     constants: tuple = ()
     calls: dict = field(default_factory=dict)
-    subject_exprs: dict = field(default_factory=dict)  # subject expression -> constant name
+    subject_exprs: dict = field(
+        default_factory=dict
+    )  # subject expression -> constant name
     notes: tuple = ()  # known differences, as codes
 
 
@@ -97,7 +116,9 @@ SRC = "src/catalyst"
 EMAIL = f"{SRC}/templates/email"
 TEMPLATE_ROOT = f"{SRC}/templates"
 BADGE = {"partner_badge": (f"{SRC}/branding.py", "PARTNER_BADGE")}
-LOCALE = {"current_locale": "en"}  # the first generation's `current_locale` global is a constant (English only)
+LOCALE = {
+    "current_locale": "en"
+}  # the first generation's `current_locale` global is a constant (English only)
 SIGNATURE = ("service_address",)
 
 
@@ -107,59 +128,124 @@ def _single_reminder(settings) -> bool:
 
 MAPPINGS: tuple[Mapping, ...] = (
     Mapping(
-        key="verification_invitation", moment="after the request form is sent: the mail that carries the link",
-        text=Part(f"{EMAIL}/intake_receipt.txt", "jinja"), html=Part(f"{EMAIL}/intake_receipt.html", "jinja"),
+        key="verification_invitation",
+        moment="after the request form is sent: the mail that carries the link",
+        text=Part(f"{EMAIL}/intake_receipt.txt", "jinja"),
+        html=Part(f"{EMAIL}/intake_receipt.html", "jinja"),
         subject=SubjectSource("return", f"{SRC}/intake/receipt.py", "receipt_subject"),
-        variables=("first_name", "link"), required=("link",), bind={"confirm_url": "link", "greeting_name": "first_name"},
-        flags={"ask_to_confirm": True}, sourced=BADGE, constants=SIGNATURE, calls=LOCALE,
-        notes=("first_generation_offers_confirmation_by_reply",
-               "first_generation_states_its_own_link_lifetime", "subject_reference_appended_by_sender")),
+        variables=("first_name", "link"),
+        required=("link",),
+        bind={"confirm_url": "link", "greeting_name": "first_name"},
+        flags={"ask_to_confirm": True},
+        sourced=BADGE,
+        constants=SIGNATURE,
+        calls=LOCALE,
+        notes=(
+            "first_generation_offers_confirmation_by_reply",
+            "first_generation_states_its_own_link_lifetime",
+            "subject_reference_appended_by_sender",
+        ),
+    ),
     Mapping(
-        key="question_request", moment="staff approve a clarifying question",
-        text=Part(f"{EMAIL}/review_clarification.txt", "jinja"), html=Part(f"{EMAIL}/review_clarification.html", "jinja"),
-        subject=SubjectSource("assign", f"{SRC}/review/correspondence.py", "build_message"),
-        variables=("first_name", "question_text"), required=("question_text",),
-        bind={"greeting_name": "first_name", "body_text": "question_text"}, lists={"paragraphs": "question_text"},
-        sourced=BADGE, constants=SIGNATURE, calls=LOCALE,
-        notes=("subject_reference_appended_by_sender",)),
+        key="question_request",
+        moment="staff approve a clarifying question",
+        text=Part(f"{EMAIL}/review_clarification.txt", "jinja"),
+        html=Part(f"{EMAIL}/review_clarification.html", "jinja"),
+        subject=SubjectSource(
+            "assign", f"{SRC}/review/correspondence.py", "build_message"
+        ),
+        variables=("first_name", "question_text"),
+        required=("question_text",),
+        bind={"greeting_name": "first_name", "body_text": "question_text"},
+        lists={"paragraphs": "question_text"},
+        sourced=BADGE,
+        constants=SIGNATURE,
+        calls=LOCALE,
+        notes=("subject_reference_appended_by_sender",),
+    ),
     Mapping(
-        key="question_reminder", moment="an approved question stays unanswered",
+        key="question_reminder",
+        moment="an approved question stays unanswered",
         text=Part(f"{EMAIL}/review_clarification_reminder.txt", "jinja"),
         html=Part(f"{EMAIL}/review_clarification_reminder.html", "jinja"),
         subject=SubjectSource("assign", f"{SRC}/review/reminder.py", "build_message"),
-        variables=("first_name", "question_text"), required=("question_text",),
-        bind={"greeting_name": "first_name"}, lists={"asked": "question_text"}, flags={"final": _single_reminder},
-        sourced=BADGE, constants=SIGNATURE, calls=LOCALE,
-        notes=("lists_the_question_text_not_plain_words",
-               "final_sentence_kept_only_while_one_reminder_is_configured", "subject_reference_appended_by_sender")),
+        variables=("first_name", "question_text"),
+        required=("question_text",),
+        bind={"greeting_name": "first_name"},
+        lists={"asked": "question_text"},
+        flags={"final": _single_reminder},
+        sourced=BADGE,
+        constants=SIGNATURE,
+        calls=LOCALE,
+        notes=(
+            "lists_the_question_text_not_plain_words",
+            "final_sentence_kept_only_while_one_reminder_is_configured",
+            "subject_reference_appended_by_sender",
+        ),
+    ),
     Mapping(
-        key="lapse_note", moment="an application lapses after the last follow-up",
-        text=Part(f"{EMAIL}/case_lapse_note.txt", "jinja"), html=Part(f"{EMAIL}/case_lapse_note.html", "jinja"),
+        key="lapse_note",
+        moment="an application lapses after the last follow-up",
+        text=Part(f"{EMAIL}/case_lapse_note.txt", "jinja"),
+        html=Part(f"{EMAIL}/case_lapse_note.html", "jinja"),
         subject=SubjectSource("assign", f"{SRC}/lapse.py", "build_message"),
-        variables=("first_name",), bind={"greeting_name": "first_name"}, flags={"questions": True},
-        sourced=BADGE, constants=SIGNATURE, calls=LOCALE,
-        notes=("one_v2_template_for_both_lapses_the_question_variant_is_used", "subject_reference_appended_by_sender")),
+        variables=("first_name",),
+        bind={"greeting_name": "first_name"},
+        flags={"questions": True},
+        sourced=BADGE,
+        constants=SIGNATURE,
+        calls=LOCALE,
+        notes=(
+            "one_v2_template_for_both_lapses_the_question_variant_is_used",
+            "subject_reference_appended_by_sender",
+        ),
+    ),
     Mapping(
-        key="agreement_link_nda", moment="the NDA signing link, sent by the service",
-        text=Part(f"{EMAIL}/signing_link.txt", "jinja"), html=Part(f"{EMAIL}/signing_link.html", "jinja"),
+        key="agreement_link_nda",
+        moment="the NDA signing link, sent by the service",
+        text=Part(f"{EMAIL}/signing_link.txt", "jinja"),
+        html=Part(f"{EMAIL}/signing_link.html", "jinja"),
         subject=SubjectSource("assign", f"{SRC}/signing/handlers.py", "deliver_link"),
-        variables=("display_name", "link"), required=("link",), bind={"link": "link"},
-        sourced=BADGE, constants=("document_title", "help_email"), calls=LOCALE,
+        variables=("display_name", "link"),
+        required=("link",),
+        bind={"link": "link"},
+        sourced=BADGE,
+        constants=("document_title", "help_email"),
+        calls=LOCALE,
         subject_exprs={"packet.envelope_title": "document_title"},
-        notes=("document_title_is_a_constant_per_v2_key",)),
+        notes=("document_title_is_a_constant_per_v2_key",),
+    ),
     Mapping(
-        key="agreement_link_user_agreement", moment="the User Agreement signing link in the branded cover",
+        key="agreement_link_user_agreement",
+        moment="the User Agreement signing link in the branded cover",
         text=Part(f"{SRC}/signing/assets/ua_cover.txt", "tokens"),
-        html=Part(f"{SRC}/signing/assets/ua_cover.html", "tokens", strip_between=("<!--PILOT-->", "<!--/PILOT-->")),
+        html=Part(
+            f"{SRC}/signing/assets/ua_cover.html",
+            "tokens",
+            strip_between=("<!--PILOT-->", "<!--/PILOT-->"),
+        ),
         subject=SubjectSource("constant", f"{SRC}/signing/cover.py", "SUBJECT"),
-        variables=("first_name", "link"), required=("link",), bind={"FIRST_NAME": "first_name", "SIGN_URL": "link"},
-        notes=("pilot_card_removed_v2_has_no_pilot_cohort",)),
+        variables=("first_name", "link"),
+        required=("link",),
+        bind={"FIRST_NAME": "first_name", "SIGN_URL": "link"},
+        notes=("pilot_card_removed_v2_has_no_pilot_cohort",),
+    ),
     Mapping(
-        key="provisioning_welcome_password", moment="the mailbox is ready (one-time password mode)",
-        text=Part(f"{SRC}/mailbox/assets/welcome.txt", "tokens"), html=Part(f"{SRC}/mailbox/assets/welcome.html", "tokens"),
-        subject=SubjectSource("json", f"{SRC}/mailbox/assets/welcome.manifest.json", "subject"),
-        variables=("first_name", "mailbox_address", "mailbox_username", "password"), required=("password",),
-        bind={"FIRST_NAME": "first_name", "USERNAME": "mailbox_username", "TEMP_PASSWORD": "password"}),
+        key="provisioning_welcome_password",
+        moment="the mailbox is ready (one-time password mode)",
+        text=Part(f"{SRC}/mailbox/assets/welcome.txt", "tokens"),
+        html=Part(f"{SRC}/mailbox/assets/welcome.html", "tokens"),
+        subject=SubjectSource(
+            "json", f"{SRC}/mailbox/assets/welcome.manifest.json", "subject"
+        ),
+        variables=("first_name", "mailbox_address", "mailbox_username", "password"),
+        required=("password",),
+        bind={
+            "FIRST_NAME": "first_name",
+            "USERNAME": "mailbox_username",
+            "TEMP_PASSWORD": "password",
+        },
+    ),
 )
 
 # v2 templates with no first-generation email at the same moment (reported, never converted).
@@ -168,6 +254,7 @@ V2_ONLY = {
     "invitation": "v2 invitation-only intake: the first generation sent no invitation mail",
     "decline_notice": "v2 decline: the first generation declined without a templated mail",
     "provisioning_welcome": "v2 set-your-own-password welcome: the first generation always sent a one-time password",
+    "provisioning_welcome_link": "v2 one-time-link welcome (bbl.14): the first generation had no link welcome",
 }
 # First-generation files with no v2 sending moment (reported, never converted).
 NO_V2_MOMENT = {
@@ -180,6 +267,7 @@ NO_V2_MOMENT = {
 
 
 # ---- reading the source ---------------------------------------------------------------------------------------------
+
 
 def read_source(root: Path, relative: str) -> str:
     path = (root / relative).resolve()
@@ -202,12 +290,16 @@ def read_source(root: Path, relative: str) -> str:
 def sourced_constant(root: Path, relative: str, name: str):
     """A module constant: a literal, or a call with literal keyword arguments (as a namespace)."""
     for node in ast.parse(read_source(root, relative)).body:
-        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == name for t in node.targets):
+        if isinstance(node, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == name for t in node.targets
+        ):
             value = node.value
             if isinstance(value, ast.Call) and not value.args:
                 try:
-                    return SimpleNamespace(**{k.arg: ast.literal_eval(k.value) for k in value.keywords})
-                except (ValueError, TypeError):
+                    return SimpleNamespace(
+                        **{k.arg: ast.literal_eval(k.value) for k in value.keywords}
+                    )
+                except ValueError, TypeError:
                     raise Refused("sourced_constant_unreadable") from None
             try:
                 return ast.literal_eval(value)
@@ -218,9 +310,13 @@ def sourced_constant(root: Path, relative: str, name: str):
 
 # ---- subjects -------------------------------------------------------------------------------------------------------
 
+
 def _function(tree, name):
     for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name:
+        if (
+            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name == name
+        ):
             return node
     raise Refused("subject_function_missing")
 
@@ -228,15 +324,18 @@ def _function(tree, name):
 def _is_subject_target(target) -> bool:
     if isinstance(target, ast.Name):
         return target.id == "subject"
-    return (isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Constant)
-            and target.slice.value == "Subject")
+    return (
+        isinstance(target, ast.Subscript)
+        and isinstance(target.slice, ast.Constant)
+        and target.slice.value == "Subject"
+    )
 
 
 def _subject_node(root: Path, source: SubjectSource):
     if source.kind == "json":
         try:
             value = json.loads(read_source(root, source.path))[source.name]
-        except (ValueError, KeyError, TypeError):
+        except ValueError, KeyError, TypeError:
             raise Refused("subject_unreadable") from None
         if not isinstance(value, str):
             raise Refused("subject_unreadable")
@@ -244,15 +343,25 @@ def _subject_node(root: Path, source: SubjectSource):
     tree = ast.parse(read_source(root, source.path))
     if source.kind == "constant":
         for node in tree.body:
-            if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == source.name for t in node.targets):
+            if isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == source.name for t in node.targets
+            ):
                 return node.value
         raise Refused("subject_constant_missing")
     function = _function(tree, source.name)
     if source.kind == "return":
-        found = [n.value for n in ast.walk(function) if isinstance(n, ast.Return) and n.value is not None]
+        found = [
+            n.value
+            for n in ast.walk(function)
+            if isinstance(n, ast.Return) and n.value is not None
+        ]
     elif source.kind == "assign":
-        found = [n.value for n in ast.walk(function)
-                 if isinstance(n, ast.Assign) and any(_is_subject_target(t) for t in n.targets)]
+        found = [
+            n.value
+            for n in ast.walk(function)
+            if isinstance(n, ast.Assign)
+            and any(_is_subject_target(t) for t in n.targets)
+        ]
         found.sort(key=lambda n: (n.lineno, n.col_offset))
     else:
         raise Refused("subject_kind_unknown")
@@ -261,7 +370,9 @@ def _subject_node(root: Path, source: SubjectSource):
     return found[source.index]
 
 
-def convert_subject(root: Path, mapping: Mapping, constants: dict) -> tuple[str, list[str]]:
+def convert_subject(
+    root: Path, mapping: Mapping, constants: dict
+) -> tuple[str, list[str]]:
     """(static subject, known differences). A variable is filled from a given constant the mapping allows, else
     dropped with the brackets around it."""
     node = _subject_node(root, mapping.subject)
@@ -282,17 +393,25 @@ def convert_subject(root: Path, mapping: Mapping, constants: dict) -> tuple[str,
                 pieces.append(_UN_OPEN + _UN_CLOSE)
                 differences.append(f"subject_variable_dropped:{expression}")
         subject = "".join(pieces)
-        subject = re.sub(r"\s*[\[(]\s*" + _UN_OPEN + _UN_CLOSE + r"\s*[\])]", "", subject)
+        subject = re.sub(
+            r"\s*[\[(]\s*" + _UN_OPEN + _UN_CLOSE + r"\s*[\])]", "", subject
+        )
         subject = subject.replace(_UN_OPEN + _UN_CLOSE, "")
         subject = re.sub(r"\s+", " ", subject).strip().rstrip(":-–—").strip()
     else:
         raise Refused("subject_unreadable")
-    if not subject or "\n" in subject or len(subject) > 200 or any(m in subject for m in _MARKERS):
+    if (
+        not subject
+        or "\n" in subject
+        or len(subject) > 200
+        or any(m in subject for m in _MARKERS)
+    ):
         raise Refused("subject_invalid")
     return subject, differences
 
 
 # ---- the Jinja subset -----------------------------------------------------------------------------------------------
+
 
 class Unmapped:
     """A first-generation value with no v2 equivalent: false, empty, and printed as a marker (its line is dropped)."""
@@ -335,8 +454,13 @@ class V2List:
 
 def markup_escape(text: str) -> str:
     """markupsafe's escaping, which the first generation's autoescaped HTML used."""
-    return (text.replace("&", "&amp;").replace(">", "&gt;").replace("<", "&lt;").replace("'", "&#39;")
-            .replace('"', "&#34;"))
+    return (
+        text.replace("&", "&amp;")
+        .replace(">", "&gt;")
+        .replace("<", "&lt;")
+        .replace("'", "&#39;")
+        .replace('"', "&#34;")
+    )
 
 
 _TAG = re.compile(r"(\{\{-?|\{%-?|\{#-?)")
@@ -349,7 +473,7 @@ def _tokenize(source: str) -> list[tuple[str, str]]:
     position, strip_next = 0, False
     while True:
         match = _TAG.search(source, position)
-        text = source[position:match.start() if match else len(source)]
+        text = source[position : match.start() if match else len(source)]
         if strip_next:
             text = text.lstrip()
         if match and match.group(1).endswith("-"):
@@ -361,7 +485,7 @@ def _tokenize(source: str) -> list[tuple[str, str]]:
         end = source.find(_CLOSE[opener], match.end())
         if end < 0:
             raise Refused("template_tag_unclosed")
-        inner = source[match.end():end]
+        inner = source[match.end() : end]
         strip_next = inner.endswith("-")
         if strip_next:
             inner = inner[:-1]
@@ -372,8 +496,10 @@ def _tokenize(source: str) -> list[tuple[str, str]]:
     return [(k, c) for k, c in tokens if not (k == "text" and c == "")]
 
 
-_EXPR_TOKEN = re.compile(r"\s*(?:(?P<string>'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\")|(?P<name>[A-Za-z_][A-Za-z0-9_]*)"
-                         r"|(?P<op>[.(),=]))")
+_EXPR_TOKEN = re.compile(
+    r"\s*(?:(?P<string>'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\")|(?P<name>[A-Za-z_][A-Za-z0-9_]*)"
+    r"|(?P<op>[.(),=]))"
+)
 
 
 def _expression_tokens(text: str) -> list[tuple[str, str]]:
@@ -433,7 +559,11 @@ class _Expr:
             self.take()
             args, kwargs = [], {}
             while self.peek() != ("op", ")"):
-                if self.peek()[0] == "name" and self.i + 1 < len(self.tokens) and self.tokens[self.i + 1] == ("op", "="):
+                if (
+                    self.peek()[0] == "name"
+                    and self.i + 1 < len(self.tokens)
+                    and self.tokens[self.i + 1] == ("op", "=")
+                ):
                     keyword = self.take()[1]
                     self.take("=")
                     kwargs[keyword] = self.expression()
@@ -482,14 +612,25 @@ def _parse(tokens) -> list:
                         break
                     body.append(("if", branches, otherwise))
                 elif word == "for":
-                    match = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)\s+in\s+(.+)", rest.strip())
+                    match = re.fullmatch(
+                        r"([A-Za-z_][A-Za-z0-9_]*)\s+in\s+(.+)", rest.strip()
+                    )
                     if not match:
                         raise Refused("template_statement_unsupported")
                     inner, _ = block(("endfor",))
-                    body.append(("for", match.group(1), _Expr(_expression_tokens(match.group(2))).parse(), inner))
+                    body.append(
+                        (
+                            "for",
+                            match.group(1),
+                            _Expr(_expression_tokens(match.group(2))).parse(),
+                            inner,
+                        )
+                    )
                 elif word == "include":
                     target = rest.strip()
-                    if not re.fullmatch(r"\"[A-Za-z0-9_./-]+\"|'[A-Za-z0-9_./-]+'", target):
+                    if not re.fullmatch(
+                        r"\"[A-Za-z0-9_./-]+\"|'[A-Za-z0-9_./-]+'", target
+                    ):
                         raise Refused("template_statement_unsupported")
                     body.append(("include", target[1:-1]))
                 else:
@@ -574,7 +715,7 @@ def _evaluate(node, scope: dict, ctx: _Context):
             params = {k: _text(_evaluate(v, scope, ctx)) for k, v in kwargs.items()}
             try:
                 return text % params if params else text
-            except (KeyError, ValueError, TypeError):
+            except KeyError, ValueError, TypeError:
                 raise Refused("template_gettext_parameters") from None
         if name in ctx.mapping.calls and not args and not kwargs:
             return ctx.mapping.calls[name]
@@ -616,14 +757,20 @@ def _render(tree, scope: dict, ctx: _Context) -> str:
             if ctx.depth >= 4:
                 raise Refused("template_include_too_deep")
             ctx.depth += 1
-            out.append(_render_jinja(read_source(ctx.root, f"{TEMPLATE_ROOT}/{node[1]}"), scope, ctx))
+            out.append(
+                _render_jinja(
+                    read_source(ctx.root, f"{TEMPLATE_ROOT}/{node[1]}"), scope, ctx
+                )
+            )
             ctx.depth -= 1
     return "".join(out)
 
 
 def _render_jinja(source: str, scope: dict, ctx: _Context) -> str:
     if source.endswith("\n"):
-        source = source[:-1]  # Jinja drops one final newline (keep_trailing_newline is off)
+        source = source[
+            :-1
+        ]  # Jinja drops one final newline (keep_trailing_newline is off)
     return _render(_parse(_tokenize(source)), scope, ctx)
 
 
@@ -639,6 +786,7 @@ def _render_tokens(source: str, ctx: _Context) -> str:
 
 
 # ---- assembling one part --------------------------------------------------------------------------------------------
+
 
 def _balanced(line: str) -> bool:
     depth = 0
@@ -671,23 +819,41 @@ def _placeholders(text: str) -> str:
     text = text.replace("$", "$$")
 
     def replace(match):
-        name, following = match.group(1), text[match.end():match.end() + 1]
+        name, following = match.group(1), text[match.end() : match.end() + 1]
         return "${" + name + "}" if _IDENTIFIER_CHAR.match(following) else "$" + name
 
-    out = re.sub(re.escape(_V2_OPEN) + r"([a-z_][a-z0-9_]*)" + re.escape(_V2_CLOSE), replace, text)
+    out = re.sub(
+        re.escape(_V2_OPEN) + r"([a-z_][a-z0-9_]*)" + re.escape(_V2_CLOSE),
+        replace,
+        text,
+    )
     if any(marker in out for marker in _MARKERS):
         raise Refused("unconverted_marker")
     return out
 
 
-def convert_part(root: Path, mapping: Mapping, part: Part, *, html: bool, flags: dict, sourced: dict,
-                 constants: dict, unmapped: set, used: set) -> tuple[str, int]:
+def convert_part(
+    root: Path,
+    mapping: Mapping,
+    part: Part,
+    *,
+    html: bool,
+    flags: dict,
+    sourced: dict,
+    constants: dict,
+    unmapped: set,
+    used: set,
+) -> tuple[str, int]:
     source = read_source(root, part.path)
     if part.strip_between:
         start, end = part.strip_between
-        if source.count(start) != 1 or source.count(end) != 1 or source.index(end) < source.index(start):
+        if (
+            source.count(start) != 1
+            or source.count(end) != 1
+            or source.index(end) < source.index(start)
+        ):
             raise Refused("strip_markers_changed")
-        source = source[:source.index(start)] + source[source.index(end) + len(end):]
+        source = source[: source.index(start)] + source[source.index(end) + len(end) :]
     ctx = _Context(mapping, root, html, flags, sourced, constants, unmapped, used)
     if part.fmt == "jinja":
         rendered = _render_jinja(source, {}, ctx)
@@ -698,7 +864,9 @@ def convert_part(root: Path, mapping: Mapping, part: Part, *, html: bool, flags:
     rendered, dropped = _drop_unmapped_lines(rendered, html)
     body = _placeholders(rendered)
     if not body.endswith("\n"):
-        body += "\n"  # the wire form ends every part with a line end (email set_content)
+        body += (
+            "\n"  # the wire form ends every part with a line end (email set_content)
+        )
     return body, dropped
 
 
@@ -718,18 +886,59 @@ class Converted:
 
 def convert(root: Path, mapping: Mapping, constants: dict, settings=None) -> Converted:
     root = root.resolve()
-    flags = {name: (value(settings) if isinstance(value, Callable) else value) for name, value in mapping.flags.items()}
-    sourced = {name: sourced_constant(root, path, constant) for name, (path, constant) in mapping.sourced.items()}
-    unknown = set(constants) - set(mapping.constants) - set(mapping.subject_exprs.values())
+    flags = {
+        name: (value(settings) if isinstance(value, Callable) else value)
+        for name, value in mapping.flags.items()
+    }
+    sourced = {
+        name: sourced_constant(root, path, constant)
+        for name, (path, constant) in mapping.sourced.items()
+    }
+    unknown = (
+        set(constants) - set(mapping.constants) - set(mapping.subject_exprs.values())
+    )
     allowed_constants = {k: v for k, v in constants.items() if k not in unknown}
     unmapped: set = set()
     used: set = set()
-    text, dropped_text = convert_part(root, mapping, mapping.text, html=False, flags=flags, sourced=sourced,
-                                      constants=allowed_constants, unmapped=unmapped, used=used)
+    text, dropped_text = convert_part(
+        root,
+        mapping,
+        mapping.text,
+        html=False,
+        flags=flags,
+        sourced=sourced,
+        constants=allowed_constants,
+        unmapped=unmapped,
+        used=used,
+    )
     page, dropped_html = "", 0
     if mapping.html is not None:
-        page, dropped_html = convert_part(root, mapping, mapping.html, html=True, flags=flags, sourced=sourced,
-                                          constants=allowed_constants, unmapped=unmapped, used=used)
+        page, dropped_html = convert_part(
+            root,
+            mapping,
+            mapping.html,
+            html=True,
+            flags=flags,
+            sourced=sourced,
+            constants=allowed_constants,
+            unmapped=unmapped,
+            used=used,
+        )
     subject, differences = convert_subject(root, mapping, allowed_constants)
-    files = [mapping.text.path] + ([mapping.html.path] if mapping.html else []) + [mapping.subject.path]
-    return Converted(mapping.key, subject, text, page, used, unmapped, dropped_text, dropped_html, differences, files)
+    files = (
+        [mapping.text.path]
+        + ([mapping.html.path] if mapping.html else [])
+        + [mapping.subject.path]
+    )
+    return Converted(
+        mapping.key,
+        subject,
+        text,
+        page,
+        used,
+        unmapped,
+        dropped_text,
+        dropped_html,
+        differences,
+        files,
+    )
