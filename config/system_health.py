@@ -229,6 +229,65 @@ PROVISIONING_ROUTINE_ITEMS = (
 )
 
 
+def link_health(now=None) -> dict:
+    """The one-time-link credential flow (bbl.14.5; owner decision 2026-12-11), counts and ages only: never a token, a
+    link, an address or a name.
+
+    - `links_outstanding` and its oldest age: links sent and not yet opened to the end. Waiting for the member is normal, so
+      these are shown and never alert by themselves; what goes wrong with a link alerts below.
+    - `links_expired_unopened` (`link_expired_unopened`): a link that expired with no reveal and has no later series. The
+      sweep opened a staff item for it; the owner command `provisioning_link_reissue` (or Bob, once enabled) sends a new
+      one. Counted here as well so the alert clears when the new series opens.
+    - `links_reveal_key_unavailable` (`link_reveal_key_unavailable`): a live series whose password could not be opened
+      because the custody key is not available. A new round could not seal either, so the key is the fix.
+    - `links_expired_still_sealed` (`link_expired_still_sealed`, the alarm): a series past its expiry by more than the
+      backlog target that still holds a sealed password. The database destroys the ciphertext only when the expiry job
+      moves the series out of `invited`/`presented`, so this means the job did not run; the page already refuses the
+      link on the database clock, and the partial index `setup_sealed_expiry_idx` keeps this check cheap."""
+    from applications.models import ApplicationEvent
+    from provisioning.models import CredentialSetup
+
+    now = now or timezone.now()
+    links = CredentialSetup.objects.filter(mode="one_time_link")
+    lifetime = timedelta(seconds=settings.CATALYST_SETUP_LINK_SECONDS)
+    outstanding = links.filter(state__in=("invited", "presented"))
+    soonest = outstanding.aggregate(first=Min("expires_at"))["first"]
+    later = CredentialSetup.objects.filter(
+        request=OuterRef("request"), series__gt=OuterRef("series")
+    )
+    unopened = (
+        links.filter(state="expired", revealed_at__isnull=True)
+        .exclude(Exists(later))
+        .count()
+    )
+    unreadable = set(
+        ApplicationEvent.objects.filter(
+            kind="provisioning_password_reveal_failed",
+            data__code="reveal_key_unavailable",
+        ).values_list("data__request", "data__series")
+    ) & {
+        (str(request), series)
+        for request, series in outstanding.values_list("request__public_id", "series")
+    }
+    grace = timedelta(seconds=settings.CATALYST_HEALTH_PENDING_AGE_SECONDS)
+    sealed = CredentialSetup.objects.filter(
+        reveal_ciphertext__isnull=False, expires_at__lt=now - grace
+    )
+    overdue = sealed.aggregate(first=Min("expires_at"))["first"]
+    return {
+        "links_outstanding": outstanding.count(),
+        "oldest_outstanding_link_age_seconds": (
+            int((now - (soonest - lifetime)).total_seconds()) if soonest else 0
+        ),
+        "links_expired_unopened": unopened,
+        "links_reveal_key_unavailable": len(unreadable),
+        "links_expired_still_sealed": sealed.count(),
+        "oldest_sealed_overdue_seconds": int((now - overdue).total_seconds())
+        if overdue
+        else 0,
+    }
+
+
 def provisioning_health() -> dict:
     from correspondence.models import StaffItem
     from provisioning.models import AccessRevocation, ProvisioningRequest
@@ -259,6 +318,7 @@ def provisioning_health() -> dict:
         last_error="waiting_for_login_host",
         created_at__lt=cutoff,
     ).count()
+    link = link_health()
     anomalies = [
         name
         for name, count in (
@@ -267,6 +327,9 @@ def provisioning_health() -> dict:
             ("provisioning_waiting_too_long", waiting),
             ("setup_waiting_for_login_host", login_host),
             ("revocation_stalled", stalled),
+            ("link_expired_unopened", link["links_expired_unopened"]),
+            ("link_reveal_key_unavailable", link["links_reveal_key_unavailable"]),
+            ("link_expired_still_sealed", link["links_expired_still_sealed"]),
         )
         if count
     ]
@@ -276,6 +339,7 @@ def provisioning_health() -> dict:
         "routine_items_overdue": waiting,
         "setups_waiting_for_login_host": login_host,
         "revocations_stalled": stalled,
+        **link,
         "anomalies": anomalies,
     }
 

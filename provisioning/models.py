@@ -358,6 +358,15 @@ class CredentialSetup(models.Model):
     objects = CredentialSetupManager()
 
     class Meta:
+        indexes = [
+            # bbl.14.5: the health alarm for a series that is past its expiry and still holds a sealed password
+            # (`config.system_health.link_health`) reads only the few rows that are armed, never the whole table.
+            models.Index(
+                fields=["expires_at"],
+                condition=Q(reveal_ciphertext__isnull=False),
+                name="setup_sealed_expiry_idx",
+            )
+        ]
         constraints = [
             models.UniqueConstraint(
                 fields=["request", "series"], name="setup_series_unique"

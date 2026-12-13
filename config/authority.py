@@ -35,9 +35,11 @@ CATALYST_ITEM_RESOLVER_ENABLED is exactly "true" (default off), which the acting
 CATALYST_AGENT_DISABLED_ACTIONS stays a deny-only kill switch on top.
 
 Slice N (a28.9; the owner directive of 2026-12-10, "as autonomous as possible in regards to bob", is generic, and the
-acting CTO adopted the four-command allow-list under 039 section 10.2 row 3) adds `run_standing_backfill`, class 2
-(Tier 1): Bob runs four existing owner backfills (`STANDING_BACKFILL_COMMANDS`) from the coordinator sweep, through the
+acting CTO adopted the allow-list (four commands, five with bbl.14.5) under 039 section 10.2 row 3) adds `run_standing_backfill`, class 2
+(Tier 1): Bob runs five existing owner backfills (`STANDING_BACKFILL_COMMANDS`) from the coordinator sweep, through the
 same service functions the owner commands call, under a standing approval reference (`workflow/standing_backfill.py`).
+The fifth, `provisioning_link_reissue` (bbl.14.5, owner decision 2026-12-11), re-sends a one-time link with a fresh password
+for a stale-link staff item only.
 It is a delegated call like slice M and runs as `agent:bob:standing_backfill`. A command runs only when it is named in
 CATALYST_STANDING_BACKFILL_COMMANDS (a positive list, default empty, exact names), which the acting CTO sets per command
 after a census dry run; CATALYST_AGENT_DISABLED_ACTIONS stays a deny-only kill switch on top. Bob never runs an
@@ -86,7 +88,7 @@ ACTIONS = {
     # a28.3 S1 (slice M, owner decision 2026-12-10): a moot staff item is resolved by Bob through the allow-list in
     # `correspondence.item_resolver`; a kind outside the list, and every identity-class kind, stays with a person.
     "resolve_delegated_item": (Tier.ADMINISTRATIVE, "M"),
-    # a28.9 (slice N, owner decision 2026-12-10, 039 section 10.2 row 3): Bob runs the four allow-listed owner backfills
+    # a28.9 (slice N, owner decision 2026-12-10, 039 section 10.2 row 3): Bob runs the five allow-listed owner backfills
     # (`workflow.standing_backfill`) under a standing approval reference recorded in code, never one an agent minted.
     "run_standing_backfill": (Tier.ADMINISTRATIVE, "N"),
     # 9kg.105 and 9kg.106 (slice J): an application with no claim fields goes to assessment with no evidence items, so the
@@ -209,13 +211,14 @@ SYSTEM_RUNS = {
 ISSUE_ACTIONS = {"nda": "issue_nda", "user_agreement": "issue_user_agreement"}
 LEGACY_RELEASE_ACTOR = "auto-release"
 
-# a28.9: the four owner backfills Bob may run (slice N). Named here, not in `workflow.standing_backfill`, because the
+# a28.9: the five owner backfills Bob may run (slice N; the fifth, `provisioning_link_reissue`, is bbl.14.5). Named here, not in `workflow.standing_backfill`, because the
 # settings and the start-up guard validate CATALYST_STANDING_BACKFILL_COMMANDS against it and must not import the app.
 STANDING_BACKFILL_COMMANDS = (
     "correspondence_retrust",
     "settle_reviewed_replies",
     "provisioning_setup_resume",
     "correspondence_offer_address_change",
+    "provisioning_link_reissue",
 )
 
 # The actors a backfill service accepts (`registered_actor`). The owner commands record these strings as system
@@ -225,6 +228,7 @@ OWNER_COMMAND_ACTORS = frozenset(
         "owner_command:correspondence_retrust",
         "owner_command:provisioning_setup_resume",
         "owner_command:correspondence_offer_address_change",
+        "owner_command:provisioning_link_reissue",
         "settle_reviewed_reply",
     }
 )

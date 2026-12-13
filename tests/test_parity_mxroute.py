@@ -1520,15 +1520,16 @@ def test_mailbox_hold_after_login_prevents_welcome_and_recovers(
 
 
 def bob_sweep(settings):
-    """One standing-backfill sweep with the command named and nothing denied, as the reconcile sweep runs it. Bob refuses
-    this command while the credential mode is `one_time_password` (the fixtures' mode), so the mode is the one a
-    production host runs, `set_your_own`, from here on; the stopped rounds were opened under the one-time-password mode."""
+    """One standing-backfill sweep with the command named and nothing denied, as the reconcile sweep runs it. Since
+    bbl.14.5 Bob resumes only while the credential mode is `one_time_link` (it refuses `one_time_password`, the fixtures'
+    mode, and `set_your_own`), so the mode is the link mode from here on; the stopped rounds were opened under the
+    one-time-password mode and the round Bob opens is a link round."""
     from workflow import standing_backfill
 
     standing_backfill.reset_memory()
     settings.CATALYST_STANDING_BACKFILL_COMMANDS = ("provisioning_setup_resume",)
     settings.CATALYST_AGENT_DISABLED_ACTIONS = ()
-    settings.CATALYST_PROVISIONING_CREDENTIAL_MODE = "set_your_own"
+    settings.CATALYST_PROVISIONING_CREDENTIAL_MODE = "one_time_link"
     return dict(standing_backfill.sweep())
 
 
@@ -1540,7 +1541,7 @@ def test_a289_bob_resumes_a_setup_the_outage_stopped_as_bob_and_the_round_is_a_l
     app, request = stopped(otp, monkeypatch, settings, "imap_unreachable")
     sent_before = len(mail.outbox)
     calls_before = len(otp.stub.calls)
-    settings.CATALYST_PROVISIONING_CREDENTIAL_MODE = "set_your_own"
+    settings.CATALYST_PROVISIONING_CREDENTIAL_MODE = "one_time_link"
     assert (
         standing_backfill.sweep(dry_run=True)["provisioning_setup_resume:would_resume"]
         == 1
@@ -1566,12 +1567,14 @@ def test_a289_bob_resumes_a_setup_the_outage_stopped_as_bob_and_the_round_is_a_l
     opened = app.events.get(kind="provisioning_setup_opened", data__series=2)
     assert opened.actor_ref == standing_backfill.ACTOR and opened.actor_type == "agent"
     queued = (
-        PendingAction.objects.filter(kind=credentials.INVITE).order_by("-pk").first()
+        PendingAction.objects.filter(kind=credentials.OTP_WELCOME)
+        .order_by("-pk")
+        .first()
     )
     assert (
         queued.status == "queued"
-    )  # the ordinary invitation, which the worker re-guards at dispatch
-    assert setups(request)[-1][0] == "set_your_own" and len(setups(request)) == 3
+    )  # the ordinary welcome round, which the worker re-guards at dispatch
+    assert setups(request)[-1][0] == "one_time_link" and len(setups(request)) == 3
     # nothing twice: the item is resolved and a round is live
     again = bob_sweep(settings)
     assert not any(key.startswith("provisioning_setup_resume:") for key in again)
@@ -1629,18 +1632,20 @@ def test_a289_bob_resumes_a_request_at_most_once_while_the_owner_still_can(
     )
 
 
-def test_a289_bob_refuses_to_resume_while_the_credential_mode_is_one_time_password(
-    otp, runtime_agent, monkeypatch, settings
+@pytest.mark.parametrize("mode", ["one_time_password", "set_your_own"])
+def test_a289_bob_resumes_only_in_link_mode_and_refuses_every_other_mode(
+    otp, runtime_agent, monkeypatch, settings, mode
 ):
-    """The owner's security item on plaintext passwords is open: while the mode is `one_time_password` Bob opens no
-    round (`credential_mode_under_review`), and the owner's own command is unchanged and still resumes on the owner's go."""
+    """bbl.14.5: Bob resumes only while the mode is `one_time_link`, so no round he opens can email a password. In
+    `one_time_password` (the plaintext round) and `set_your_own` he opens no round (`credential_mode_under_review`), and
+    the owner's own command is unchanged and still resumes on the owner's go."""
     from workflow import standing_backfill
 
     app, request = stopped(otp, monkeypatch, settings, "imap_unreachable")
     standing_backfill.reset_memory()
     settings.CATALYST_STANDING_BACKFILL_COMMANDS = ("provisioning_setup_resume",)
     settings.CATALYST_AGENT_DISABLED_ACTIONS = ()
-    assert settings.CATALYST_PROVISIONING_CREDENTIAL_MODE == "one_time_password"
+    settings.CATALYST_PROVISIONING_CREDENTIAL_MODE = mode
     result = dict(standing_backfill.sweep())
     assert result == {"provisioning_setup_resume:credential_mode_under_review": 1}
     assert setups(request) == [("one_time_password", "superseded")] * 2

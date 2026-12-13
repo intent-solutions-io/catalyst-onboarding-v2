@@ -136,6 +136,24 @@ ITEM_TEXT = {
 }
 
 
+def link_status(setup) -> str:
+    """What happened to a `one_time_link` series, in plain words, from stored states only (bbl.14.5): "link sent", "link
+    opened" and "password viewed" are three separate facts. Never the link, the token or the password, which this screen
+    does not hold and no permission here grants. An empty string for the other two modes."""
+    if setup.mode != "one_time_link":
+        return ""
+    if setup.state == "completed" and setup.revealed_at is not None:
+        return "link sent; link opened; password viewed"
+    return {
+        "invited": "link sent; not opened; password not viewed",
+        "presented": "link sent; link opened; password not viewed",
+        "expired": "link sent; password not viewed; the link expired",
+        "completed": "link sent; link opened",
+        "superseded": "link withdrawn; password not viewed",
+        "cancelled": "link not sent",
+    }.get(setup.state, "link not yet sent")
+
+
 def admitted(user) -> bool:
     """The screen gate: staff holding any provisioning permission (a superuser is refused by `services.can`). It is
     only the first check; every action's service checks its own permission again."""
@@ -334,7 +352,11 @@ def _context(request, application, *, error="", form=None):
                 "verified": r.status
                 in ("verified", "setup_pending", "setup_complete", "active"),
                 "setups": [
-                    {"setup": s, "state": LABELS.get(s.state, s.state)}
+                    {
+                        "setup": s,
+                        "state": LABELS.get(s.state, s.state),
+                        "link": link_status(s),
+                    }
                     for s in r.setups.order_by("series")
                 ],
                 "revocations": [
