@@ -220,6 +220,10 @@ APPROVED_MIGRATIONS = {
     ("correspondence", "0029_agent_reply"),
     ("correspondence", "0030_address_change"),
     ("correspondence", "0031_mail_erasure_scope"),
+    (
+        "correspondence",
+        "0032_link_welcome_template",
+    ),  # bbl.14.2: the key of the one-time-link welcome (no version)
     ("erasure", "0010_subject_bound_erasure"),
     ("erasure", "0011_retention_review_facts"),
     (
