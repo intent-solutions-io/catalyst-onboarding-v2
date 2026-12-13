@@ -1963,12 +1963,13 @@ def test_dy7123_a_zero_width_separated_reply_is_held_by_the_gate(
 def test_dy7123_pass3_the_reply_gate_classifies_a_zero_width_flood_in_linear_time(
     c, monkeypatch, settings, text
 ):
-    import time
-
-    from assessments import routine
+    from assessments import fetch, routine
+    from tests.support import assert_scan_is_linear
 
     app, q, received, _ = answered(c, monkeypatch, settings, interpretation(answer()))
     app.refresh_from_db()
-    start = time.monotonic()
-    routine.reply_apply_refusal(app, text)
-    assert time.monotonic() - start < 0.5
+    fetch.marker_views.cache_clear()  # count the scan itself, not a cached one
+    fetch._obfuscated.cache_clear()
+    # The gate's text work is the marker scan: counted, not timed (bbl.20), so a busy host cannot fail it and a
+    # quadratic scan cannot pass it. The gate's few database reads run outside the module counted.
+    assert_scan_is_linear(fetch, lambda: routine.reply_apply_refusal(app, text), text)

@@ -51,12 +51,23 @@ def health() -> tuple[int, dict]:
     return code, json.loads(out.getvalue()) if out.getvalue() else {}
 
 
-def test_6b4_the_heartbeat_is_written_atomically_and_never_stops_the_worker(tmp_path):
+def freeze_heartbeat_clock(monkeypatch):
+    """The heartbeat module's clock stands still (only that module's), so a beat read back is exactly as old as the
+    time the test chose, not as old as a busy host made it (bbl.20)."""
+    monkeypatch.setattr(
+        heartbeat, "time", SimpleNamespace(time=lambda: 1_800_000_000.0)
+    )
+
+
+def test_6b4_the_heartbeat_is_written_atomically_and_never_stops_the_worker(
+    tmp_path, monkeypatch
+):
+    freeze_heartbeat_clock(monkeypatch)
     path = str(tmp_path / "worker.beat")
     assert heartbeat.age_seconds(path) is None
     heartbeat.beat(path)
     assert (
-        heartbeat.age_seconds(path) < 5 and not (tmp_path / "worker.beat.tmp").exists()
+        heartbeat.age_seconds(path) == 0 and not (tmp_path / "worker.beat.tmp").exists()
     )
     heartbeat.beat(
         str(tmp_path / "missing-dir" / "worker.beat")
@@ -64,10 +75,11 @@ def test_6b4_the_heartbeat_is_written_atomically_and_never_stops_the_worker(tmp_
     heartbeat.beat("")  # not configured: nothing written
 
 
-def test_6b4_the_worker_beats_while_it_runs(p2, settings, tmp_path):
+def test_6b4_the_worker_beats_while_it_runs(p2, settings, tmp_path, monkeypatch):
+    freeze_heartbeat_clock(monkeypatch)
     settings.CATALYST_WORKER_HEARTBEAT_FILE = str(tmp_path / "worker.beat")
     call_command("run_worker", "--exit-when-idle", stdout=StringIO())
-    assert heartbeat.age_seconds(settings.CATALYST_WORKER_HEARTBEAT_FILE) < 5
+    assert heartbeat.age_seconds(settings.CATALYST_WORKER_HEARTBEAT_FILE) == 0
 
 
 def test_6b4_a_quiet_system_is_healthy(p2):
@@ -287,8 +299,12 @@ def test_6b4_a_revocation_round_that_never_ran_is_reported(pv, monkeypatch):
     assert "provisioning.revocation_stalled" in health()[1]["anomalies"]
 
 
-def test_6b4_a_lease_renewal_also_beats_the_heartbeat(p2, settings, tmp_path):
+def test_6b4_a_lease_renewal_also_beats_the_heartbeat(
+    p2, settings, tmp_path, monkeypatch
+):
     import uuid
+
+    freeze_heartbeat_clock(monkeypatch)
 
     from django.db import transaction
 
@@ -310,7 +326,7 @@ def test_6b4_a_lease_renewal_also_beats_the_heartbeat(p2, settings, tmp_path):
     assert heartbeat.age_seconds(settings.CATALYST_WORKER_HEARTBEAT_FILE) is None
     with transaction.atomic():
         ledger.fence(claim)
-    assert heartbeat.age_seconds(settings.CATALYST_WORKER_HEARTBEAT_FILE) < 5
+    assert heartbeat.age_seconds(settings.CATALYST_WORKER_HEARTBEAT_FILE) == 0
 
 
 @pytest.mark.parametrize(
@@ -361,6 +377,12 @@ def test_6b4_a_failing_check_exits_2_and_never_reports_a_finding(p2, monkeypatch
 
 
 # --- 9kg.51 (029 section 5.2): the aged-waits part ------------------------------------------------------------------
+
+
+def freeze_health_clock(monkeypatch, at):
+    """Stand the health module's clock (only that module's: a namespace replaces its `timezone`) still at `at`, so an
+    age the test asserts is exact however slow or busy the host is (bbl.20; the pattern of bbl.4)."""
+    monkeypatch.setattr(system_health, "timezone", SimpleNamespace(now=lambda: at))
 
 
 def aged_codes() -> list:
@@ -533,7 +555,7 @@ def test_9kg_51_each_aged_wait_raises_its_code_and_clears_when_resolved(
     )
 
 
-def test_9kg_51_thresholds_and_paging_are_per_wait_class(p2, settings):
+def test_9kg_51_thresholds_and_paging_are_per_wait_class(p2, settings, monkeypatch):
     """The owner's values (211.7.2, 211.7.7): each class has its own threshold, and a class outside the page list is
     counted with its age but raises no anomaly."""
     from django.db import transaction
@@ -560,7 +582,10 @@ def test_9kg_51_thresholds_and_paging_are_per_wait_class(p2, settings):
     )
     with transaction.atomic():
         open_item("processing_error", "aged-waits-paging", application=app)
-    time.sleep(0.5)
+    # The health clock stands 0.5 s after the pause was recorded (bbl.20), so the pause is past its 0.2 s threshold
+    # and its age is exactly half a second, however loaded the host. Real time read this as 1 s under load.
+    pause = AutomationPause.objects.get(subject_id=app.public_ref)
+    freeze_health_clock(monkeypatch, pause.created_at + timedelta(seconds=0.5))
     report = health()[1]["aged_waits"]
     assert report["pauses"] == {
         "waiting": 1,
@@ -652,6 +677,15 @@ def test_9kg_57_held_followons_age_each_held_kind_from_its_last_hold_and_raise_t
         **settings.CATALYST_HEALTH_AGED_WAIT_SECONDS,
         "held_followons": 3,
     }
+    # The health clock is set from when the holds were recorded, never from the wall clock (bbl.20): one second after
+    # the oldest hold, every hold is inside the 3 s threshold; four seconds after the newest, every hold is past it.
+    # A slow or busy host cannot age a hold early, and no sleep waits for it to age.
+    holds = sorted(
+        PendingAction.objects.filter(
+            kind__in=system_health.HELD_FOLLOWONS, status="held"
+        ).values_list("updated_at", flat=True)
+    )
+    freeze_health_clock(monkeypatch, holds[0] + timedelta(seconds=1))
     report = health()[1]["aged_waits"]["held_followons"]
     assert (
         report["waiting"],
@@ -664,7 +698,8 @@ def test_9kg_57_held_followons_age_each_held_kind_from_its_last_hold_and_raise_t
     )  # fresh, and audit only by default (the default page list leaves the class out)
     settings.CATALYST_HEALTH_AGED_WAITS_PAGE = ["held_followons"]
     assert aged_codes() == []  # still fresh
-    time.sleep(4)
+    later = holds[-1] + timedelta(seconds=4)
+    freeze_health_clock(monkeypatch, later)
     report = health()[1]["aged_waits"]["held_followons"]
     assert (
         report["aged_by_kind"] == {"send_decline": 1, "issue_nda": 1, "provision": 1}
@@ -690,7 +725,7 @@ def test_9kg_57_held_followons_age_each_held_kind_from_its_last_hold_and_raise_t
     )
     # A follow-on returned to held ages from its return, not from its creation (the refused `issue_nda` case).
     PendingAction.objects.filter(kind="issue_nda").update(
-        status="held", updated_at=timezone.now()
+        status="held", updated_at=later
     )
     assert (
         health()[1]["aged_waits"]["held_followons"]["aged"] == 0 and aged_codes() == []

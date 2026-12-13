@@ -615,13 +615,17 @@ def test_dy7123_the_colon_form_of_a_prompt_label_is_soft_without_an_order():
     ],
 )
 def test_dy7123_adversarial_whitespace_classifies_in_linear_time(text):
-    import time
+    from tests.support import assert_scan_is_linear
 
-    start = time.monotonic()
-    fetch.hard_markers(text)
-    fetch.soft_markers(text)
-    fetch.hard_spans(text)
-    assert time.monotonic() - start < 1.0
+    def classify():
+        fetch.hard_markers(text)
+        fetch.soft_markers(text)
+        fetch.hard_spans(text)
+
+    fetch.marker_views.cache_clear()  # count the scan itself, not a cached one
+    fetch._obfuscated.cache_clear()
+    # Linear work is counted, not timed (bbl.20): a busy host cannot fail it, a quadratic scan cannot pass it.
+    assert_scan_is_linear(fetch, classify, text)
 
 
 def test_dy7123_a_claim_split_across_a_line_break_is_hard_although_the_cleaner_flattens_it(
@@ -832,7 +836,7 @@ ZW = chr(0x200B)
     ],
 )
 def test_dy7123_pass3_the_obfuscation_scan_is_linear(text):
-    import time
+    from tests.support import assert_scan_is_linear
 
     for classify in (
         fetch.hard_markers,
@@ -840,9 +844,8 @@ def test_dy7123_pass3_the_obfuscation_scan_is_linear(text):
         fetch.soft_markers,
         fetch.markers,
     ):
-        fetch.marker_views.cache_clear()  # time each call on its own, with no shared scan
+        fetch.marker_views.cache_clear()  # scan each call on its own, with no shared scan
         fetch._obfuscated.cache_clear()
-        start = time.monotonic()
-        classify(text)
-        # A quadratic scan of these inputs takes minutes; 2 s proves linearity with room for a slow CI runner.
-        assert time.monotonic() - start < 2.0, classify.__name__
+        # A quadratic scan of these inputs runs millions of lines more than the bound allows (bbl.20: counted, not
+        # timed, so a slow or busy runner cannot fail it).
+        assert_scan_is_linear(fetch, lambda: classify(text), text)

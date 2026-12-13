@@ -4,7 +4,10 @@ import json
 import os
 import subprocess
 import sys
+import time
+from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -250,3 +253,57 @@ def on_file(email, *args):
             "owner probe",
         ).stdout
     )
+
+
+@contextmanager
+def line_work(module):
+    """Count the Python steps `module` takes inside the block (`.lines` on the yielded object): each line it runs and
+    each function or generator it starts or resumes, so a one-line generator loop counts too. It uses
+    `sys.monitoring`, so it coexists with a coverage tool. A count is the same on a busy host as on an idle one, which
+    elapsed time is not (bbl.20)."""
+    monitoring = sys.monitoring
+    tool = monitoring.PROFILER_ID
+    path = module.__file__
+    work = SimpleNamespace(lines=0)
+    events = (
+        monitoring.events.LINE,
+        monitoring.events.PY_START,
+        monitoring.events.PY_RESUME,
+    )
+
+    def on_step(code, where):
+        if code.co_filename == path:
+            work.lines += 1
+
+    monitoring.use_tool_id(tool, "catalyst-line-work")
+    try:
+        for event in events:
+            monitoring.register_callback(tool, event, on_step)
+        monitoring.set_events(tool, sum(events))
+        yield work
+    finally:
+        monitoring.set_events(tool, 0)
+        for event in events:
+            monitoring.register_callback(tool, event, None)
+        monitoring.free_tool_id(tool)
+
+
+def assert_scan_is_linear(module, scan, text, *, lines_per_char=4, cpu_ceiling=10.0):
+    """Run `scan()` over `text` and prove it did not do more than linear work, without reading the wall clock (bbl.20).
+
+    The bound is on work done: the steps `module` takes (`line_work`) may not exceed `lines_per_char` per character
+    of `text`. The linear scans stay under one step per character (the measured worst case is 0.82; most are a few
+    dozen in all), and a Python loop that rescans the text for each match (a quadratic scan) runs orders of magnitude
+    more, so the count separates the two exactly, on an idle host and a loaded one alike. Work done in C is not
+    visible to a step count: regex matching, and a one-line comprehension. A pattern that backtracks catastrophically,
+    or a quadratic C-speed copy, is caught by a CPU-time ceiling instead: process CPU seconds, which waiting for a
+    busy host does not add to, set at about thirty times what the scans use. It exists for a scan that turns into
+    minutes, not for a slow runner."""
+    started = time.process_time()
+    with line_work(module) as work:
+        result = scan()
+    cpu = time.process_time() - started
+    assert work.lines > 0, "the scan never reached the module: nothing was measured"
+    assert work.lines <= lines_per_char * len(text), (work.lines, len(text))
+    assert cpu < cpu_ceiling, cpu
+    return result
