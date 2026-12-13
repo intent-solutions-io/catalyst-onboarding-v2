@@ -305,6 +305,16 @@ def close_unverified(limit: int = BATCH) -> int:
     return closed
 
 
+def collector_freshness() -> timedelta:
+    """How old the completed-collection watermark may be before the collector counts as behind: the poll interval times
+    `CATALYST_MAIL_COLLECTOR_STALE_FACTOR`. One definition for the health view, the observation window below and the
+    reminders' stale-collector check (bbl.17)."""
+    return timedelta(
+        seconds=settings.CATALYST_MAIL_POLL_SECONDS
+        * settings.CATALYST_MAIL_COLLECTOR_STALE_FACTOR
+    )
+
+
 def collection_observed_through():
     """Latest common healthy watermark across monitored folders, bounded by the observation time."""
     from .models import MailboxCursor
@@ -312,10 +322,7 @@ def collection_observed_through():
     now = timezone.now()
     cursors = MailboxCursor.objects.all()
     watermark = cursors.aggregate(last=Min("complete_through_at"))["last"]
-    freshness = timedelta(
-        seconds=settings.CATALYST_MAIL_POLL_SECONDS
-        * settings.CATALYST_MAIL_COLLECTOR_STALE_FACTOR
-    )
+    freshness = collector_freshness()
     if (
         watermark is None
         or watermark < now - freshness

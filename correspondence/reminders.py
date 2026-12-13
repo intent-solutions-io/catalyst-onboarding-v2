@@ -9,8 +9,8 @@ and records the result with `ledger.finish` in the same transaction:
 - a person owes the applicant an answer (bbl.18.5: a reply of theirs awaiting processing, or a reserved staff item is open):
   deferred like a pause (`owed_hold`), the attempt refunded, one event per hold episode;
 - quiet hours or the minimum gap: deferred to an explicit time, the attempt refunded;
-- the completed-collection watermark (4.1) is older than the reminder's due time, so a reply may be sitting
-  uncollected: deferred, counting toward a bound; at the bound a `collector_stale` staff item opens and the
+- the completed-collection watermark (4.1) is older than the reminder's due time and the collector's freshness window
+  (`collection_stale`, bbl.17), so a reply may be sitting uncollected: deferred, counting toward a bound; at the bound a `collector_stale` staff item opens and the
   reminder keeps waiting;
 - otherwise `remind` freezes the reminder's `ApprovedMessage` from the approved `question_reminder` template
   and queues its send (A2, A3), and `escalate_unanswered` opens a "no response" staff item.
@@ -32,6 +32,7 @@ from applications.models import TERMINAL_STAGES, Application, ApplicationEvent
 from workflow import journal, ledger
 from workflow.models import AutomationPause, PendingAction
 
+from .lifecycle import collector_freshness
 from .questions import sent_text
 from .messages import reply_subject
 from .models import (
@@ -72,13 +73,22 @@ def quiet_until(now: datetime) -> datetime | None:
     return until if until > now else until + timedelta(days=1)
 
 
-def collection_stale(due_at) -> bool:
-    """4.1: whether a reply may be sitting uncollected: a cursor that never completed a pass (or is resyncing) makes the
-    watermark stale (SQL MIN ignores NULLs), as does a completed-collection watermark older than the due time."""
+def collection_stale(due_at, now: datetime | None = None) -> bool:
+    """4.1: whether a reply may be sitting uncollected. A cursor that never completed a pass (or is resyncing) makes the
+    watermark stale (SQL MIN ignores NULLs). Otherwise the oldest completed-collection watermark must reach the earlier
+    of the due time and the collector's own freshness window before `now` (the claim time):
+    `lifecycle.collector_freshness()`, the window health and `collection_observed_through` already use.
+
+    The watermark is the START of the last completed pass, so a healthy collector always trails the clock by up to one
+    poll and a pass or two of worker lag. Comparing it with a due time that each deferral moves to now plus the retry
+    made every claim stale (bbl.17); the window lets that lag pass and still catches a collector that is really behind."""
+    now = db_now() if now is None else now
     cursors = MailboxCursor.objects.all()
     incomplete = cursors.filter(complete_through_at__isnull=True).exists()
     watermark = cursors.aggregate(w=Min("complete_through_at"))["w"]
-    return incomplete or watermark is None or watermark < due_at
+    if incomplete or watermark is None:
+        return True
+    return watermark < min(due_at, now - collector_freshness())
 
 
 def initial_subject(question) -> str | None:
@@ -291,7 +301,7 @@ class _QuestionAction:
                 return Decision(
                     Status.QUEUED, "minimum_gap", due_in=last + gap - now, refund=True
                 )
-        if collection_stale(due_at):
+        if collection_stale(due_at, now):
             retry = timedelta(seconds=settings.CATALYST_REMINDER_STALE_RETRY_SECONDS)
             if not claim.final:
                 return Decision(

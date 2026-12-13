@@ -125,6 +125,11 @@ SHAPES = {
     "withdrawal": re.compile(rf"withdrawal:({_UUID})"),
     "coordinator": re.compile(rf"coordinator:({_UUID})"),
     INSTANCE: re.compile(rf"({_UUID}):[0-9]+"),
+    # bbl.17: the three keys a stale-collector item takes from its reminder row (`scheduling.remind_key`, `escalate_key`,
+    # `lapse_key`); the group is the question's public id. `lapse:agreement:<instance>` matches no shape.
+    "remind": re.compile(rf"remind:({_UUID}):[0-9]+"),
+    "escalate_unanswered": re.compile(rf"escalate_unanswered:({_UUID})"),
+    "lapse": re.compile(rf"lapse:question:({_UUID})"),
 }
 
 
@@ -245,6 +250,28 @@ def _coordinator_blocker(item, application, ref) -> Result:
     )
 
 
+def _collector_stale(item, application, ref) -> Result:
+    """`collector_stale` on a reminder, escalation or question-lapse row (bbl.17): the item said a reply might be sitting
+    uncollected. It is moot once the collector is observed healthy now (`lifecycle.collection_observed_through`: every
+    cursor complete, no blocked or resyncing cursor, the oldest watermark inside the freshness window) and the keyed
+    action, which the item's key names, exists for this case and has not failed. A failed or uncertain action keeps its own
+    items; a missing row never establishes that nothing is owed. Records only: the action stays queued and sends on its own."""
+    from workflow.models import PendingAction
+
+    from .lifecycle import collection_observed_through
+
+    if collection_observed_through() is None:
+        return Result(False, "collector_still_behind")
+    action = PendingAction.objects.filter(
+        idempotency_key=item.dedupe_key, subject_id=application.public_ref
+    ).first()
+    if action is None:
+        return Result(False, "action_not_found")
+    if action.status in (PendingAction.Status.FAILED, PendingAction.Status.UNCERTAIN):
+        return Result(False, f"action_{action.status}")
+    return Result(True, "collector_healthy")
+
+
 # The verification blocker is not here: `verification.close_moot_items` already resolves it.
 ALLOWED = {
     ("application_closed", "inbound"): Rule(_automatic_mail_on_terminal_case),
@@ -256,6 +283,9 @@ ALLOWED = {
     ("agent_operational_blocker", "withdrawal"): Rule(_withdrawal_blocker),
     ("agent_operational_blocker", "inbound"): Rule(_automatic_mail_on_terminal_case),
     ("agent_operational_blocker", "coordinator"): Rule(_coordinator_blocker),
+    ("collector_stale", "remind"): Rule(_collector_stale),
+    ("collector_stale", "escalate_unanswered"): Rule(_collector_stale),
+    ("collector_stale", "lapse"): Rule(_collector_stale),
 }
 REASONS = frozenset(reason for reason, _ in ALLOWED)
 # The one allow-listed reason that needs an identity permission to resolve by hand (processing.RESOLUTIONS): terminal only.

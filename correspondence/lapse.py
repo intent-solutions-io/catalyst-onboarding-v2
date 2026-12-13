@@ -253,7 +253,7 @@ class Lapse:
             return Decision(
                 Status.QUEUED, "quiet_hours", due_in=quiet - now, refund=True
             )
-        if collection_stale(row["due_at"]):
+        if collection_stale(row["due_at"], now):
             retry = timedelta(seconds=settings.CATALYST_REMINDER_STALE_RETRY_SECONDS)
             if not claim.final:
                 return Decision(
