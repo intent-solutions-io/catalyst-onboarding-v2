@@ -299,41 +299,11 @@ def _cpu_per_scan(scan, text, clear, reps):
     return (time.process_time() - started) / reps
 
 
-def assert_scan_is_linear(
-    module,
-    scan,
-    text,
-    *,
-    clear=(),
-    lines_per_char=4,
-    max_ratio=3.4,
-    min_cpu=0.04,
-    repeats=7,
-):
-    """Prove `scan(text)` does no more than linear work, without reading the wall clock (bbl.20). `clear` lists the
-    callables that empty the scan's caches; they run before every scan, so each one does its whole work.
-
-    Two checks. First, work done in Python: the steps `module` takes (`line_work`) may not exceed `lines_per_char`
-    per character of `text`. The linear scans stay under one step per character (the measured worst case is 0.82), and
-    a Python loop that rescans the text for each match (a quadratic scan) runs orders of magnitude more, so the count
-    separates the two exactly, on an idle host and a loaded one alike. Second, work done in C, which a step count
-    cannot see (a regex, a one-line comprehension, a copy): the scan is timed in process CPU seconds over the text
-    and, back to back, over its first half, `repeats` times, and the median ratio is taken. Each timing runs the scan
-    as many times as it takes to use `min_cpu` seconds, so it is long enough to read. A linear scan costs twice as
-    much on twice the text (2 to 3 on the real inputs, an idle host); a quadratic one costs four times as much, and
-    `max_ratio` sits between the two. Two simpler forms were tried and rejected. A quarter against the whole text: the
-    quarter fits in the processor cache and the whole does not, so linear scans read 6.5. The least of several blocks
-    for each size: it read 3.7 on a linear scan under 24 busy processes, because the two sizes were not measured
-    under the same load; pairs and a median are."""
-    small = text[: len(text) // 2]
-    for forget in clear:
-        forget()
-    with line_work(module) as work:
-        result = scan(text)
-    assert work.lines > 0, "the scan never reached the module: nothing was measured"
-    assert work.lines <= lines_per_char * len(text), (
-        f"{work.lines} steps for {len(text)} characters: more than {lines_per_char} per character"
-    )
+def scan_growth(scan, text, *, clear=(), shrink=4, min_cpu=0.04, repeats=7):
+    """The median, over `repeats` back-to-back pairs, of the CPU time of `scan(text)` divided by the CPU time of
+    `scan` over the first `1/shrink` of `text`. Each timing runs the scan as many times as it takes to use `min_cpu`
+    seconds. A scan linear in its input reads about `shrink`; a quadratic one about `shrink` squared."""
+    small = text[: len(text) // shrink]
     for forget in clear:
         forget()
     started = time.process_time()
@@ -345,10 +315,53 @@ def assert_scan_is_linear(
         / max(_cpu_per_scan(scan, small, clear, reps), 1e-9)
         for _ in range(repeats)
     )  # each pair is measured back to back, so a busy host slows both runs of a pair alike
-    growth = ratios[
+    return ratios[
         len(ratios) // 2
     ]  # the median: one disturbed pair, either way, decides nothing
+
+
+def assert_scan_is_linear(
+    module,
+    scan,
+    text,
+    *,
+    clear=(),
+    lines_per_char=4,
+    shrink=4,
+    max_ratio=8.0,
+    min_cpu=0.04,
+    repeats=7,
+):
+    """Prove `scan(text)` does no more than linear work, without reading the wall clock (bbl.20). `clear` lists the
+    callables that empty the scan's caches; they run before every scan, so each one does its whole work.
+
+    Two checks. First, work done in Python: the steps `module` takes (`line_work`) may not exceed `lines_per_char`
+    per character of `text`. The linear scans stay under one step per character (the measured worst case is 0.82), and
+    a Python loop that rescans the text for each match (a quadratic scan) runs orders of magnitude more, so the count
+    separates the two exactly, on an idle host and a loaded one alike. Second, work done in C, which a step count
+    cannot see (a regex, a one-line comprehension, a copy): `scan_growth`, the CPU-time growth from a quarter of the
+    text to all of it. A linear scan costs four times as much on four times the text and a quadratic one sixteen
+    times, so `max_ratio` (8) sits between them with a factor of two to spare on each side.
+
+    Measured (bbl.20), median of seven pairs, on this host (load average 6 to 23 from other work): the 48 real scans
+    (twelve inputs, four classifiers) read 3.5 to 5.5 over four runs, and 2.8 to 6.4 beside 24 busy processes (the
+    top of the range is memory effects on the large inputs: a quarter fits in the processor cache, the whole does
+    not). The quadratic C stub of the self-tests reads 15 to 16.4 and 15 to 21 under the same two conditions. Two
+    earlier forms were rejected. Half against whole (limit 3.4): linear read 2 to 3 and quadratic 3.7 to 4.4, too
+    little room. The least of several blocks per size: it read 3.7 on a linear scan under load, because the two sizes
+    were not measured under the same load."""
+    for forget in clear:
+        forget()
+    with line_work(module) as work:
+        result = scan(text)
+    assert work.lines > 0, "the scan never reached the module: nothing was measured"
+    assert work.lines <= lines_per_char * len(text), (
+        f"{work.lines} steps for {len(text)} characters: more than {lines_per_char} per character"
+    )
+    growth = scan_growth(
+        scan, text, clear=clear, shrink=shrink, min_cpu=min_cpu, repeats=repeats
+    )
     assert growth < max_ratio, (
-        f"CPU time grew {growth:.1f} times for twice the text (limit {max_ratio})"
+        f"CPU time grew {growth:.1f} times for {shrink} times the text (limit {max_ratio})"
     )
     return result

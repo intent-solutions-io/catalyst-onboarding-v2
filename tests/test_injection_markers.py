@@ -894,12 +894,10 @@ def test_bbl20_the_helper_fails_quadratic_work_done_in_c_by_cpu_growth():
             text.count("zz")  # but each call reads the whole text in C
 
     text = "x" * 40_000
-    # The step bound is raised out of the way so the failure can only come from the CPU-time growth; the growth limit
-    # is tightened to 3 (the real limit is 3.4) so a loaded host cannot lower a true quadratic's reading below it.
+    # The step bound is raised out of the way so the failure can only come from the CPU-time growth, at the helper's
+    # own limit: the stub reads about 16 against a limit of 8 (15 to 21 measured, idle and loaded).
     with pytest.raises(AssertionError, match="CPU time grew"):
-        assert_scan_is_linear(
-            _this_module(), quadratic_in_c, text, lines_per_char=50, max_ratio=3.0
-        )
+        assert_scan_is_linear(_this_module(), quadratic_in_c, text, lines_per_char=50)
 
 
 def test_bbl20_the_monitoring_tool_id_is_freed_after_every_count_even_when_the_scan_raises():
