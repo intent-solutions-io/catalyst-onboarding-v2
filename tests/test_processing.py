@@ -1656,6 +1656,130 @@ def test_bbl1_an_answered_review_without_an_accepted_response_keeps_the_reply_wa
     assert not mailbox.app.events.filter(kind="reply_settled_after_review").exists()
 
 
+AGENT = {"actor_ref": "agent:bob:correspondence", "actor_type": "agent"}
+
+
+def test_bbl5_an_agent_cannot_resolve_a_review_as_answered_without_a_send(mailbox):
+    """The census defect: Bob labelled a review answered with no reply, approved message or send behind it. Every
+    answered-claim an agent can make is refused at `resolve_item`, and the item and the reply stay as they were."""
+    from correspondence.staff_items import resolve_item
+
+    received, item = _reviewed_reply_without_question(mailbox)
+    claims = (
+        {"code": "answered_by_agent"},  # the label the serving release wrote
+        {"code": "agent_answer_queued"},  # no send reference at all
+        {"code": "agent_answer_queued", "effects": {"send_ref": "not-a-uuid"}},
+        {
+            "code": "agent_answer_queued",
+            "effects": {"send_ref": str(uuid.uuid4())},
+        },  # no such send
+    )
+    for claim in claims:
+        with pytest.raises(Refused):
+            resolve_item(item, **claim, **AGENT)
+    with pytest.raises(Refused, match="accepted_send_required"):
+        resolve_item(item, code="agent_answer_queued", **AGENT)
+    # Bob's other lawful resolution names applied question outcomes; with no applied link it is refused too.
+    with pytest.raises(Refused, match="applied_outcomes_required"):
+        resolve_item(
+            item,
+            code="confirmed_by_policy",
+            effects={"outcomes": {str(uuid.uuid4()): "answered"}},
+            **AGENT,
+        )
+    with pytest.raises(Refused, match="agent_reply_resolution_not_allowed"):
+        resolve_item(item, code="answered_by_agent", **AGENT)
+    item.refresh_from_db()
+    received.refresh_from_db()
+    assert item.status == "open" and not StaffItemResolution.objects.exists()
+    assert received.status == "awaiting_processing"
+    assert not ApplicationEvent.objects.filter(kind="staff_item_resolved").exists()
+    assert reply_health()["awaiting_processing"] == 1
+
+
+def test_bbl5_an_agent_never_records_a_persons_no_response_decision_as_its_own(mailbox):
+    """`informational_no_response` is a person's decision. An agent cannot write it, and a row an agent did write is
+    not response evidence, so the reply stays visible until a person decides."""
+    from correspondence.staff_items import resolve_item, settle_outcome
+
+    received, item = _reviewed_reply_without_question(mailbox)
+    for agent_ref in ("agent:bob:correspondence", "agent:bob:item_resolver"):
+        with pytest.raises(Refused, match="agent_reply_resolution_not_allowed"):
+            resolve_item(
+                item,
+                code="closed_without_outcome",
+                effects={"reason": "informational_no_response"},
+                actor_ref=agent_ref,
+                actor_type="agent",
+            )
+    # The type alone is enough: a person-looking reference with the agent type is held to the same rule.
+    with pytest.raises(Refused):
+        resolve_item(
+            item,
+            code="closed_without_outcome",
+            effects={"reason": "informational_no_response"},
+            actor_ref="user:synthetic",
+            actor_type="agent",
+        )
+    item.refresh_from_db()
+    assert item.status == "open"
+    # A pre-existing agent-written row (written before this rule) settles nothing either.
+    _pre_bbl1_resolution(
+        item,
+        code="closed_without_outcome",
+        actor_ref="agent:bob:correspondence",
+        effects={"reason": "informational_no_response"},
+    )
+    assert settle_outcome(item) == "no_response_evidence"
+    received.refresh_from_db()
+    assert received.status == "awaiting_processing"
+    assert reply_review.response_evidence(received)["response"] == (
+        "unknown_historical_handling"
+    )
+
+
+def test_bbl5_a_persons_no_response_decision_still_settles_the_reply(mailbox):
+    """Unchanged: a staff close with `informational_no_response` is the decision, and it settles the reply as
+    response evidence. The same resolution through the staff close path leaves a `user:` actor on the record."""
+    received, item = _reviewed_reply_without_question(mailbox)
+    processing.close_reply_without_outcome(
+        received.pk,
+        mailbox.operator,
+        "informational_no_response",
+        note="no reply needed",
+    )
+    item.refresh_from_db()
+    received.refresh_from_db()
+    assert item.status == "resolved" and received.status == "processed"
+    assert item.resolution.resolved_by.startswith("user:")
+    assert item.resolution.effects == {"reason": "informational_no_response"}
+    facts = reply_review.response_evidence(received)
+    assert facts["response"] == "informational_no_response"
+    assert facts["review"] == "review_resolved"
+
+
+def test_bbl5_the_restore_replay_and_other_actors_are_not_held_to_the_agent_rule(
+    mailbox,
+):
+    """The rule binds an agent resolving a reply's review: a system replay of a journaled code and a staff
+    resolution keep working, and an agent resolving another kind of item is untouched."""
+    from correspondence.staff_items import open_item, resolve_item
+
+    received, item = _reviewed_reply_without_question(mailbox)
+    other = open_item(
+        "agent_outside_authority",
+        f"inbound:{received.public_id}",
+        application=mailbox.app,
+    )
+    assert resolve_item(other, code="reviewed", **AGENT)
+    assert resolve_item(
+        item,
+        code="answered_by_agent",
+        actor_ref="catalyst_post_restore",
+        actor_type="system",
+    )
+
+
 def test_bbl1_a_second_open_item_keeps_the_reply_waiting(mailbox):
     from correspondence.staff_items import open_item, resolve_item
 
