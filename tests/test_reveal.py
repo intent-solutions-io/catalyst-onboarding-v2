@@ -24,6 +24,8 @@ from correspondence.models import StaffItem
 from provisioning import closure, core, credentials, reveal
 from provisioning.models import CredentialSetup
 from tests import support
+from tests.test_confirmation import hold_application, in_thread
+from tests.test_intake import wait_for_waiters
 from tests.test_link_welcome import (  # noqa: F401  (fixtures and helpers)
     LINK_URL,
     approved,
@@ -223,6 +225,37 @@ def test_bbl144_two_posts_that_both_passed_the_lookup_give_exactly_one_reveal(
         credentials.reveal_password(
             token
         )  # reaches the lock with the stale row, then finds it completed
+    assert PendingAction.objects.filter(kind=credentials.ACTIVATE).count() == 1
+    assert app.events.filter(kind="provisioning_password_revealed").count() == 1
+
+
+def test_bbl144_two_real_connections_racing_one_reveal_give_exactly_one_password(
+    link, monkeypatch, privileged_reset
+):
+    """Two requests, each on its own database connection and committing for real, both queue behind the application
+    lock (held by a third session so that both have passed the unlocked lookup); released, they run through the locked
+    transaction one after the other. Exactly one shows the password; the other is the uniform refusal."""
+    app, request, token, password = armed(link, monkeypatch)
+    holder, monitor = hold_application(privileged_reset, app)
+    results = []
+    threads = [
+        privileged_reset.thread(in_thread(results, lambda: reveal_post(token)))
+        for _ in range(2)
+    ]
+    wait_for_waiters(monitor, expected=2)
+    assert results == []  # neither got past the lock
+    holder.commit()
+    for thread in threads:
+        thread.join(timeout=30)
+    assert len(results) == 2 and not any(isinstance(r, BaseException) for r in results)
+    assert sorted(status for status, _, _ in results) == [200, 404]
+    shown = [body for status, body, _ in results if status == 200]
+    refused = [body for status, body, _ in results if status == 404]
+    assert len(shown) == 1 and password in shown[0]
+    assert password not in refused[0] and CLOSED in refused[0]
+    row = the_series(request)
+    assert row.state == "completed" and row.revealed_at is not None
+    assert sealed(row) is None
     assert PendingAction.objects.filter(kind=credentials.ACTIVATE).count() == 1
     assert app.events.filter(kind="provisioning_password_revealed").count() == 1
 

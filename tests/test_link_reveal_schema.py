@@ -1276,6 +1276,62 @@ def test_bbl141_a_rotation_that_fails_part_way_supersedes_no_link_series(
 
 
 @pytest.mark.django_db
+def test_bbl144_rotation_locks_application_and_request_before_the_series_and_skips_one_revealed_meanwhile(
+    custody, settings, monkeypatch
+):
+    """The rotation takes the reveal's lock order (application, request, then the series row) for every candidate, and
+    the supersede is guarded by state: a series that a reveal completed between the unlocked read and the update is left
+    completed, is not counted, and does not abort the rotation."""
+    from provisioning import core
+
+    documents(1)
+    taken = setup_row(state="invited", ciphertext=blob(1))
+    revealed_meanwhile = setup_row(state="presented", ciphertext=blob(2))
+    settings.CATALYST_CUSTODY_NEXT_WRAPPING_KEY = secrets.token_hex(32)
+    real_lock = core.lock
+    order = []
+
+    def lock_then_reveal(application_pk, request_pk=None):
+        found = real_lock(application_pk, request_pk)
+        order.append(request_pk)
+        if request_pk == revealed_meanwhile.request_id:
+            # What a concurrent reveal's committed transaction leaves: the series completed, the ciphertext destroyed.
+            assert (
+                CredentialSetup.objects.filter(pk=revealed_meanwhile.pk).update(
+                    state="completed", completed_at=Now(), revealed_at=Now()
+                )
+                == 1
+            )
+        return found
+
+    monkeypatch.setattr(core, "lock", lock_then_reveal)
+    code, report = command(
+        "catalyst_custody_keys",
+        "--rotate",
+        "--supersede-link-series",
+        "--expect-head",
+        head(),
+    )
+    assert code == 0, report
+    assert sorted(order) == sorted([taken.request_id, revealed_meanwhile.request_id])
+    assert report["link_series_superseded"] == 1
+    assert CredentialSetup.objects.get(pk=taken.pk).state == "superseded"
+    assert CredentialSetup.objects.get(pk=revealed_meanwhile.pk).state == "completed"
+    for row, count in ((taken, 1), (revealed_meanwhile, 0)):
+        application = CredentialSetup.objects.get(pk=row.pk).request.application
+        assert (
+            application.events.filter(kind="provisioning_setup_superseded").count()
+            == count
+        )
+        assert (
+            StaffItem.objects.filter(
+                application=application, reason_code=credentials.ITEM_SETUP
+            ).count()
+            == count
+        )
+
+
+@pytest.mark.django_db
 def test_bbl141_the_supersede_flag_is_only_for_a_rotation(custody):
     code, report = command(
         "catalyst_custody_keys", "--status", "--supersede-link-series"

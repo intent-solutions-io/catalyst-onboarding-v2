@@ -3292,6 +3292,8 @@ P6_SUPPORTING = {
         "test_reveal::test_bbl144_without_a_configured_webmail_address_the_page_has_no_link",
         "test_reveal::test_bbl144_a_post_without_the_csrf_token_reveals_nothing",
         "test_reveal::test_bbl144_two_posts_that_both_passed_the_lookup_give_exactly_one_reveal",
+        "test_reveal::test_bbl144_two_real_connections_racing_one_reveal_give_exactly_one_password",
+        "test_link_reveal_schema::test_bbl144_rotation_locks_application_and_request_before_the_series_and_skips_one_revealed_meanwhile",
         "test_reveal::test_bbl144_a_database_reader_cannot_open_the_sealed_password",
         "test_reveal::test_bbl144_a_ciphertext_moved_to_another_row_or_token_does_not_open",
         "test_reveal::test_bbl144_a_password_that_cannot_be_opened_does_not_consume_the_link_and_opens_one_staff_item",

@@ -595,7 +595,13 @@ def reveal_password(token: str) -> str:
     A password that cannot be opened (a custody key that changed, a blob that does not authenticate, a missing one) does
     not consume the link: the transaction is rolled back, a second small transaction opens one staff item and records
     the reason code once per series, and the caller gets the same refusal as any other. Every refusal is
-    `SetupRefused`; the password is only ever the return value and is never stored, logged or journaled here."""
+    `SetupRefused`; the password is only ever the return value and is never stored, logged or journaled here.
+
+    Acting-CTO decisions, 2026-12-13: the reveal is EXEMPT from the seven-source receipt (workflow/onboarding_sources)
+    because the receipt gate ran on the worker round that set and sent the credential; the reveal only exposes what that
+    verified round produced, and the guard still rechecks identity, ambiguity, holds and the series' own welcome event.
+    A lost reveal response (the page shown, the password not seen) is not repeated: the member gets a fresh link with a
+    fresh password through `provisioning_link_reissue` (bbl.14.5)."""
     found = live_setup(token, link=True)
     if found is None:
         raise SetupRefused

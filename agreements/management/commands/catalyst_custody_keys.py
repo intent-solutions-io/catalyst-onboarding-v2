@@ -437,36 +437,42 @@ def rotate_keys(expected_head: str, supersede_link_series: bool = False) -> dict
             raise keystore.KeyStoreError("custody_operation_in_progress")
     try:
         with transaction.atomic():
-            armed = CredentialSetup.objects.select_for_update().filter(
-                reveal_ciphertext__isnull=False
+            armed = list(
+                CredentialSetup.objects.filter(reveal_ciphertext__isnull=False)
+                .select_related("request")
+                .order_by("request__application_id", "request_id", "pk")
             )
             superseded = 0
-            if armed.exists():
+            if armed:
                 if not supersede_link_series:
                     raise keystore.KeyStoreError("link_series_outstanding")
                 # Each series ends visibly: the history says why and staff are told (one item per request), exactly as
                 # the other supersede paths do (credentials._supersede_and_reopen, config.post_restore), so a member
                 # whose link was withdrawn by a rotation is never left waiting unseen. Same transaction as the rotation.
-                rows = list(
-                    CredentialSetup.objects.filter(
-                        pk__in=list(armed.values_list("pk", flat=True))
-                    ).select_related("request__application")
-                )
-                superseded = CredentialSetup.objects.filter(
-                    pk__in=[row.pk for row in rows]
-                ).update(state="superseded", updated_at=Now())
-                for row in rows:
+                # Lock order is the reveal's (application, request, then the series), taken before any series row is
+                # written, so a rotation and a concurrent reveal cannot deadlock. The candidates above were read
+                # unlocked, so each is judged again under its locks: a series revealed or ended in the meantime is left
+                # alone (the update is guarded by state and only what it changed is counted or recorded).
+                for row in armed:
+                    application, request = core.lock(
+                        row.request.application_id, row.request_id
+                    )
+                    if not CredentialSetup.objects.filter(
+                        pk=row.pk, state__in=("invited", "presented")
+                    ).update(state="superseded", updated_at=Now()):
+                        continue
+                    superseded += 1
                     core.record(
-                        row.request.application,
+                        application,
                         "provisioning_setup_superseded",
                         {
-                            "request": str(row.request.public_id),
+                            "request": str(request.public_id),
                             "series": row.series,
                             "code": "custody_key_rotated",
                         },
                         SUPERSEDE_ACTOR,
                     )
-                    core.item(ITEM_SETUP, row.request)
+                    core.item(ITEM_SETUP, request)
             report = _rotate_and_verify(expected_head, settings, journal)
             report["link_series_superseded"] = superseded
             return report
