@@ -17,6 +17,11 @@ bbl.18.5: a reply that awaits processing with no owner (no open item, no pending
 `reply_unowned`, checked before queued work is read as ownership: Bob opens one `reply_needs_review` item for it
 (`reown_reply`, record only, in `RECORD_ONLY`), and a second finding for the same reply escalates instead of looping.
 
+bbl.9: the coordinator's own `unowned_submitted` hand-off is closed by `resolve_own_items` (a step of the sweep, record
+only) once the case would be owned without it, as the agent, with `case_owned_again`; no other item and no other
+classification is touched. An expired verification link is already an applicant wait (`verification_expired`), so the
+hand-off is not opened for it; a person owns it once the resend limit is used up (`verification_expired` staff item).
+
 Actions owned by sibling slices are reached through `CAPABILITIES`: a missing module is recorded as
 `capability_not_deployed` and changes nothing, so this loop works before those slices ship and uses them once they do.
 """
@@ -112,25 +117,36 @@ def _authority_kinds() -> dict:
     return release_held.authority_kinds()
 
 
-def _open_items(application):
-    """The open items that count for the case: never an internal one (staff_items.INTERNAL_ONLY)."""
-    return blocking_items(application)
+def _open_items(application, ignore_items=()):
+    """The open items that count for the case: never an internal one (staff_items.INTERNAL_ONLY), and never one named in
+    `ignore_items` (bbl.9: the case's own coordinator hand-off, when asking whether the case is owned without it)."""
+    items = blocking_items(application)
+    return items.exclude(pk__in=list(ignore_items)) if ignore_items else items
 
 
 def classify(
-    application, *, mail_down=None, inspect_import_history=True, record_only=True
+    application,
+    *,
+    mail_down=None,
+    inspect_import_history=True,
+    record_only=True,
+    ignore_items=(),
 ) -> Verdict:
     """Primary dispatch condition. Each mutation still enforces its domain prerequisites.
 
     `record_only=False` leaves out the actions that only write the case's own records (`RECORD_ONLY`: bbl.18.5's
     `reown_reply`). The source-evidence observers ask it that way: they scope a receipt for a discovered effect, a
-    record-only action needs none, and they read under a role that cannot see correspondence."""
+    record-only action needs none, and they read under a role that cannot see correspondence.
+
+    `ignore_items` (bbl.9) are item primary keys read as if they were not open: the question "would this case be owned
+    without its own hand-off?" that `resolve_own_items` asks."""
     return next(
         _conditions(
             application,
             mail_down=mail_down,
             inspect_import_history=inspect_import_history,
             record_only=record_only,
+            ignore_items=ignore_items,
         ),
         Verdict(f"unowned_{application.stage}", NONE),
     )
@@ -250,7 +266,9 @@ def _recovered_assessment(application):
     return item
 
 
-def _conditions(application, *, mail_down, inspect_import_history, record_only=True):
+def _conditions(
+    application, *, mail_down, inspect_import_history, record_only=True, ignore_items=()
+):
     from .models import AssessmentRun
 
     stage = application.stage
@@ -265,7 +283,7 @@ def _conditions(application, *, mail_down, inspect_import_history, record_only=T
     if stage == Stage.ON_HOLD:
         yield Verdict("on_hold", WAITING)
     rows = list(
-        _open_items(application)
+        _open_items(application, ignore_items)
         .annotate(operational=technical_items())
         .values_list("reason_code", "operational")
         .distinct()
@@ -693,6 +711,144 @@ def escalate(application, verdict, *, tried: list, recommendation: str):
         },
     )
     return item
+
+
+# --- the coordinator's own hand-off, closed when the case is owned again (bbl.9) ---------------------------------------
+
+# The reasons the coordinator has opened its own hand-off under (the first is the current one; `agent_outside_authority`
+# is what the first release wrote for an unowned case, and such an item can still be open), always keyed
+# `coordinator:<case>`. Only an item the coordinator itself recorded as `unowned_submitted` is ever resolved here: a
+# person's item, another reason, another key and another classification are all left alone.
+OWN_REASONS = ("agent_operational_blocker", "agent_outside_authority")
+LEGACY_REASON = (
+    "agent_outside_authority"  # the one reason whose event carries no `item` key
+)
+RESOLVABLE_CLASSIFICATIONS = frozenset({"unowned_submitted"})
+OWNED_AGAIN = "case_owned_again"
+
+
+def _escalated_classification(item) -> str:
+    """The classification the coordinator recorded when it opened this item, or an empty string when it recorded none.
+    An item opened since the A05 release is named by its event (`data.item`). The first release wrote no `item` key, and
+    only for `agent_outside_authority`: such an event is attributed to the item only when it falls inside the item's own
+    open interval (at or after `opened_at`, and before its resolution when it has one), so an earlier, resolved item's
+    event is never read as a later item's."""
+    resolution = getattr(item, "resolution", None)
+    older = None
+    for data, occurred_at in (
+        ApplicationEvent.objects.filter(
+            application_id=item.application_id,
+            kind="needs_staff_attention",
+            actor_ref=ACTOR,
+            data__reason=item.reason_code,
+        )
+        .order_by("-pk")
+        .values_list("data", "occurred_at")
+    ):
+        if data.get("item") == str(item.public_id):
+            return str((data.get("facts") or {}).get("classification", ""))
+        if (
+            "item" not in data
+            and older is None
+            and item.reason_code == LEGACY_REASON
+            and occurred_at >= item.opened_at
+            and (resolution is None or occurred_at <= resolution.resolved_at)
+        ):
+            older = str((data.get("facts") or {}).get("classification", ""))
+    return older or ""
+
+
+def _lock_own_item(pk: int):
+    """The item with its application locked first, both `skip_locked`: None when another writer holds either, and the
+    next sweep takes it."""
+    application_id = StaffItem.objects.values_list("application_id", flat=True).get(
+        pk=pk
+    )
+    if (
+        Application.objects.select_for_update(skip_locked=True, of=("self",))
+        .filter(pk=application_id)
+        .values_list("pk", flat=True)
+        .first()
+        is None
+    ):
+        return None
+    return (
+        StaffItem.objects.select_for_update(skip_locked=True, of=("self",))
+        .select_related("application")
+        .filter(pk=pk)
+        .first()
+    )
+
+
+def _resolve_own(pk: int) -> str:
+    """Lock, re-evaluate under the locks and resolve when the case is owned without the item. Returns the outcome code."""
+    item = _lock_own_item(pk)
+    if item is None:
+        return "lock_skipped"
+    application = item.application
+    if (
+        item.status != StaffItem.Status.OPEN
+        or item.reason_code not in OWN_REASONS
+        or item.dedupe_key != f"coordinator:{application.public_ref}"
+    ):
+        return "not_own_item"
+    recorded = _escalated_classification(item)
+    if recorded not in RESOLVABLE_CLASSIFICATIONS:
+        return "other_classification"
+    if application.stage in DONE_STAGES:
+        return "case_done"  # a finished case is item_resolver's (`_coordinator_blocker`), not an owner returning
+    underlying = classify(application, ignore_items=[item.pk])
+    if not underlying.owned:
+        return "still_unowned"
+    if underlying.code == "paused":
+        return "paused"  # a pause is a person's act; the hand-off is not moot because of it
+    resolved = resolve_item(
+        item,
+        code=OWNED_AGAIN,
+        actor_ref=ACTOR,
+        actor_type=ApplicationEvent.ActorType.AGENT,
+        note="The case has an owner again; the decision this item asked for is no longer needed.",
+        effects={
+            "reason": item.reason_code,
+            "was": recorded,
+            "now": underlying.code,
+            "kind": underlying.kind,
+        },
+    )
+    return f"resolved:{underlying.code}" if resolved else "already_resolved"
+
+
+def resolve_own_items() -> Counter:
+    """Bob's step in the reconcile sweep: resolve the coordinator's own `unowned_submitted` hand-off once the case would
+    be owned without it (for example an applicant wait on a verification link Bob has re-sent). Records only: it sends
+    nothing and queues nothing. Gated by `reconcile_case` (the same delegation as the coordinator itself); each item is
+    re-read under the application and item locks (`skip_locked`, so a held case waits for the next sweep), in its own
+    savepoint, and a second pass finds nothing open. Counts by outcome code; never an identifier."""
+    counts: Counter = Counter()
+    if not principals.delegated("reconcile_case"):
+        counts["denied"] += 1
+        return counts
+    for pk in list(
+        StaffItem.objects.filter(
+            status=StaffItem.Status.OPEN,
+            reason_code__in=OWN_REASONS,
+            dedupe_key__startswith="coordinator:",
+            application__isnull=False,
+        )
+        .order_by("pk")
+        .values_list("pk", flat=True)
+    ):
+        try:
+            with (
+                transaction.atomic()
+            ):  # a savepoint: one bad item never aborts the sweep
+                counts[_resolve_own(pk)] += 1
+        except Exception as exc:
+            logger.error(
+                "coordinator own-item resolution failed: %s", type(exc).__name__
+            )
+            counts[f"check_failed:{type(exc).__name__}"] += 1
+    return counts
 
 
 @transaction.atomic
@@ -1167,6 +1323,16 @@ class ReconcileSweep:
             except Exception as exc:
                 logger.error(
                     "reconcile sweep: item resolver failed: %s", type(exc).__name__
+                )
+            # bbl.9: Bob closes his own `unowned_submitted` hand-off once the case is owned again, in the same fenced finish.
+            try:
+                with transaction.atomic():
+                    own = resolve_own_items()
+                logger.info("reconcile sweep: own items %s", dict(sorted(own.items())))
+            except Exception as exc:
+                logger.error(
+                    "reconcile sweep: own-item resolution failed: %s",
+                    type(exc).__name__,
                 )
             # a28.9: Bob runs the allow-listed owner backfills the acting CTO has named, under the standing reference (none
             # until then), in the same fenced finish, each item in its own savepoint and none waiting on a held case.
