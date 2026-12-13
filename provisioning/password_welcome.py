@@ -20,6 +20,18 @@
    then staff decide. An unknown set, a failed or unreachable login check and an uncertain send are never replayed:
    the next round sets a new password, so a credential whose delivery is in doubt stops working.
 
+`one_time_link` mode (bead catalyst-v2-bbl.14.3; owner decision 2026-12-11): the round is the same through the
+password set at the host and the IMAP login proof, and the welcome (the `provisioning_welcome_link` template) carries a
+one-time link instead of the password. Before anything is set, in memory: the link is minted and checked, the welcome
+is rendered from `LINK_WELCOME_VARIABLES` only, and the password is sealed (`provisioning.reveal`) and opened again, so
+an unfit template, a bad link or an unavailable custody key burns no password and strands no mailbox whose password
+nobody can see. The check transaction runs the same preparation with a throwaway password and cancels the series, with
+a staff item, before any provider call. The fenced result transaction arms the series (`invited`, the token's SHA-256,
+the sealed password, the expiry, the `setup_expire` job) only while the request is still `setup_pending` with no stop
+requested; otherwise it writes `cancelled` and no ciphertext, and the sent welcome is still recorded. The token, the
+link and the password are never stored, logged or journaled; the database holds only the token's hash and the
+ciphertext. The member becomes active when the link is opened (bead catalyst-v2-bbl.14.4), not on send.
+
 Staff `reissue` opens a new round the same way: a resent welcome resets the password (the first-generation
 `--confirm-password-reset`), which the required reason records.
 
@@ -31,6 +43,7 @@ with a certificate that does not verify is not an outage and runs the round as b
 owner-run `provisioning_setup_resume`) opens one new round for a request an outage already stopped.
 """
 
+import hmac
 import logging
 import re
 import secrets
@@ -45,7 +58,7 @@ from django.db import transaction
 from django.db.models.functions import Now
 from django.views.decorators.debug import sensitive_variables
 
-from applications.models import ApplicationEvent
+from applications.models import ApplicationEvent, Stage
 from applications.reference import with_reference
 from config import authority
 from config.mail import from_header, reply_to
@@ -60,16 +73,17 @@ from correspondence.rendering import (
 from workflow import ledger, onboarding_guard
 from workflow.models import PendingAction
 
-from . import adapter, core, mxroute
+from . import adapter, core, mxroute, reveal
 from .credentials import (  # noqa: I001
     ACTIVATE,
     ITEM_SETUP,
-    ONE_TIME_PASSWORD,
     OTP_WELCOME,
     SWEEP,
     _supersede_and_reopen,
     open_setup,
     recipient_problem,
+    setup_link,
+    token_hash,
 )
 from .handlers import _Action
 from .models import LIVE_SETUP, CredentialSetup, ProvisioningRequest
@@ -84,6 +98,7 @@ TEMPLATE_FOR_MODE = {
     CredentialSetup.Mode.ONE_TIME_PASSWORD: TEMPLATE,
     CredentialSetup.Mode.ONE_TIME_LINK: LINK_TEMPLATE,
 }
+LINK_MODE = CredentialSetup.Mode.ONE_TIME_LINK
 VARIABLES = frozenset(
     {"display_name", "first_name", "mailbox_address", "mailbox_username", "password"}
 )  # what a version may declare
@@ -158,6 +173,77 @@ def _link_template_problem(version) -> str:
     return ""
 
 
+class _LinkRefused(Exception):
+    """The link welcome cannot be prepared; `code` says why (never a value)."""
+
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+def _checked_link(token: str) -> str:
+    """The setup link for `token`: https, or http only in test and development (as the start-up guards allow)."""
+    link = setup_link(token)
+    parts = urlsplit(link)
+    if not parts.hostname or not (
+        parts.scheme == "https"
+        or (parts.scheme == "http" and settings.CATALYST_ENV in ("test", "development"))
+    ):
+        raise _LinkRefused("link_scheme_refused")
+    return link
+
+
+@sensitive_variables(
+    "password",
+    "token",
+    "link",
+    "available",
+    "values",
+    "subject",
+    "body",
+    "page",
+    "sealed",
+    "opened",
+)
+def _prepare_link(setup, request, application, version, password: str):
+    """Everything the link round needs before the host is touched: (subject, body, page, token_sha256, sealed). The
+    link is minted and checked, the welcome is rendered from `LINK_WELCOME_VARIABLES` values only (never the password)
+    and the password is sealed and opened again, so a refusal here burns nothing. The token exists in this frame only:
+    the rendered body and page carry it, nothing returned or stored does."""
+    token = secrets.token_urlsafe(32)
+    digest = token_hash(token)
+    link = _checked_link(token)
+    reservation = request.reservation
+    name = application.display_name
+    available = {
+        "display_name": name,
+        "first_name": first_name(name),
+        "mailbox_address": reservation.address,
+        "mailbox_username": reservation.local_part,
+        "link": link,
+    }
+    values = {key: available[key] for key in version.variables}
+    try:
+        subject, body = render(version, values)
+        if version.subject_reference:
+            subject = with_reference(subject, application.reference)
+        page = render_html(version, values)
+    except TemplateRefused as refused:
+        raise _LinkRefused(f"welcome_{refused}") from None
+    try:
+        sealed = reveal.seal(
+            password, token=token, public_id=setup.public_id, token_sha256=digest
+        )
+        opened = reveal.open_sealed(
+            sealed, token=token, public_id=setup.public_id, token_sha256=digest
+        )
+    except reveal.RevealError as exc:
+        raise _LinkRefused(f"link_{exc.code}") from None
+    if not hmac.compare_digest(opened.encode(), password.encode()):
+        raise _LinkRefused("link_seal_check_failed")
+    return subject, body, page, digest, sealed
+
+
 class SendPasswordWelcome(_Action):
     kind = OTP_WELCOME
     automated = True
@@ -194,7 +280,7 @@ class SendPasswordWelcome(_Action):
         if self._waits_for_login_host(claim, setup):
             return
         version = current_template_version(
-            TEMPLATE
+            TEMPLATE_FOR_MODE.get(setup.mode, TEMPLATE)
         )  # an approved version is final (9kg.1), so it is safe to read here
         actor = f"pending_action:{claim.id}"
         try:
@@ -223,7 +309,7 @@ class SendPasswordWelcome(_Action):
                     )
                     return
                 if (
-                    setup.mode != ONE_TIME_PASSWORD
+                    setup.mode not in TEMPLATE_FOR_MODE
                     or setup.state != "invitation_pending"
                     or request.status != "setup_pending"
                 ):
@@ -236,12 +322,13 @@ class SendPasswordWelcome(_Action):
                 problem = (
                     core.database_problem(application, request)
                     or recipient_problem(application, setup)
-                    or template_problem(version)
+                    or template_problem(version, setup.mode)
                     or (
                         "imap_not_configured"
                         if not settings.CATALYST_PROVISIONING_IMAP_HOST
                         else ""
                     )
+                    or self._link_preflight(setup, request, application, version)
                 )
                 if problem in core.MAIL_WAITS:
                     self._wait_for_mail(claim, problem)
@@ -326,13 +413,27 @@ class SendPasswordWelcome(_Action):
         except Exception as exc:
             raise ledger.LeftForRecovery from exc
 
+    @staticmethod
+    def _link_preflight(setup, request, application, version) -> str:
+        """For a link series, in the check transaction: the reason the link round could not be prepared, or "". The same
+        preparation the exchange runs, with a throwaway password and token, so an unfit template, a refused link or an
+        unavailable custody key cancels the series (with staff told) before any provider call and before a round is
+        counted."""
+        if setup.mode != LINK_MODE:
+            return ""
+        try:
+            _prepare_link(setup, request, application, version, generate_password())
+        except _LinkRefused as refused:
+            return refused.code
+        return ""
+
     def _waits_for_login_host(self, claim, setup) -> bool:
         """9kg.110: True when the action was finished here because the host the login check needs does not answer.
         Asked before anything is set, so an outage costs no password, no round and no attempt. Every other finding is
         left to the round itself: the check transaction for a series that is no longer pending, and the round's own
         ending for a host whose certificate does not verify."""
         if (
-            setup.mode != ONE_TIME_PASSWORD
+            setup.mode not in TEMPLATE_FOR_MODE
             or setup.state != "invitation_pending"
             or not settings.CATALYST_PROVISIONING_IMAP_HOST
         ):
@@ -421,11 +522,13 @@ class SendPasswordWelcome(_Action):
             )
 
     @sensitive_variables(
-        "password", "values", "body", "page", "message"
-    )  # page: the HTML carries the password
+        "password", "values", "body", "page", "message", "prepared"
+    )  # page: the HTML carries the password (or, for a link series, the link)
     def _exchange(self, setup, version, claim) -> str:
         """Set the password, check the login, send the welcome. Returns "" or a reason code. The password is a local of
-        this frame only; every exception is reduced to a code or a class name before it leaves."""
+        this frame only; every exception is reduced to a code or a class name before it leaves. For a link series the
+        welcome and the sealed password are prepared before the host is touched, and a sent welcome leaves the token's
+        hash and the sealed password on `setup.link_carry` for the result write (never the token)."""
         reservation = setup.request.reservation
         domain, local = reservation.domain, reservation.local_part
         problem = self._delivery_problem(setup, claim)
@@ -436,6 +539,18 @@ class SendPasswordWelcome(_Action):
                 else "delivery_hold_before_password"
             )
         password = generate_password()
+        prepared = None
+        if setup.mode == LINK_MODE:
+            try:  # nothing irreversible yet: a refusal here sets no password
+                prepared = _prepare_link(
+                    setup,
+                    setup.request,
+                    setup.request.application,
+                    version,
+                    password,
+                )
+            except _LinkRefused as refused:
+                return refused.code
         try:
             adapter.host().set_password(domain, local, password)
         except adapter.AdapterError as exc:
@@ -466,26 +581,32 @@ class SendPasswordWelcome(_Action):
             return "login_check_error"
         if not accepted:
             return "login_check_failed"
-        name = setup.request.application.display_name
-        available = {
-            "display_name": name,
-            "first_name": first_name(name),
-            "mailbox_address": reservation.address,
-            "mailbox_username": local,
-            "password": password,
-        }
-        values = {name: available[name] for name in version.variables}
-        try:
-            subject, body = render(version, values)
-            if version.subject_reference:
-                subject = with_reference(subject, setup.request.application.reference)
-            page = render_html(
-                version, values
-            )  # bgl.11 (parity integration): the HTML part, or "" for text only
-        except TemplateRefused as refused:
-            return f"welcome_{refused}"
-        finally:
-            del values, password
+        if prepared is not None:
+            subject, body, page, digest, sealed = prepared
+            del prepared, password
+        else:
+            name = setup.request.application.display_name
+            available = {
+                "display_name": name,
+                "first_name": first_name(name),
+                "mailbox_address": reservation.address,
+                "mailbox_username": local,
+                "password": password,
+            }
+            values = {name: available[name] for name in version.variables}
+            try:
+                subject, body = render(version, values)
+                if version.subject_reference:
+                    subject = with_reference(
+                        subject, setup.request.application.reference
+                    )
+                page = render_html(
+                    version, values
+                )  # bgl.11 (parity integration): the HTML part, or "" for text only
+            except TemplateRefused as refused:
+                return f"welcome_{refused}"
+            finally:
+                del values, password
         message = EmailMultiAlternatives(
             subject=subject,
             to=[setup.recipient],
@@ -513,9 +634,16 @@ class SendPasswordWelcome(_Action):
             )
             sent = False
         del message
+        if sent and setup.mode == LINK_MODE:
+            setup.link_carry = {"digest": digest, "sealed": sealed}
         return "" if sent else "welcome_send_uncertain"
 
     def _result(self, claim, setup, code: str) -> None:
+        carry = getattr(
+            setup, "link_carry", None
+        )  # set by this round's exchange on this same object
+        if hasattr(setup, "link_carry"):
+            del setup.link_carry  # read once: the sealed password is not kept on the object after the write
         setup = CredentialSetup.objects.select_related("request__application").get(
             pk=setup.pk
         )
@@ -523,6 +651,12 @@ class SendPasswordWelcome(_Action):
         actor = f"pending_action:{claim.id}"
         if setup.state != "set_pending":
             return  # the sweep already called this round uncertain and superseded it: keep that
+        if not code and setup.mode == LINK_MODE:
+            if not (carry or {}).get("sealed"):
+                code = "welcome_send_uncertain"  # a sent link with nothing to arm: never replayed, a new round follows
+            else:
+                self._arm_link(claim, setup, carry, actor)
+                return
         if not code:
             CredentialSetup.objects.filter(pk=setup.pk).update(
                 state="completed", completed_at=Now(), updated_at=Now()
@@ -547,6 +681,58 @@ class SendPasswordWelcome(_Action):
                 state="set_uncertain", updated_at=Now()
             )
         _supersede_and_reopen(setup, request, actor, code)
+
+    @staticmethod
+    def _arm_link(claim, setup, carry, actor: str) -> None:
+        """The fenced write after a sent link welcome: `invited` with the token's hash, the sealed password and the
+        expiry, and the `setup_expire` job queued, only while the request is still `setup_pending`, not stopped and the
+        case still in provisioning. Otherwise `cancelled`, with no ciphertext (the closure race): the link that went out
+        opens nothing, and the sent welcome is still recorded so it is never blindly replayed."""
+        application, request = core.lock(setup.request.application_id, setup.request_id)
+        data = {
+            "request": str(request.public_id),
+            "series": setup.series,
+            "delivery": "link",
+        }
+        armable = (
+            request.status == "setup_pending"
+            and request.stop_requested_at is None
+            and application.stage == Stage.PROVISIONING
+        )
+        if not armable:
+            CredentialSetup.objects.filter(pk=setup.pk, state="set_pending").update(
+                state="cancelled", updated_at=Now()
+            )
+            core.record(
+                application,
+                "provisioning_welcome_password_sent",
+                {**data, "armed": False, "reason": "stopped_before_result"},
+                actor,
+            )
+            if request.stop_requested_at is None:
+                # Nobody asked to stop: the case moved on by itself, and a mailbox whose password nobody holds must
+                # not be silent. (A deliberate stop already has its own handling.)
+                core.item(ITEM_SETUP, request, claim_id=claim.id)
+            return
+        lifetime = timedelta(seconds=settings.CATALYST_SETUP_LINK_SECONDS)
+        if not CredentialSetup.objects.filter(pk=setup.pk, state="set_pending").update(
+            state="invited",
+            token_sha256=carry["digest"],
+            reveal_ciphertext=carry["sealed"],
+            expires_at=Now() + lifetime,
+            updated_at=Now(),
+        ):
+            return
+        # An unopened link ends visibly: the expiry job moves it to `expired` (the same job the link flow queues).
+        core.enqueue(
+            SWEEP, request, f"setup_expire:{setup.public_id}:0", due_in=lifetime
+        )
+        core.record(
+            application,
+            "provisioning_welcome_password_sent",
+            {**data, "armed": True},
+            actor,
+        )
 
 
 # --- after an outage (9kg.110) ----------------------------------------------------------------------------------

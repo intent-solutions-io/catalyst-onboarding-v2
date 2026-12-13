@@ -344,7 +344,11 @@ def native(request):
                     "request__reservation"
                 ).get(public_id=request["input"])
                 provisioning = setup.request
-                otp = setup.mode == CredentialSetup.Mode.ONE_TIME_PASSWORD
+                # bbl.14.3: a one_time_link series runs the same worker round (and key shape) as a one_time_password one
+                otp = setup.mode in (
+                    CredentialSetup.Mode.ONE_TIME_PASSWORD,
+                    CredentialSetup.Mode.ONE_TIME_LINK,
+                )
                 expected_effect = (
                     "provision_welcome_password" if otp else "provision_invite"
                 )

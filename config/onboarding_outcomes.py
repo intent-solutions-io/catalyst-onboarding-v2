@@ -343,7 +343,10 @@ def _mailbox(application, events):
         for setup in request.setups.filter(
             state="completed", completed_at__lte=activation.occurred_at
         ).only("mode", "series"):
-            if setup.mode == "one_time_password":
+            if setup.mode in (
+                "one_time_password",
+                "one_time_link",
+            ):  # bbl.14.3: both carry the credential's welcome
                 sent = bound.filter(
                     kind="provisioning_welcome_password_sent",
                     data__series=setup.series,

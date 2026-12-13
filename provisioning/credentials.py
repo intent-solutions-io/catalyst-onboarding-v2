@@ -56,6 +56,7 @@ ACTIVATE = "provision_activate"
 OTP_WELCOME = "provision_welcome_password"
 SET_YOUR_OWN = "set_your_own"
 ONE_TIME_PASSWORD = "one_time_password"
+ONE_TIME_LINK = "one_time_link"
 WELCOME_TEMPLATE = "provisioning_welcome"
 ITEM_SETUP = "provisioning_setup_needs_staff"
 ITEM_ACTIVATION = "provisioning_activation_blocked"
@@ -193,8 +194,9 @@ def open_setup(
         settings.CATALYST_PROVISIONING_CREDENTIAL_MODE
     )  # fixed on the row: a later switch never changes a live series
     if mode not in (SET_YOUR_OWN, ONE_TIME_PASSWORD):
-        # bbl.14.1: `one_time_link` has no worker round or welcome yet (bbl.14.3 adds both and lifts this refusal), so
-        # a setting that reached here despite the start-up guard opens no series: fail closed, staff are told.
+        # bbl.14.1: `one_time_link` stays unopenable until the reveal page exists (bbl.14.4 lifts this refusal and the
+        # start-up guard's); the worker round that sends its link exists since bbl.14.3. A setting that reached here
+        # despite the start-up guard opens no series: fail closed, staff are told.
         core.item(ITEM_SETUP, request)
         return None
     setup = CredentialSetup.objects.create(
@@ -744,7 +746,11 @@ class Activate(_Action):
             problem = "not_ready"
         # A one-time-password series already sent its welcome (the one carrying the credential, 034 row 39): activation
         # sends no second one. The link flow's welcome is frozen and queued here.
-        with_password = completed is not None and completed.mode == ONE_TIME_PASSWORD
+        # bbl.14.3: a one-time-link series sent its welcome (the link) in the worker round too.
+        with_password = completed is not None and completed.mode in (
+            ONE_TIME_PASSWORD,
+            ONE_TIME_LINK,
+        )
         version = None if with_password else current_template_version(WELCOME_TEMPLATE)
         if not problem and version is None and not with_password:
             problem = "no_approved_welcome_template"
@@ -781,7 +787,13 @@ class Activate(_Action):
             event_kind="provisioning_activated",
             data={
                 "request": str(request.public_id),
-                "welcome": "sent_with_password" if with_password else "queued",
+                "welcome": (
+                    "sent_with_link"
+                    if completed.mode == ONE_TIME_LINK
+                    else "sent_with_password"
+                )
+                if with_password
+                else "queued",
             },
             actor_ref=actor,
         )

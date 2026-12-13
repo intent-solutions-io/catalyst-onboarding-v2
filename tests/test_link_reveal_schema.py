@@ -971,8 +971,9 @@ def link_series_for(otp, monkeypatch):
 def test_bbl141_a_link_series_never_takes_the_plaintext_password_welcome(
     otp, monkeypatch
 ):
-    """Even if a one-time-password welcome action were queued for a link series, the handler refuses it before it
-    sets a password or sends anything: the check is equality with the one-time-password mode, not 'a worker mode'."""
+    """bbl.14.3 moved this from "refused as nothing to send" to its real rule: a link series takes the worker round,
+    but only with the link welcome. With the password welcome approved and no link version, the handler cancels the
+    series before it sets a password or sends anything, so the plaintext welcome can never stand in for the link."""
     app, request, link = link_series_for(otp, monkeypatch)
     welcome_ref = f"otp_welcome:{link.public_id}:1"
     core.enqueue(credentials.OTP_WELCOME, request, welcome_ref)
@@ -983,18 +984,21 @@ def test_bbl141_a_link_series_never_takes_the_plaintext_password_welcome(
         kind=credentials.OTP_WELCOME,
         idempotency_key=welcome_ref,  # gitleaks:allow (a synthetic action reference)
     )
-    assert (action.status, action.last_error) == ("done", "nothing_to_send")
+    assert (action.status, action.last_error) == (
+        "done",
+        "no_approved_link_welcome_template",
+    )
     assert (
         len(otp.stub.calls) == calls_before
     )  # no password was set and the host was not called
     assert len(mail.outbox) == mails_before
-    assert CredentialSetup.objects.get(pk=link.pk).state == "invitation_pending"
+    assert CredentialSetup.objects.get(pk=link.pk).state == "cancelled"
 
 
 def test_bbl141_opening_a_series_in_link_mode_is_refused_and_leaves_no_row(
     otp, monkeypatch, settings
 ):
-    """The start-up guard refuses the setting; if one reached open_setup anyway it fails closed until bbl.14.3."""
+    """The start-up guard refuses the setting; if one reached open_setup anyway it fails closed until bbl.14.4."""
     password_template(otp)
     settings.CATALYST_PROVISIONING_CREDENTIAL_MODE = "one_time_link"
     app, request = approved(otp, monkeypatch)
