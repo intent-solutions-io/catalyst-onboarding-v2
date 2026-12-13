@@ -824,7 +824,7 @@ def test_bbl141_migration_0011_reverses_to_0010_and_returns(privileged_reset, de
         # (called once, on an erasable subject) it runs instead of failing on a missing column.
         assert "reveal_ciphertext" not in erase_body()
         reversed_subject = subject(
-            email="reverse-erase@example.test", name="Reverse Example"
+            email="reverse-erase@example.test", name="Other Example"
         )
         assert erase(privileged_reset, reversed_subject.public_ref).status == "erased"
     finally:
