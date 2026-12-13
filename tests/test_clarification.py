@@ -1968,8 +1968,12 @@ def test_dy7123_pass3_the_reply_gate_classifies_a_zero_width_flood_in_linear_tim
 
     app, q, received, _ = answered(c, monkeypatch, settings, interpretation(answer()))
     app.refresh_from_db()
-    fetch.marker_views.cache_clear()  # count the scan itself, not a cached one
-    fetch._obfuscated.cache_clear()
-    # The gate's text work is the marker scan: counted, not timed (bbl.20), so a busy host cannot fail it and a
-    # quadratic scan cannot pass it. The gate's few database reads run outside the module counted.
-    assert_scan_is_linear(fetch, lambda: routine.reply_apply_refusal(app, text), text)
+    # The gate's text work is the marker scan: its Python steps are counted and its CPU time is compared over the text
+    # and its half (bbl.20), so a busy host cannot fail it and a quadratic scan cannot pass it. The gate's few
+    # database reads run outside the module counted and add only a fixed cost to the CPU time.
+    assert_scan_is_linear(
+        fetch,
+        lambda t: routine.reply_apply_refusal(app, t),
+        text,
+        clear=(fetch.marker_views.cache_clear, fetch._obfuscated.cache_clear),
+    )

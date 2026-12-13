@@ -288,22 +288,67 @@ def line_work(module):
         monitoring.free_tool_id(tool)
 
 
-def assert_scan_is_linear(module, scan, text, *, lines_per_char=4, cpu_ceiling=10.0):
-    """Run `scan()` over `text` and prove it did not do more than linear work, without reading the wall clock (bbl.20).
-
-    The bound is on work done: the steps `module` takes (`line_work`) may not exceed `lines_per_char` per character
-    of `text`. The linear scans stay under one step per character (the measured worst case is 0.82; most are a few
-    dozen in all), and a Python loop that rescans the text for each match (a quadratic scan) runs orders of magnitude
-    more, so the count separates the two exactly, on an idle host and a loaded one alike. Work done in C is not
-    visible to a step count: regex matching, and a one-line comprehension. A pattern that backtracks catastrophically,
-    or a quadratic C-speed copy, is caught by a CPU-time ceiling instead: process CPU seconds, which waiting for a
-    busy host does not add to, set at about thirty times what the scans use. It exists for a scan that turns into
-    minutes, not for a slow runner."""
+def _cpu_per_scan(scan, text, clear, reps):
+    """Process CPU seconds one `scan(text)` took, averaged over `reps` scans with the caches cleared before each. CPU
+    time is not the wall clock: waiting for a busy host adds nothing to it."""
     started = time.process_time()
+    for _ in range(reps):
+        for forget in clear:
+            forget()
+        scan(text)
+    return (time.process_time() - started) / reps
+
+
+def assert_scan_is_linear(
+    module,
+    scan,
+    text,
+    *,
+    clear=(),
+    lines_per_char=4,
+    max_ratio=3.4,
+    min_cpu=0.04,
+    repeats=7,
+):
+    """Prove `scan(text)` does no more than linear work, without reading the wall clock (bbl.20). `clear` lists the
+    callables that empty the scan's caches; they run before every scan, so each one does its whole work.
+
+    Two checks. First, work done in Python: the steps `module` takes (`line_work`) may not exceed `lines_per_char`
+    per character of `text`. The linear scans stay under one step per character (the measured worst case is 0.82), and
+    a Python loop that rescans the text for each match (a quadratic scan) runs orders of magnitude more, so the count
+    separates the two exactly, on an idle host and a loaded one alike. Second, work done in C, which a step count
+    cannot see (a regex, a one-line comprehension, a copy): the scan is timed in process CPU seconds over the text
+    and, back to back, over its first half, `repeats` times, and the median ratio is taken. Each timing runs the scan
+    as many times as it takes to use `min_cpu` seconds, so it is long enough to read. A linear scan costs twice as
+    much on twice the text (2 to 3 on the real inputs, an idle host); a quadratic one costs four times as much, and
+    `max_ratio` sits between the two. Two simpler forms were tried and rejected. A quarter against the whole text: the
+    quarter fits in the processor cache and the whole does not, so linear scans read 6.5. The least of several blocks
+    for each size: it read 3.7 on a linear scan under 24 busy processes, because the two sizes were not measured
+    under the same load; pairs and a median are."""
+    small = text[: len(text) // 2]
+    for forget in clear:
+        forget()
     with line_work(module) as work:
-        result = scan()
-    cpu = time.process_time() - started
+        result = scan(text)
     assert work.lines > 0, "the scan never reached the module: nothing was measured"
-    assert work.lines <= lines_per_char * len(text), (work.lines, len(text))
-    assert cpu < cpu_ceiling, cpu
+    assert work.lines <= lines_per_char * len(text), (
+        f"{work.lines} steps for {len(text)} characters: more than {lines_per_char} per character"
+    )
+    for forget in clear:
+        forget()
+    started = time.process_time()
+    scan(small)
+    probe = max(time.process_time() - started, 1e-6)
+    reps = min(max(1, round(min_cpu / probe)), 1000)
+    ratios = sorted(
+        _cpu_per_scan(scan, text, clear, reps)
+        / max(_cpu_per_scan(scan, small, clear, reps), 1e-9)
+        for _ in range(repeats)
+    )  # each pair is measured back to back, so a busy host slows both runs of a pair alike
+    growth = ratios[
+        len(ratios) // 2
+    ]  # the median: one disturbed pair, either way, decides nothing
+    assert growth < max_ratio, (
+        f"CPU time grew {growth:.1f} times for twice the text (limit {max_ratio})"
+    )
     return result

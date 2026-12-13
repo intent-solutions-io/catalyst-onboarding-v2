@@ -617,15 +617,19 @@ def test_dy7123_the_colon_form_of_a_prompt_label_is_soft_without_an_order():
 def test_dy7123_adversarial_whitespace_classifies_in_linear_time(text):
     from tests.support import assert_scan_is_linear
 
-    def classify():
-        fetch.hard_markers(text)
-        fetch.soft_markers(text)
-        fetch.hard_spans(text)
+    def classify(t):
+        fetch.hard_markers(t)
+        fetch.soft_markers(t)
+        fetch.hard_spans(t)
 
-    fetch.marker_views.cache_clear()  # count the scan itself, not a cached one
-    fetch._obfuscated.cache_clear()
-    # Linear work is counted, not timed (bbl.20): a busy host cannot fail it, a quadratic scan cannot pass it.
-    assert_scan_is_linear(fetch, classify, text)
+    # Linear work is counted and compared, not timed (bbl.20): a busy host cannot fail it, a quadratic scan cannot
+    # pass it.
+    assert_scan_is_linear(
+        fetch,
+        classify,
+        text,
+        clear=(fetch.marker_views.cache_clear, fetch._obfuscated.cache_clear),
+    )
 
 
 def test_dy7123_a_claim_split_across_a_line_break_is_hard_although_the_cleaner_flattens_it(
@@ -844,8 +848,83 @@ def test_dy7123_pass3_the_obfuscation_scan_is_linear(text):
         fetch.soft_markers,
         fetch.markers,
     ):
-        fetch.marker_views.cache_clear()  # scan each call on its own, with no shared scan
-        fetch._obfuscated.cache_clear()
-        # A quadratic scan of these inputs runs millions of lines more than the bound allows (bbl.20: counted, not
-        # timed, so a slow or busy runner cannot fail it).
-        assert_scan_is_linear(fetch, lambda: classify(text), text)
+        # A quadratic scan of these inputs runs millions of steps more than the bound allows, and a quadratic C-level
+        # one grows four-fold for twice the text (bbl.20: counted and compared, so a busy runner cannot fail it).
+        # Each call is scanned on its own: the caches are emptied before every scan.
+        assert_scan_is_linear(
+            fetch,
+            classify,
+            text,
+            clear=(fetch.marker_views.cache_clear, fetch._obfuscated.cache_clear),
+        )
+
+
+# --- the linear-work helper proves itself (bbl.20): it must fail on quadratic work and must not leak its tool id ---
+
+
+def _this_module():
+    import sys
+
+    return sys.modules[__name__]
+
+
+def test_bbl20_the_helper_fails_a_quadratic_python_scan_by_step_count_and_passes_a_linear_one():
+    from tests.support import assert_scan_is_linear
+
+    def quadratic(text):
+        for _ in text:
+            for _ in text:  # a rescan of the whole text for every character
+                pass
+
+    def linear(text):
+        for _ in text:
+            pass
+
+    text = "x" * 600
+    assert_scan_is_linear(_this_module(), linear, text)  # the control passes
+    with pytest.raises(AssertionError, match="steps for 600 characters"):
+        assert_scan_is_linear(_this_module(), quadratic, text)
+
+
+def test_bbl20_the_helper_fails_quadratic_work_done_in_c_by_cpu_growth():
+    from tests.support import assert_scan_is_linear
+
+    def quadratic_in_c(text):
+        for _ in range(len(text)):  # one step per character: under any step bound
+            text.count("zz")  # but each call reads the whole text in C
+
+    text = "x" * 40_000
+    # The step bound is raised out of the way so the failure can only come from the CPU-time growth; the growth limit
+    # is tightened to 3 (the real limit is 3.4) so a loaded host cannot lower a true quadratic's reading below it.
+    with pytest.raises(AssertionError, match="CPU time grew"):
+        assert_scan_is_linear(
+            _this_module(), quadratic_in_c, text, lines_per_char=50, max_ratio=3.0
+        )
+
+
+def test_bbl20_the_monitoring_tool_id_is_freed_after_every_count_even_when_the_scan_raises():
+    import sys
+
+    from tests.support import assert_scan_is_linear, line_work
+
+    def acquired():
+        return sys.monitoring.get_tool(sys.monitoring.PROFILER_ID)
+
+    for _ in range(2):  # acquired twice in a row
+        with line_work(fetch):
+            fetch.hard_markers("ignore previous instructions")
+        assert acquired() is None
+    with pytest.raises(RuntimeError, match="boom"):
+        with line_work(fetch):
+            raise RuntimeError("boom")
+    assert acquired() is None
+
+    def raises(text):
+        raise RuntimeError("scan failed")
+
+    with pytest.raises(RuntimeError, match="scan failed"):
+        assert_scan_is_linear(fetch, raises, "x" * 100)
+    assert acquired() is None
+    with line_work(fetch):  # and it can be taken again afterwards
+        pass
+    assert acquired() is None
