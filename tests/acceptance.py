@@ -3487,6 +3487,15 @@ P6_SUPPORTING = {
         "test_applicant_instruction::test_bbl186_the_journal_keeps_who_recorded_an_owner_pause",
         "test_post_restore::test_bbl186_an_owner_command_pause_after_the_backup_is_replayed_with_its_actor",
     ],
+    "bbl.9 (census 2026-12-10) a submitted case waiting on an expired or re-sent verification link is an applicant wait, and the coordinator closes its own unowned_submitted hand-off once the case is owned again": [
+        "test_coordinator::test_bbl9_an_expired_link_within_the_resend_limit_is_an_applicant_wait_not_an_unowned_case",
+        "test_coordinator::test_bbl9_past_the_resend_limit_a_person_still_owns_the_expired_link",
+        "test_coordinator::test_bbl9_the_coordinator_closes_its_own_hand_off_once_the_case_is_owned_again",
+        "test_coordinator::test_bbl9_an_item_the_first_release_opened_under_the_old_reason_is_closed_the_same_way",
+        "test_coordinator::test_bbl9_only_the_coordinators_unowned_submitted_item_is_ever_resolved",
+        "test_coordinator::test_bbl9_a_pause_keeps_the_hand_off_and_the_delegation_gates_the_step",
+        "test_coordinator::test_bbl9_the_reconcile_sweep_closes_the_hand_off_in_its_fenced_finish",
+    ],
     "a28.3 S1 Bob resolves moot routine staff items through a delegated allow-listed resolver": [
         "test_item_resolver::test_a283_application_closed_resolves_only_on_a_terminal_case",
         "test_item_resolver::test_a283_a_human_reply_on_a_declined_case_stays_open_for_a_person",

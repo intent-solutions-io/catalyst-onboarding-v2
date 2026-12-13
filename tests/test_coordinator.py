@@ -4,6 +4,7 @@ Synthetic cases only. The coordinator never calls a model; every act it records 
 """
 
 import json
+import uuid
 from io import StringIO
 
 import pytest
@@ -1002,3 +1003,251 @@ def test_bbl18_5_a_hold_that_ended_and_began_again_is_measured_from_the_new_star
     report = reply_health()
     assert report["mail_held_for_person_over_72h"] == 0
     assert "mail_held_for_person" not in report["anomalies"]
+
+
+# --- bbl.9: an expired link is an applicant wait, and the coordinator closes its own hand-off -------------------------
+
+
+def _unverified_case():
+    """A submitted, unverified native case whose first verification message was sent."""
+    from tests.test_hold_and_resend import submit
+    from tests.test_outbound import run_worker
+
+    app = submit()
+    run_worker()
+    return quiet(app)
+
+
+def _supersede_links(env, app):
+    """Test setup, as the owner: the case holds no active verification link at all (the one way a submitted case is
+    unowned: nothing waits and nothing is queued)."""
+    env.committed.connect("owner", autocommit=True).execute(
+        "UPDATE applications_contactchallenge SET superseded_at = now() WHERE application_id = %s",
+        [app.pk],
+    )
+
+
+def _reissue(app):
+    from applications.services import reissue_challenge
+
+    with transaction.atomic():
+        Application.objects.select_for_update().get(pk=app.pk)
+        return reissue_challenge(app)
+
+
+def _own_items(app, *reasons):
+    return StaffItem.objects.filter(
+        application=app, reason_code__in=reasons or coordinator.OWN_REASONS
+    )
+
+
+def _resolve_own():
+    with transaction.atomic():
+        return dict(coordinator.resolve_own_items())
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_bbl9_an_expired_link_within_the_resend_limit_is_an_applicant_wait_not_an_unowned_case(
+    p2, settings
+):
+    from tests.test_hold_and_resend import challenges, expire, sweep
+
+    settings.CATALYST_VERIFICATION_RESEND_LIMIT = 2
+    app = _unverified_case()
+    expire(
+        p2, challenges(app)[-1]
+    )  # expired; the next sweep re-sends, a resend being left
+    verdict = coordinator.classify(app)
+    assert (verdict.code, verdict.kind) == ("verification_expired", coordinator.WAITING)
+    row = next(
+        r
+        for r in coordinator.reconcile(dry_run=False)
+        if r["reference"] == app.reference
+    )
+    assert not row["queued"] and row["kind"] == coordinator.WAITING
+    assert not PendingAction.objects.filter(
+        kind=coordinator.KIND, subject_id=app.public_ref
+    ).exists()
+    assert not _own_items(app).exists()
+    sweep()  # Bob re-sends: still an applicant wait, now on the new link
+    assert app.events.filter(kind="verification_resent").count() == 1
+    assert coordinator.classify(app).kind == coordinator.WAITING
+    assert not _own_items(app).exists()
+    assert not app.events.filter(
+        kind=coordinator.EVENT, data__classification="unowned_submitted"
+    ).exists()
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_bbl9_past_the_resend_limit_a_person_still_owns_the_expired_link(p2, settings):
+    from tests.test_hold_and_resend import challenges, expire, expired_items, sweep
+
+    settings.CATALYST_VERIFICATION_RESEND_LIMIT = 0
+    app = _unverified_case()
+    expire(p2, challenges(app)[-1])
+    sweep()  # no resend is left: the staff item, as before
+    assert expired_items().filter(application=app).count() == 1
+    verdict = coordinator.classify(app)
+    assert (verdict.code, verdict.kind) == ("verification_expired", coordinator.STAFF)
+    assert _resolve_own() == {}  # nothing of the coordinator's to close
+    assert expired_items().filter(application=app, status="open").count() == 1
+    assert not _own_items(app).exists()
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_bbl9_the_coordinator_closes_its_own_hand_off_once_the_case_is_owned_again(p2):
+    from tests.test_outbound import run_worker
+
+    app = _unverified_case()
+    _supersede_links(p2, app)  # no link, nothing queued: genuinely unowned
+    assert coordinator.classify(app).code == "unowned_submitted"
+    with transaction.atomic():
+        run_coordinator(app)
+    (item,) = _own_items(app, "agent_operational_blocker")
+    assert item.status == "open" and item.dedupe_key == f"coordinator:{app.public_ref}"
+    assert (
+        coordinator.classify(app).kind == coordinator.TECHNICAL
+    )  # owned only by its own item
+    for _ in range(2):  # still unowned underneath: the hand-off stays, pass after pass
+        assert _resolve_own() == {"still_unowned": 1}
+    item.refresh_from_db()
+    assert item.status == "open"
+
+    _reissue(app)  # a link is issued (queued), then sent
+    run_worker()
+    assert (
+        coordinator.classify(app, ignore_items=[item.pk]).code
+        == "waiting_on_applicant_verification"
+    )
+    assert _resolve_own() == {"resolved:waiting_on_applicant_verification": 1}
+    item.refresh_from_db()
+    assert item.status == "resolved"
+    resolution = item.resolution
+    assert (resolution.resolved_by, resolution.resolution_code) == (
+        coordinator.ACTOR,
+        coordinator.OWNED_AGAIN,
+    )
+    assert resolution.note
+    assert resolution.effects["now"] == "waiting_on_applicant_verification"
+    resolved = app.events.get(
+        kind="staff_item_resolved", data__item=str(item.public_id)
+    )
+    assert (resolved.actor_type, resolved.actor_ref) == ("agent", coordinator.ACTOR)
+    assert _resolve_own() == {}  # a second pass is a no-op
+    assert (
+        app.events.filter(
+            kind="staff_item_resolved", data__item=str(item.public_id)
+        ).count()
+        == 1
+    )
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_bbl9_an_item_the_first_release_opened_under_the_old_reason_is_closed_the_same_way(
+    p2,
+):
+    from correspondence.staff_items import event
+
+    app = _unverified_case()  # an applicant wait
+    item = open_item(
+        "agent_outside_authority", f"coordinator:{app.public_ref}", application=app
+    )
+    event(  # the shape the first release wrote: no `item` key
+        app,
+        "needs_staff_attention",
+        {
+            "reason": "agent_outside_authority",
+            "facts": {"stage": "submitted", "classification": "unowned_submitted"},
+        },
+        actor_type=ApplicationEvent.ActorType.AGENT,
+        actor_ref=coordinator.ACTOR,
+    )
+    assert _resolve_own() == {"resolved:waiting_on_applicant_verification": 1}
+    item.refresh_from_db()
+    assert item.status == "resolved"
+    assert item.resolution.resolved_by == coordinator.ACTOR
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_bbl9_only_the_coordinators_unowned_submitted_item_is_ever_resolved(p2):
+    from correspondence.models import StaffItemResolution
+
+    app = (
+        _unverified_case()
+    )  # an applicant wait, so only the item's own rule can keep an item open
+    human = open_item("processing_error", "bbl9-human", application=app)
+    other_key = open_item(
+        "agent_outside_authority", "inbound:bbl9-synthetic", application=app
+    )
+    no_event = open_item(
+        "agent_outside_authority", f"coordinator:{app.public_ref}", application=app
+    )
+    assert _resolve_own() == {"other_classification": 1}  # no record of what it was for
+    StaffItem.objects.filter(pk=no_event.pk).update(status="resolved")
+    other_class = coordinator.escalate(
+        app,
+        coordinator.Verdict("assessment_missing", coordinator.NEXT),
+        tried=[{"action": "requeue_missing_assessment", "outcome": "refused"}],
+        recommendation="Check the assessment.",
+    )
+    assert _resolve_own() == {"other_classification": 1}
+    for kept in (human, other_key, other_class):
+        kept.refresh_from_db()
+        assert kept.status == "open", kept.reason_code
+    assert not StaffItemResolution.objects.filter(item__application=app).exists()
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_bbl9_a_pause_keeps_the_hand_off_and_the_delegation_gates_the_step(
+    p2, monkeypatch
+):
+    app = _unverified_case()
+    _supersede_links(p2, app)
+    with transaction.atomic():
+        run_coordinator(app)
+    (item,) = _own_items(app)
+    _reissue(app)  # owned again underneath ...
+    with monkeypatch.context() as undelegated:
+        undelegated.setattr(coordinator.principals, "delegated", lambda action: False)
+        assert _resolve_own() == {"denied": 1}
+    AutomationPause.objects.create(
+        subject_type="application", subject_id=app.public_ref, reason="t", actor_ref="t"
+    )
+    assert _resolve_own() == {"paused": 1}  # ... but a pause is a person's act
+    item.refresh_from_db()
+    assert item.status == "open"
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_bbl9_the_reconcile_sweep_closes_the_hand_off_in_its_fenced_finish(p2):
+    from django.db.models.functions import Now
+
+    from workflow import ledger
+
+    app = _unverified_case()
+    _supersede_links(p2, app)
+    with transaction.atomic():
+        run_coordinator(app)
+    (item,) = _own_items(app)
+    _reissue(app)
+    handler = coordinator.ReconcileSweep()
+
+    def claim():
+        coordinator.schedule_sweep()
+        PendingAction.objects.filter(kind=coordinator.SWEEP, status="queued").update(
+            due_at=Now()
+        )
+        return ledger.claim_next({coordinator.SWEEP: handler})
+
+    lost = claim()
+    PendingAction.objects.filter(pk=lost.id).update(lease_token=uuid.uuid4())
+    handler.run(lost)  # the fence fails: nothing the sweep wrote remains
+    item.refresh_from_db()
+    assert item.status == "open"
+    PendingAction.objects.filter(
+        kind=coordinator.SWEEP, status__in=("queued", "running")
+    ).update(status="done")
+    handler.run(claim())
+    item.refresh_from_db()
+    assert item.status == "resolved"
+    assert item.resolution.resolved_by == coordinator.ACTOR
