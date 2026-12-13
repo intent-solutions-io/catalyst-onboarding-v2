@@ -3493,6 +3493,8 @@ P6_SUPPORTING = {
         "test_coordinator::test_bbl9_the_coordinator_closes_its_own_hand_off_once_the_case_is_owned_again",
         "test_coordinator::test_bbl9_an_item_the_first_release_opened_under_the_old_reason_is_closed_the_same_way",
         "test_coordinator::test_bbl9_only_the_coordinators_unowned_submitted_item_is_ever_resolved",
+        "test_coordinator::test_bbl9_an_earlier_items_legacy_event_is_not_attributed_to_a_later_item_without_one",
+        "test_coordinator::test_bbl9_a_case_unowned_again_after_the_resolution_gets_a_fresh_keyed_item",
         "test_coordinator::test_bbl9_a_pause_keeps_the_hand_off_and_the_delegation_gates_the_step",
         "test_coordinator::test_bbl9_the_reconcile_sweep_closes_the_hand_off_in_its_fenced_finish",
     ],

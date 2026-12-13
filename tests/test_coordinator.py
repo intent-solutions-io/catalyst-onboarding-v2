@@ -1129,6 +1129,9 @@ def test_bbl9_the_coordinator_closes_its_own_hand_off_once_the_case_is_owned_aga
     )
     assert resolution.note
     assert resolution.effects["now"] == "waiting_on_applicant_verification"
+    assert (
+        resolution.effects["was"] == "unowned_submitted"
+    )  # the recorded classification
     resolved = app.events.get(
         kind="staff_item_resolved", data__item=str(item.public_id)
     )
@@ -1166,6 +1169,80 @@ def test_bbl9_an_item_the_first_release_opened_under_the_old_reason_is_closed_th
     item.refresh_from_db()
     assert item.status == "resolved"
     assert item.resolution.resolved_by == coordinator.ACTOR
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_bbl9_an_earlier_items_legacy_event_is_not_attributed_to_a_later_item_without_one(
+    p2,
+):
+    from correspondence.staff_items import event
+
+    app = _unverified_case()  # an applicant wait
+    key = f"coordinator:{app.public_ref}"
+    earlier = open_item("agent_outside_authority", key, application=app)
+    event(  # an event of the first release (no `item` key) for the earlier item
+        app,
+        "needs_staff_attention",
+        {
+            "reason": "agent_outside_authority",
+            "facts": {"stage": "submitted", "classification": "unowned_submitted"},
+        },
+        actor_type=ApplicationEvent.ActorType.AGENT,
+        actor_ref=coordinator.ACTOR,
+    )
+    StaffItem.objects.filter(pk=earlier.pk).update(status="resolved")
+    later = open_item("agent_outside_authority", key, application=app)  # no event
+    assert later.pk != earlier.pk
+    assert _resolve_own() == {"other_classification": 1}
+    later.refresh_from_db()
+    assert later.status == "open"
+    # the other reason never takes the keyless fallback: only the first release's reason had no `item` key
+    StaffItem.objects.filter(pk=later.pk).update(status="resolved")
+    current = open_item("agent_operational_blocker", key, application=app)
+    event(
+        app,
+        "needs_staff_attention",
+        {
+            "reason": "agent_operational_blocker",
+            "facts": {"stage": "submitted", "classification": "unowned_submitted"},
+        },
+        actor_type=ApplicationEvent.ActorType.AGENT,
+        actor_ref=coordinator.ACTOR,
+    )
+    assert _resolve_own() == {"other_classification": 1}
+    current.refresh_from_db()
+    assert current.status == "open"
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_bbl9_a_case_unowned_again_after_the_resolution_gets_a_fresh_keyed_item(p2):
+    from tests.test_outbound import run_worker
+
+    app = _unverified_case()
+    _supersede_links(p2, app)
+    with transaction.atomic():
+        run_coordinator(app)
+    (first,) = _own_items(app, "agent_operational_blocker")
+    _reissue(app)
+    run_worker()
+    assert _resolve_own() == {"resolved:waiting_on_applicant_verification": 1}
+    first.refresh_from_db()
+    assert first.status == "resolved"
+
+    _supersede_links(p2, app)  # no link again, nothing queued
+    quiet(app)
+    assert coordinator.classify(app).code == "unowned_submitted"
+    with transaction.atomic():
+        run_coordinator(app)
+    fresh = _own_items(app, "agent_operational_blocker").get(status="open")
+    assert fresh.pk != first.pk and fresh.public_id != first.public_id
+    keyed = app.events.filter(
+        kind="needs_staff_attention", data__item=str(fresh.public_id)
+    ).get()
+    assert keyed.data["facts"]["classification"] == "unowned_submitted"
+    assert _resolve_own() == {"still_unowned": 1}  # read from its own event
+    first.refresh_from_db()
+    assert first.status == "resolved"
 
 
 @pytest.mark.usefixtures("runtime_agent")

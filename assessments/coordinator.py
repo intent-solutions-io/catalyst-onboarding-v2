@@ -720,16 +720,22 @@ def escalate(application, verdict, *, tried: list, recommendation: str):
 # `coordinator:<case>`. Only an item the coordinator itself recorded as `unowned_submitted` is ever resolved here: a
 # person's item, another reason, another key and another classification are all left alone.
 OWN_REASONS = ("agent_operational_blocker", "agent_outside_authority")
+LEGACY_REASON = (
+    "agent_outside_authority"  # the one reason whose event carries no `item` key
+)
 RESOLVABLE_CLASSIFICATIONS = frozenset({"unowned_submitted"})
 OWNED_AGAIN = "case_owned_again"
 
 
 def _escalated_classification(item) -> str:
     """The classification the coordinator recorded when it opened this item, or an empty string when it recorded none.
-    An item opened since the A05 release is named by its event (`data.item`); an older one has no `item` key, and is the
-    newest event of that reason without one (the coordinator keeps one open item per case and reason)."""
+    An item opened since the A05 release is named by its event (`data.item`). The first release wrote no `item` key, and
+    only for `agent_outside_authority`: such an event is attributed to the item only when it falls inside the item's own
+    open interval (at or after `opened_at`, and before its resolution when it has one), so an earlier, resolved item's
+    event is never read as a later item's."""
+    resolution = getattr(item, "resolution", None)
     older = None
-    for data in (
+    for data, occurred_at in (
         ApplicationEvent.objects.filter(
             application_id=item.application_id,
             kind="needs_staff_attention",
@@ -737,11 +743,17 @@ def _escalated_classification(item) -> str:
             data__reason=item.reason_code,
         )
         .order_by("-pk")
-        .values_list("data", flat=True)
+        .values_list("data", "occurred_at")
     ):
         if data.get("item") == str(item.public_id):
             return str((data.get("facts") or {}).get("classification", ""))
-        if "item" not in data and older is None:
+        if (
+            "item" not in data
+            and older is None
+            and item.reason_code == LEGACY_REASON
+            and occurred_at >= item.opened_at
+            and (resolution is None or occurred_at <= resolution.resolved_at)
+        ):
             older = str((data.get("facts") or {}).get("classification", ""))
     return older or ""
 
@@ -780,7 +792,8 @@ def _resolve_own(pk: int) -> str:
         or item.dedupe_key != f"coordinator:{application.public_ref}"
     ):
         return "not_own_item"
-    if _escalated_classification(item) not in RESOLVABLE_CLASSIFICATIONS:
+    recorded = _escalated_classification(item)
+    if recorded not in RESOLVABLE_CLASSIFICATIONS:
         return "other_classification"
     if application.stage in DONE_STAGES:
         return "case_done"  # a finished case is item_resolver's (`_coordinator_blocker`), not an owner returning
@@ -797,7 +810,7 @@ def _resolve_own(pk: int) -> str:
         note="The case has an owner again; the decision this item asked for is no longer needed.",
         effects={
             "reason": item.reason_code,
-            "was": "unowned_" + application.stage,
+            "was": recorded,
             "now": underlying.code,
             "kind": underlying.kind,
         },
