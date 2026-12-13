@@ -855,8 +855,10 @@ def test_ci_runs_the_whole_suite_with_no_selection():
     ci = (ROOT / ".github/workflows/ci.yml").read_text()
     commands = re.findall(r"run: (.*-m pytest.*)$", ci, flags=re.M)
     assert commands == [
-        "/tmp/venv/bin/python -m pytest -v --durations=25 --ci-shard=${{ matrix.shard }}/4 --ci-shard-output=shard.json"
+        "/tmp/venv/bin/python -m coverage run -m pytest -v --durations=25 --ci-shard=${{ matrix.shard }}/4 --ci-shard-output=shard.json"
     ]
+    # 6dt.32.5: the full-lane command runs the same pytest invocation under coverage.py (advisory measurement), with
+    # every pytest flag unchanged; it is the only difference, and the coverage steps are advisory in the runtime job.
     # The one other pytest invocation is the docs lane's documentation-reading subset (6dt.32.3). Its evidence is
     # JUnit, never shard.json, so it cannot reach the full aggregate or write the acceptance register.
     others = [
@@ -1412,6 +1414,19 @@ def test_the_run_commit_is_stamped_by_test_sh_and_ci_keeps_the_register_as_a_pin
     )
     # PR #95 review: an artifact-service failure cannot fail the required check.
     assert upload.split("uses:", 1)[0].count("continue-on-error: true") == 1
+    # 6dt.32.5: the coverage measurement is advisory. Each of its two runtime steps cannot fail the required check, the
+    # report step is time-boxed, and the shards' data travels in the existing shard artifact (shard.json stays required).
+    for title in (
+        "- name: Combine the shards' coverage data and report it (advisory)",
+        "- name: Keep the combined coverage report (coverage.xml; advisory)",
+    ):
+        step = runtime[runtime.index(title) :].split("\n      - ", 2)[0]
+        assert "continue-on-error: true" in step, title
+        assert "fail_under" not in step and "--fail-under" not in step, title
+    assert "timeout-minutes: 3" in runtime
+    shards = ci[ci.index("\n  shards:\n") : ci.index("\n  runtime:\n")]
+    assert "continue-on-error" not in shards
+    assert ".coverage.*" in shards and "include-hidden-files: true" in shards
 
 
 def test_test_sh_marks_a_run_on_a_changed_working_tree_dirty(tmp_path):

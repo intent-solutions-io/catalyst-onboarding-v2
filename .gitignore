@@ -22,6 +22,10 @@ out/
 
 # ===== Coverage =====
 coverage/
+.coverage
+.coverage.*
+coverage.xml
+coverage-summary.txt
 
 # ===== Logs =====
 *.log

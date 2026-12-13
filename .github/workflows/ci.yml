@@ -152,7 +152,9 @@ jobs:
 
       - name: Test suite (PostgreSQL)
         if: ${{ needs.plan.outputs.lane == 'full' }}
-        run: /tmp/venv/bin/python -m pytest -v --durations=25 --ci-shard=${{ matrix.shard }}/4 --ci-shard-output=shard.json
+        # 6dt.32.5: the same pytest invocation, run under coverage.py (advisory measurement; the runtime job reports it).
+        # Every pytest flag is unchanged, so sharding, the evidence register and the acceptance gates behave as before.
+        run: /tmp/venv/bin/python -m coverage run -m pytest -v --durations=25 --ci-shard=${{ matrix.shard }}/4 --ci-shard-output=shard.json
 
       - name: Documentation-reading tests (PostgreSQL; docs lane)
         if: ${{ needs.plan.outputs.lane == 'docs' }}
@@ -171,7 +173,12 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: test-shard-${{ matrix.shard }}-${{ github.run_attempt }}
-          path: shard.json
+          # The shard's coverage data (6dt.32.5) travels with its evidence; it is hidden-named, so say so. shard.json
+          # alone makes the artifact required (if-no-files-found), a missing coverage file never fails a shard.
+          path: |
+            shard.json
+            .coverage.*
+          include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
 
@@ -264,6 +271,32 @@ jobs:
           name: ci-receipt-${{ github.run_attempt }}
           path: ci-receipt.json
           if-no-files-found: error
+          retention-days: 30
+
+      # 6dt.32.5 (tests/TESTING.md L3): advisory coverage measurement. Never a gate: the step cannot fail the job, a
+      # slow or broken report cannot outlast its own timeout, and the floor is set only after a measured baseline.
+      # The report runs in the same digest-pinned image as the shards (ADR-17, D-18) because the sources need Python 3.14
+      # to be read; scripts/coverage_report.sh installs coverage.py from its hashes in the locked dev requirements.
+      - name: Combine the shards' coverage data and report it (advisory)
+        if: ${{ always() && env.LANE == 'full' }}
+        continue-on-error: true
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --env "HOST_IDS=$(id -u):$(id -g)" --volume "$PWD:/work" --workdir /work \
+            cgr.dev/chainguard/wolfi-base@sha256:28c39be5a5e1e9b85081c10740e8495f6518a865b23bc6a486637c4b21e74b43 \
+            sh scripts/coverage_report.sh shard-results
+          cat coverage-summary.txt >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the combined coverage report (coverage.xml; advisory)
+        if: ${{ always() && env.LANE == 'full' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-report
+          path: coverage.xml
+          if-no-files-found: warn
           retention-days: 30
 
       # The combined register has the same schema as a local full run. Its archival upload remains optional;
