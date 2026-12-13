@@ -96,6 +96,22 @@ def setup_link(token: str) -> str:
     return f"{settings.CATALYST_PUBLIC_BASE_URL}{SETUP_PATH}{token}/"
 
 
+def mode_for(recipient: str) -> str:
+    """The credential mode a new series for this verified recipient opens in. The global setting, except for a recipient on
+    the link-mode canary list (`CATALYST_PROVISIONING_LINK_MODE_RECIPIENTS`, at most three, parity profile only; bbl.14.6),
+    whose series open in `one_time_link` so one synthetic case runs the real path before the global flip. Addresses are
+    compared in lower case; a malformed setting names nobody (the start-up guard refuses it first)."""
+    listed = getattr(settings, "CATALYST_PROVISIONING_LINK_MODE_RECIPIENTS", ())
+    if (
+        recipient
+        and isinstance(listed, (list, tuple))
+        and recipient.strip().lower()
+        in {item.strip().lower() for item in listed if isinstance(item, str)}
+    ):
+        return ONE_TIME_LINK
+    return settings.CATALYST_PROVISIONING_CREDENTIAL_MODE
+
+
 def _outside_company(address: str) -> bool:
     domain = settings.CATALYST_PROVISIONING_DOMAIN.lower()
     return bool(address) and not (
@@ -288,8 +304,8 @@ def open_setup(
         core.item(ITEM_SETUP, request)
         return None
     series = request.setups.count()
-    mode = (
-        settings.CATALYST_PROVISIONING_CREDENTIAL_MODE
+    mode = mode_for(
+        recipient
     )  # fixed on the row: a later switch never changes a live series
     if mode not in (SET_YOUR_OWN, ONE_TIME_PASSWORD, ONE_TIME_LINK):
         # A setting that reached here despite the start-up guard opens no series: fail closed, staff are told.

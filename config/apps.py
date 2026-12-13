@@ -19,11 +19,18 @@ class CatalystConfig(AppConfig):
 
         problems = guards.all_problems(settings, os.environ)
         if problems:
-            raise ImproperlyConfigured("Catalyst refuses to start: " + "; ".join(problems))
+            raise ImproperlyConfigured(
+                "Catalyst refuses to start: " + "; ".join(problems)
+            )
         # No query here: the receiver checks each new connection, and only in web and worker processes.
-        connection_created.connect(runtime.enforce_on_connect, dispatch_uid="catalyst.db_role_enforcement")
+        connection_created.connect(
+            runtime.enforce_on_connect, dispatch_uid="catalyst.db_role_enforcement"
+        )
         redaction.install()  # confirmation tokens never reach Django's request, CSRF or server log records
-        if runtime.process_kind() == "web":  # declared before Django loads (config/wsgi.py); the worker sweeps in run_worker
+        # The web kind is declared before Django loads (config/wsgi.py); the worker sweeps in run_worker.
+        if runtime.process_kind() == "web":
+            # bbl.14.6: the credential mode in force, verified in the running process
+            guards.log_credential_mode(settings, "web")
             sweep_custody_keys()
 
 
@@ -36,4 +43,6 @@ def sweep_custody_keys() -> None:
     try:
         keystore.sweep()
     except keystore.KeyStoreError as exc:
-        raise ImproperlyConfigured(f"Catalyst refuses to start: the custody key sweep failed ({exc.code})") from None
+        raise ImproperlyConfigured(
+            f"Catalyst refuses to start: the custody key sweep failed ({exc.code})"
+        ) from None

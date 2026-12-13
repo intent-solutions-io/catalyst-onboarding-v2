@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Document | `011-PP-PLAN-master-blueprint` (the only master blueprint for this repository) |
-| Version | 1.7.0 (section 5 refreshed for the acting CTO delegation of 2026-12-10 and the four authority classes of `039`; 1.6.0 D-55 recorded: the owner-approved decline-notice wording and the default-off still-in-review note, 2026-11-07; 1.5.0 D-54 mirrored from the owner decision notes in `bgl.1`, status reconciled 2026-10-31; 1.4.0 recorded D-51, the council record `030` adopting the `029` section 14 decisions provisionally, 2026-10-23; 1.3.0 recorded D-50, the gate boundaries for one internal production launch and the PL-A task table, 2026-10-23; 1.2.0 corrected the status and added the selection-quality contract, section 11, 2026-10-14; 1.1.0 recorded the ADR decisions of 2026-10-10) |
+| Version | 1.7.1 (the decision record on credential delivery by one-time link, December 11, 2026, amends D-54's welcome row in section 4.3; 1.7.0: section 5 refreshed for the acting CTO delegation of 2026-12-10 and the four authority classes of `039`; 1.6.0 D-55 recorded: the owner-approved decline-notice wording and the default-off still-in-review note, 2026-11-07; 1.5.0 D-54 mirrored from the owner decision notes in `bgl.1`, status reconciled 2026-10-31; 1.4.0 recorded D-51, the council record `030` adopting the `029` section 14 decisions provisionally, 2026-10-23; 1.3.0 recorded D-50, the gate boundaries for one internal production launch and the PL-A task table, 2026-10-23; 1.2.0 corrected the status and added the selection-quality contract, section 11, 2026-10-14; 1.1.0 recorded the ADR decisions of 2026-10-10) |
 | Status | **APPROVED IN SCOPE** (section 10 and dated decisions in section 4). P1-P5 and staging have their recorded synthetic sign-offs. D-53 authorized bounded wave-one production on 2026-10-29; D-54 mirrors the owner's nine parity decisions recorded in Beads on 2026-10-31, effective at activation under the swap plan and provider canaries. The full replacement workflow is not verified live. Current evidence is in `006`; open policies retain their recorded limits. |
 | Owner | Jeremy Longshore (product owner and approver) |
 | Reviewers | `catalyst-django-architect` (build design), `catalyst-independent-qa` (independent review); results in section 9 |
@@ -457,7 +457,7 @@ record to close its documentation gap; it does not claim a fresh owner decision 
 | Have Catalyst send signing mail and the cover, with provider distribution off | Yes (the later note resolves the initially pending item 3) | P4-D-4 and P4-D-14. |
 | Automate company countersigning | Yes | Carry the first-generation decision 12 as recorded in the bead. |
 | Release automatically after the required agreements and details | Yes | P4-D-13. |
-| Send the one-time mailbox password in the welcome | Yes | P5-D-6. |
+| Send the one-time mailbox password in the welcome | Yes (delivery amended 2026-12-11: the password is shown once on a one-time link's page instead of being emailed; see the decision record of December 11, 2026) | P5-D-6. |
 | Include the Discord invite and full welcome content | Yes | P5-D-7 for the invite; this does not establish automated Discord role grants. |
 | Use the agreements sender and take over its replies at the swap | Yes | P6-D-10/M8; the single-writer mailbox handover still has to be executed. |
 | Project records to Twenty | Yes | D-08. |
@@ -1013,3 +1013,38 @@ On the existing independent reconciliation host, `python -m workflow.onboarding_
 The owner directed, in session, that the December 6 A12.3 privacy revocation be lifted so that the model can be used to complete onboarding. The direction covers the five purposes that the revocation covered: assessment, reply interpretation, clarification drafting, clarification checking and knowledge-answer checking. They are approved on terms identical to the December 3 approvals, under the reference `owner.2026-12-09.a12-3-revocation-lifted`.
 
 The December 5 revocation of knowledge-answer drafting remains in force until its quality and authority requirements are met. This direction sets aside the AAR 133 precondition of executed account-specific provider terms for these five purposes. It grants no blanket model-use authority. Any change to the terms, a new purpose or another provider needs its own approval. The approvals were recorded by a Claude Code operator session through the owner-only command. [Report 137](000-aars/137-AA-AACR-or03-5-operational-takeover-and-continuation-evidence.md)
+
+## Owner decision on credential delivery by one-time link, December 11, 2026
+
+**Earlier record (December 9, bead `dy7.11.11`).** The owner chose A for onboarding (set-your-own-password redemption is
+retired for onboarding; the one-time-password delivery of D-54 is the first-credential path) and B for the member reset
+(a set-your-own link whose clearance is bound when it is issued, `dy7.11.3`). The bead recorded it; this section records
+it here and amends the delivery half of A.
+
+**Decision (December 11, 2026, owner, plan approved in session; bead `bbl.14`).** Generation is unchanged: the worker sets
+a generated password at the mail host and proves it by an IMAP login. Delivery changes: the welcome carries a one-time
+expiring link and the password is not emailed. The link's page shows the password once. The member becomes active when the
+password is revealed, not when the welcome is sent. A link nobody opened, or a reveal whose response was lost, opens a staff
+item; a fresh link with a fresh password is sent by the owner command `provisioning_link_reissue`, which Bob may run for the
+stale-link item under his standing reference (`039` section 5, slice N), off until the acting CTO enables it after a census.
+The new immutable credential mode is `one_time_link`. This amends D-54's "send the one-time mailbox password in the
+welcome" and the delivery half of the December 9 decision A, and follows the owner's standing rule against emailing a
+plaintext password and the directive of December 10 (no plaintext passwords or reusable secrets by email). It was chosen
+over emailing the password (unchanged, rejected by that rule) and over a set-your-own link (retired for onboarding on
+December 9, and it would need a source receipt at click time).
+
+**Acting CTO decisions (December 13, 2026, under the December 10 delegation; recorded on bead `bbl.14.4`).**
+
+1. The reveal is EXEMPT from the seven-source receipt. It is retrieval with no provider call, and the receipt gate
+   already ran on the worker round that set and sent the credential (`provision_welcome_password`).
+2. The web process holds the custody wrapping key, from which a separate derived key seals and opens the password (HKDF).
+   Start-up guards refuse the link mode, and the canary list, without a valid key; rotation needs web and worker stopped
+   (`027`).
+3. A lost reveal is recovered by a fresh link with a fresh password, never by showing the same password again.
+
+**Unchanged and limits.** The December 6 duplicate-onboarding rule applies as before: the individual and the specific
+obligation are rechecked at dispatch, nothing is blindly replayed, and a wait ends HELD, never DONE. This record does not
+approve the link welcome wording (the owner approves it with `approve_template_version`), a release, a canary, a change of
+`CATALYST_PROVISIONING_CREDENTIAL_MODE` or any production action; each is a separate act (`038` section 9 lists the gates).
+Status: the engineering slices `bbl.14.1` to `bbl.14.6` are merged or committed with synthetic tests only; production is
+**not** changed and its profile stays `one_time_password` until the owner-approved flip (report 147).
