@@ -1027,9 +1027,8 @@ expiring link and the password is not emailed. The link's page shows the passwor
 password is revealed, not when the welcome is sent. A link that is unopened or lost opens a staff item, and a fresh link with
 a fresh password is sent by an owner command that Bob may run. This amends D-54's "send the one-time mailbox password in the
 welcome" and the delivery half of the December 9 decision A, and follows the owner's standing rule against emailing a
-plaintext password and the directive of December 10 (no plaintext passwords or reusable secrets by email). It was chosen
-over emailing the password (unchanged, rejected by that rule) and over a set-your-own link (retired for onboarding on
-December 9, and it would need a source receipt at click time).
+plaintext password and the directive of December 10 (no plaintext passwords or reusable secrets by email). Emailing
+the password was rejected by that rule.
 
 **Implementation of the decision (slices 5 and 6; `039` section 5, slices K and N).** The credential mode is the new
 immutable `one_time_link`. The owner command is `provisioning_link_reissue`. Bob may run it under his standing reference
@@ -1046,7 +1045,7 @@ and a confirmation of the owner's:
    Start-up guards refuse the link mode, and the canary list, without a valid key; rotation needs web and worker stopped
    (`027`).
 
-The acting CTO confirmed the owner's decision above that a lost reveal is recovered by a fresh link with a fresh password,
+The acting CTO confirmed the owner's decision above (a lost link) to cover a lost reveal too: it is recovered by a fresh link with a fresh password,
 never by showing the same password again.
 
 **Unchanged and limits.** The December 6 duplicate-onboarding rule applies as before: the individual and the specific

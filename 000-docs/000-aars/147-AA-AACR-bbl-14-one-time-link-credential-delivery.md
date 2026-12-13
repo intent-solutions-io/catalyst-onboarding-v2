@@ -16,8 +16,8 @@
   the password; the link's page shows the password once and activates the member; an unopened or lost link ends in a staff
   item and a fresh link with a fresh password, never in a stall or a second blind send; no secret reaches a log. Verified in
   synthetic tests only (section 4).
-- **GitHub:** pull requests #311, #315, #319, #320, #321 (merged) and slice 6 (this change; its number and merge SHA are
-  assigned at publication). No umbrella issue is recorded on the bead.
+- **GitHub:** pull requests #311, #315, #319, #320, #321 (merged) and #322 (slice 6, this change; its merge SHA is
+  recorded on the bead at merge). No umbrella issue is recorded on the bead.
 - **Period:** 2026-12-11 → 2026-12-13 (slice 6 awaiting review)
 - **Author:** Claude Code implementation session, drafted 2026-12-13 from bead and pull request records
 - **Template:** 000-AA-TMPL v1.0.0
@@ -47,7 +47,7 @@ separate reserved acts (section 9).
 | 3 worker link round | `bbl.14.3` | #319 | `2bfc87f` | `4a66747` | 2026-12-13 08:31 | 7 files, +873 −41 |
 | 4 reveal page, mode selectable | `bbl.14.4` | #320 | `e170df0` | `8b740e5` | 2026-12-13 10:44 | 28 files, +1476 −95 |
 | 5 expiry, health, reissue, Bob entry | `bbl.14.5` | #321 | `16ca7c4` | `c0d6d17` | 2026-12-13 13:49 | 17 files, +1609 −75 |
-| 6 canary, reporting, documents | `bbl.14.6` | this change | pending | pending | pending | see the commit |
+| 6 canary, reporting, documents | `bbl.14.6` | #322 | pending | pending | pending | see the commit |
 
 Completed as planned: every slice in the owner's plan of 2026-12-11. Slice 6 adds the canary setting
 `CATALYST_PROVISIONING_LINK_MODE_RECIPIENTS` (at most three verified recipients; parity profile only; empty by default;
@@ -111,7 +111,7 @@ with the required checks passed on the exact head.
 | 1 | 15 affected modules plus the new schema module: 1 failed, 500 passed (the failure pinned the old trigger body, fixed). After fix-ups: `118 passed, 4 warnings in 211.02s` on the new module, rotation, acceptance and selector tests; a wider lane before the last test-only edits had 10 failed, 474 passed (the failures were new tests, fixed). After the CI fix: `296 passed, 34 warnings in 653.00s` (11 modules, including the erasure handoffs before the source role). After the test-order fix: 101 passed |
 | 3 | 11 modules `341 passed, 108 warnings in 1289.82s`; after comment-only edits, 53 passed; after review fixes `97 passed, 55 warnings in 843.49s` |
 | 4 | 21 modules `666 passed, 154 warnings in 2711.34s`; after a test-only change, 76 passed; after review fixes `159 passed, 29 warnings in 455.06s` |
-| 5 | 19 modules 522 passed, 3 failed (2 fixed; 1 the known flaky `test_9kg_57`, bead `bbl.20`); then `78 passed, 23 warnings in 569.50s`; after review fixes `137 passed, 26 warnings in 1220.65s` |
+| 5 | 19 modules 522 passed, 3 failed (2 fixed; 1 the load-sensitive `test_9kg_57`, failing the same way on unmodified main, bead `bbl.20`); then `78 passed, 23 warnings in 569.50s`; after review fixes `137 passed, 26 warnings in 1220.65s` |
 | 2 | no local count is recorded on the bead (**Unknown**); hosted CI passed |
 | 6 | 15 modules (the new `test_link_canary` with 36 tests, link schema, reissue, welcome and reveal, parity activation, system health, start-up, worker, acceptance, selector, personal-data scan, staff roles, standing backfill, effect registry): `491 passed, 97 warnings in 1572.97s (0:26:12)`. A first attempt at the worker start-up test hung because it ran the real worker command without the role-checked fixture the worker tests use; fixed before this run (section 5). After the last edit to this report: personal-data scan, staff roles, acceptance and selector modules `79 passed in 303.46s (0:05:03)`, and the documents check clean (no Markdown lint findings, every filed document indexed). Review follow-up commit (ASCII-only canary match plus document corrections): canary, acceptance and selector modules `77 passed, 6 warnings in 141.45s (0:02:21)`; the personal-data scan and staff-roles modules passed in the same follow-up lane before a test-only edit (`115 passed, 1 failed` for that lane: the one failure was a wrong assertion in the new test, removed, and the three modules above re-run) |
 
@@ -140,7 +140,9 @@ with the required checks passed on the exact head.
   to the command's own actor (`owner_command:provisioning_link_reissue`), a dry run that runs the delivery-history and recipient
   checks and rolls back (so the census never reports a case `--apply` would refuse), a held activation counted in the
   lost-reveal check, and the wording that `--approval-ref` is a recorded label whose control is shell access to the host.
-- Slice 6: independent review requested at publication; **Unknown** until then.
+- Slice 6 (PR #322): security APPROVE with two low findings (ASCII-only canary match; dated wording for the production
+  state), both applied in `9dd7fda`; independent QA requested corrections to this report and the runbook, applied in `9dd7fda`
+  and the following commit, then re-checked.
 
 **NOT RUN / BLOCKED.** No hosted run of slice 6 yet. No rehearsal on the dev-box staging, no browser check against a real mail
 client, no production read. The wording draft is not approved.
@@ -176,8 +178,8 @@ client, no production read. The wording draft is not approved.
   `test_bbl141_the_source_grant_survives_a_reverse_and_reapply_of_the_workflow_grants` and the column-scoped reverse.
 - Security reviews turned "deterministic stale lookup" concurrency tests into real two-connection tests; for any reveal-like
   compare-and-set, write the two-connection test first.
-- Gates written on the next slice's bead (for example the slice 1 findings that slice 3 and 4 had to meet) kept every review
-  finding owned. Most were closed with a test. Closed by a code or document change that the bead notes record, without a
+- Gates written on the next slice's bead (for example the slice 1 findings that slice 3 and 4 had to meet) kept the review
+  findings owned until a later slice closed them. Closed by a code or document change that the bead notes record, without a
   dedicated test of their own: the slice 1 rotation-supersede gate (M1: record `provisioning_setup_superseded` and open a staff
   item in the same transaction; done in slice 4, the notes do not name a test), L3 and L4 (a migration-reverse assertion and
   an erasure-replay docstring), the reveal path's redaction and no-store gate (14.4; `tests/test_reveal.py` pins the three
