@@ -16,8 +16,9 @@ Compliance overlay: none
 
 ## Thresholds (policy, hash-pinned)
 
-coverage.line: baseline   # PROPOSED: set to the first measured hosted-CI value, then ratchet up only
-coverage.branch: baseline # PROPOSED: as above
+coverage.line: 86         # PROPOSED: first hosted baseline 86.7% (run 48940499122) minus slack; ratchet up only
+coverage.branch: 76       # PROPOSED: first hosted baseline 77.0% minus slack; ratchet up only. Not yet enforced:
+                          # re-baseline after subprocess coverage, then pin as a required check after ~5 stable main runs
 mutation.kill_rate: deferred  # PROPOSED: scoped first to workflow/ledger.py, workflow/journal.py, provisioning/reveal.py
 crap.prod_max: 30         # PROPOSED: enforced on new and changed functions; existing offenders listed in a baseline file
 crap.test_max: 15         # PROPOSED: advisory until the baseline exists
@@ -41,7 +42,7 @@ L7: `tests/acceptance.py` register enforced by `tests/conftest.py`, `scripts/ci_
 ## Frameworks (observational)
 
 unit: pytest 9.2
-coverage: coverage.py 7.17.5 (advisory, measured in CI; floor set from the first baseline)
+coverage: coverage.py 7.17.5 (advisory, measured in CI; floor set from the first baseline) — first baseline 86.7% line / 77.0% branch (run 48940499122); not measured: worker subprocesses, manage.py, deploy/, scripts/
 SAST: CodeQL (advisory)
 mutation: none
 e2e: pytest journey tests over Django HTTP; Playwright phone-width check (`browser.yml`, dispatch only)
