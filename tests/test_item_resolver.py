@@ -491,15 +491,19 @@ def test_a283_the_allow_list_is_disjoint_from_every_protected_set():
     }
     assert reasons & identity_permission == item_resolver.TERMINAL_ONLY
     # the allow-list holds only the kinds S1 delivers
-    assert reasons == {
-        "application_closed",
-        "contact_verified_existing_workflow",
-        "agreement_address_quality",
-        "signing_reminder_unavailable",
-        "signing_reminder_refused",
-        "signing_reminder_failed",
-        "agent_operational_blocker",
-    }
+    assert (
+        reasons
+        == {
+            "application_closed",
+            "contact_verified_existing_workflow",
+            "agreement_address_quality",
+            "signing_reminder_unavailable",
+            "signing_reminder_refused",
+            "signing_reminder_failed",
+            "agent_operational_blocker",
+            "collector_stale",  # bbl.17: a stale-collector item on a reminder row, moot once the collector is healthy
+        }
+    )
 
 
 def test_a283_a_reserved_kind_that_entered_the_allow_list_is_still_refused(
@@ -975,3 +979,140 @@ def test_a283_the_digest_reports_what_bob_resolved_in_the_last_day_by_reason(env
     text = coordinator.digest()
     assert "Bob resolved (24 h): 2" in text
     assert "  application_closed  1" in text and "  signing_reminder_failed  1" in text
+
+
+# --- bbl.17: a stale-collector item on a reminder row is moot once the collector is healthy -----------------------------
+
+
+def stale_row(app, kind, key, *, status="queued"):
+    """A reminder-chain action with the key its producer writes and the `collector_stale` item that key names."""
+    PendingAction.objects.create(
+        kind=kind,
+        subject_type="application",
+        subject_id=app.public_ref,
+        input_ref=key,
+        idempotency_key=key,
+        status=status,
+        due_at=Now(),
+    )
+    return item("collector_stale", key, app)
+
+
+def collector(*, state="ok", behind=10):
+    """The one inbox cursor, set as a collector in that condition would leave it (the app role may update only the
+    collector's own columns, so the row is created once and changed in place)."""
+    from datetime import timedelta
+
+    from correspondence.models import MailboxCursor
+
+    cursor, _ = MailboxCursor.objects.get_or_create(
+        mailbox_ref="applicants", folder="INBOX"
+    )
+    MailboxCursor.objects.filter(pk=cursor.pk).update(
+        state=state,
+        complete_through_at=None
+        if behind is None
+        else Now() - timedelta(seconds=behind),
+    )
+    return cursor
+
+
+def action_snapshot():
+    return list(
+        PendingAction.objects.order_by("pk").values_list("pk", "status", "attempts")
+    )
+
+
+def test_bbl17_a_collector_stale_item_resolves_only_when_the_collector_is_observed_healthy_and_the_action_has_not_failed(
+    env, settings
+):
+    settings.CATALYST_MAIL_POLL_SECONDS = 60  # the shipped cadence: a 180 s window
+    settings.CATALYST_MAIL_COLLECTOR_STALE_FACTOR = 3
+    app = case()
+    question = uuid.uuid4()
+    items = [
+        stale_row(app, "remind", f"remind:{question}:1"),
+        stale_row(app, "escalate_unanswered", f"escalate_unanswered:{question}"),
+        stale_row(app, "lapse", f"lapse:question:{question}"),
+    ]
+    assert (
+        item_resolver.census()["collector_stale:collector_still_behind"] == 3
+    )  # no cursor at all
+    for broken in (
+        {"behind": 3600},  # really behind the window
+        {"state": "blocked"},
+        {"state": "resync"},
+        {"behind": None},  # never completed a pass
+    ):
+        collector(**broken)
+        assert sweep_counts()["collector_stale:collector_still_behind"] == 3
+        assert not any(resolved(i) for i in items)
+    assert item_resolver.census()["collector_stale:collector_still_behind"] == 3
+    before = action_snapshot()
+    collector(behind=10)  # healthy now
+    assert item_resolver.census()["collector_stale:resolvable"] == 3
+    counts = sweep_counts()
+    assert counts["resolved:collector_stale:collector_healthy"] == 3
+    assert all(resolved(i) for i in items)
+    resolutions = StaffItemResolution.objects.filter(item__in=items)
+    assert {r.resolution_code for r in resolutions} == {"moot_collector_healthy"}
+    assert {r.resolved_by for r in resolutions} == {BOB}
+    assert (
+        action_snapshot() == before
+    )  # a record only: the actions are untouched and send on their own
+
+
+def test_bbl17_a_failed_or_missing_action_or_another_key_shape_keeps_the_item_open(
+    env, settings
+):
+    settings.CATALYST_MAIL_POLL_SECONDS = 60
+    settings.CATALYST_MAIL_COLLECTOR_STALE_FACTOR = 3
+    app = case()
+    other = case("linus@example.test")
+    question = uuid.uuid4()
+    collector(behind=10)
+    failed = stale_row(app, "remind", f"remind:{question}:1", status="failed")
+    uncertain = stale_row(
+        app, "lapse", f"lapse:question:{question}", status="uncertain"
+    )
+    done = stale_row(
+        app, "escalate_unanswered", f"escalate_unanswered:{question}", status="done"
+    )
+    missing = item("collector_stale", f"remind:{uuid.uuid4()}:2", app)
+    key = f"remind:{uuid.uuid4()}:1"
+    PendingAction.objects.create(
+        kind="remind",
+        subject_type="application",
+        subject_id=app.public_ref,
+        input_ref=key,
+        idempotency_key=key,
+        due_at=Now(),
+    )  # the keyed action belongs to a different case than the item below
+    elsewhere = item("collector_stale", key, other)
+    agreement = item("collector_stale", f"lapse:agreement:{uuid.uuid4()}", app)
+    no_number = item("collector_stale", f"remind:{uuid.uuid4()}", app)
+    refused = item("reminder_refused", f"remind:{question}:1", app)
+    unrelated = item("collector_pass_failed", f"remind:{uuid.uuid4()}:1", app)
+    counts = sweep_counts()
+    assert resolved(done)
+    for kept in (
+        failed,
+        uncertain,
+        missing,
+        elsewhere,
+        agreement,
+        no_number,
+        refused,
+        unrelated,
+    ):
+        assert not resolved(kept)
+    assert counts["collector_stale:action_failed"] == 1
+    assert counts["collector_stale:action_uncertain"] == 1
+    assert (
+        counts["collector_stale:action_not_found"] == 2
+    )  # missing, and the one keyed for another case
+    assert counts["collector_stale:key_shape_refused"] == 2
+    assert counts["resolved:collector_stale:collector_healthy"] == 1
+    assert ("collector_stale", "remind") in item_resolver.ALLOWED
+    assert ("reminder_refused", "remind") not in item_resolver.ALLOWED
+    assert ("collector_pass_failed", "remind") not in item_resolver.ALLOWED
