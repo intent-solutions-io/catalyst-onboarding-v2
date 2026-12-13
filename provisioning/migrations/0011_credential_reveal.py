@@ -36,6 +36,11 @@
 # `revealed_at` (a time, like the neighbouring completed_at) and never `reveal_ciphertext`; CredentialSetupManager
 # defers that column so a whole-row read never names it. The reverse revokes exactly these privileges. Reversing the
 # migration drops both columns and so destroys every sealed password; nothing but a reissue recovers a link.
+#
+# Ordering against workflow 0009 (the source role's grants): this migration used to depend on 0009 because 0009's reverse
+# revoked the whole table for that role and so would have dropped the `revealed_at` grant on a reverse and reapply of the
+# graph. 0009's reverse now revokes only the columns it granted (bbl.14.4), so neither migration disturbs the other's
+# grant and no order between them is needed.
 import importlib
 
 from django.conf import settings
@@ -157,10 +162,6 @@ class Migration(migrations.Migration):
     dependencies = [
         ("provisioning", "0010_community_protection"),
         ("erasure", "0008_model_handoff_evidence"),
-        # workflow 0009 grants the source role its columns of this table and its reverse revokes the whole table for
-        # that role (config.db_roles.revoke_all), so a reverse and reapply of the graph would otherwise run 0009 after
-        # this migration's grant and silently drop it. Ordered after 0009, this grant is always the later one.
-        ("workflow", "0009_source_role_grants"),
     ]
 
     operations = [

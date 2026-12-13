@@ -186,7 +186,9 @@ EXPAND_SAFE: dict[str, str] = {
         "subject with a sealed password (CE012; none exists until the mode is selectable). The choices change on "
         "`mode` is state only. Reversing 0011 needs no `one_time_link` row, because the narrower mode CHECK would "
         "refuse one, and it drops the two columns, so it destroys every sealed password: an image revert after later "
-        "slices create link rows needs those slices' entries here, and the applicant is reissued a link"
+        "slices create link rows needs those slices' entries here, and the applicant is reissued a link. Reversing "
+        "0011 reverses only its own two grants: workflow 0009's reverse is column-scoped (bbl.14.4), so the migrations "
+        "are independent and reversing either leaves the other's grants as they were"
     ),
     "correspondence.0023_lapse_note": (
         "widens the approved-message kind CHECK and the field's choices by one value (`lapse_note`, bgl.7) and seeds an "

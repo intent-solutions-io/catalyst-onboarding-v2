@@ -973,7 +973,10 @@ def erase_sql(retention_literal: str, existing: dict, replay: bool = False) -> s
     replay matched by the recorded subject hash on a row outside any application or invitation (a first-generation
     member record): used only when `p_subject` is unknown, it scopes the key-selected classes. It re-applies, to a restored older backup, an erasure that passed those refusals when it ran: the restored rows are as
     they were before the person was closed out, so the refusals would keep the restore held for good. The post-restore
-    review settles what they guarded (config.post_restore.settle_erased) before anything runs."""
+    review settles what they guarded (config.post_restore.settle_erased) before anything runs. The replay also omits the
+    sealed-password gate (CE012, bbl.14): the review supersedes every open credential series
+    (config.post_restore.close_outstanding_links) before it replays the journal, and that state change makes the
+    database null each series' ciphertext, so no sealed password is left for the replay to meet or leave behind."""
     terminal = ", ".join(_lit(s) for s in TERMINAL_STAGES)
     open_statuses = ", ".join(_lit(s) for s in OPEN_ACTION_STATUSES)
     final = ", ".join(_lit(s) for s in FINAL_REVOCATION_STATES)

@@ -8,6 +8,8 @@
 	https_port {$CATALYST_HTTPS_PORT:443}
 	auto_https disable_redirects
 	# Every log line, the error log included, has the token segment of a private path redacted.
+	# /setup/ also serves the one-time password reveal page (bbl.14.4): its token opens a mailbox password once, so it
+	# stays redacted here and must be redacted in any proxy or log collector placed in front of this one.
 	log default {
 		output stderr
 		format filter {

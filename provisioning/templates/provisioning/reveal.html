@@ -1,0 +1,11 @@
+{% extends "applications/base.html" %}
+{% block title %}Your mailbox password{% endblock %}
+{% block content %}
+<h1>Your mailbox password</h1>
+<p>Your new mailbox is ready. Your password is shown once, on the next page, and cannot be shown again, so open it where you can copy it into your password manager or mail app. Opening it also finishes your onboarding.</p>
+<form method="post" autocomplete="off">
+  {% csrf_token %}
+  <input type="hidden" name="action" value="reveal">
+  <button type="submit">Show my password</button>
+</form>
+{% endblock %}

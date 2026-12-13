@@ -5,7 +5,9 @@ The public site serves only the applicant routes (the request form, its received
 password and withdrawal links); everything else on the public host is a 404, so the staff screens, the admin and the
 health paths never answer there (also refused by config.health.HostGuard). The token segment of every private path
 (generated from config.redaction.PRIVATE_PATHS) is redacted in every log line, the error log included, so a link
-never lands in a proxy log. Caddy trusts only explicitly configured upstream proxy addresses (loopback by default). The staff site
+never lands in a proxy log. The one-time password reveal page (bbl.14.4) is served under the same `/setup/<token>/` path, so
+its token is redacted by that same entry; a log that does not redact it (a proxy or a collector in front of this one) would
+hold the link that opens a mailbox password once, and must redact it too. Caddy trusts only explicitly configured upstream proxy addresses (loopback by default). The staff site
 carries the staff screens and the admin's static files. The Documenso webhook has no site: it is not mounted until
 the pilot (P6-D-4).
 
@@ -111,6 +113,8 @@ def render() -> str:
 	https_port {{$CATALYST_HTTPS_PORT:443}}
 	auto_https disable_redirects
 	# Every log line, the error log included, has the token segment of a private path redacted.
+	# /setup/ also serves the one-time password reveal page (bbl.14.4): its token opens a mailbox password once, so it
+	# stays redacted here and must be redacted in any proxy or log collector placed in front of this one.
 	log default {{
 		output stderr
 		{log_format()}

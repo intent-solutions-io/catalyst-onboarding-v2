@@ -3,9 +3,8 @@ mail host and proved by an IMAP login), but the welcome carries a one-time link 
 reveal page. Synthetic only: `.test` addresses, invented passwords and keys, the stubbed mail host and a scripted IMAP
 server on loopback.
 
-Nothing here selects the mode in a running process: the start-up guard and `credentials.open_setup` still refuse it until
-the reveal page exists (bbl.14.4). The `link` fixture lifts only the opener's refusal, by naming the link mode as the
-worker mode the opener accepts, so that the real opener, the real worker round and the real result write run together.
+The mode is selectable since bbl.14.4 (the reveal page exists): the `link` fixture only sets the setting, and the real
+opener, the real worker round and the real result write run together.
 """
 
 import hashlib
@@ -97,12 +96,11 @@ def link_template(env, variables=DEFAULT, body=None, html="", approve=True):
 
 @pytest.fixture
 def link(otp, settings, monkeypatch):
-    """`otp` with the custody wrapping key and the opener lifted to accept the link mode (see the module docstring)."""
+    """`otp` with the custody wrapping key and the link mode selected (see the module docstring)."""
     settings.CATALYST_CUSTODY_WRAPPING_KEY = (
         settings.CATALYST_CUSTODY_WRAPPING_KEY or WRAPPING
     )  # the agreements' custody already needs one
     settings.CATALYST_PROVISIONING_CREDENTIAL_MODE = "one_time_link"
-    monkeypatch.setattr(credentials, "ONE_TIME_PASSWORD", "one_time_link")
     return otp
 
 
@@ -482,9 +480,6 @@ def test_bbl143_a_link_series_finishes_as_a_link_series_after_the_setting_change
     monkeypatch.setattr(core, "enqueue", enqueue)
     assert setups(request) == [("one_time_link", "invitation_pending")]
     settings.CATALYST_PROVISIONING_CREDENTIAL_MODE = "one_time_password"
-    monkeypatch.setattr(
-        credentials, "ONE_TIME_PASSWORD", "one_time_password"
-    )  # the shipped opener again
     due_now(welcome_action())
     run_worker()
     assert setups(request) == [("one_time_link", "invited")]
@@ -500,9 +495,6 @@ def test_bbl143_a_set_your_own_series_never_takes_the_worker_welcome(
 ):
     link_template(link)
     settings.CATALYST_PROVISIONING_CREDENTIAL_MODE = "set_your_own"
-    monkeypatch.setattr(
-        credentials, "ONE_TIME_PASSWORD", "one_time_password"
-    )  # the shipped opener
     from tests.test_credentials import welcome_template
 
     welcome_template(link)

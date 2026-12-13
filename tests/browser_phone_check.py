@@ -48,6 +48,9 @@ from tests.test_invitation import closed
 from tests.test_outbound import FORM, run_worker
 from tests.test_closure import cl  # noqa: F401  (fixture chain)
 from tests.test_provisioning import a, c, d, ev, g, h, k, p2, pv, tls  # noqa: F401
+from tests.test_link_welcome import link  # noqa: F401  (fixture chain: link -> otp -> mx -> k)
+from tests.test_parity_mxroute import mx, otp  # noqa: F401
+from tests.test_reveal import armed
 
 ORIGIN = (
     settings.CATALYST_PUBLIC_BASE_URL
@@ -334,6 +337,38 @@ def test_set_your_own_password_fits_refuses_a_mismatch_and_completes(pv, monkeyp
         assert (
             submit(session, "Set my password", "Your password is set")["controls"] == 0
         )
+        session.close()
+
+
+def test_reveal_page_fits_shows_its_one_button_and_shows_the_password_once(
+    link, monkeypatch
+):
+    """bbl.14.4: the one-time reveal page of a one_time_link series. At a phone width and a desktop width the one button
+    is visible, inside the viewport and reachable; a GET never spends the link; the POST shows the password once, and the
+    same address is a refusal afterwards."""
+    _, _, token, password = armed(link, monkeypatch)
+    path = f"/setup/{token}/"
+    with chromium() as browser:
+        for width in WIDTHS:
+            session = Session(browser, width)
+            session.open(path)
+            assert check_fit(session, "Your mailbox password")["controls"] == 1
+            assert session.page.get_by_role(
+                "button", name="Show my password"
+            ).is_visible()
+            assert password not in session.page.content()
+            session.close()
+        session = Session(browser, "phone")
+        session.open(path)
+        assert (
+            submit(session, "Show my password", "Your mailbox password")["controls"]
+            == 0
+        )
+        assert session.page.locator("#mailbox-password").inner_text() == password
+        assert session.page.get_by_role("button").count() == 0
+        again = session.page.goto(ORIGIN + path)  # no second view
+        assert again.status == 404
+        assert password not in session.page.content()
         session.close()
 
 

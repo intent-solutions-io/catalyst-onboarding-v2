@@ -488,18 +488,22 @@ REGISTRY = {
     },
     # The one-time-password welcome (034 row 39): the set cannot be read back and the welcome carries the credential;
     # the review supersedes every open round, marks a set in flight unknown and tells staff, and the reissued round
-    # sets a new password, so a credential the restored record does not account for stops working.
+    # sets a new password, so a credential the restored record does not account for stops working. In one_time_link
+    # mode (bbl.14) the welcome carries a one-time link instead, and the password waits sealed in
+    # `credentialsetup.reveal_ciphertext` (provisioning.reveal) until the link's page shows it once. The same review
+    # covers it: closing a live link series supersedes it and the database destroys its ciphertext, so a restored row
+    # can never reveal a password the restored record does not account for, and the reissued round sets a new one.
     "provisioning.password_welcome:SendPasswordWelcome._exchange": {
         "mailhost": Site(
             COVERED_BY_REVIEW,
-            "the one-time password set; the review closes every open round and a new round "
-            "sets a new one",
+            "the one-time password set (sealed for its link in one_time_link mode); the review closes "
+            "every open round, destroying any sealed password, and a new round sets a new one",
             by=CLOSE_LINKS,
         ),
         "django_mail": Site(
             COVERED_BY_REVIEW,
-            "the welcome carrying that password; the review closes the round and staff "
-            "reissue",
+            "the welcome carrying that password, or in one_time_link mode the one-time link that opens "
+            "its sealed ciphertext; the review closes the round and staff reissue",
             by=CLOSE_LINKS,
         ),
     },
