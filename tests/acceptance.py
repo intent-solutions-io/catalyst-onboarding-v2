@@ -3498,6 +3498,11 @@ P6_SUPPORTING = {
         "test_coordinator::test_bbl9_a_pause_keeps_the_hand_off_and_the_delegation_gates_the_step",
         "test_coordinator::test_bbl9_the_reconcile_sweep_closes_the_hand_off_in_its_fenced_finish",
     ],
+    "bbl.20 the linear-work helper behind the load-proof timing tests fails quadratic Python and C-level work and always frees its monitoring tool id": [
+        "test_injection_markers::test_bbl20_the_helper_fails_a_quadratic_python_scan_by_step_count_and_passes_a_linear_one",
+        "test_injection_markers::test_bbl20_the_helper_fails_quadratic_work_done_in_c_by_cpu_growth",
+        "test_injection_markers::test_bbl20_the_monitoring_tool_id_is_freed_after_every_count_even_when_the_scan_raises",
+    ],
     "a28.3 S1 Bob resolves moot routine staff items through a delegated allow-listed resolver": [
         "test_item_resolver::test_a283_application_closed_resolves_only_on_a_terminal_case",
         "test_item_resolver::test_a283_a_human_reply_on_a_declined_case_stays_open_for_a_person",
