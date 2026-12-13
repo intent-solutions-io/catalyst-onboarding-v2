@@ -272,6 +272,53 @@ def test_bbl145_the_owner_command_reissues_an_unopened_link_dry_run_first_and_a_
     assert Application.objects.get(pk=app.pk).stage == "active"
 
 
+def test_bbl145_a_dry_run_never_reports_a_case_that_apply_would_refuse_and_writes_nothing(
+    link, runtime_agent, monkeypatch, settings
+):
+    app, request, token, password = expired(link, monkeypatch)
+    events = app.events.count()
+    # an earlier accepted credential event the clause still counts: apply would refuse on the delivery history
+    core.record(
+        app,
+        "provisioning_setup_completed",
+        {"request": str(request.public_id)},
+        "applicant",
+        actor_type="applicant",
+    )
+    refused = "onboarding_credential_already_delivered"
+    assert link_reissue.reissue_link(request.pk, apply=False) == refused
+    assert (
+        link_reissue.reissue_link(request.pk, apply=True, approval_ref=REF) == refused
+    )
+    report, _ = command()
+    assert report["outcomes"] == {refused: 1}  # the owner's census says the same
+    bob_settings(settings, ())
+    census = dict(standing_backfill.sweep(dry_run=True))
+    assert census[f"provisioning_link_reissue:{refused}"] == 1
+    assert "provisioning_link_reissue:would_reissue" not in census
+    # nothing was written by any of them: no event, no series, the item still open
+    assert app.events.count() == events + 1
+    assert setups(request) == [("one_time_link", "expired")]
+    assert open_items(app).count() == 1
+    assert not app.events.filter(kind="provisioning_link_reissued").exists()
+
+
+def test_bbl145_a_dry_run_leaves_a_series_that_cannot_be_opened_as_it_was(
+    link, monkeypatch, settings
+):
+    app, request, token, password = armed(link, monkeypatch)
+    settings.CATALYST_CUSTODY_WRAPPING_KEY = OTHER_WRAPPING
+    assert reveal_post(token).status_code == 404
+    assert link_reissue.reissue_link(request.pk, apply=False) == "would_reissue"
+    row = newest(request)
+    assert (
+        row.state == "invited" and sealed(row) is not None
+    )  # the supersede was rolled back
+    assert not app.events.filter(kind="provisioning_link_reissued").exists()
+    assert not app.events.filter(kind="provisioning_setup_superseded").exists()
+    assert open_items(app).count() == 1 and len(setups(request)) == 1
+
+
 def test_bbl145_a_reissue_is_bounded_by_the_series_limit(link, monkeypatch, settings):
     app, request, token, password = expired(link, monkeypatch)
     settings.CATALYST_SETUP_INVITE_MAX_SERIES = (
@@ -406,6 +453,18 @@ def test_bbl145_a_lost_reveal_is_reissued_only_by_the_owner_on_a_named_case_with
         )
         == "lost_reveal_needs_owner"
     )
+    # another owner command's registered pair is not this command's own: it never decides a member's request here
+    assert (
+        link_reissue.reissue_link(
+            request.pk,
+            apply=True,
+            approval_ref=REF,
+            actor_ref="owner_command:provisioning_setup_resume",
+            actor_type="system",
+        )
+        == "lost_reveal_needs_owner"
+    )
+    assert not app.events.filter(kind="provisioning_link_reissued").exists()
     assert (
         standing_backfill.link_reissue_candidates() == []
     )  # no item, never a sweep candidate
@@ -448,6 +507,28 @@ def test_bbl145_a_lost_reveal_is_reissued_only_by_the_owner_on_a_named_case_with
     assert len(keys) == 2 and len(set(keys)) == 2
     run_worker()
     assert Application.objects.get(pk=app.pk).stage == "active"
+
+
+def test_bbl145_a_held_activation_also_blocks_a_lost_reveal_reissue(link, monkeypatch):
+    app, request, token, password = armed(link, monkeypatch)
+    assert password in reveal_post(token).content.decode()
+    activation = PendingAction.objects.get(kind=credentials.ACTIVATE)
+    for status in ("held", "queued"):
+        PendingAction.objects.filter(pk=activation.pk).update(status=status)
+        for apply in (False, True):
+            assert (
+                link_reissue.reissue_link(request.pk, apply=apply, approval_ref=REF)
+                == "activation_in_flight"
+            ), status
+    PendingAction.objects.filter(pk=activation.pk).update(status="done")
+    assert (
+        link_reissue.reissue_link(
+            request.pk, apply=False, approval_ref=REF, require_item=False
+        )
+        == "would_reissue"
+    )
+    assert setups(request) == [("one_time_link", "completed")]
+    assert not app.events.filter(kind="provisioning_link_reissued").exists()
 
 
 def test_bbl145_an_activation_in_flight_and_an_active_member_are_refused_for_a_lost_reveal(
@@ -551,6 +632,10 @@ def test_bbl145_the_delivery_history_clause_admits_only_the_three_recoveries(
     # an event written by anyone but the owner command, or without an approval reference, exempts nothing
     for (ref, actor_type), data in (
         (BOB, facts),
+        (
+            ("owner_command:provisioning_setup_resume", "system"),
+            facts,
+        ),  # another command's pair
         (("user:1", "staff"), facts),
         (OWNER, {**facts, "approval_ref": ""}),
         (

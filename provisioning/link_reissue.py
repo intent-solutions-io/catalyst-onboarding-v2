@@ -29,9 +29,16 @@ credential, the series bound (`CATALYST_SETUP_INVITE_MAX_SERIES`, counted over e
 the unbounded `credentials.reissue`), a credential mode other than `one_time_link` (the command never opens a round that
 would email a password), an activation in flight, and any remaining delivery-history problem.
 
-A dry run by default: it prints what it would do and writes nothing. `--apply` needs `--approval-ref`. A second run finds
-a live round and does nothing. Attribution: the owner-command pair for owner runs, `agent:bob:standing_backfill` for
-Bob's, through `config.authority.registered_actor`.
+A dry run by default: it prints what it would do and writes nothing. It runs every check `--apply` runs, including the
+delivery-history clause, inside a transaction it then rolls back (the one write that cannot roll back, resolving the
+staff item, is skipped), so the census never reports a case `--apply` would refuse. `--apply` needs `--approval-ref`. A
+second run finds a live round and does nothing. Attribution: this command's own owner-command pair
+(`owner_command:provisioning_link_reissue`, actor type system) for owner runs, `agent:bob:standing_backfill` for Bob's,
+through `config.authority.registered_actor`.
+
+`--approval-ref` is a recorded label, not a verified approval: nothing here checks that anyone approved anything. The
+control is who can run the owner command at all, which is shell access to the host. The `lost_reveal` branch is reached
+only by that exact owner pair, so Bob never reaches it.
 """
 
 import re
@@ -43,6 +50,8 @@ from django.db.models.functions import Now
 from applications.models import ApplicationEvent, Stage
 from config import authority
 
+from correspondence.messages import verified_address
+
 from . import core
 from .credentials import (
     ACTIVATE,
@@ -50,16 +59,18 @@ from .credentials import (
     DECRYPT_FAILURES,
     EXPIRED_UNOPENED,
     ITEM_SETUP,
+    LINK_REISSUE_ACTOR,
     LOST_REVEAL,
     ONE_TIME_LINK,
     REISSUED,
     REVEAL_FAILED,
+    _outside_company,
     delivery_history_problem,
     open_setup,
 )
 from .models import LIVE_SETUP, CredentialSetup, ProvisioningRequest
 
-ACTOR = "owner_command:provisioning_link_reissue"
+ACTOR = LINK_REISSUE_ACTOR
 RESOLUTION = "link_reissued"
 APPROVAL_REF = re.compile(
     r"[A-Za-z0-9][A-Za-z0-9._:#/-]{0,63}"
@@ -139,7 +150,9 @@ def reissue_link(
     actor_ref, actor_type = authority.registered_actor(actor_ref, actor_type)
     if apply and not APPROVAL_REF.fullmatch(approval_ref or ""):
         return "approval_ref_required"
-    owner = actor_type == authority.SYSTEM_TYPE
+    # Only this command's own pair: another owner command's pair is registered for its own service and never decides a
+    # member's request here.
+    owner = actor_ref == LINK_REISSUE_ACTOR and actor_type == authority.SYSTEM_TYPE
     try:
         with transaction.atomic():
             found = ProvisioningRequest.objects.filter(pk=request_pk).first()
@@ -173,6 +186,7 @@ def reissue_link(
                     status__in=(
                         PendingAction.Status.QUEUED,
                         PendingAction.Status.RUNNING,
+                        PendingAction.Status.HELD,  # held for a hold or a wait, still the case's activation
                     ),
                 ).exists():
                     return "activation_in_flight"
@@ -194,8 +208,6 @@ def reissue_link(
                 return "no_open_item"
             if request.setups.count() >= settings.CATALYST_SETUP_INVITE_MAX_SERIES:
                 return "series_limit_reached"
-            if not apply:
-                return "would_reissue"
             old = _newest(request)
             if kind == DECRYPT_FAILED:
                 # The database destroys the unreadable ciphertext with the state change (migration 0011).
@@ -222,7 +234,8 @@ def reissue_link(
                     "request": str(request.public_id),
                     "series": old.series,
                     "code": kind,
-                    "approval_ref": approval_ref,
+                    "approval_ref": approval_ref
+                    or "dry-run",  # a dry run is rolled back below
                 },
                 actor_ref,
                 actor_type=actor_type,
@@ -230,6 +243,13 @@ def reissue_link(
             problem = delivery_history_problem(application)
             if problem:
                 raise _Refused(problem)
+            recipient = verified_address(application)
+            if not recipient or not _outside_company(recipient):
+                raise _Refused("recipient_not_usable")
+            if not apply:
+                # Every check above is the one `--apply` makes; the opener's own are the mode, method, history and
+                # recipient just checked. Roll it all back: nothing was written, and nothing was resolved or journaled.
+                raise _Refused("would_reissue")
             setup = open_setup(request, actor_ref, actor_type)
             if setup is None:
                 raise _Refused("recipient_not_usable")

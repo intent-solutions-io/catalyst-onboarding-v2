@@ -74,6 +74,8 @@ REVEAL_FAILED = "provisioning_password_reveal_failed"
 EXPIRED_UNOPENED = "expired_unopened"
 LOST_REVEAL = "lost_reveal"
 DECRYPT_FAILED = "reveal_decrypt_failed"
+# The only actor that may record a lost-reveal reissue: the owner command's own pair (`provisioning.link_reissue`).
+LINK_REISSUE_ACTOR = "owner_command:provisioning_link_reissue"
 # The reveal failures a new round recovers. `reveal_key_unavailable` is not one: a new round could not seal either, so
 # the custody key must be restored first.
 DECRYPT_FAILURES = (reveal.FAILED, reveal.INVALID, reveal.TOKEN)
@@ -116,17 +118,16 @@ def recipient_problem(application, setup) -> str:
 
 def _link_recovery_recorded(application, key, code: str) -> bool:
     """The owner command's own record that it reissued after the link series `key` ended this way: an event written with
-    the owner-command actor pair (never staff, Bob or an applicant) and an approval reference."""
+    this command's own actor pair, `provisioning_link_reissue` with actor type system (never staff, Bob, an applicant or
+    another owner command's pair), and an approval reference (a recorded label; see `provisioning.link_reissue`)."""
     from applications.models import ApplicationEvent
-
-    from config import authority
 
     return any(
         isinstance(facts, dict) and facts.get("approval_ref")
         for facts in application.events.filter(
             kind=REISSUED,
             actor_type=ApplicationEvent.ActorType.SYSTEM,
-            actor_ref__in=authority.OWNER_COMMAND_ACTORS,
+            actor_ref=LINK_REISSUE_ACTOR,
             data__request=key[0],
             data__series=key[1],
             data__code=code,

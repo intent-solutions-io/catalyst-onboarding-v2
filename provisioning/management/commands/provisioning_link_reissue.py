@@ -7,8 +7,9 @@ that one case: the same two recoveries, and the one the sweep cannot find, a rev
 lost (`lost_reveal`), which needs the member's own request and so is only ever done here, never by Bob. The worker then
 sets a new password, proves it by an IMAP login and mails a new link: this command mails nothing itself.
 
-A dry run by default: it prints what it would do and writes nothing. `--apply` needs `--approval-ref` (a plain label for
-the owner's go). Owner-run; Bob runs the same function for the stale-link item only, under his standing reference, once
+A dry run by default: it prints what it would do and writes nothing, after making every check `--apply` makes. `--apply`
+needs `--approval-ref`, a plain label that is recorded and not verified: the control is who can run this command (shell
+access to the host), and Bob never reaches the lost-reveal branch. Owner-run; Bob runs the same function for the stale-link item only, under his standing reference, once
 the acting CTO names this command in `CATALYST_STANDING_BACKFILL_COMMANDS` (off by default; `workflow.standing_backfill`).
 Prints counts and outcome codes, and the case reference the owner named: never a name, an address or text. Exit 0.
 """
@@ -28,7 +29,11 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument("--apply", action="store_true")
-        parser.add_argument("--approval-ref", default="")
+        parser.add_argument(
+            "--approval-ref",
+            default="",
+            help="a plain label recorded with the reissue (not a verified approval)",
+        )
         parser.add_argument(
             "--case", default="", help="one case, by its reference (e.g. a lost reveal)"
         )
