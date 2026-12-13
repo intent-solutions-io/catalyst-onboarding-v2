@@ -427,7 +427,7 @@ def _community_verified(application):
 def _recovery(history, request, finished):
     return (
         history.filter(
-            kind="provisioning_setup_resumed",
+            kind__in=("provisioning_setup_resumed", "provisioning_link_reissued"),
             data__request=str(request.public_id),
         ).exists()
         or request.evidence.filter(

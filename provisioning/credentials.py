@@ -18,6 +18,11 @@
 - `reveal_password` (the applicant's POST on a `one_time_link` series, bbl.14.4): the link's page shows the worker-set
   mailbox password once. The series completes in the same transaction that opens the sealed password, and activation
   is queued; a GET only presents the page and consumes nothing.
+- A link series nobody opened ends at its expiry as `expired` (the database destroys the sealed password) and opens one
+  staff item (bbl.14.5; owner decision 2026-12-11): the next round, run by staff or by the owner command
+  `provisioning_link_reissue` (`provisioning.link_reissue`), sets a new password and mints a new link. A link series is
+  never reopened automatically: no member is left with a link that works and a password nobody holds, and none is sent
+  a second credential unseen. `delivery_history_problem` exempts exactly the supervised recoveries named below.
 
 "Invitation accepted by the mail server", "link presented", "credential set" and "access ready" are four facts;
 only the last allows activation.
@@ -63,6 +68,17 @@ ONE_TIME_PASSWORD = "one_time_password"
 ONE_TIME_LINK = "one_time_link"
 WELCOME_TEMPLATE = "provisioning_welcome"
 ITEM_SETUP = "provisioning_setup_needs_staff"
+# bbl.14.5: the history of a link series that a supervised reissue may follow (see `reissuable_link_series`).
+REISSUED = "provisioning_link_reissued"
+REVEAL_FAILED = "provisioning_password_reveal_failed"
+EXPIRED_UNOPENED = "expired_unopened"
+LOST_REVEAL = "lost_reveal"
+DECRYPT_FAILED = "reveal_decrypt_failed"
+# The only actor that may record a lost-reveal reissue: the owner command's own pair (`provisioning.link_reissue`).
+LINK_REISSUE_ACTOR = "owner_command:provisioning_link_reissue"
+# The reveal failures a new round recovers. `reveal_key_unavailable` is not one: a new round could not seal either, so
+# the custody key must be restored first.
+DECRYPT_FAILURES = (reveal.FAILED, reveal.INVALID, reveal.TOKEN)
 ITEM_ACTIVATION = "provisioning_activation_blocked"
 REVEAL_EFFECT = "provision_reveal_password"  # the onboarding guard's name for the reveal (an EXEMPT effect, not a ledger kind)
 SUBJECT = "Set the password for your new mailbox"
@@ -100,13 +116,80 @@ def recipient_problem(application, setup) -> str:
     return ""
 
 
+def _link_recovery_recorded(application, key, code: str) -> bool:
+    """The owner command's own record that it reissued after the link series `key` ended this way: an event written with
+    this command's own actor pair, `provisioning_link_reissue` with actor type system (never staff, Bob, an applicant or
+    another owner command's pair), and an approval reference (a recorded label; see `provisioning.link_reissue`)."""
+    from applications.models import ApplicationEvent
+
+    return any(
+        isinstance(facts, dict) and facts.get("approval_ref")
+        for facts in application.events.filter(
+            kind=REISSUED,
+            actor_type=ApplicationEvent.ActorType.SYSTEM,
+            actor_ref=LINK_REISSUE_ACTOR,
+            data__request=key[0],
+            data__series=key[1],
+            data__code=code,
+        ).values_list("data", flat=True)
+    )
+
+
+def reissuable_link_series(application) -> dict[tuple[str, int], int]:
+    """The link series of this case whose earlier delivery a supervised reissue may follow, as {(request, series): pk}.
+    The password of each is known to nobody and its link opens nothing:
+
+    - (a) it expired unopened: `expired`, `revealed_at` NULL and its `provisioning_setup_expired` event;
+    - (b) its reveal committed but the response was lost: `completed` with `revealed_at` set, and only after the owner
+      command recorded a reissue for it with an approval reference (`_link_recovery_recorded`), on the member's request;
+    - (c) it was closed because its sealed password could not be opened: `superseded` with `revealed_at` NULL, a
+      `provisioning_password_reveal_failed` event and the `reveal_decrypt_failed` supersede the owner command writes.
+
+    Nothing else is relaxed: every other series, and every other event, still counts as delivered or unresolved
+    (December 6 owner decision: a missing receipt never establishes absence)."""
+    found: dict[tuple[str, int], int] = {}
+    for row in CredentialSetup.objects.filter(
+        request__application=application, mode=ONE_TIME_LINK
+    ).select_related("request"):
+        key = (str(row.request.public_id), row.series)
+        facts = {"data__request": key[0], "data__series": key[1]}
+        if row.state == "expired" and row.revealed_at is None:
+            ok = application.events.filter(
+                kind="provisioning_setup_expired", **facts
+            ).exists()
+        elif row.state == "superseded" and row.revealed_at is None:
+            ok = (
+                application.events.filter(
+                    kind="provisioning_setup_superseded",
+                    data__code=DECRYPT_FAILED,
+                    **facts,
+                ).exists()
+                and application.events.filter(
+                    kind=REVEAL_FAILED, data__code__in=DECRYPT_FAILURES, **facts
+                ).exists()
+            )
+        elif row.state == "completed" and row.revealed_at is not None:
+            ok = _link_recovery_recorded(application, key, LOST_REVEAL)
+        else:
+            ok = False
+        if ok:
+            found[key] = row.pk
+    return found
+
+
 def delivery_history_problem(application, setup=None, *, for_redemption=False):
     """A later series/request cannot erase an earlier credential exchange's receipt.
 
     Redeeming this exact invitation is its intended purpose. Other accepted or
     unresolved sends for the case still block. OTP failures known to precede SMTP
     may still follow the existing, bounded retry and owner recovery contracts.
+
+    bbl.14.5: the one exception is a link series that `reissuable_link_series` names (an unopened expiry, a reveal whose
+    response was lost and a series closed because its password could not be opened): its sent event and its row no
+    longer count, so a supervised reissue can open the next series. Without that, an unopened link would strand the
+    member behind this guard.
     """
+    recoverable = reissuable_link_series(application)
     accepted = application.events.filter(
         kind__in=(
             "provisioning_welcome_password_sent",
@@ -114,6 +197,12 @@ def delivery_history_problem(application, setup=None, *, for_redemption=False):
             "provisioning_setup_completed",
         )
     )
+    for request_ref, series in recoverable:
+        accepted = accepted.exclude(
+            kind="provisioning_welcome_password_sent",
+            data__request=request_ref,
+            data__series=series,
+        )
     if for_redemption:
         accepted = accepted.exclude(
             kind="provisioning_setup_invited",
@@ -123,7 +212,9 @@ def delivery_history_problem(application, setup=None, *, for_redemption=False):
     if accepted.exists():
         return "onboarding_credential_already_delivered"
 
-    earlier = CredentialSetup.objects.filter(request__application=application)
+    earlier = CredentialSetup.objects.filter(request__application=application).exclude(
+        pk__in=recoverable.values()
+    )
     if setup is not None:
         earlier = earlier.exclude(pk=setup.pk)
     if (
@@ -155,6 +246,8 @@ def delivery_history_problem(application, setup=None, *, for_redemption=False):
         if not isinstance(facts, dict):
             return "onboarding_delivery_unresolved"
         key = (facts.get("request"), facts.get("series"))
+        if key in recoverable:
+            continue  # a recovered link series (bbl.14.5): its own supersede is part of what was exempted
         code = facts.get("code")
         if (
             not isinstance(code, str)
@@ -659,7 +752,7 @@ def reveal_password(token: str) -> str:
             ):
                 raise SetupRefused
             core.set_status(request, "setup_complete")
-            core.enqueue(ACTIVATE, request, f"activate:{request.public_id}")
+            core.enqueue(ACTIVATE, request, _activation_key(request))
             core.record(
                 application,
                 "provisioning_password_revealed",
@@ -672,6 +765,19 @@ def reveal_password(token: str) -> str:
         _reveal_unreadable(found, unreadable)
         raise SetupRefused
     return password
+
+
+def _activation_key(request) -> str:
+    """The ledger key of the activation this reveal queues: the usual one, or a numbered one when the request already
+    queued an activation (a reissued link whose earlier series was revealed, bbl.14.5), as `retry_activation` numbers
+    its own. A key that is taken would otherwise fail the reveal after the password was opened."""
+    key = f"activate:{request.public_id}"
+    if not PendingAction.objects.filter(idempotency_key=key).exists():
+        return key
+    n = PendingAction.objects.filter(
+        kind=ACTIVATE, input_ref=str(request.public_id)
+    ).count()
+    return f"{key}:{n}"
 
 
 def _reveal_unreadable(found, code: str) -> None:
@@ -700,7 +806,8 @@ def _reveal_unreadable(found, code: str) -> None:
 class SweepSetup(_Action):
     """Protective. `setup_sweep:<setup>:<attempt>`: a `set_pending` of that same attempt, older than the operation
     timeout, is `set_uncertain` (never read back) and a new series opens. `setup_expire:<setup>:0`: an unused link
-    past its expiry is `expired` and a new series opens. Both bounded by the series limit, then staff."""
+    past its expiry is `expired` and a new series opens. Both bounded by the series limit, then staff. A one_time_link
+    series that expires opens one staff item instead and no series (bbl.14.5): see `reissuable_link_series`."""
 
     kind = SWEEP
 
@@ -736,7 +843,15 @@ class SweepSetup(_Action):
                         },
                         actor,
                     )
-                    _reopen_after(setup, setup.request, actor)
+                    if setup.mode == ONE_TIME_LINK:
+                        # bbl.14.5 (owner decision 2026-12-11): an unopened link is never reopened here. The database
+                        # destroyed its sealed password with the state change, so nobody holds that password; staff
+                        # are told once, and the next round (staff, or the owner command `provisioning_link_reissue`)
+                        # sets a new password and mints a new link. A request that moved on opens nothing.
+                        if setup.request.status == "setup_pending":
+                            core.item(ITEM_SETUP, setup.request, claim_id=claim.id)
+                    else:
+                        _reopen_after(setup, setup.request, actor)
                 return
             timeout = timedelta(seconds=settings.CATALYST_SETUP_SET_TIMEOUT_SECONDS)
             if (

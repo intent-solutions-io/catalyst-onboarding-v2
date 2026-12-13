@@ -32,7 +32,7 @@
 {% if row.verification_evidence %}<ul>{% for e in row.verification_evidence %}<li>{{ e.kind }} by {{ e.actor_ref }} at {{ e.created_at|date:"c" }}{% if e.note %}: {{ e.note|visible }}{% endif %}</li>{% endfor %}</ul>{% endif %}
 
 <h3>Credential setup</h3>
-{% if row.setups %}<ul>{% for s in row.setups %}<li>series {{ s.setup.series }}: {{ s.state }}{% if s.setup.expires_at %}, link expires {{ s.setup.expires_at|date:"c" }}{% endif %}</li>{% endfor %}</ul>{% else %}<p>None yet.</p>{% endif %}
+{% if row.setups %}<ul>{% for s in row.setups %}<li>series {{ s.setup.series }}: {% if s.link %}{{ s.link }}{% else %}{{ s.state }}{% endif %}{% if s.setup.expires_at %}, {% if s.link %}expiry{% else %}link expires{% endif %} {{ s.setup.expires_at|date:"c" }}{% endif %}</li>{% endfor %}</ul>{% else %}<p>None yet.</p>{% endif %}
 
 <h3>Activation</h3>
 <p>{% if r.status == "active" %}Active.{% elif r.status == "setup_complete" %}Password set; activation pending.{% else %}Not active.{% endif %}</p>

@@ -1,4 +1,4 @@
-"""a28.9: Bob runs the four allow-listed owner backfills from the coordinator sweep under a standing approval reference
+"""a28.9 and bbl.14.5: Bob runs the five allow-listed owner backfills from the coordinator sweep under a standing approval reference
 (039 slice N, class 2; section 10.2 row 3).
 
 `workflow.standing_backfill` calls each command's own service function (never `call_command`) over the candidates the
@@ -58,11 +58,12 @@ BOB = "agent:bob:standing_backfill"
 SHIPPED_LIVE = (
     authority.LIVE
 )  # `hold_before_g` replaces the live set; the sweep needs the shipped one back
-FOUR = (
+ALL = (
     "correspondence_retrust",
     "settle_reviewed_replies",
     "provisioning_setup_resume",
     "correspondence_offer_address_change",
+    "provisioning_link_reissue",  # bbl.14.5: the fifth, off by default like the others
 )
 
 
@@ -75,9 +76,7 @@ def fresh_memory():
 
 @pytest.fixture
 def on(runtime_agent, settings):
-    settings.CATALYST_STANDING_BACKFILL_COMMANDS = (
-        FOUR  # the shipped default names none
-    )
+    settings.CATALYST_STANDING_BACKFILL_COMMANDS = ALL  # the shipped default names none
     settings.CATALYST_AGENT_DISABLED_ACTIONS = ()
     return runtime_agent
 
@@ -112,7 +111,7 @@ def test_a289_the_matrix_makes_it_bobs_class_2_action_on_a_delegated_group(
 def test_a289_revoking_bobs_role_is_the_owners_off_switch(p2, runtime_agent, settings):
     from accounts.principals import delegated
 
-    settings.CATALYST_STANDING_BACKFILL_COMMANDS = FOUR
+    settings.CATALYST_STANDING_BACKFILL_COMMANDS = ALL
     settings.CATALYST_AGENT_DISABLED_ACTIONS = ()
     assert delegated(standing_backfill.ACTION)
     owner = p2.committed.connect("owner", autocommit=True)
@@ -207,7 +206,7 @@ def test_a289_the_list_is_empty_by_default_and_the_guard_refuses_any_unlisted_na
     for fine in (
         "",
         "correspondence_retrust",
-        ",".join(FOUR),
+        ",".join(ALL),
         " settle_reviewed_replies , provisioning_setup_resume",
     ):
         assert (
@@ -288,7 +287,7 @@ def test_a289_the_enable_check_comes_before_the_delegation_check_in_both_delegat
             standing_backfill.DISABLED,
             standing_backfill.DENIED,
             lambda on: setattr(
-                settings, "CATALYST_STANDING_BACKFILL_COMMANDS", FOUR if on else ()
+                settings, "CATALYST_STANDING_BACKFILL_COMMANDS", ALL if on else ()
             ),
         ),
     ]
@@ -355,19 +354,19 @@ def test_a289_the_custodians_hold_and_the_restore_hold_stop_every_command(
     )
 
 
-# --- the allow-list: exactly four, and nothing else ---------------------------------------------------------------------------
+# --- the allow-list: exactly five, and nothing else ---------------------------------------------------------------------------
 
 
-def test_a289_the_allow_list_is_exactly_the_four_commands_and_no_other_command_runs():
+def test_a289_the_allow_list_is_exactly_the_five_commands_and_no_other_command_runs():
     from django.core.management import get_commands
 
-    assert standing_backfill.COMMANDS == FOUR
-    assert set(standing_backfill._commands()) == set(FOUR)
-    assert set(standing_backfill.APPLIED) == set(standing_backfill.EVENTS) == set(FOUR)
-    assert set(standing_backfill.WOULD) == set(FOUR)
-    assert authority.STANDING_BACKFILL_COMMANDS == FOUR
+    assert standing_backfill.COMMANDS == ALL
+    assert set(standing_backfill._commands()) == set(ALL)
+    assert set(standing_backfill.APPLIED) == set(standing_backfill.EVENTS) == set(ALL)
+    assert set(standing_backfill.WOULD) == set(ALL)
+    assert authority.STANDING_BACKFILL_COMMANDS == ALL
     commands = set(get_commands())
-    assert set(FOUR) <= commands  # each is a real owner command
+    assert set(ALL) <= commands  # each is a real owner command
     forbidden = {
         name
         for name in commands
@@ -401,7 +400,7 @@ def test_a289_an_excluded_command_is_never_run_by_the_sweep(
     result = sweep()
     assert result["correspondence_retrust:released"] == 1
     assert ran == []
-    assert all(key.split(":")[0] in FOUR for key in result)
+    assert all(key.split(":")[0] in ALL for key in result)
 
 
 # --- correspondence_retrust --------------------------------------------------------------------------------------------------
@@ -666,11 +665,12 @@ def test_a289_one_failing_item_is_rolled_back_and_the_others_go_on(
 
 def test_a289_registered_actor_accepts_only_the_owner_pair_and_bobs_registered_agent_refs():
     from correspondence import address_change
-    from provisioning import password_welcome
+    from provisioning import link_reissue, password_welcome
 
     for ref in (
         processing.RETRUST_ACTOR,
         password_welcome.RESUME_ACTOR,
+        link_reissue.ACTOR,
         address_change.BACKFILL_ACTOR,
         "settle_reviewed_reply",
     ):
@@ -712,9 +712,9 @@ def test_a289_registered_actor_accepts_only_the_owner_pair_and_bobs_registered_a
             authority.registered_actor(ref, kind)
 
 
-def test_a289_each_of_the_four_services_refuses_a_forged_actor_before_any_work():
+def test_a289_each_of_the_five_services_refuses_a_forged_actor_before_any_work():
     from correspondence import address_change, staff_items
-    from provisioning import password_welcome
+    from provisioning import link_reissue, password_welcome
 
     bad = [
         {"actor_ref": authority.actor_ref("countersign"), "actor_type": "agent"},
@@ -731,6 +731,8 @@ def test_a289_each_of_the_four_services_refuses_a_forged_actor_before_any_work()
             password_welcome.resume_after_outage(0, apply=True, approval_ref="x", **who)
         with pytest.raises(ValueError):
             address_change.offer_for_held(0, apply=True, approval_ref="x", **who)
+        with pytest.raises(ValueError):
+            link_reissue.reissue_link(0, apply=True, approval_ref="x", **who)
     # the step that resolves an item and settles its reply takes the same actor check
     with pytest.raises(ValueError):
         staff_items.settle_outcome(
@@ -950,7 +952,7 @@ def test_a289_the_census_command_and_the_digest_print_the_state_beside_the_count
     assert report == {
         "state": "disabled",
         "delegated": True,
-        "commands": list(FOUR),
+        "commands": list(ALL),
         "enabled_commands": [],
         "would_run": {"correspondence_retrust:would_release": 1},
         "stay_held": {},

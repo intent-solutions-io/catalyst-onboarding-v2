@@ -1,11 +1,11 @@
-"""Bob's standing run of four owner backfills (decision record 039 slice N; bead a28.9).
+"""Bob's standing run of five owner backfills (decision record 039 slice N; beads a28.9 and bbl.14.5).
 
-The owner directive of 2026-12-10 ("as autonomous as possible in regards to bob") is generic. The four-command allow-list
+The owner directive of 2026-12-10 ("as autonomous as possible in regards to bob") is generic. The allow-list
 is the acting CTO's adoption of it under 039 section 10.2 row 3: the owner-run repair commands that already encode their
 own predicates are run by Bob from the coordinator sweep, under a standing approval reference recorded in code, instead of
 waiting for a person to type `--apply --approval-ref`. `COMMANDS` (`config.authority.STANDING_BACKFILL_COMMANDS`) is the
-explicit allow-list: exactly `correspondence_retrust`, `settle_reviewed_replies`, `provisioning_setup_resume` and
-`correspondence_offer_address_change`. Each runs through the same service function, with the same predicate and the same
+explicit allow-list: exactly `correspondence_retrust`, `settle_reviewed_replies`, `provisioning_setup_resume`,
+`correspondence_offer_address_change` and, since bbl.14.5 (owner decision 2026-12-11), `provisioning_link_reissue`. Each runs through the same service function, with the same predicate and the same
 dry run, that its owner command calls (the command and this module also share the candidate selection below, so the two
 can never disagree about what is a candidate). It never calls a management command, and it never runs an `activate_*`
 command, erasure, restore, roles and grants or anything in class 4: a test fails if the list gains a name.
@@ -14,9 +14,9 @@ What each step is (checked before it was allow-listed, recorded in 039):
 
 - no model and no judgment: every predicate is a database read of stored columns;
 - no class 4 effect (identity decision, legal, erasure, adverse notice, mail-hold clearance, template approval): each
-  step moves one record along the path the collector or a worker policy already takes; the three that start work
-  (`retrust`, `offer`, `resume`) refuse an identity hold or an automation pause and a terminal case themselves, and the
-  fourth (`settle`) only marks a reply processed and sends nothing;
+  step moves one record along the path the collector or a worker policy already takes; the four that start work
+  (`retrust`, `offer`, `resume`, `link_reissue`) refuse an identity hold or an automation pause and a terminal case
+  themselves, and `settle` only marks a reply processed and sends nothing;
 - no inline send and no provider call: the steps write rows and enqueue the existing ledger kinds (`process_reply`, the
   welcome round, the two address-confirmation messages), which the worker claims, re-guards at dispatch
   (`workflow.onboarding_guard`, `config.authority.system_permitted`) and journals as any other row; there is no second
@@ -54,10 +54,14 @@ Bounds (the owner commands are unchanged and have none of these):
   offer (`older_than_window`): old history stays with staff. The offer also needs authenticated evidence (`pass`);
 - a global fence: nothing runs while the custodian's `IMMEDIATE_HOLD` or the restore hold stands;
 - `correspondence_retrust` runs only while `CATALYST_REPLY_TRUST` is `sender_and_thread` (the owner command refuses too);
-- `provisioning_setup_resume` is refused while `CATALYST_PROVISIONING_CREDENTIAL_MODE` is `one_time_password`
-  (`credential_mode_under_review`: the owner's security item on plaintext passwords is open), and opens a round beyond
-  `CATALYST_SETUP_INVITE_MAX_SERIES`, which the owner does once per run, at most once per request
-  (`already_resumed_once`).
+- `provisioning_setup_resume` runs only while `CATALYST_PROVISIONING_CREDENTIAL_MODE` is `one_time_link` and is refused in
+  every other mode (`credential_mode_under_review`, a code kept from when only the plaintext password was in question: the
+  welcome round it opens must never email a password), and opens a round beyond `CATALYST_SETUP_INVITE_MAX_SERIES`, which
+  the owner does once per run, at most once per request (`already_resumed_once`);
+- `provisioning_link_reissue` runs only for a request waiting at an open `provisioning_setup_needs_staff` item whose newest
+  series is a link that expired unopened or cannot be opened (`link_reissue.candidate_ids`), never for a lost reveal (that
+  needs the member's request: `lost_reveal_needs_owner`), only in `one_time_link` mode (`credential_mode_not_link`), and
+  never beyond `CATALYST_SETUP_INVITE_MAX_SERIES` series for the request (`series_limit_reached`).
 
 Each item is one savepoint, so a failure is counted as `check_failed:<type>` and the rest go on. Outputs carry command names,
 outcome codes and counts only: never an address, a subject, a name or message text.
@@ -81,8 +85,9 @@ ACTION = "run_standing_backfill"
 ACTOR = authority.actor_ref("standing_backfill")
 ACTOR_TYPE = ApplicationEvent.ActorType.AGENT
 # Bob's standing approval reference, recorded in code. It cites the generic owner directive of 2026-12-10 and the acting
-# CTO's adoption of the four-command allow-list in 039 section 10.2 row 3, so it is the go for exactly these four commands
-# and no others; no agent mints or varies it. It fits the 64-character label every owner command accepts.
+# CTO's adoption of the allow-list in 039 section 10.2 row 3 (extended by the owner decision of 2026-12-11 to
+# `provisioning_link_reissue`), so it is the go for exactly the allow-listed commands and no others; no agent mints or
+# varies it. It fits the 64-character label every owner command accepts.
 STANDING_APPROVAL = "owner-directive-2026-12-10-039-10.2-row-3"
 MAX_APPLIED = 25  # per command per sweep, so one finish transaction stays short; the rest wait for the next sweep
 MAX_EXAMINED = 100  # per command per sweep: what is looked at, applied or not
@@ -93,8 +98,9 @@ RETRUST = "correspondence_retrust"
 SETTLE = "settle_reviewed_replies"
 RESUME = "provisioning_setup_resume"
 OFFER = "correspondence_offer_address_change"
+LINK_REISSUE = "provisioning_link_reissue"
 COMMANDS = authority.STANDING_BACKFILL_COMMANDS
-assert COMMANDS == (RETRUST, SETTLE, RESUME, OFFER)
+assert COMMANDS == (RETRUST, SETTLE, RESUME, OFFER, LINK_REISSUE)
 
 # The one outcome of each command that means a write happened (the others are refusals or dry-run answers).
 APPLIED = {
@@ -102,6 +108,7 @@ APPLIED = {
     SETTLE: "settled",
     RESUME: "resumed",
     OFFER: "offered",
+    LINK_REISSUE: "reissued",
 }
 # What each command answers, with `apply` false, for a candidate it would act on.
 WOULD = {
@@ -109,6 +116,7 @@ WOULD = {
     SETTLE: "would_settle",
     RESUME: "would_resume",
     OFFER: "would_offer",
+    LINK_REISSUE: "would_reissue",
 }
 # The event each applied step leaves on the case, so the digest can say what Bob ran.
 EVENTS = {
@@ -116,6 +124,7 @@ EVENTS = {
     SETTLE: "reply_settled_after_review",
     RESUME: "provisioning_setup_resumed",
     OFFER: "address_change_offered_backfill",
+    LINK_REISSUE: "provisioning_link_reissued",
 }
 
 # why the sweep stopped before any command
@@ -205,6 +214,14 @@ def resume_candidates(public_ids: list[str]) -> list[int]:
     )
 
 
+def link_reissue_candidates() -> list[int]:
+    """The requests waiting at the `provisioning_setup_needs_staff` item whose newest series is a stale link (an unopened
+    expiry, or a series whose sealed password cannot be opened): ids only."""
+    from provisioning import link_reissue
+
+    return link_reissue.candidate_ids(resume_public_ids())
+
+
 def offer_candidates() -> list[int]:
     """Replies held as `sender_mismatch` on a case."""
     from correspondence.models import InboundMessage
@@ -289,14 +306,22 @@ def _settle(key, apply: bool) -> str:
 
 def _resume(pk, apply: bool) -> str:
     from provisioning import password_welcome
-    from provisioning.credentials import ONE_TIME_PASSWORD
+    from provisioning.credentials import ONE_TIME_LINK
 
-    if settings.CATALYST_PROVISIONING_CREDENTIAL_MODE == ONE_TIME_PASSWORD:
-        return CREDENTIAL_MODE  # the owner's security item on plaintext passwords is open; the owner command is unchanged
+    if settings.CATALYST_PROVISIONING_CREDENTIAL_MODE != ONE_TIME_LINK:
+        return CREDENTIAL_MODE  # only the link mode: no round Bob opens may email a password; the owner command is unchanged
     if _resumed_before(pk):
         return ALREADY_RESUMED
     return password_welcome.resume_after_outage(
         pk, apply=apply, approval_ref=STANDING_APPROVAL, **_who()
+    )
+
+
+def _link_reissue(pk, apply: bool) -> str:
+    from provisioning import link_reissue
+
+    return link_reissue.reissue_link(
+        pk, apply=apply, approval_ref=STANDING_APPROVAL, require_item=True, **_who()
     )
 
 
@@ -318,7 +343,7 @@ def _application_of(name: str, key) -> int | None:
     """The case a candidate belongs to, so it can be locked before the service runs."""
     if name == SETTLE:
         return key[1]
-    if name == RESUME:
+    if name in (RESUME, LINK_REISSUE):
         from provisioning.models import ProvisioningRequest
 
         return (
@@ -337,6 +362,7 @@ def _commands() -> dict[str, tuple[Callable, Callable]]:
         SETTLE: (settle_waiting, _settle),
         RESUME: (lambda: resume_candidates(resume_public_ids()), _resume),
         OFFER: (offer_candidates, _offer),
+        LINK_REISSUE: (link_reissue_candidates, _link_reissue),
     }
 
 
@@ -468,7 +494,7 @@ def sweep(*, dry_run: bool = False) -> Counter:
     `examine_deferred`, `deferred_to_next_sweep`, `check_failed:<type>`). `disabled` (and nothing else) while no command is
     named in `CATALYST_STANDING_BACKFILL_COMMANDS`, checked before anything else; `denied` (and nothing else) when the
     matrix, Bob's role or the deny list refuses; `immediate_hold` or `restore_hold` when a fence stands. `dry_run` writes
-    nothing and keeps no lock, needs no enablement or delegation, covers all four commands and answers each with its own
+    nothing and keeps no lock, needs no enablement or delegation, covers all five commands and answers each with its own
     `would_*` outcome."""
     counts: Counter = Counter()
     if dry_run:
@@ -560,4 +586,5 @@ def waiting() -> Counter:
     counts[SETTLE] = len(settle_waiting())
     counts[RESUME] = len(resume_candidates(resume_public_ids()))
     counts[OFFER] = len(offer_candidates())
+    counts[LINK_REISSUE] = len(link_reissue_candidates())
     return counts
