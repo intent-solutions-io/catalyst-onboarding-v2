@@ -3284,6 +3284,7 @@ P6_SUPPORTING = {
         "test_link_welcome::test_bbl143_activating_an_opened_link_series_sends_no_second_welcome",
         "test_link_welcome::test_bbl143_the_cycle_attests_a_first_link_credential_like_the_other_worker_mode",
         "test_link_welcome::test_bbl143_the_source_role_observes_a_first_link_credential_without_the_sealed_column",
+        "test_link_welcome::test_bbl143_the_sealed_password_is_not_kept_on_the_setup_object_after_the_result_write",
     ],
     "bbl.12 rows held past the history-wait limit have a named owner, a case item and a deterministic release": [
         "test_held_release::test_bbl12_a_dry_run_changes_nothing_and_a_second_apply_is_a_no_op",

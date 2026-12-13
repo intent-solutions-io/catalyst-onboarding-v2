@@ -193,7 +193,18 @@ def _checked_link(token: str) -> str:
     return link
 
 
-@sensitive_variables("password", "token", "link", "values", "sealed", "opened")
+@sensitive_variables(
+    "password",
+    "token",
+    "link",
+    "available",
+    "values",
+    "subject",
+    "body",
+    "page",
+    "sealed",
+    "opened",
+)
 def _prepare_link(setup, request, application, version, password: str):
     """Everything the link round needs before the host is touched: (subject, body, page, token_sha256, sealed). The
     link is minted and checked, the welcome is rendered from `LINK_WELCOME_VARIABLES` values only (never the password)
@@ -631,6 +642,8 @@ class SendPasswordWelcome(_Action):
         carry = getattr(
             setup, "link_carry", None
         )  # set by this round's exchange on this same object
+        if hasattr(setup, "link_carry"):
+            del setup.link_carry  # read once: the sealed password is not kept on the object after the write
         setup = CredentialSetup.objects.select_related("request__application").get(
             pk=setup.pk
         )
@@ -696,6 +709,10 @@ class SendPasswordWelcome(_Action):
                 {**data, "armed": False, "reason": "stopped_before_result"},
                 actor,
             )
+            if request.stop_requested_at is None:
+                # Nobody asked to stop: the case moved on by itself, and a mailbox whose password nobody holds must
+                # not be silent. (A deliberate stop already has its own handling.)
+                core.item(ITEM_SETUP, request, claim_id=claim.id)
             return
         lifetime = timedelta(seconds=settings.CATALYST_SETUP_LINK_SECONDS)
         if not CredentialSetup.objects.filter(pk=setup.pk, state="set_pending").update(

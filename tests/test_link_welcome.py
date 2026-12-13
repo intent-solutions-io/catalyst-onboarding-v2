@@ -405,7 +405,9 @@ def test_bbl143_a_failed_proof_or_an_uncertain_send_arms_nothing_and_never_repla
     assert not app.events.filter(kind="provisioning_welcome_password_sent").exists()
 
 
-@pytest.mark.parametrize("stop", ["stop_requested", "status_moved_on"])
+@pytest.mark.parametrize(
+    "stop", ["stop_requested", "status_moved_on", "case_left_provisioning"]
+)
 def test_bbl143_a_stop_that_lands_before_the_result_cancels_the_series_and_stores_no_ciphertext(
     link, monkeypatch, stop
 ):
@@ -414,12 +416,15 @@ def test_bbl143_a_stop_that_lands_before_the_result_cancels_the_series_and_store
 
     class StoppedWhileSending(password_welcome.EmailMultiAlternatives):
         def send(self, fail_silently=False):
-            changes = (
-                {"stop_requested_at": Now()}
-                if stop == "stop_requested"
-                else {"status": "stopped"}
-            )
-            ProvisioningRequest.objects.filter(application=app).update(**changes)
+            if stop == "case_left_provisioning":
+                Application.objects.filter(pk=app.pk).update(stage="withdrawn")
+            else:
+                changes = (
+                    {"stop_requested_at": Now()}
+                    if stop == "stop_requested"
+                    else {"status": "stopped"}
+                )
+                ProvisioningRequest.objects.filter(application=app).update(**changes)
             return super().send(fail_silently)
 
     monkeypatch.setattr(password_welcome, "EmailMultiAlternatives", StoppedWhileSending)
@@ -437,7 +442,14 @@ def test_bbl143_a_stop_that_lands_before_the_result_cancels_the_series_and_store
         idempotency_key__startswith="setup_expire:"
     ).exists()
     assert (welcome_action().status, welcome_action().last_error) == ("done", "")
-    assert Application.objects.get(pk=app.pk).stage == "provisioning"
+    # A deliberate stop has its own handling; any other way the case moved on leaves staff an item, because the
+    # mailbox's password is set and nobody holds it.
+    items = StaffItem.objects.filter(
+        application=app, reason_code=credentials.ITEM_SETUP, status="open"
+    )
+    assert items.count() == (0 if stop == "stop_requested" else 1)
+    expected_stage = "withdrawn" if stop == "case_left_provisioning" else "provisioning"
+    assert Application.objects.get(pk=app.pk).stage == expected_stage
 
 
 # --- modes ------------------------------------------------------------------------------------------------------
@@ -573,3 +585,22 @@ def test_bbl143_the_source_role_observes_a_first_link_credential_without_the_sea
     )
     assert source_grants.denied == []
     assert "provision_welcome_password" in source_grants.effects
+
+
+def test_bbl143_the_sealed_password_is_not_kept_on_the_setup_object_after_the_result_write(
+    link, monkeypatch
+):
+    link_template(link)
+    app, request = approved(link, monkeypatch)
+    seen = []
+    real = password_welcome.SendPasswordWelcome._result
+
+    def watching(self, claim, setup, code):
+        seen.append((setup, hasattr(setup, "link_carry")))
+        return real(self, claim, setup, code)
+
+    monkeypatch.setattr(password_welcome.SendPasswordWelcome, "_result", watching)
+    run_worker()
+    assert setups(request) == [("one_time_link", "invited")]
+    ((setup, carried),) = seen
+    assert carried is True and not hasattr(setup, "link_carry")
