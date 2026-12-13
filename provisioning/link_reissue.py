@@ -26,8 +26,9 @@ through; every other part of the duplicate-onboarding rule is unchanged):
 Refusals, all counted by code and never by name or address: a terminal case, a stopped request, an automation pause, an
 identity hold or a mailbox hold (`core.database_problem`), a round in progress, a request that is not waiting for its
 credential, the series bound (`CATALYST_SETUP_INVITE_MAX_SERIES`, counted over every series of the request; staff keep
-the unbounded `credentials.reissue`), a credential mode other than `one_time_link` (the command never opens a round that
-would email a password), an activation in flight, and any remaining delivery-history problem.
+the unbounded `credentials.reissue`), a recipient whose credential mode is not `one_time_link` (the global mode, or the
+canary list's link mode for a listed recipient; the command never opens a round that would email a password), an
+activation in flight, and any remaining delivery-history problem.
 
 A dry run by default: it prints what it would do and writes nothing. It runs every check `--apply` runs, including the
 delivery-history clause, inside a transaction it then rolls back (the one write that cannot roll back, resolving the
@@ -66,6 +67,7 @@ from .credentials import (
     REVEAL_FAILED,
     _outside_company,
     delivery_history_problem,
+    mode_for,
     open_setup,
 )
 from .models import LIVE_SETUP, CredentialSetup, ProvisioningRequest
@@ -159,8 +161,8 @@ def reissue_link(
             if found is None:
                 return "not_found"
             application, request = core.lock(found.application_id, found.pk)
-            if settings.CATALYST_PROVISIONING_CREDENTIAL_MODE != ONE_TIME_LINK:
-                return "credential_mode_not_link"
+            if mode_for(verified_address(application)) != ONE_TIME_LINK:
+                return "credential_mode_not_link"  # the recipient's own mode: the global one, or the canary's (bbl.14.6)
             problem = core.database_problem(
                 application, request, handling_reason=ITEM_SETUP
             )

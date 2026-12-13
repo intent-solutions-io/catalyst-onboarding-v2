@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Document | `023-AT-DSGN-p5-provisioning-specification` |
-| Version | 0.2.1 (0.1.0 prepared under D-40; 0.2.0 records the owner's P5 decisions, D-47, and corrects the MXroute research from the public API reference; 0.2.1 and 0.2.2 resolve the pre-build security and reliability reviews and their re-checks, section 11) |
+| Version | 0.2.3 (0.1.0 prepared under D-40; 0.2.0 records the owner's P5 decisions, D-47, and corrects the MXroute research from the public API reference; 0.2.1 and 0.2.2 resolve the pre-build security and reliability reviews and their re-checks, section 11; 0.2.3 adds the one-time link credential mode to sections 11.5 and 11.8, bbl.14, owner decision 2026-12-11) |
 | Status | **P5 decisions DECIDED by the owner 2026-10-18 (D-47) for synthetic work; 5A amended and 5B.1 to 5B.3 released for synthetic implementation against a local fake MXroute.** Not authorized: live MXroute access, any provider key, real mailboxes or passwords, real applicant data, role grants to real staff, deployment, and any live use. **GATE-P5 signed off 2026-10-18 (D-48)** for synthetic P5 (`025`). |
 | Owner | Jeremy Longshore |
 | Date | 2026-10-18 |
@@ -319,6 +319,21 @@ stop is `recovered_after_stop`: no welcome, no reactivation, and its revocation 
 provider timeout. This is safe because the new value is random and unknown. It means a late password write cannot
 outlive revocation.
 
+**Link mode delivery (0.2.3; `one_time_link`, bbl.14; owner decision of 2026-12-11, `011`).** The series keeps the worker
+round of the one-time-password mode: the worker sets a generated password and proves it by an IMAP login. What changes is
+delivery. The welcome carries a link; the password is sealed in the series row, under a key derived from the custody
+wrapping key and bound to the series and the token's hash (`provisioning/reveal.py`), and is shown once on the link's
+page. The order is fixed: the link is minted, the welcome rendered and the password sealed (and opened again) before the mail
+host is touched, so a refusal burns nothing; after the host call and the IMAP proof the welcome is sent, and the result
+transaction stores the token hash, the ciphertext and the expiry, records the welcome as sent with `delivery: link` and
+queues the expiry job; a stop or a request that is no longer waiting cancels the series instead. A reveal is its own
+compare-and-set under the application and request locks: it rechecks the state, expiry, stop intent and recipient,
+opens the password, moves the series to `completed`, queues activation and the database clears the ciphertext in the same
+transaction. The member is active when the password is revealed, not when the welcome is sent. The mode is fixed on the
+series row when it opens (`credentials.mode_for`: the global mode, or `one_time_link` for a recipient on the canary list,
+bbl.14.6), so a later setting change never alters a live series. A lost reveal response is recovered by a fresh series
+with a fresh password, never by showing the old one again.
+
 ### 11.6 Revocation states (security HIGH 4; reliability MEDIUM 11)
 
 **States for each obligation:**
@@ -391,6 +406,22 @@ provisioning` by compare-and-set, and activation moves it to `active`.
 - identical failure pages for an unknown, used, expired and cancelled token.
 
 Access-log redaction of the setup path is a P6 item (`024` row 5).
+
+**The reveal view (link mode; 0.2.3):**
+
+- GET only marks the link presented and shows one button; it decrypts and consumes nothing, so a mail scanner's prefetch
+  is harmless. POST (`action=reveal`) shows the password once;
+- the response is private (`Cache-Control: no-store`, same-origin referrer policy); the password is rendered into that
+  one response and is never logged, stored in a session, put in a message or repeated; the view hides its parameters and
+  locals from error reports; the setup path is redacted in access logs;
+- identical failure pages (HTTP 404) for an unknown, used, expired, cancelled and superseded link;
+- the link lives `CATALYST_SETUP_LINK_SECONDS` (24 hours). At its expiry the expiry job moves an unopened series to
+  `expired`; the database destroys the sealed password with that state change, and one `provisioning_setup_needs_staff`
+  item opens. The sweep never opens a new series on its own. The owner command `provisioning_link_reissue` (or staff,
+  through `credentials.reissue`) opens the next series with a new password and a new token; `delivery_history_problem`
+  exempts exactly an unopened expiry, a reveal whose response was lost (recorded by the owner command on the member's
+  request) and a series closed because its password could not be opened. Health reports outstanding links, an unopened
+  expiry, an unavailable custody key and an expired series that is still sealed.
 
 **The invitation recipient** is re-checked at send time and at redemption: still the current verified contact, no
 delivery block, no stop, and never an address in the company domain.

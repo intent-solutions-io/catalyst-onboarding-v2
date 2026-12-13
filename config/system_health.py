@@ -14,6 +14,7 @@ from django.db.models import Exists, Min, OuterRef
 from django.db.models.functions import Now
 from django.utils import timezone
 
+from config import guards
 from workflow import heartbeat
 from workflow.models import AutomationPause, PendingAction
 
@@ -339,6 +340,9 @@ def provisioning_health() -> dict:
         "routine_items_overdue": waiting,
         "setups_waiting_for_login_host": login_host,
         "revocations_stalled": stalled,
+        # bbl.14.6: the credential mode in force in this process and the canary's size, never an address (the lesson of
+        # bbl.8: a setting change is verified in the running process, not in the file that was meant to carry it).
+        **guards.credential_mode_report(settings),
         **link,
         "anomalies": anomalies,
     }

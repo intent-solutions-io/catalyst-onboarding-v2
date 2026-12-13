@@ -7,11 +7,14 @@ start; the same functions back a system check for ``manage.py check`` output.
 
 import hashlib
 import ipaddress
+import logging
 import re
 from urllib.parse import urlsplit
 from collections.abc import Mapping
 
 from config import parity
+
+logger = logging.getLogger("catalyst.startup")
 
 POSTGRESQL_ENGINE = "django.db.backends.postgresql"
 
@@ -1027,6 +1030,12 @@ CREDENTIAL_MODES = ("set_your_own", "one_time_password", "one_time_link")
 LINK_MODE = "one_time_link"
 # The process kinds that seal (worker) or open (web) a link series' password, and so need the custody wrapping key.
 LINK_MODE_KINDS = ("web", "worker")
+# bbl.14.6: the link-mode canary (CATALYST_PROVISIONING_LINK_MODE_RECIPIENTS): at most this many verified recipients
+# whose series open in link mode whatever the global mode is.
+LINK_CANARY_MAX = 3
+LINK_CANARY_ADDRESS = re.compile(
+    r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+"
+)
 
 
 def provisioning_problems(settings, environ: Mapping[str, str]) -> list[str]:
@@ -1083,6 +1092,7 @@ def provisioning_problems(settings, environ: Mapping[str, str]) -> list[str]:
             "CATALYST_PROVISIONING_CREDENTIAL_MODE must be set_your_own, one_time_password or one_time_link"
         )
     problems += webmail_url_problems(settings)
+    problems += link_canary_problems(settings)
     problems += link_mode_problems(settings, _process_kind())
     if not synthetic(environment) and not parity.enabled(settings):
         for name in PROVISIONING_TEST_ONLY:
@@ -1147,29 +1157,85 @@ def webmail_url_problems(settings) -> list[str]:
     return []
 
 
+def link_canary_problems(settings) -> list[str]:
+    """bbl.14.6: the canary list is empty or a list of at most `LINK_CANARY_MAX` distinct plain addresses. A value that is
+    not a list, a longer list, an entry that is not an address and a repeated entry each refuse the start. The messages
+    name the problem, never an entry."""
+    value = getattr(settings, "CATALYST_PROVISIONING_LINK_MODE_RECIPIENTS", [])
+    name = "CATALYST_PROVISIONING_LINK_MODE_RECIPIENTS"
+    if not isinstance(value, (list, tuple)):
+        return [f"{name} must be a list of addresses"]
+    problems = []
+    if len(value) > LINK_CANARY_MAX:
+        problems.append(f"{name} may list at most {LINK_CANARY_MAX} recipients")
+    if not all(
+        isinstance(item, str) and LINK_CANARY_ADDRESS.fullmatch(item) for item in value
+    ):
+        problems.append(f"{name} may list only plain email addresses")
+    elif len({item.lower() for item in value}) != len(value):
+        problems.append(f"{name} may not list a recipient twice")
+    return problems
+
+
+def link_canary_count(settings) -> int:
+    """How many recipients the canary names (a count only: the addresses are never logged or reported)."""
+    value = getattr(settings, "CATALYST_PROVISIONING_LINK_MODE_RECIPIENTS", [])
+    return len(value) if isinstance(value, (list, tuple)) else 0
+
+
 def link_mode_problems(settings, kind: str) -> list[str]:
     """bbl.14.1: the one-time-link credential mode seals the generated password under a key derived from the custody
     wrapping key (provisioning.reveal), so a web or worker process in that mode refuses to start without a valid one,
     judged exactly as `agreements.keystore.wrapping_key` judges it (64 lower-case hex characters). The fetcher, the
-    post-restore step and the source observer never hold the key (custody_key_problems) and never run the round."""
+    post-restore step and the source observer never hold the key (custody_key_problems) and never run the round.
+
+    bbl.14.6: the canary list opens link series too, so a non-empty list needs the same key in the same processes."""
+    global_mode = (
+        getattr(settings, "CATALYST_PROVISIONING_CREDENTIAL_MODE", "") == LINK_MODE
+    )
     if (
-        getattr(settings, "CATALYST_PROVISIONING_CREDENTIAL_MODE", "") != LINK_MODE
+        not (global_mode or link_canary_count(settings))
         or kind not in LINK_MODE_KINDS
         or getattr(settings, "CATALYST_PROCESS_ROLE", "") in CUSTODY_KEY_DENIED_ROLES
     ):
         return []
+    what = (
+        "CATALYST_PROVISIONING_CREDENTIAL_MODE one_time_link"
+        if global_mode
+        else "CATALYST_PROVISIONING_LINK_MODE_RECIPIENTS"
+    )
     secret = str(getattr(settings, "CATALYST_CUSTODY_WRAPPING_KEY", "") or "")
     if not secret:
         return [
-            "CATALYST_PROVISIONING_CREDENTIAL_MODE one_time_link needs CATALYST_CUSTODY_WRAPPING_KEY (the sealed "
-            "password's key is derived from it)"
+            f"{what} needs CATALYST_CUSTODY_WRAPPING_KEY (the sealed password's key is derived from it)"
         ]
     if not re.fullmatch(r"[0-9a-f]{64}", secret):
         return [
-            "CATALYST_PROVISIONING_CREDENTIAL_MODE one_time_link needs a valid CATALYST_CUSTODY_WRAPPING_KEY "
-            "(64 lower-case hex characters)"
+            f"{what} needs a valid CATALYST_CUSTODY_WRAPPING_KEY (64 lower-case hex characters)"
         ]
     return []
+
+
+def credential_mode_report(settings) -> dict:
+    """bbl.14.6 (lesson of bbl.8: verify a setting in the running process): the credential mode in force and how many
+    recipients the canary names. No address, ever."""
+    return {
+        "credential_mode": getattr(
+            settings, "CATALYST_PROVISIONING_CREDENTIAL_MODE", "set_your_own"
+        ),
+        "link_canary_recipients": link_canary_count(settings),
+    }
+
+
+def log_credential_mode(settings, kind: str) -> None:
+    """One INFO line at web and worker start-up: the effective credential mode, the canary count and the process kind."""
+    report = credential_mode_report(settings)
+    logger.info(
+        "credential delivery mode in force: mode=%s link_canary_recipients=%d process=%s",
+        report["credential_mode"],
+        report["link_canary_recipients"],
+        kind,
+    )
 
 
 def _live_host_problems(settings) -> list[str]:

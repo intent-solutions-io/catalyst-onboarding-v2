@@ -80,6 +80,10 @@ class Command(BaseCommand):
         problems = guards.link_mode_problems(settings, "worker")
         if problems:
             raise CommandError("; ".join(problems))
+        if settings.CATALYST_PROCESS_ROLE != "fetcher":
+            guards.log_credential_mode(
+                settings, "worker"
+            )  # bbl.14.6: the mode in force, verified in the running process
         if (
             settings.CATALYST_PROCESS_ROLE != "fetcher"
             and settings.CATALYST_ENV not in ("test", "development")

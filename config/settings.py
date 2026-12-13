@@ -507,7 +507,19 @@ CATALYST_PROVISIONING_NAMING_POLICY = (
 CATALYST_PROVISIONING_NAMING_HOST_CHECK = (
     False  # read each candidate at the host (mailboxes, forwarders) before reserving it
 )
-CATALYST_PROVISIONING_CREDENTIAL_MODE = "set_your_own"  # P5-D-6, the default; "one_time_password" is the alternative (row 39); "one_time_link" shows the worker-set password once on a link's page (bbl.14)
+# How a new series delivers the mailbox credential (fixed on the series row when it opens; a later change never alters a
+# live series):
+#   "set_your_own"      P5-D-6, the code default: a single-use link on which the member chooses the password.
+#   "one_time_password" the first-generation welcome (row 39): the worker-set password is emailed. The production profile
+#                       until the owner-approved flip (bbl.14; owner decision 2026-12-11 replaces it).
+#   "one_time_link"     bbl.14: the worker-set password, delivered by a one-time expiring link whose page shows it once.
+#                       Needs CATALYST_CUSTODY_WRAPPING_KEY in the web and worker processes (config.guards).
+# The mode in force is logged at web and worker start-up and reported by system health (counts and mode, no addresses).
+CATALYST_PROVISIONING_CREDENTIAL_MODE = "set_your_own"
+# bbl.14.6: the link-mode canary. At most three verified recipient addresses (parity profile only, empty by default)
+# whose new series open in `one_time_link` mode whatever CATALYST_PROVISIONING_CREDENTIAL_MODE says, so one synthetic case
+# runs the real path before the global flip. Same custody-key requirement as the link mode (config.guards).
+CATALYST_PROVISIONING_LINK_MODE_RECIPIENTS = []
 # bbl.14.4: where the reveal page's webmail link goes; empty shows no link. An https URL (config.guards.webmail_url_problems).
 CATALYST_PROVISIONING_WEBMAIL_URL = ""
 CATALYST_PROVISIONING_API_URL = ""  # the mail host's API origin: https on a .test host, or http on loopback, in test and staging
@@ -1305,6 +1317,19 @@ DEFAULT_FROM_EMAIL = env(
 # in a live environment the From address itself, so replies reach the mailbox v2 reads.
 CATALYST_FROM_DISPLAY_NAME = os.environ.get("CATALYST_FROM_DISPLAY_NAME", "").strip()
 CATALYST_REPLY_TO = os.environ.get("CATALYST_REPLY_TO", "").strip()
+
+# bbl.14.6: the start-up record of the credential delivery mode (config.guards.log_credential_mode). Python drops an INFO
+# record that has no handler, so this one logger gets a stderr handler; it carries a mode name and counts, never an
+# address. Every other logger is untouched (Django's own configuration still applies).
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {
+        "startup": {"format": "%(asctime)s %(levelname)s %(name)s %(message)s"}
+    },
+    "handlers": {"startup": {"class": "logging.StreamHandler", "formatter": "startup"}},
+    "loggers": {"catalyst.startup": {"handlers": ["startup"], "level": "INFO"}},
+}
 
 # D-54 production wiring is opt-in and digest-bound; no profile preserves wave one.
 from config.parity import configure as configure_parity  # noqa: E402
