@@ -49,6 +49,8 @@ An action goes live only when the slice that implements it has shipped with its 
 from the map is Tier 3: the default is a person, never silence.
 """
 
+import re
+import unicodedata
 from dataclasses import dataclass
 from enum import IntEnum
 
@@ -175,6 +177,35 @@ def actor_ref(policy: str) -> str:
     ):
         raise ValueError("policy must be a short identifier without colons")
     return f"agent:bob:{policy}"
+
+
+AGENT_REF_PREFIX = "agent:"
+_AGENT_REF = re.compile(r"agent:bob:[A-Za-z0-9_-]+")
+
+
+def is_agent_actor(ref, actor_type="") -> bool:
+    """Whether a caller's actor reference or type names Bob (the agent), however it is spelled. Used to HOLD an actor to
+    the agent's rules, so it errs wide: the `agent:` prefix in any case or Unicode form, a leading blank, the agent's
+    account name or display name on their own, or the agent actor type. A person's reference is `user:<primary key>`,
+    which can never match (a key is a number), so a staff principal is never read as the agent."""
+    if getattr(actor_type, "value", actor_type) == AGENT_TYPE:
+        return True
+    text = unicodedata.normalize("NFKC", str(ref or "")).strip().casefold()
+    return text.startswith(AGENT_REF_PREFIX) or text in {
+        AGENT_USERNAME.casefold(),
+        AGENT_NAME.casefold(),
+    }
+
+
+def is_registered_agent(ref, actor_type) -> bool:
+    """Whether the pair is exactly one Bob writes: the `agent:bob:<policy>` form `actor_ref` builds, with the agent type.
+    An agent-looking pair that is not this one (a bare `bob`, `agent:ada`, a person's type with Bob's reference, Bob's
+    type with a person's reference) is not Bob and is refused wherever the agent's resolutions are gated."""
+    return (
+        getattr(actor_type, "value", actor_type) == AGENT_TYPE
+        and isinstance(ref, str)
+        and _AGENT_REF.fullmatch(ref) is not None
+    )
 
 
 @dataclass(frozen=True)

@@ -14,6 +14,7 @@ from django.db.models import Q
 
 from applications.links import CONFIRM_PATH
 from applications.models import ApplicationEvent
+from config import authority
 from workflow import journal
 
 from .common import Refused
@@ -191,10 +192,15 @@ def resolve_item(
 ) -> bool:
     """Compare-and-set the item from open to resolved and record the resolution. Returns False (no change)
     if the item was already resolved. An agent actor resolving a reply's review is held to
-    `agent_reply_resolution_refusal` first (bbl.5): it raises `Refused` and changes nothing."""
+    `agent_reply_resolution_refusal` first (bbl.5), and must be a registered Bob pair (bbl.21): it raises `Refused` and
+    changes nothing."""
     note = clean_note(note)
     if _agent_actor(actor_ref, actor_type) and item.reason_code in REPLY_REVIEW_REASONS:
-        refusal = agent_reply_resolution_refusal(item, code, effects or {})
+        refusal = (
+            ""
+            if authority.is_registered_agent(actor_ref, actor_type)
+            else "agent_actor_not_registered"
+        ) or agent_reply_resolution_refusal(item, code, effects or {})
         if refusal:
             raise Refused(refusal)
     if (
@@ -238,9 +244,10 @@ _LIVE_SEND_DISPOSITIONS = ("active", "accepted_by_server", "accepted_by_evidence
 
 
 def _agent_actor(actor_ref: str, actor_type) -> bool:
-    return actor_type == ApplicationEvent.ActorType.AGENT or str(
-        actor_ref or ""
-    ).startswith("agent:")
+    """Whether the actor is held to the agent's rules (bbl.21). The caller's word is not enough either way: the agent
+    type, the `agent:` prefix however it is spelled and the agent's own names all count, so a call that says `staff` but
+    carries Bob's reference is gated. A staff reference is `user:<primary key>` and cannot look like Bob's."""
+    return authority.is_agent_actor(actor_ref, actor_type)
 
 
 def agent_reply_resolution_refusal(item, code: str, effects: dict) -> str:

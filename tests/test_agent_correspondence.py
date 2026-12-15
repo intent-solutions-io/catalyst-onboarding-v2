@@ -16,6 +16,7 @@ correspondence.knowledge, assessments.respond). Synthetic fixtures; a scripted `
 
 import hashlib
 import json
+import re
 
 import pytest
 
@@ -30,6 +31,7 @@ from correspondence.models import (
     InboundMessage,
     QuestionReplyLink,
     StaffItem,
+    StaffItemResolution,
 )
 from tests.test_assessment import a, valid  # noqa: F401  (fixtures and helpers)
 from tests.test_evidence import ev  # noqa: F401  (the fixture `a` stands on)
@@ -302,6 +304,114 @@ def test_bbl5_an_agent_review_resolution_needs_the_send_frozen_for_that_reply(
     assert not StaffItem.objects.filter(
         pk=other_review.pk, resolution__isnull=False
     ).exists()
+
+
+def test_bbl21_a_refused_resolution_in_bobs_settlement_rolls_the_whole_finish_back(
+    b, monkeypatch, settings
+):
+    """`_settle_review` resolves the review inside the fenced finish. When that resolution is refused (the frozen
+    send was closed before it, so its `send_ref` no longer binds), the whole finish rolls back: no frozen answer, no
+    send, the reply not flipped to processed and the review still open. The ledger row takes the bounded
+    handler-defect path: queued with the error class, then failed at its attempt bound, and never claimed again."""
+    from django.db.models.functions import Now
+
+    real_freeze = agent_reply.freeze_answer
+
+    def freeze_then_close_the_send(application, message, result):
+        approved, code, attempted = real_freeze(application, message, result)
+        if approved is not None:
+            ApprovedMessage.objects.filter(pk=approved.pk).update(
+                disposition="operator_abandoned"
+            )
+        return approved, code, attempted
+
+    monkeypatch.setattr(agent_reply, "freeze_answer", freeze_then_close_the_send)
+    settings.CATALYST_WORKER_RETRY_SECONDS = (
+        3600  # the suite default is 0, which would retry inside one drain
+    )
+    attempt = (reading(), drafted(), checked())
+    seen = script(
+        monkeypatch, *attempt, *attempt
+    )  # one pass for each of the two attempts
+    message = email(b.app, f"Hello team. {FEES} Thanks.")
+
+    def nothing_was_written():
+        assert not ApprovedMessage.objects.filter(kind="agent_answer").exists()
+        assert not PendingAction.objects.filter(kind="send_message").exists()
+        assert not AgentReply.objects.filter(status="answered").exists()
+        assert not AgentReply.objects.filter(approved_message__isnull=False).exists()
+        assert not b.app.events.filter(
+            kind__in=("agent_answer_queued", "agent_reply_read")
+        ).exists()
+        review = StaffItem.objects.get(
+            reason_code="reply_needs_review",
+            dedupe_key=f"inbound:{message.public_id}",
+        )
+        assert review.status == "open"
+        assert not StaffItemResolution.objects.filter(item=review).exists()
+        message.refresh_from_db()
+        assert message.status == "awaiting_processing"
+        assert message.processed_at is None
+
+    run_worker()
+    run_worker()
+    action = PendingAction.objects.get(kind=agent_reply.KIND)
+    assert (
+        seen["calls"] == 3
+    )  # the model ran; its result was thrown away with the finish
+    assert (action.status, action.attempts, action.last_error) == (
+        "queued",
+        1,
+        "handler raised Refused",
+    )
+    assert action.lease_token is None and action.completed_at is None
+    nothing_was_written()
+    failed = b.app.events.filter(kind="action_failed")
+    assert [e.data for e in failed] == [
+        {"attempt": 1, "error": "Refused", "final": False}
+    ]
+
+    # The retry meets the same refusal and the row stops at its bound: failed, not stuck and not looping.
+    PendingAction.objects.filter(pk=action.pk).update(due_at=Now())
+    run_worker()
+    action.refresh_from_db()
+    assert (action.status, action.attempts) == ("failed", action.max_attempts)
+    assert action.last_error == "handler raised Refused" and action.completed_at
+    nothing_was_written()
+    assert [e.data["final"] for e in b.app.events.filter(kind="action_failed")] == [
+        False,
+        True,
+    ]
+    calls = seen["calls"]
+    assert calls == 6  # the second attempt ran the model again, three calls each
+    run_worker()
+    action.refresh_from_db()
+    assert (action.status, action.attempts) == ("failed", action.max_attempts)
+    assert seen["calls"] == calls  # no third attempt: the row is not claimed again
+
+
+def test_bbl21_no_staff_principal_can_carry_an_agent_reference(b, runtime_agent):
+    """Every builder of a staff actor reference yields `user:<primary key>`, for a person and for Bob's own account,
+    and none of them reads as the agent; the staff services refuse Bob's account in any case."""
+    from accounts.principals import human_permission
+    from assessments import services as assessment_services
+    from correspondence import common
+    from provisioning import services as provisioning_services
+
+    for user in (b.operator, runtime_agent):
+        for build in (
+            common.actor_ref,
+            assessment_services.actor_ref,
+            provisioning_services.actor,
+        ):
+            ref = build(user)
+            assert re.fullmatch(r"user:[0-9]+", ref), ref
+            assert not authority.is_agent_actor(ref, "staff")
+    assert common.can(b.operator, "confirm_question_outcome")
+    assert not human_permission(
+        runtime_agent, "correspondence.confirm_question_outcome"
+    )
+    assert not common.can(runtime_agent, "confirm_question_outcome")
 
 
 def test_t1x7_a_question_no_established_entry_covers_goes_to_a_person(b, monkeypatch):

@@ -3503,6 +3503,11 @@ P6_SUPPORTING = {
         "test_injection_markers::test_bbl20_the_helper_fails_quadratic_work_done_in_c_by_cpu_growth",
         "test_injection_markers::test_bbl20_the_monitoring_tool_id_is_freed_after_every_count_even_when_the_scan_raises",
     ],
+    "bbl.21 (PR 323 review follow-ups) a refused resolution inside Bob's reply settlement rolls the whole fenced finish back and the row fails boundedly, and the agent rules on a reply review follow the actor reference, never the caller's type": [
+        "test_agent_correspondence::test_bbl21_a_refused_resolution_in_bobs_settlement_rolls_the_whole_finish_back",
+        "test_agent_correspondence::test_bbl21_no_staff_principal_can_carry_an_agent_reference",
+        "test_processing::test_bbl21_the_agent_rules_follow_the_reference_not_the_callers_type",
+    ],
     "a28.3 S1 Bob resolves moot routine staff items through a delegated allow-listed resolver": [
         "test_item_resolver::test_a283_application_closed_resolves_only_on_a_terminal_case",
         "test_item_resolver::test_a283_a_human_reply_on_a_declined_case_stays_open_for_a_person",

@@ -1604,7 +1604,16 @@ INFORMATIONAL = {
     "actor_ref": "user:synthetic",
     "effects": {"reason": "informational_no_response"},
 }
-ANSWERED_BY_AGENT = {"code": "answered_by_agent", "actor_ref": "bob"}
+ANSWERED_BY_AGENT = {
+    "code": "answered_by_agent",
+    "actor_ref": "agent:bob:correspondence",
+}
+# The only way that label reaches `resolve_item` now: the restore replay of a code the serving release journaled.
+REPLAYED_ANSWERED_BY_AGENT = {
+    "code": "answered_by_agent",
+    "actor_ref": "catalyst_post_restore",
+    "actor_type": "system",
+}
 
 
 def _command(*args):
@@ -1645,7 +1654,7 @@ def test_bbl1_an_answered_review_without_an_accepted_response_keeps_the_reply_wa
     from correspondence.staff_items import resolve_item, settle_outcome
 
     received, item = _reviewed_reply_without_question(mailbox)
-    assert resolve_item(item, **ANSWERED_BY_AGENT)
+    assert resolve_item(item, **REPLAYED_ANSWERED_BY_AGENT)
     received.refresh_from_db()
     assert received.status == "awaiting_processing"
     assert settle_outcome(item) == "no_response_evidence"
@@ -1695,6 +1704,65 @@ def test_bbl5_an_agent_cannot_resolve_a_review_as_answered_without_a_send(mailbo
     assert received.status == "awaiting_processing"
     assert not ApplicationEvent.objects.filter(kind="staff_item_resolved").exists()
     assert reply_health()["awaiting_processing"] == 1
+
+
+def test_bbl21_the_agent_rules_follow_the_reference_not_the_callers_type(mailbox):
+    """A call that says `staff` (the default) but carries Bob's reference, or a bare `bob`, is gated like the agent;
+    only the exact `agent:bob:<policy>` reference with the agent type is a registered Bob. Nothing is written."""
+    from config import authority
+    from correspondence.staff_items import resolve_item
+
+    received, item = _reviewed_reply_without_question(mailbox)
+    pairs = (
+        ("agent:bob:correspondence", "staff"),
+        ("agent:bob:correspondence", "system"),
+        ("Agent:Bob:correspondence", "staff"),
+        (" agent:bob:correspondence", "staff"),
+        (
+            "\uff41gent:bob:correspondence",
+            "staff",
+        ),  # fullwidth letter, normalizes to `agent:`
+        ("agent:ada", "staff"),
+        ("agent:bob:", "agent"),
+        ("agent:bob:a:b", "agent"),
+        ("bob", "staff"),
+        ("Bob", "staff"),
+        ("catalyst-bob", "staff"),
+        ("user:synthetic", "agent"),
+    )
+    for ref, kind in pairs:
+        assert authority.is_agent_actor(ref, kind), (ref, kind)
+        assert not authority.is_registered_agent(ref, kind), (ref, kind)
+        for code in (
+            "answered_by_agent",
+            "agent_answer_queued",
+            "closed_without_outcome",
+        ):
+            with pytest.raises(Refused, match="agent_actor_not_registered"):
+                resolve_item(item, code=code, actor_ref=ref, actor_type=kind)
+        if not ref.startswith(
+            "user:"
+        ):  # a person's reference with the default type is not gated
+            with pytest.raises(Refused, match="agent_actor_not_registered"):
+                resolve_item(item, code="answered_by_agent", actor_ref=ref)
+    item.refresh_from_db()
+    received.refresh_from_db()
+    assert item.status == "open" and not StaffItemResolution.objects.exists()
+    assert received.status == "awaiting_processing"
+    assert not ApplicationEvent.objects.filter(kind="staff_item_resolved").exists()
+    # The registered pair passes this check and meets the send rule next; a person and the system never meet it.
+    assert authority.is_registered_agent("agent:bob:correspondence", "agent")
+    assert authority.is_registered_agent("agent:bob:item_resolver", "agent")
+    for ref, kind in (
+        ("user:12", "staff"),
+        ("user:synthetic", "staff"),
+        ("owner:catalyst_post_restore", "system"),
+        ("catalyst_post_restore", "system"),
+        ("policy:reply_interpretation:v1", "system"),
+        ("synthetic-staff", "staff"),
+        ("", "staff"),
+    ):
+        assert not authority.is_agent_actor(ref, kind), (ref, kind)
 
 
 def test_bbl5_an_agent_never_records_a_persons_no_response_decision_as_its_own(mailbox):
