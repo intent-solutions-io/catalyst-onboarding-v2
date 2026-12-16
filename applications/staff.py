@@ -39,6 +39,7 @@ REASONS = {
     "newer_unverified_version": "a newer submission exists than the one the applicant confirmed",
     "contact_verified_existing_workflow": "contact is now verified; review the existing workflow before continuing it",
     "reply_needs_review": "a reply awaits staff confirmation of its question outcomes",
+    "owner_action_promised": "the applicant was told a step was passed to the owner; it stays open until a person records that the action is done (the step itself happens outside Catalyst)",
     "reply_unverified": "a reply could not be authenticated",
     "reply_auth_failed": "a reply failed authentication",
     "sender_mismatch": "a reply came from an address other than the verified one",

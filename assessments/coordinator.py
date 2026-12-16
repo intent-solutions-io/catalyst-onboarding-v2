@@ -17,6 +17,9 @@ bbl.18.5: a reply that awaits processing with no owner (no open item, no pending
 `reply_unowned`, checked before queued work is read as ownership: Bob opens one `reply_needs_review` item for it
 (`reown_reply`, record only, in `RECORD_ONLY`), and a second finding for the same reply escalates instead of looping.
 
+bbl.22: the same reply check reaches active cases (not terminal), as its own step of the sweep (`reown_active_replies`): it
+reopens a reply's review once and nothing else for such a case (no classification, no `agent_coordinated` event).
+
 bbl.9: the coordinator's own `unowned_submitted` hand-off is closed by `resolve_own_items` (a step of the sweep, record
 only) once the case would be owned without it, as the agent, with `case_owned_again`; no other item and no other
 classification is touched. An expired verification link is already an applicant wait (`verification_expired`), so the
@@ -609,6 +612,89 @@ def _reown_reply(application) -> str:
     if opened:
         return "reopened"
     return "already_reopened" if already else "nothing_to_reopen"
+
+
+# bbl.22: the reply check for an active case. An active case is in `DONE_STAGES` (the sweep's `open_cases` leaves it out and
+# `classify` reads it as `done`), so a reply of the member that awaited processing with no owner was never re-owned there
+# (a staff-confirmed "passed to the owner" message closed every item and left the reply behind). This step reads that one
+# condition for the cases that are active and not terminal, and nothing else: no other classification, no
+# `agent_coordinated` event and no queued `coordinate_case`; it runs the same record-only `reown_reply` and records the same
+# `reply_review_reopened` event. A reply reopened once is never reopened again (a second finding stays with the item's
+# resolver, not a loop), so a second pass finds nothing to do and a sweep is idempotent.
+MAX_ACTIVE_REOWN = 50  # cases per sweep that still have a reply to reopen; the rest wait for the next sweep
+
+
+def _reown_active_case(pk: int) -> str:
+    """One active case under its application lock (`skip_locked`: a case another writer holds waits for the next sweep),
+    re-read under the lock: still active, not paused, then `_reown_reply`."""
+    application = (
+        Application.objects.select_for_update(skip_locked=True, of=("self",))
+        .filter(pk=pk)
+        .first()
+    )
+    if application is None:
+        return "lock_skipped"
+    if application.stage in TERMINAL_STAGES or application.stage not in DONE_STAGES:
+        return "not_active"
+    if AutomationPause.objects.filter(
+        subject_type="application", subject_id=application.public_ref
+    ).exists():
+        return "paused"  # a pause is a person's act; the sweep reopens nothing under it, as for an open case
+    return _reown_reply(application)
+
+
+def reown_active_replies() -> Counter:
+    """Bob's step in the reconcile sweep for active cases (bbl.22): open one `reply_needs_review` item for each reply that
+    awaits processing and nothing owns (`reply_unowned`), once per reply. Records only; sends nothing and calls no model.
+    Gated like the open-case action (`reconcile_case` and `reown_reply`). Each case runs in its own savepoint. Counts by
+    outcome code; never an identifier."""
+    counts: Counter = Counter()
+    if not (
+        principals.delegated("reconcile_case") and principals.delegated("reown_reply")
+    ):
+        counts["denied"] += 1
+        return counts
+    from correspondence.models import InboundMessage
+
+    candidates = []
+    for pk in (
+        Application.objects.filter(
+            stage__in=[s for s in DONE_STAGES if s not in TERMINAL_STAGES],
+            pk__in=InboundMessage.objects.filter(
+                status=InboundMessage.Status.AWAITING_PROCESSING,
+                classification="human",
+                application__isnull=False,
+            ).values("application_id"),
+        )
+        .order_by("pk")
+        .values_list("pk", flat=True)
+    ):
+        application = Application.objects.get(pk=pk)
+        if AutomationPause.objects.filter(
+            subject_type="application", subject_id=application.public_ref
+        ).exists():
+            continue  # a paused case takes no slot of the cap; it is checked again under its lock, too
+        fresh = [
+            m
+            for m in unowned_human_replies(application)
+            if not application.events.filter(
+                kind=REOWN_EVENT, data__message=str(m.public_id)
+            ).exists()
+        ]
+        if fresh:
+            candidates.append(pk)
+        if len(candidates) >= MAX_ACTIVE_REOWN:
+            break
+    for pk in candidates:
+        try:
+            with (
+                transaction.atomic()
+            ):  # a savepoint: one bad case never aborts the sweep
+                counts[_reown_active_case(pk)] += 1
+        except Exception as exc:
+            logger.error("active-case reply reown failed: %s", type(exc).__name__)
+            counts[f"check_failed:{type(exc).__name__}"] += 1
+    return counts
 
 
 # Actions that only write the case's own records: no applicant mail, no provider call, so no onboarding-guard question
@@ -1332,6 +1418,18 @@ class ReconcileSweep:
             except Exception as exc:
                 logger.error(
                     "reconcile sweep: own-item resolution failed: %s",
+                    type(exc).__name__,
+                )
+            # bbl.22: Bob hands an active case's orphaned reply to a person once, in the same fenced finish (record only).
+            try:
+                with transaction.atomic():
+                    active = reown_active_replies()
+                logger.info(
+                    "reconcile sweep: active replies %s", dict(sorted(active.items()))
+                )
+            except Exception as exc:
+                logger.error(
+                    "reconcile sweep: active reply reown failed: %s",
                     type(exc).__name__,
                 )
             # a28.9: Bob runs the allow-listed owner backfills the acting CTO has named, under the standing reference (none

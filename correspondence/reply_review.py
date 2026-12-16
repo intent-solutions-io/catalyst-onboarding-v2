@@ -155,7 +155,7 @@ def response_evidence_for(application_id, messages):
             authorized_referrals[key].update(
                 item for item in referrals if type(item) is int
             )
-        elif decision == "staff_response_accepted":
+        elif decision in ("staff_response_accepted", "passed_to_owner"):
             try:
                 staff_refs[UUID(str(ref))].add(key)
             except ValueError:

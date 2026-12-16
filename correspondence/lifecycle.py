@@ -211,6 +211,7 @@ def _without_open_closure_concerns(cases):
                 "reply_needs_review",
                 "unmatched_known_applicant",
                 "address_change_reply",
+                "owner_action_promised",  # bbl.22: the owner's promised step is not applicant silence
             )
         )
     )

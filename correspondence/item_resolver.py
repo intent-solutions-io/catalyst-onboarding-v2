@@ -112,6 +112,9 @@ RESERVED = frozenset(
         "unmatched_known_applicant",
         "unmatched_mail_digest",
         "agent_withdrawal",
+        # bbl.22: the applicant was told a step was passed to the owner; the step happens outside Catalyst, so only a
+        # person can record it as done
+        "owner_action_promised",
     }
 )
 
