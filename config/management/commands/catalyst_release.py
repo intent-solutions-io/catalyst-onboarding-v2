@@ -3,7 +3,7 @@ container as the application role; prints JSON, never personal data.
 
     manage.py catalyst_release applied   # the Catalyst migrations recorded as applied, "app.name"
     manage.py catalyst_release receipt   # commit, schema head per app, held actions per kind, pending migrations
-    manage.py catalyst_release readback <fence|effects|roles|custody|publication|serving>
+    manage.py catalyst_release readback <fence|effects|roles|custody|publication|serving> [--baseline JSON]
                                          # read-only rollout facts for deploy/production/check-rollout (dy7.16.1;
                                          # config/release_readback.py): counts, codes and booleans, never data
 """
@@ -66,15 +66,18 @@ class Command(BaseCommand):
     def add_arguments(self, parser):
         parser.add_argument("what", choices=("applied", "receipt", "readback"))
         parser.add_argument("section", nargs="?", choices=SECTIONS)
+        parser.add_argument(
+            "--baseline", default=None
+        )  # effects only: the fenced facts as JSON (release_readback)
 
-    def handle(self, *args, what, section=None, **options):
+    def handle(self, *args, what, section=None, baseline=None, **options):
         if (what == "readback") != (section is not None):
             raise CommandError(
                 "catalyst_release readback takes exactly one section; the others take none"
             )
         try:
             if what == "readback":
-                data = readback(section)
+                data = readback(section, baseline)
             else:
                 data = applied() if what == "applied" else receipt()
             self.stdout.write(json.dumps(data, sort_keys=True))

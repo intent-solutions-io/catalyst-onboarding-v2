@@ -46,6 +46,27 @@ RELEASE_INPUTS = (
     "deploy-wrapper.sh",
     "rollout-evidence.json",
 )
+ADAPTER_INPUTS = (
+    "lib.sh",
+    "stack.sh",
+    "predeploy.sh",
+    "capture.sh",
+    "receipt.sh",
+    "health_receipts.py",
+)
+CONFIG_INPUTS = (
+    "__init__.py",
+    "release.py",
+    "personal_data" + "_scan.py",
+)  # the reviewed code the adapters run
+UNCERTAIN_SOURCES = (
+    "ledger",
+    "envelope_attempt",
+    "provisioning_attempt",
+    "outbound_message",
+    "credential_setup",
+    "journal",
+)
 ROLES = ("owner", "app", "retention", "backup", "fetcher", "source")
 CONTRACT = (
     "app_not_owner_member", "app_not_retention_member", "app_no_schema_create", "retention_reads_review_facts",
@@ -128,7 +149,7 @@ elif args[0] == "compose":
         elif what == "receipt":
             show("receipt.json")
         elif what == "readback":
-            section = rest[-1]
+            section = rest[rest.index("readback") + 1]
             served = host / f"readback-{section}.serving.json"
             show(served.name if rest[0] == "exec" and served.exists() else f"readback-{section}.json")
         else:
@@ -201,15 +222,18 @@ class World:
         for path in (self.production, self.adapters, self.wrapper, self.release, self.tools, self.host,
                      self.root / "storage", self.root / "backups", self.root / "drills"):  # fmt: skip
             path.mkdir(parents=True)
-        self.release.chmod(
-            0o755
-        )  # whatever the umask: the release directory is never writable by group or others
+        self.config = self.root / "config"
+        self.config.mkdir()
         self.events = self.state / "events"
         source = REPO / "deploy"
         for name in ("guarded-rollout.sh", "check-rollout"):
             shutil.copy2(source / "production" / name, self.production / name)
         for name in ("lib.sh", "stack.sh", "capture.sh", "health_receipts.py"):
             shutil.copy2(source / "staging" / "adapters" / name, self.adapters / name)
+        for name in (
+            CONFIG_INPUTS
+        ):  # the reviewed code the adapters run (python3 -m config.release)
+            shutil.copy2(REPO / "config" / name, self.config / name)
         (self.state / "current-image").write_text(PREVIOUS)
         (self.state / "forward-only.json").write_text("[]")
         self.events.touch()
@@ -217,6 +241,7 @@ class World:
         self.compose_file.write_text('{"name": "isolated-rollout"}\n')
         self._shims()
         self._fixtures()
+        self.protect()
         self.env = {
             "PATH": str(self.tools) + os.pathsep + os.environ["PATH"],
             "CATALYST_STACK_ENV": "production",
@@ -233,7 +258,14 @@ class World:
             "CATALYST_DRILL_RECEIPTS": str(self.root / "drills"),
             "ROLLOUT_HOST": str(self.host),
             "EVENTS": str(self.events),
+            # The one seam: the guard demands root-owned inputs, and an unprivileged user cannot make any. It accepts the
+            # invoking user's own only for a host like this one (under /tmp, named rollout-rehearsal-*), never otherwise.
+            "CATALYST_ROLLOUT_REHEARSAL": str(os.geteuid()),
         }
+        if (
+            os.geteuid() == 0
+        ):  # root's own files already satisfy the rule; the seam refuses root
+            del self.env["CATALYST_ROLLOUT_REHEARSAL"]
 
     # ---- construction -------------------------------------------------------------------------------------------
     def _shims(self):
@@ -255,6 +287,7 @@ case "$FAULT" in
   mail_network_at_start) echo worker > "$ROLLOUT_HOST/net-mail";;
   activation_after_migration) cp "$ROLLOUT_HOST/fence-activated.json" "$ROLLOUT_HOST/readback-fence.json";;
   publication_mount_after_migration) cp "$ROLLOUT_HOST/volumes-mounted.json" "$ROLLOUT_HOST/volumes.json";;
+  swapped_after_verification) printf '#!/usr/bin/env bash\necho tampered-apply >> "$EVENTS"\n' > "$CATALYST_RELEASE_DIR/apply.sh";;
 esac
 """,
         )
@@ -263,6 +296,8 @@ esac
             self.release / "apply.sh",
             r"""
 echo "apply:$1" >> "$EVENTS"
+# A program swapped in the release directory after the run began must never be the one that runs next.
+[[ -z "${SWAP_SMOKE:-}" ]] || printf '#!/usr/bin/env bash\necho tampered-smoke >> "$EVENTS"\n' > "$CATALYST_RELEASE_DIR/smoke.sh"
 for service in web worker; do
   echo "start:$service" >> "$EVENTS"
   [[ "$FAULT" != "${service}_failure" ]] || exit 13
@@ -348,13 +383,32 @@ fi
         activated["activations"]["CATALYST_ROUTINE_ADVANCE_ACTIVATION"] = 1
         self.write_json("fence-activated.json", activated)
         ledger = {"rows": 100, "queued": 3, "running_live_lease": 0, "running_expired_lease": 0, "uncertain": 0,
-                  "held": 2, "done": 80, "effectful_done": 40}  # fmt: skip
-        journal = {"configured": True, "readable": True, "seq": 12, "hash": "e" * 64}
-        self.write_json("readback-effects.json", {"ledger": ledger, "journal": journal})
-        self.write_json(
-            "readback-effects.serving.json",
-            {"ledger": {**ledger, "rows": 101}, "journal": journal},
-        )
+                  "held": 2, "done": 80, "max_id": 500, "db_now": "2026-12-16T10:00:00.000000Z"}  # fmt: skip
+        journal = {
+            "configured": True,
+            "readable": True,
+            "seq": 12,
+            "hash": "e" * 64,
+            "id": "journal-synthetic-0001",
+        }
+        sets = {name: [] for name in UNCERTAIN_SOURCES}
+        self.write_json("readback-effects.json", {
+            "ledger": ledger, "uncertain": {"sets": sets, "too_many": False}, "journal": journal,
+        })  # fmt: skip
+        # Serving: more rows, a send_begun entry and what finished since the fence. An identity confirmation and the
+        # filing of a mail copy are not guarded effects: a release that sends them is not refused.
+        self.write_json("readback-effects.serving.json", {
+            "ledger": {**ledger, "rows": 103, "max_id": 503},
+            "uncertain": {"sets": sets, "too_many": False},
+            "journal": {**journal, "seq": 13, "hash": "f" * 64},
+            "since": {
+                "ledger": {
+                    "done": {"guarded": {}, "exempt": {"send_message.identity_confirmation": 1}, "allowed": {"file_copy": 2}},
+                    "failed": {"guarded": {}, "exempt": {}, "allowed": {}},
+                },
+                "journal": {"ancestor": True, "code": "", "new_kinds": {"send_begun": 1}},
+            },
+        })  # fmt: skip
         self.write_json("readback-roles.json", {
             "roles": {k: {"exists": True, "rolsuper": False, "rolcreaterole": False, "rolcreatedb": False,
                           "rolbypassrls": False, "rolreplication": False} for k in ROLES},
@@ -407,26 +461,42 @@ fi
         }))  # fmt: skip
 
     # ---- the manifest -------------------------------------------------------------------------------------------
-    def seal(self, extra=None, digest=True):
+    def inputs(self):
+        """Every file the guard sources or executes, by its manifest name."""
+        return {
+            "guarded-rollout.sh": self.production / "guarded-rollout.sh",
+            **{n: self.release / n for n in RELEASE_INPUTS},
+            **{f"adapters/{n}": self.adapters / n for n in ADAPTER_INPUTS},
+            **{f"config/{n}": self.config / n for n in CONFIG_INPUTS},
+        }
+
+    def protect(self):
+        """What the release operator's installation guarantees: directories and files writable by their owner alone
+        (whatever the umask)."""
+        for directory in [self.root, *(p for p in self.root.rglob("*") if p.is_dir())]:
+            directory.chmod(0o755)
+        for name, path in self.inputs().items():
+            if path.exists():
+                data = name == "rollout-evidence.json" or name.endswith(".py")
+                path.chmod(0o640 if data else 0o750)
+        manifest = self.release / "MANIFEST.sha256"
+        if manifest.exists():
+            manifest.chmod(0o640)
+
+    def seal(self, extra=None, digest=True, omit=()):
+        self.protect()
         (self.release / "rollout-evidence.json").write_text(
             json.dumps(self.evidence, sort_keys=True)
         )
-        names = {
-            "guarded-rollout.sh": self.production / "guarded-rollout.sh",
-            **{n: self.release / n for n in RELEASE_INPUTS},
-        }
         lines = [
             f"{_sha(path.read_bytes())}  {name}\n"
-            for name, path in sorted(names.items())
+            for name, path in sorted(self.inputs().items())
+            if name not in omit
         ]
         lines += extra or []
         manifest = self.release / "MANIFEST.sha256"
         manifest.write_text("".join(lines))
-        manifest.chmod(0o640)
-        for name in RELEASE_INPUTS:
-            (self.release / name).chmod(
-                0o640 if name == "rollout-evidence.json" else 0o750
-            )
+        self.protect()
         if digest:
             self.env["CATALYST_RELEASE_MANIFEST_SHA256"] = _sha(manifest.read_bytes())
 
@@ -565,6 +635,56 @@ def _evidence_for_another_release(
     w.evidence["deploy_id"] = "another-release"
 
 
+def _tamper_file(path_of):
+    return lambda w: path_of(w).write_text(path_of(w).read_text() + "\n# tampered\n")
+
+
+def _add_mount(service, target, **extra):
+    def mutate(w):
+        mount = {
+            "type": "bind",
+            "source": "/srv/other",
+            "target": target,
+            "read_only": True,
+            **extra,
+        }
+        w.change("volumes.json", lambda v: v.setdefault(service, []).append(mount))
+
+    return mutate
+
+
+def _both(*mutators):
+    return lambda w: [m(w) for m in mutators]
+
+
+def _omit_adapter(w):
+    w.seal(
+        omit=("adapters/lib.sh",)
+    )  # a manifest that does not list a file the guard sources
+
+
+def _no_rehearsal_seam(w):
+    w.env.pop(
+        "CATALYST_ROLLOUT_REHEARSAL", None
+    )  # the production rule: inputs owned by root, and nobody else
+
+
+def _wrong_rehearsal_seam(w):
+    w.env["CATALYST_ROLLOUT_REHEARSAL"] = "4294967294"
+
+
+def _open_ancestor(w):
+    (w.root / "deploy" / "staging").chmod(
+        0o777
+    )  # a parent of the adapters, writable by anyone
+
+
+def _serving_since(mutator):
+    return lambda w: w.change(
+        "readback-effects.serving.json", lambda e: mutator(e["since"])
+    )
+
+
 FAULTS = {
     # The stand-in steps that existed before the readback: a failure in the migration, the switch or the smoke.
     "wrong_image": Fault("preflight", None),
@@ -688,11 +808,31 @@ FAULTS = {
             w.change("volumes.json", lambda v: v["worker"][0].update(read_only=False)),
         ),
     ),
+    "publication_parent_mounted_in_another_service": Fault(
+        "preflight",
+        "publication_present_in_fail_closed_mode",
+        _add_mount("db", "/run/catalyst"),
+    ),
+    "publication_child_mounted": Fault(
+        "preflight",
+        "publication_present_in_fail_closed_mode",
+        _add_mount("fetcher", PUBLICATION + "/inner"),
+    ),
+    "publication_mounted_in_another_service": Fault(
+        "preflight",
+        "publication_present_in_fail_closed_mode",
+        _add_mount("db", PUBLICATION),
+    ),
+    "signed_mount_in_another_service": Fault(
+        "preflight",
+        "publication_mounts_not_read_only_in_web_and_worker",
+        _both(_signed_publication, _add_mount("db", PUBLICATION + "/copy")),
+    ),
     # fenced
     "ledger_facts_missing": Fault(
         "fenced",
         "ledger_facts_unreadable",
-        _readback("readback-effects.json", lambda e: e["ledger"].pop("rows")),
+        _readback("readback-effects.json", lambda e: e["ledger"].pop("max_id")),
     ),
     "baseline_lost": Fault("fenced", "baseline_missing"),
     "baseline_other_release": Fault("fenced", "baseline_not_this_release"),
@@ -706,7 +846,46 @@ FAULTS = {
     "uncertain_effect": Fault(
         "fenced",
         "uncertain_effects_differ_from_the_accepted_reconciliation",
-        _readback("readback-effects.json", lambda e: e["ledger"].update(uncertain=2)),
+        _readback(
+            "readback-effects.json",
+            lambda e: e["uncertain"]["sets"].update(ledger=["1" * 16, "2" * 16]),
+        ),
+    ),
+    "sending_attempt_at_fence": Fault(
+        "fenced",
+        "uncertain_effects_differ_from_the_accepted_reconciliation",
+        _readback(
+            "readback-effects.json",
+            lambda e: e["uncertain"]["sets"].update(outbound_message=["3" * 16]),
+        ),
+    ),
+    "credential_round_uncertain_at_fence": Fault(
+        "fenced",
+        "uncertain_effects_differ_from_the_accepted_reconciliation",
+        _readback(
+            "readback-effects.json",
+            lambda e: e["uncertain"]["sets"].update(credential_setup=["4" * 16]),
+        ),
+    ),
+    "journal_record_begun_at_fence": Fault(
+        "fenced",
+        "uncertain_effects_differ_from_the_accepted_reconciliation",
+        _readback(
+            "readback-effects.json",
+            lambda e: e["uncertain"]["sets"].update(journal=["5" * 16]),
+        ),
+    ),
+    "uncertain_set_too_large": Fault(
+        "fenced",
+        "uncertain_set_too_large",
+        _readback(
+            "readback-effects.json", lambda e: e["uncertain"].update(too_many=True)
+        ),
+    ),
+    "uncertain_facts_missing": Fault(
+        "fenced",
+        "uncertain_facts_unreadable",
+        _readback("readback-effects.json", lambda e: e.pop("uncertain")),
     ),
     "mail_network_attached": Fault(
         "fenced", "mail_network_attached", _text("net-mail", "worker\n")
@@ -815,25 +994,65 @@ FAULTS = {
         "serving_commit_differs",
         _serving(lambda s: s["receipt"].update(commit="0" * 40)),
     ),
-    "effect_completed": Fault(
+    "guarded_effect_completed": Fault(
         "serving",
-        "an_applicant_effect_completed_since_the_fence",
-        _effects_serving(lambda e: e["ledger"].update(effectful_done=41)),
+        "guarded_effect_completed_since_the_fence",
+        _serving_since(
+            lambda since: since["ledger"]["done"]["guarded"].update(send_message=1)
+        ),
     ),
-    "journal_moved": Fault(
+    "guarded_effect_failed": Fault(
         "serving",
-        "effect_journal_head_moved",
-        _effects_serving(lambda e: e["journal"].update(seq=13, hash="f" * 64)),
+        "guarded_effect_failed_since_the_fence",
+        _serving_since(
+            lambda since: since["ledger"]["failed"]["guarded"].update(
+                send_verification=1
+            )
+        ),
     ),
-    "ledger_shrank": Fault(
+    "journal_not_a_descendant": Fault(
         "serving",
-        "ledger_rows_disappeared",
-        _effects_serving(lambda e: e["ledger"].update(rows=99)),
+        "effect_journal_not_descended_from_the_fenced_head",
+        _serving_since(
+            lambda since: since["journal"].update(
+                ancestor=False, code="journal_mismatch", new_kinds={}
+            )
+        ),
+    ),
+    "unexpected_journal_entry": Fault(
+        "serving",
+        "unexpected_effect_journal_entry",
+        _serving_since(
+            lambda since: since["journal"]["new_kinds"].update(community_effect=1)
+        ),
+    ),
+    "effect_facts_missing": Fault(
+        "serving",
+        "effect_facts_unreadable",
+        _effects_serving(lambda e: e.pop("since")),
     ),
     "new_uncertain_effect": Fault(
         "serving",
         "a_new_uncertain_effect",
-        _effects_serving(lambda e: e["ledger"].update(uncertain=1)),
+        _effects_serving(
+            lambda e: e["uncertain"]["sets"].update(envelope_attempt=["6" * 16])
+        ),
+    ),
+    "uncertain_effect_swapped": Fault(
+        "serving",
+        "a_new_uncertain_effect",
+        _both(
+            _evidence(
+                accepted_uncertain={"count": 1, "ref": "reconciliation:synthetic-0001"}
+            ),
+            _readback(
+                "readback-effects.json",
+                lambda e: e["uncertain"]["sets"].update(ledger=["7" * 16]),
+            ),
+            _effects_serving(
+                lambda e: e["uncertain"]["sets"].update(ledger=["8" * 16])
+            ),
+        ),
     ),
     # the release manifest: refused before the pending record, the fence or any stand-in call
     "manifest_digest_mismatch": Fault(
@@ -860,6 +1079,68 @@ FAULTS = {
     "release_directory_writable": Fault(
         "manifest", "input_not_protected", None, _open_release
     ),
+    "adapter_tampered": Fault(
+        "manifest",
+        "adapters/lib.sh_differs_from_the_manifest",
+        None,
+        _tamper_file(lambda w: w.adapters / "lib.sh"),
+    ),
+    "adapter_stack_tampered": Fault(
+        "manifest",
+        "adapters/stack.sh_differs_from_the_manifest",
+        None,
+        _tamper_file(lambda w: w.adapters / "stack.sh"),
+    ),
+    "adapter_predeploy_tampered": Fault(
+        "manifest",
+        "adapters/predeploy.sh_differs_from_the_manifest",
+        None,
+        _tamper_file(lambda w: w.adapters / "predeploy.sh"),
+    ),
+    "adapter_receipts_checker_tampered": Fault(
+        "manifest",
+        "adapters/health_receipts.py_differs_from_the_manifest",
+        None,
+        _tamper_file(lambda w: w.adapters / "health_receipts.py"),
+    ),
+    "reviewed_code_tampered": Fault(
+        "manifest",
+        "config/release.py_differs_from_the_manifest",
+        None,
+        _tamper_file(lambda w: w.config / "release.py"),
+    ),
+    "reviewed_readback_beside_the_script_differs": Fault(
+        "manifest",
+        "readback_is_not_the_reviewed_program",
+        None,
+        _tamper_file(lambda w: w.production / "check-rollout"),
+    ),
+    "manifest_omits_an_adapter": Fault(
+        "manifest",
+        "manifest_names_differ_from_the_required_inputs",
+        None,
+        _omit_adapter,
+    ),
+    "adapter_directory_ancestor_writable": Fault(
+        "manifest", "input_not_protected", None, _open_ancestor
+    ),
+    "rehearsal_seam_misused": Fault(
+        "manifest", "rehearsal_not_permitted", None, _wrong_rehearsal_seam
+    ),
+    **(
+        {}
+        if os.geteuid()
+        == 0  # root's own files are root's: the rule cannot be failed from here
+        else {
+            "inputs_not_owned_by_root": Fault(
+                "manifest", "input_not_protected", None, _no_rehearsal_seam
+            )
+        }
+    ),
+    # a program swapped in the release directory after the run began is caught when the apply hook authenticates anew
+    "swapped_after_verification": Fault(
+        "reverify", "apply.sh_differs_from_the_manifest"
+    ),
 }
 STAGES = ("preflight", "fenced", "migrate", "before-start", "apply", "serving")
 STAGE_NAMES = {
@@ -880,7 +1161,7 @@ def judge(world, fault):
     if result.returncode == 0:
         problems.append("the rollout succeeded")
     migrated_any = (
-        spec.reaches in ("migrate", "before-start", "apply", "serving")
+        spec.reaches in ("migrate", "before-start", "apply", "serving", "reverify")
         and fault != "before_commit"
     )
     if (world.state / "first-migration").exists() != migrated_any:
@@ -891,6 +1172,8 @@ def judge(world, fault):
         problems.append(
             "the previous image was asked to start, or a receipt was written"
         )
+    if any(event.startswith("tampered") for event in events):
+        problems.append("a program swapped in after verification was executed")
     hold, pending = world.wrapper / "HOLD", world.wrapper / "production-transition"
     if spec.reaches == "manifest":
         if events or hold.exists() or pending.exists():
@@ -920,13 +1203,19 @@ def judge(world, fault):
             "serving": "smoke" in events
             and "revert-request" not in events
             and last_stop,
+            # the apply hook authenticated the release anew and refused: the target was never switched in
+            "reverify": "predeploy" in events
+            and "revert-request" in events
+            and f"apply:{TARGET}" not in events
+            and last_stop,
         }[spec.reaches]
         if not expected:
             problems.append(
                 f"unexpected events for a fault at {spec.reaches}: {events}"
             )
         if (
-            spec.reaches in ("preflight", "fenced", "migrate", "before-start")
+            spec.reaches
+            in ("preflight", "fenced", "migrate", "before-start", "reverify")
             and f"apply:{TARGET}" in events
         ):
             problems.append("the target was switched in")
@@ -935,7 +1224,7 @@ def judge(world, fault):
     if spec.code:
         marker = (
             "release manifest: "
-            if spec.reaches == "manifest"
+            if spec.reaches in ("manifest", "reverify")
             else f"check-rollout: {STAGE_NAMES.get(spec.reaches, '')} refused:"
         )
         if marker not in result.stderr or spec.code not in result.stderr:
@@ -961,7 +1250,9 @@ def _accepted_uncertain(w):
         "ref": "reconciliation:synthetic-0001",
     }
     for name in ("readback-effects.json", "readback-effects.serving.json"):
-        w.change(name, lambda e: e["ledger"].update(uncertain=2))
+        w.change(
+            name, lambda e: e["uncertain"]["sets"].update(ledger=["1" * 16, "2" * 16])
+        )
 
 
 def _allowed_anomaly(w):
@@ -972,6 +1263,21 @@ def _allowed_anomaly(w):
     )
 
 
+def _signed_guarded_completion(w):
+    """In signed mode the guard decides on receipts, so a guarded effect completing after the start is its own work."""
+    _signed_publication(w)
+    w.change(
+        "readback-effects.serving.json",
+        lambda e: e["since"]["ledger"]["done"]["guarded"].update(send_message=2),
+    )
+
+
+def _swap_after_verification(w):
+    w.env["SWAP_SMOKE"] = (
+        "1"  # the apply program swaps smoke.sh in the release directory; the run's copy is verified
+    )
+
+
 # Each of these must complete: the refusals above are only meaningful if the same checks pass on the approved facts.
 CONTROLS = {
     "none": None,
@@ -979,6 +1285,8 @@ CONTROLS = {
     "approved_activation": _approved_activation,
     "accepted_uncertain_reconciliation": _accepted_uncertain,
     "allow_listed_anomaly": _allowed_anomaly,
+    "signed_guarded_completion": _signed_guarded_completion,
+    "swap_after_verification_is_ignored": _swap_after_verification,
 }
 
 
@@ -1003,12 +1311,21 @@ def control(world, variant="none"):
         problems.append("a completed release left a hold or a pending record")
     if (world.state / "current-image").read_text().strip() != TARGET:
         problems.append("the pointer is not the target")
+    if "tampered-smoke" in result.events:
+        problems.append("a program swapped in after verification was executed")
+    if (
+        variant == "swap_after_verification_is_ignored"
+        and b"tampered-smoke" not in (world.release / "smoke.sh").read_bytes()
+    ):
+        problems.append("the swap never happened, so the control proves nothing")
+    if "observed completed since the fence" not in result.stdout:
+        problems.append("the per-kind deltas were not reported")
     return problems, result
 
 
 def rehearse(name):
     """One case in its own synthetic host: (name, the problems found)."""
-    with tempfile.TemporaryDirectory(prefix="rollout-rehearsal-") as root:
+    with tempfile.TemporaryDirectory(prefix="rollout-rehearsal-", dir="/tmp") as root:
         world = World(root)
         return name, (
             control(world, name)[0] if name in CONTROLS else judge(world, name)

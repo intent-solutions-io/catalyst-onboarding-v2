@@ -7,10 +7,13 @@ fact; the rollout must stop, keep its HOLD and pending record, never start the p
 """
 
 import importlib.util
+import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -44,8 +47,13 @@ DEFENCE_IN_DEPTH = {
 
 
 @pytest.fixture
-def world(tmp_path):
-    return rehearsal.World(tmp_path / "host")
+def world():
+    # The guard accepts the invoking user's own files only for a synthetic host named like this one, under /tmp.
+    root = Path(tempfile.mkdtemp(prefix="rollout-rehearsal-", dir="/tmp"))
+    try:
+        yield rehearsal.World(root)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
 
 
 @pytest.fixture(scope="module")
@@ -81,10 +89,41 @@ def test_complete_rollout_releases_its_pending_record(world):
     assert (world.state / "current-image").read_text().strip() == TARGET
     assert not (world.wrapper / "HOLD").exists()
     assert not (world.wrapper / "production-transition").exists()
-    baseline = (world.wrapper / "rollout-baseline.json").read_text()
+    baseline = json.loads((world.wrapper / "rollout-baseline.json").read_text())
+    # What the serving check compares: the ledger's highest id and fence time, the journal anchor, the uncertainty sets.
+    assert set(baseline) == {
+        "identity",
+        "compose_sha256",
+        "ledger",
+        "journal",
+        "uncertain",
+    }
+    assert baseline["ledger"] == {
+        "max_id": 500,
+        "fenced_at": "2026-12-16T10:00:00.000000Z",
+    }
+    assert baseline["journal"] == {
+        "identity": "journal-synthetic-0001",
+        "seq": 12,
+        "hash": "e" * 64,
+    }
+    # The serving worker was asked for the effects since that fence, with exactly that baseline.
+    calls = [
+        line
+        for line in (world.host / "calls").read_text().splitlines()
+        if "readback effects" in line
+    ]
+    assert len(calls) == 2 and "--baseline" not in calls[0] and "--baseline" in calls[1]
+    sent = json.loads(calls[1].split("--baseline ", 1)[1])
+    assert sent == {"ledger": baseline["ledger"], "journal": baseline["journal"]}
+    # The per-kind deltas are reported, as fixed kind labels and counts: what the release finished since the fence.
     assert (
-        "effectful_done" in baseline and "@" not in baseline
-    )  # the fenced counts the serving check compares
+        "observed completed since the fence: guarded[] "
+        "exempt[send_message.identity_confirmation=1] allowed[file_copy=2]"
+    ) in result.stdout
+    assert (
+        "observed failed since the fence: guarded[] exempt[] allowed[]" in result.stdout
+    )
 
 
 @pytest.mark.parametrize(
@@ -183,6 +222,7 @@ def test_every_stage_and_every_refusal_code_has_a_rehearsed_fault():
     assert {fault.reaches for fault in rehearsal.FAULTS.values()} == {
         *rehearsal.STAGES,
         "manifest",
+        "reverify",
     }
     manifest = (ROOT / "deploy" / "production" / "guarded-rollout.sh").read_text()
     assert {c for c in re.findall(r'refuse\("([a-z_]+)"\)', manifest)} <= {
@@ -194,6 +234,7 @@ def test_every_stage_and_every_refusal_code_has_a_rehearsed_fault():
         "manifest_line_invalid",
         "readback_not_executable",
         "input_not_protected",
+        "release_path_not_canonical",
     }
 
 
@@ -306,3 +347,44 @@ def test_the_drill_rehearses_a_fault_and_the_control_on_a_clean_dev_box(tmp_path
     assert result.returncode == 0 and "PASS none" in result.stdout, (
         result.stdout + result.stderr
     )
+
+
+def test_the_guard_sources_and_executes_nothing_before_it_has_authenticated_everything():
+    """S2 and S3: the first `source` comes after the manifest check, which reads each input once and copies the verified
+    bytes into a private directory; everything sourced or executed afterwards is that copy."""
+    script = (ROOT / "deploy" / "production" / "guarded-rollout.sh").read_text()
+    verified = script.index("\nPYTHON\n")  # the end of the manifest program
+    assert script.index('\nsource "') > verified
+    assert 'adapters="$private/deploy/staging/adapters"' in script
+    assert 'release="$private/release"' in script
+    # Nothing runs from the release directory or the checkout after the check.
+    after = script[verified:]
+    assert "$CATALYST_RELEASE_DIR/" not in after and "dirname" not in after
+    assert 'bash "$release/' in after and 'bash "$adapters/' in after
+    # Every sourced or executed adapter and reviewed module is a manifest entry.
+    for name in (
+        "lib.sh",
+        "stack.sh",
+        "predeploy.sh",
+        "capture.sh",
+        "receipt.sh",
+        "health_receipts.py",
+    ):
+        assert f'"{name}"' in script.split("PYTHON")[1]
+    for name in rehearsal.CONFIG_INPUTS:
+        assert f'"{name}"' in script.split("PYTHON")[1]
+    check = (ROOT / "deploy" / "production" / "check-rollout").read_text()
+    for helper in re.findall(r'"\$CATALYST_ROLLOUT_ADAPTERS/([A-Za-z_.]+)"', check):
+        assert helper in rehearsal.ADAPTER_INPUTS, helper
+
+
+def test_the_apply_hook_runs_from_a_fresh_private_copy_and_cleans_it_up(world):
+    """S3: the verified private tree is gone when a run ends, and the apply hook never runs from the first run's tree."""
+    problems, result = rehearsal.control(world)
+    assert problems == []
+    leftovers = [
+        p
+        for p in Path(tempfile.gettempdir()).glob("tmp*")
+        if (p / "release" / "check-rollout").exists()
+    ]
+    assert leftovers == []

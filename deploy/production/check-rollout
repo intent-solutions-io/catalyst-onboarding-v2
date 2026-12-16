@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Host readback for the guarded production transition (bead dy7.16.1; see the guarded-rollout runbook beside guarded-rollout.sh). Run by
-# guarded-rollout.sh from the authenticated release directory, never by hand:
+# guarded-rollout.sh from its private, verified copy of the release, never by hand:
 #
 #   check-rollout preflight|fenced|migrated|before-start|serving <content-addressed target image>
 #
@@ -10,26 +10,29 @@
 # config/release_readback.py). The only operator input is rollout-evidence.json, bound to this deploy id, commit and
 # image and authenticated by the release manifest, and it supplies what cannot be observed (window, approvals,
 # expectations); it is compared with observations, never trusted over them. Any refusal, unreadable fact or failed
-# command exits non-zero, which stops the transition. Output is stage names and fixed refusal codes, never data.
+# command exits non-zero, which stops the transition. Output is stage names, fixed refusal codes and per-kind counts,
+# never data.
 #
 # Fail-closed publication mode (publication_mode "fail_closed", the first release): no publication directory is
 # mounted anywhere, so the onboarding guard finds no receipt and every discovered or held effect waits and then holds,
-# never dispatching on an absent receipt; only the guard's exempt effects (withdrawal and identity confirmations,
-# checklist creation) still send. It needs an owner approval reference bound to this deploy by the evidence file.
-# "signed" requires the commissioned read-only mounts and a trusted directory with no hold marker.
+# never dispatching on an absent receipt; only the guard's four exempt effects (workflow/onboarding_sources.py EXEMPT:
+# withdrawal_confirmation, identity_confirmation, provision_checklist_create and provision_reveal_password) still run.
+# Serving refuses a guarded effect (discovered or held) that completed or failed after the fence, whatever its kind,
+# and allows what the guard never holds and the exempt four. It needs an owner approval reference bound to this deploy
+# by the evidence file. "signed" requires the commissioned read-only mounts and a trusted directory with no hold marker.
 set -euo pipefail
 umask 077
 self=$(realpath "${BASH_SOURCE[0]}")
 release=$(dirname "$self")
 : "${CATALYST_ROLLOUT_ADAPTERS:?run by guarded-rollout.sh}" "${CATALYST_RELEASE_MANIFEST_SHA256:?release manifest digest}"
-: "${CATALYST_RELEASE_DIR:?}" "${DW_STATE_DIR:?}" "${CATALYST_DEPLOY_ID:?}" "${CATALYST_EXPECTED_COMMIT:?}" "${CATALYST_PREVIOUS_IMAGE:?}"
+: "${CATALYST_ROLLOUT_RELEASE:?}" "${DW_STATE_DIR:?}" "${CATALYST_DEPLOY_ID:?}" "${CATALYST_EXPECTED_COMMIT:?}" "${CATALYST_PREVIOUS_IMAGE:?}"
 # shellcheck source=deploy/staging/adapters/lib.sh
 source "$CATALYST_ROLLOUT_ADAPTERS/lib.sh"
 stage=${1:?usage: check-rollout preflight|fenced|migrated|before-start|serving <image>}
 target=${2:?usage: check-rollout <stage> <image>}
 case "$stage" in preflight | fenced | migrated | before-start | serving) ;; *) fail "unknown stage" ;; esac
 valid_ref "$target" || fail "invalid image reference"
-[[ "$release" == "$(realpath "$CATALYST_RELEASE_DIR")" ]] || fail "readback is not the authenticated release's"
+[[ "$release" == "$(realpath "$CATALYST_ROLLOUT_RELEASE")" ]] || fail "readback is not the authenticated release's"
 obs=$(mktemp -d)
 trap 'rm -rf "$obs"' EXIT
 sha() { sha256sum -- "$1" | cut -d' ' -f1; }
@@ -47,10 +50,9 @@ observe_common() {
 import json, sys
 config = json.load(sys.stdin)
 facts = {}
-for name in ("web", "worker", "fetcher"):
-    service = config["services"][name]
+for name, service in config["services"].items():
     facts[name] = {
-        "image": service["image"],
+        "image": service.get("image"),
         "mounts": [
             {"target": v["target"], "read_only": bool(v.get("read_only")), "type": v.get("type"),
              "create_host_path": (v.get("bind") or {}).get("create_host_path", True)}
@@ -77,6 +79,27 @@ readback_run() {  # a one-off web container: backend network only, no mail and n
 }
 readback_exec() {  # in the serving worker, which holds the heartbeat
   compose exec -T worker python manage.py catalyst_release readback "$1" > "$obs/readback-$1.json" || fail "readback $1 failed"
+}
+baseline_argument() {  # the fenced anchors, as the readback takes them; nothing when the baseline is not this release's
+  python3 -I - "$DW_STATE_DIR/rollout-baseline.json" "$CATALYST_DEPLOY_ID" "$CATALYST_EXPECTED_COMMIT" "$target" <<'PY'
+import json, sys
+try:
+    with open(sys.argv[1]) as handle:
+        value = json.load(handle)
+    assert value["identity"] == sys.argv[2:5]
+    print(json.dumps({"ledger": value["ledger"], "journal": value["journal"]}, separators=(",", ":"), sort_keys=True))
+except Exception:
+    raise SystemExit(1)
+PY
+}
+readback_effects_since_fence() {  # the judge reports a missing or foreign baseline itself (baseline_missing)
+  local argument
+  if argument=$(baseline_argument); then
+    compose exec -T worker python manage.py catalyst_release readback effects --baseline "$argument" > "$obs/readback-effects.json" \
+      || fail "readback effects failed"
+  else
+    readback_exec effects
+  fi
 }
 
 case "$stage" in
@@ -122,7 +145,7 @@ case "$stage" in
     observe_common
     observe_running
     readback_exec serving
-    readback_exec effects
+    readback_effects_since_fence
     readback_exec publication
     ;;
 esac
@@ -137,6 +160,7 @@ import sys
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
+from posixpath import normpath
 
 stage, obs, target, state = sys.argv[1], Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4])
 env = os.environ
@@ -146,6 +170,10 @@ PUBLICATION = "/run/catalyst/onboarding-reconciliation"
 REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/#-]{2,119}")
 CODE = re.compile(r"[a-z_]+\.[a-z_]+")
 HEX64 = re.compile(r"[0-9a-f]{64}")
+DIGEST = re.compile(r"[0-9a-f]{16}")
+TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z")
+JOURNAL_ID = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
+LABEL = re.compile(r"[a-z_]+(\.[a-z_]+)?")
 ROLE_FLAGS = ("rolsuper", "rolcreaterole", "rolcreatedb", "rolbypassrls", "rolreplication")
 ROLE_KEYS = {"owner", "app", "retention", "backup", "fetcher", "source"}
 CONTRACT = {
@@ -168,6 +196,16 @@ OFF = {
         "CATALYST_INTAKE_MODE": "invitation", "CATALYST_PROVISIONING_CREDENTIAL_MODE": "set_your_own",
     },
 }
+# Every place an attempt that may have left the process and is not yet known can be recorded (release_readback.py).
+UNCERTAIN_SOURCES = {"ledger", "envelope_attempt", "provisioning_attempt", "outbound_message", "credential_setup",
+                     "journal"}
+# The journal entries a serving release may append in the window (release_readback.EXPECTED_JOURNAL_KINDS; a test
+# keeps the two lists equal). Every send is judged through its ledger row; anything else is an effect nobody approved.
+EXPECTED_JOURNAL = {
+    "automation_pause", "staff_item_resolved", "staff_role_changed", "question_approved", "staff_message_confirmed",
+    "reminder_queued", "model_usage", "send_begun", "recipient_change",
+}
+BUCKETS = ("guarded", "exempt", "allowed")
 
 
 def bad(code):
@@ -252,18 +290,30 @@ def judge_images(config):
             bad(f"{name}_image_is_not_the_target")
 
 
+def related(mount_target):
+    """A mount at the publication directory, above it (it would shadow or expose it) or below it."""
+    path = normpath(mount_target) if isinstance(mount_target, str) and mount_target.startswith("/") else None
+    if path is None:
+        return True  # not a path this program can reason about: refuse it
+    return path == PUBLICATION or PUBLICATION.startswith(path.rstrip("/") + "/") or path.startswith(PUBLICATION + "/")
+
+
 def judge_publication(ev, config, publication):
     mode = ev.get("publication_mode")
     judge_images(config)
-    mounted = {n: [m for m in config.get(n, {}).get("mounts", []) if m["target"] == PUBLICATION]
-               for n in ("web", "worker", "fetcher")}
+    # Every service of the Compose project, not only the three this release starts.
+    mounted = {name: [m for m in service.get("mounts", []) if related(m["target"])]
+               for name, service in config.items() if isinstance(service, dict)}
     if mode == "fail_closed":
         if any(mounted.values()) or publication.get("directory_present") is not False:
             bad("publication_present_in_fail_closed_mode")
     elif mode == "signed":
-        exact = [m for m in (*mounted["web"], *mounted["worker"])
-                 if m["read_only"] and m["type"] == "bind" and m["create_host_path"] is False]
-        if len(mounted["web"]) != 1 or len(mounted["worker"]) != 1 or len(exact) != 2 or mounted["fetcher"]:
+        exact = {name: [m for m in found if normpath(m["target"]) == PUBLICATION and m["read_only"]
+                        and m["type"] == "bind" and m["create_host_path"] is False]
+                 for name, found in mounted.items()}
+        others = [name for name, found in mounted.items() if name not in ("web", "worker") and found]
+        if (len(mounted.get("web", [])) != 1 or len(mounted.get("worker", [])) != 1
+                or len(exact.get("web", [])) != 1 or len(exact.get("worker", [])) != 1 or others):
             bad("publication_mounts_not_read_only_in_web_and_worker")
         if not (publication.get("directory_present") is True and publication.get("trusted") is True
                 and publication.get("hold_marker") is False and publication.get("guard_hold") is False):
@@ -299,6 +349,21 @@ def judge_fenced_processes():
             bad("provider_network_attached")
 
 
+def uncertain_sets(effects):
+    """The uncertainty sets as one-way digests by source, or None (and a refusal) when they cannot be read."""
+    value = effects.get("uncertain")
+    sets = value.get("sets") if isinstance(value, dict) else None
+    if not (isinstance(sets, dict) and set(sets) == UNCERTAIN_SOURCES and all(
+            isinstance(found, list) and all(isinstance(d, str) and DIGEST.fullmatch(d) for d in found)
+            for found in sets.values())):
+        bad("uncertain_facts_unreadable")
+        return None
+    if value.get("too_many") is not False:
+        bad("uncertain_set_too_large")
+        return None
+    return sets
+
+
 def baseline_path():
     return state / "rollout-baseline.json"
 
@@ -322,6 +387,44 @@ def write_baseline(value):
         out.flush()
         os.fsync(out.fileno())
     os.replace(name, baseline_path())
+
+
+def delta_line(label, groups):
+    return f"{label}: " + " ".join(
+        f"{bucket}[" + ",".join(f"{kind}={count}" for kind, count in sorted(groups[bucket].items())) + "]"
+        for bucket in BUCKETS)
+
+
+def judge_since_fence(ev, effects, baseline):
+    """The serving comparison (W1, W2, W3): what the fenced baseline says about the ledger, the journal and uncertainty."""
+    since = effects.get("since") if isinstance(effects.get("since"), dict) else {}
+    ledger = since.get("ledger") if isinstance(since.get("ledger"), dict) else {}
+    done, failed = ledger.get("done"), ledger.get("failed")
+    shaped = all(isinstance(group, dict) and set(group) == set(BUCKETS) and all(
+        isinstance(kinds, dict) and all(LABEL.fullmatch(k) and number(n) for k, n in kinds.items())
+        for kinds in group.values()) for group in (done, failed))
+    if not shaped:
+        bad("effect_facts_unreadable")
+    else:
+        print(delta_line("observed completed since the fence", done))
+        print(delta_line("observed failed since the fence", failed))
+        if ev.get("publication_mode") == "fail_closed":
+            # No receipt exists in this mode: a guarded effect that finished at all got past a guard that must hold it.
+            if any(done["guarded"].values()):
+                bad("guarded_effect_completed_since_the_fence")
+            if any(failed["guarded"].values()):
+                bad("guarded_effect_failed_since_the_fence")
+    journal = since.get("journal") if isinstance(since.get("journal"), dict) else {}
+    if journal.get("ancestor") is not True or not isinstance(journal.get("new_kinds"), dict):
+        bad("effect_journal_not_descended_from_the_fenced_head")
+    elif set(journal["new_kinds"]) - EXPECTED_JOURNAL or not all(number(n) for n in journal["new_kinds"].values()):
+        bad("unexpected_effect_journal_entry")
+    now_sets, base_sets = uncertain_sets(effects), baseline.get("uncertain")
+    if now_sets is not None and isinstance(base_sets, dict):
+        if any(set(found) - set(base_sets.get(source, [])) for source, found in now_sets.items()):
+            bad("a_new_uncertain_effect")
+    elif baseline:
+        bad("uncertain_facts_unreadable")
 
 
 ev = json.loads((obs / "evidence.json").read_text())
@@ -369,23 +472,26 @@ elif stage == "fenced":
     judge_fence(ev, load("readback-fence.json"))
     effects = load("readback-effects.json")
     ledger, journal = effects.get("ledger", {}), effects.get("journal", {})
-    if not all(number(ledger.get(k)) for k in ("rows", "running_live_lease", "running_expired_lease", "uncertain",
-                                                 "effectful_done")):
+    if not (all(number(ledger.get(k)) for k in ("running_live_lease", "running_expired_lease", "max_id"))
+            and isinstance(ledger.get("db_now"), str) and TIME.fullmatch(ledger["db_now"])):
         bad("ledger_facts_unreadable")
-    else:
-        if ledger["running_live_lease"] or ledger["running_expired_lease"]:
-            bad("in_flight_actions_not_reconciled")
+    elif ledger["running_live_lease"] or ledger["running_expired_lease"]:
+        bad("in_flight_actions_not_reconciled")
+    sets = uncertain_sets(effects)
+    if sets is not None:
         unc = ev.get("accepted_uncertain") if isinstance(ev.get("accepted_uncertain"), dict) else {}
-        if ledger["uncertain"] != unc.get("count"):
+        if sum(len(found) for found in sets.values()) != unc.get("count"):
             bad("uncertain_effects_differ_from_the_accepted_reconciliation")
     if not (journal.get("configured") is True and journal.get("readable") is True and number(journal.get("seq"))
-            and isinstance(journal.get("hash"), str) and HEX64.fullmatch(journal["hash"])):
+            and journal["seq"] >= 1 and isinstance(journal.get("hash"), str) and HEX64.fullmatch(journal["hash"])
+            and isinstance(journal.get("id"), str) and JOURNAL_ID.fullmatch(journal["id"])):
         bad("effect_journal_unreadable")
     baseline = read_baseline()
     if baseline and not problems:
         write_baseline({**{k: v for k, v in baseline.items() if k != "identity"},
-                        "ledger": {k: ledger[k] for k in ("rows", "effectful_done", "uncertain")},
-                        "journal": {"seq": journal["seq"], "hash": journal["hash"]}})
+                        "ledger": {"max_id": ledger["max_id"], "fenced_at": ledger["db_now"]},
+                        "journal": {"identity": journal["id"], "seq": journal["seq"], "hash": journal["hash"]},
+                        "uncertain": sets})
 
 elif stage == "migrated":
     roles = load("readback-roles.json")
@@ -458,23 +564,8 @@ elif stage == "serving":
     if not isinstance(anomalies, list) or set(anomalies) - allow:
         bad("health_anomaly_not_on_the_allow_list")
     baseline = read_baseline()
-    effects = load("readback-effects.json")
-    ledger, journal = effects.get("ledger", {}), effects.get("journal", {})
-    base_ledger, base_journal = baseline.get("ledger", {}), baseline.get("journal", {})
-    counted = ("rows", "effectful_done", "uncertain")
-    if not all(number(ledger.get(k)) and number(base_ledger.get(k)) for k in counted):
-        bad("ledger_facts_unreadable")
-    else:
-        if ledger["effectful_done"] != base_ledger["effectful_done"]:
-            bad("an_applicant_effect_completed_since_the_fence")
-        if ledger["rows"] < base_ledger["rows"]:
-            bad("ledger_rows_disappeared")
-        if ledger["uncertain"] > base_ledger["uncertain"]:
-            bad("a_new_uncertain_effect")
-    if not (journal.get("readable") is True and {k: journal.get(k) for k in ("seq", "hash")} == base_journal):
-        bad("effect_journal_head_moved")
-    publication = load("readback-publication.json")
-    judge_publication(ev, load("config.json"), publication)
+    judge_since_fence(ev, load("readback-effects.json"), baseline)
+    judge_publication(ev, load("config.json"), load("readback-publication.json"))
 
 if problems:
     print(f"check-rollout: {stage} refused: {' '.join(sorted(problems))}", file=sys.stderr)

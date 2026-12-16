@@ -7,27 +7,41 @@ judges them; this module judges nothing. Every section is read-only:
 - the database is read inside one `SET TRANSACTION READ ONLY` transaction that is always rolled back, so any write
   raises (`read_only`);
 - the SQL is raw and names only tables and columns that every release since the baseline has, so it also runs against a
-  schema that is not yet migrated to the target;
+  schema that is not yet migrated to the target (a table that does not exist holds no rows and is skipped);
 - the files it reads (the effect journal, the custody key stores, the publication directory) are only read.
 
-Output is booleans, counts, fixed codes, setting NAMES and digests of chains. Never a setting value that could be a
-secret, an address, a path, a message or an applicant identifier (a failing section prints only its exception class).
+Output is booleans, counts, fixed codes, setting NAMES and digests (of chains, and one-way digests of row identities).
+Never a setting value that could be a secret, an address, a path, a message or an applicant identifier (a failing
+section prints only its exception class).
 
     fence        the activation fences in force in the target code, the restore hold and the pause count
-    effects      pending-action ledger counts, effectful completions, the effect journal's head
+    effects      pending-action ledger counts, the uncertainty sets, the effect journal's head; with a baseline, what
+                 completed or failed since the fence and whether the journal still descends from the fenced head
     roles        the effective database role matrix, including the read-only `catalyst_source` role
     custody      custody key store and effect journal health codes
     publication  the onboarding reconciliation directory as this process sees it (fail-closed or signed mode)
     serving      run in the serving worker: release receipt facts, heartbeat and every health anomaly code
 
-The ledger classification: `LOCAL_KINDS` are the action kinds that perform no applicant-facing, provider-mutating or
-irreversible effect. Every other kind (including one this module has never heard of) counts as effectful, so a new
-handler can only make the serving comparison stricter, never blind. tests/test_release_readback.py fails when a name
-here is not a registered handler kind.
+The ledger classification (W1): every handler kind is exactly one of `LOCAL_KINDS` (reads, sweeps, reconciles),
+`GUARDED_KINDS` (an effect the onboarding guard governs: `workflow/onboarding_sources.py` DISCOVERED or HELD),
+`EXEMPT_KINDS` (the guard's exempt effects), `UNGUARDED_EFFECT_KINDS` (effects the guard never holds: filing, custody,
+cancellation, revocation, the CRM projection, the owner's recorded admission) or `MESSAGE_KINDS` (a message send, which is
+classed by the message it carries: an address-change confirmation is exempt, every other message is guarded). A kind this
+module has never heard of counts as guarded, so a new handler can only make the comparison stricter, never blind.
+tests/test_release_readback.py fails when the sets are not an exact partition of the registered handler kinds and when a
+registered provider-effect site lives in a handler class of a `LOCAL_KINDS` kind (W4).
+
+`effects` with a baseline also reports what completed or failed since the fence (by class, never by row) and whether the
+effect journal still descends from the fenced head (W2). The uncertainty it reports is a set of one-way digests of row
+identities (W3), so the judge compares sets and nothing identifying leaves the host.
 """
 
+import hashlib
+import json
 import os
+import re
 import stat
+from collections import Counter
 from contextlib import contextmanager
 
 from django.conf import settings
@@ -61,8 +75,7 @@ FENCE_MODES = (
 )
 TAKEOVER_VALUE = "first-generation-poll-stopped"  # the one value config.guards accepts
 
-# Action kinds that perform no applicant-facing, provider-mutating or irreversible effect: they read a provider or the
-# mailbox, sweep or reconcile local state, or only queue and decide. Everything else is effectful (module docstring).
+# Every handler kind is in exactly one of these sets (module docstring).
 LOCAL_KINDS = frozenset(
     {
         "verification_expiry_sweep",
@@ -70,13 +83,9 @@ LOCAL_KINDS = frozenset(
         "collect",
         "process_reply",
         "escalate_unanswered",
-        "start_evidence_collection",
         "fetch_evidence",
         "complete_evidence_collection",
-        "run_assessment",
-        "routine_advance",
         "interpret_message",
-        "agent_reply",
         "reconcile_agreement",
         "read_agreement",
         "provision_reconcile",
@@ -84,9 +93,97 @@ LOCAL_KINDS = frozenset(
         "provision_setup_sweep",
         "clear_sessions",
         "countersign_sweep",
-        "coordinate_case",
         "reconcile_sweep",
     }
+)
+GUARDED_KINDS = frozenset(
+    {
+        "send_verification",
+        "send_receipt",
+        "remind",
+        "lapse",
+        "remind_signing",
+        "send_decline",
+        "send_hold_notice",
+        "agent_reply",
+        "issue_nda",
+        "create_agreement",
+        "distribute_agreement",
+        "send_signing_link",
+        "advance_agreements",
+        "countersign_agreement",
+        "auto_release",
+        "provision_create",
+        "provision_invite",
+        "provision_activate",
+        "provision_welcome_password",
+        "start_evidence_collection",
+        "run_assessment",
+        "routine_advance",
+        "coordinate_case",
+    }
+)
+EXEMPT_KINDS = frozenset({"provision_withdraw_send"})
+UNGUARDED_EFFECT_KINDS = frozenset(
+    {
+        "file_copy",
+        "erase_mail_copies",
+        "store_agreement",
+        "cancel_envelope",
+        "cancel_agreement",
+        "provision_revoke",
+        "community_reconcile",
+        "community_revoke",
+        "twenty_project",
+        "twenty_details_fill",
+        "execute_recorded_admission",
+    }
+)
+MESSAGE_KINDS = frozenset({"send_message", "send_staff_message"})
+IDENTITY_CONFIRMATION = "identity_confirmation"
+# The journal entries a serving release may append in its first minutes without an effect the guard governs: the
+# journal's records of staff and automation state, the approvals and reminders the ledger queues, model usage, and the
+# begun-marker of a message send and of an address change (every send is judged through its ledger row, above).
+# Anything else (a countersignature, a community effect, an erasure, an access closure, a custody rotation, a restore
+# marker) is an effect nobody approved for the window, or a journal that is not the fenced one.
+EXPECTED_JOURNAL_KINDS = frozenset(
+    {
+        "automation_pause",
+        "staff_item_resolved",
+        "staff_role_changed",
+        "question_approved",
+        "staff_message_confirmed",
+        "reminder_queued",
+        "model_usage",
+        "send_begun",
+        "recipient_change",
+    }
+)
+# Tables holding a provider attempt that may have left the process and is not yet known: (name, table, condition).
+# Constants only; a table the release does not have is skipped. A community receipt is append-only (its "begun" row
+# never changes) and a community effect is held by the ledger row that performs it, so neither is listed here.
+UNCERTAIN_SOURCES = (
+    ("ledger", "workflow_pendingaction", "status = 'uncertain'"),
+    ("envelope_attempt", "agreements_envelopeattempt", "outcome = 'sending'"),
+    (
+        "provisioning_attempt",
+        "provisioning_provisioningattempt",
+        "outcome = 'sending'",
+    ),
+    ("outbound_message", "correspondence_outboundmessage", "status = 'sending'"),
+    (
+        "credential_setup",
+        "provisioning_credentialsetup",
+        "right(state, 10) = '_uncertain' OR state = 'invitation_sending'",
+    ),
+)
+# Journal kinds written begun-then-done under one key: still open when the last phase is the begun one.
+JOURNAL_OPEN_PHASES = {
+    "agreement_countersign": "begun",
+    "erasure_intent": "intent",
+}
+MAX_UNCERTAIN = (
+    500  # per source; a larger set is reported as such, never silently truncated
 )
 ROLE_FLAGS = (
     "rolsuper",
@@ -96,6 +193,9 @@ ROLE_FLAGS = (
     "rolreplication",
 )
 STATEMENT_TIMEOUT_MS = 8000
+TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z")
+HEX64 = re.compile(r"[0-9a-f]{64}")
+CODE = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 
 
 @contextmanager
@@ -139,25 +239,181 @@ def fence(cursor) -> dict:
     }
 
 
-def journal_head() -> dict:
+def _digest(*parts) -> str:
+    text = ":".join(str(part) for part in parts)
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def parse_baseline(raw: str) -> dict:
+    """The fenced facts the host passes back to `effects`: the ledger's highest id and the database clock at the fence,
+    and the journal anchor (identity, seq, hash). Strictly typed: anything else is refused, not interpreted."""
+    value = json.loads(raw)
+    ledger, anchor = value["ledger"], value["journal"]
+    ok = (
+        set(value) == {"ledger", "journal"}
+        and set(ledger) == {"max_id", "fenced_at"}
+        and set(anchor) == {"identity", "seq", "hash"}
+        and type(ledger["max_id"]) is int
+        and ledger["max_id"] >= 0
+        and isinstance(ledger["fenced_at"], str)
+        and TIME.fullmatch(ledger["fenced_at"])
+        and type(anchor["seq"]) is int
+        and anchor["seq"] >= 0
+        and isinstance(anchor["hash"], str)
+        and HEX64.fullmatch(anchor["hash"])
+        and isinstance(anchor["identity"], str)
+        and CODE.fullmatch(anchor["identity"])
+    )
+    if not ok:
+        raise ValueError("baseline")
+    return value
+
+
+def journal_state(baseline=None):
+    """(head facts, the digests of journal records begun and not done, the descent from the baseline or None).
+
+    The descent is `journal.verify_anchor`: the baseline's identity, seq and hash must be in the current chain at that
+    position, so the entries appended since are descendants of the fenced head and a replaced, truncated or restored
+    journal is `journal_mismatch`. The kinds appended since are counted, never listed with their keys."""
     from workflow import journal
 
     if not journal.configured():
-        return {"configured": False, "readable": False, "seq": 0, "hash": ""}
+        return (
+            {"configured": False, "readable": False, "seq": 0, "hash": "", "id": ""},
+            [],
+            None,
+        )
     try:
-        seq, digest, _identity = journal.head()
+        entries = journal.read()
     except journal.JournalError as exc:
-        return {
-            "configured": True,
-            "readable": False,
-            "seq": 0,
-            "hash": "",
-            "code": exc.code,
-        }
-    return {"configured": True, "readable": True, "seq": seq, "hash": digest}
+        return (
+            {
+                "configured": True,
+                "readable": False,
+                "seq": 0,
+                "hash": "",
+                "id": "",
+                "code": exc.code,
+            },
+            [],
+            None,
+        )
+    head = {
+        "configured": True,
+        "readable": True,
+        "seq": entries[-1].seq if entries else 0,
+        "hash": entries[-1].hash if entries else journal.GENESIS,
+        "id": str(entries[0].data.get("id", "")) if entries else "",
+    }
+    last = {}
+    for entry in entries:
+        if entry.kind in JOURNAL_OPEN_PHASES:
+            last[(entry.kind, entry.key)] = entry.data.get("phase")
+    open_ = sorted(
+        _digest("journal", kind, key)
+        for (kind, key), phase in last.items()
+        if phase == JOURNAL_OPEN_PHASES[kind]
+    )
+    since = None
+    if baseline is not None:
+        anchor = baseline["journal"]
+        try:
+            journal.verify_anchor(
+                entries, anchor["identity"], anchor["seq"], anchor["hash"]
+            )
+            kinds = Counter(entry.kind for entry in entries[anchor["seq"] :])
+            since = {
+                "ancestor": True,
+                "code": "",
+                "new_kinds": dict(sorted(kinds.items())),
+            }
+        except journal.JournalError as exc:
+            since = {"ancestor": False, "code": exc.code, "new_kinds": {}}
+    return head, open_, since
 
 
-def effects(cursor) -> dict:
+def _exists(cursor, table) -> bool:
+    cursor.execute("SELECT to_regclass(%s) IS NOT NULL", [f"public.{table}"])
+    return bool(cursor.fetchone()[0])
+
+
+def uncertain_sets(cursor, journal_open) -> dict:
+    """One-way digests of the identity of every attempt that may have left and is not known (W3), by source. The judge
+    compares the fenced sets with the serving ones by identity, so a swap of one uncertain effect for another is seen
+    where a count would not see it."""
+    found = {}
+    for name, table, condition in UNCERTAIN_SOURCES:
+        if not _exists(cursor, table):
+            found[name] = []
+            continue
+        cursor.execute(
+            f"SELECT id FROM {table} WHERE {condition} ORDER BY id LIMIT {MAX_UNCERTAIN + 1}"  # noqa: S608
+        )
+        found[name] = [_digest(name, row[0]) for row in cursor.fetchall()]
+    found["journal"] = journal_open
+    return {
+        "sets": {name: values[:MAX_UNCERTAIN] for name, values in found.items()},
+        "too_many": any(len(values) > MAX_UNCERTAIN for values in found.values()),
+    }
+
+
+def classify(kind: str, identity: bool) -> tuple[str, str]:
+    """(bucket, label) of one ledger row: `guarded`, `exempt` or `allowed`. A message is classed by what it carries."""
+    if kind in MESSAGE_KINDS:
+        if identity:
+            return "exempt", f"{kind}.{IDENTITY_CONFIRMATION}"
+        return "guarded", kind
+    if kind in EXEMPT_KINDS:
+        return "exempt", kind
+    if kind in LOCAL_KINDS or kind in UNGUARDED_EFFECT_KINDS:
+        return "allowed", kind
+    return "guarded", kind  # GUARDED_KINDS and any kind this module has never heard of
+
+
+def ledger_since(cursor, baseline) -> dict:
+    """What finished since the fence, by class and kind: a row counts when it is newer than the fenced highest id or was
+    last updated at or after the fenced database time (a row queued before the fence and finished after it counts)."""
+    ledger = baseline["ledger"]
+    changes = _exists(cursor, "correspondence_addresschange") and _exists(
+        cursor, "correspondence_approvedmessage"
+    )
+    if changes:
+        identity = (
+            "EXISTS (SELECT 1 FROM correspondence_addresschange c "
+            "WHERE c.verified_request_id = m.id OR c.new_address_challenge_id = m.id)"
+        )
+        join = (
+            "LEFT JOIN correspondence_approvedmessage m "
+            "ON a.kind = ANY(%(messages)s) AND m.send_ref::text = a.input_ref"
+        )
+    else:
+        identity, join = "false", ""
+    cursor.execute(
+        f"""
+        SELECT a.kind, a.status, ({identity}) AS identity, count(*)
+          FROM workflow_pendingaction a {join}
+         WHERE a.status IN ('done', 'failed')
+           AND (a.id > %(max_id)s OR a.updated_at >= %(since)s::timestamptz)
+         GROUP BY 1, 2, 3
+        """,  # noqa: S608
+        {
+            "messages": sorted(MESSAGE_KINDS),
+            "max_id": ledger["max_id"],
+            "since": ledger["fenced_at"],
+        },
+    )
+    done = {"guarded": Counter(), "exempt": Counter(), "allowed": Counter()}
+    failed = {"guarded": Counter(), "exempt": Counter(), "allowed": Counter()}
+    for kind, status, is_identity, count in cursor.fetchall():
+        bucket, label = classify(kind, bool(is_identity))
+        (done if status == "done" else failed)[bucket][label] += count
+    return {
+        "done": {bucket: dict(sorted(c.items())) for bucket, c in done.items()},
+        "failed": {bucket: dict(sorted(c.items())) for bucket, c in failed.items()},
+    }
+
+
+def effects(cursor, baseline=None) -> dict:
     cursor.execute(
         """
         SELECT count(*),
@@ -167,15 +423,14 @@ def effects(cursor) -> dict:
                count(*) FILTER (WHERE status = 'uncertain'),
                count(*) FILTER (WHERE status = 'held'),
                count(*) FILTER (WHERE status = 'done'),
-               count(*) FILTER (WHERE status = 'done' AND NOT (kind = ANY(%s)))
+               coalesce(max(id), 0),
+               to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
           FROM workflow_pendingaction
-        """,
-        [sorted(LOCAL_KINDS)],
+        """
     )
-    rows, queued, live, expired, uncertain, held, done, effectful_done = (
-        cursor.fetchone()
-    )
-    return {
+    rows, queued, live, expired, uncertain, held, done, max_id, now = cursor.fetchone()
+    head, journal_open, since_journal = journal_state(baseline)
+    facts = {
         "ledger": {
             "rows": rows,
             "queued": queued,
@@ -184,10 +439,18 @@ def effects(cursor) -> dict:
             "uncertain": uncertain,
             "held": held,
             "done": done,
-            "effectful_done": effectful_done,
+            "max_id": max_id,
+            "db_now": now,
         },
-        "journal": journal_head(),
+        "uncertain": uncertain_sets(cursor, journal_open),
+        "journal": head,
     }
+    if baseline is not None:
+        facts["since"] = {
+            "ledger": ledger_since(cursor, baseline),
+            "journal": since_journal,
+        }
+    return facts
 
 
 def roles(cursor) -> dict:
@@ -367,13 +630,17 @@ def serving() -> dict:
     }
 
 
-def facts(section: str) -> dict:
+def facts(section: str, baseline: str | None = None) -> dict:
     if section not in SECTIONS:
         raise ValueError("unknown readback section")
+    if baseline is not None and section != "effects":
+        raise ValueError("only the effects section takes a baseline")
     if section in ("custody", "publication"):
         with read_only():
             return custody() if section == "custody" else publication()
     with read_only() as cursor:
         if section == "serving":
             return serving()
-        return {"fence": fence, "effects": effects, "roles": roles}[section](cursor)
+        if section == "effects":
+            return effects(cursor, parse_baseline(baseline) if baseline else None)
+        return {"fence": fence, "roles": roles}[section](cursor)

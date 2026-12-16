@@ -13,32 +13,51 @@ Use the existing host configuration for the Compose deployment, backup adapter,
 release operation and estate wrapper. Bind `CATALYST_PREVIOUS_IMAGE` to the observed
 content-addressed serving image, `CATALYST_EXPECTED_COMMIT` to the full approved
 revision, `CATALYST_DEPLOY_ID` to this operation and `CATALYST_RELEASE_DIR` to its
-protected, authenticated release directory. Supply an existing `DW_STATE_DIR`,
-the established `DW_STACK`, audit and notification configuration, and
-`CATALYST_BACKUP_RECEIPTS` and `CATALYST_DRILL_RECEIPTS` (the directories the health
-timer already reads). The outer helper owns the existing release lock. Invoke it in
-place of the old locking sequence. The estate wrapper retains its separate deployment
-lock and post-switch controls and must pass these variables, including
-`CATALYST_RELEASE_MANIFEST_SHA256`, through to the apply hook.
+protected, authenticated release directory (an absolute path). Supply an existing
+`DW_STATE_DIR`, an absolute `CATALYST_COMPOSE_FILE`, the established `DW_STACK`, audit
+and notification configuration, and `CATALYST_BACKUP_RECEIPTS` and
+`CATALYST_DRILL_RECEIPTS` (the directories the health timer already reads). The outer
+helper owns the existing release lock. Invoke it in place of the old locking sequence.
+The estate wrapper retains its separate deployment lock and post-switch controls and
+must pass these variables, including `CATALYST_RELEASE_MANIFEST_SHA256`, through to the
+apply hook. Never set `CATALYST_ROLLOUT_REHEARSAL` on a host: it exists only for the
+synthetic rehearsal and the guard refuses it anywhere else.
 
-## The release directory and its manifest
+## The release manifest
 
-The release directory is owned by root and writable by nobody else. It holds the
-reviewed native `apply.sh`, `smoke.sh` and `deploy-wrapper.sh`, the reviewed
-`check-rollout` from this directory, the operator's `rollout-evidence.json` and a
-`MANIFEST.sha256` in `sha256sum` format that lists exactly these six names: those five
-files and `guarded-rollout.sh` itself. The release operator supplies the SHA-256 of
-the manifest file out of band (the authenticated release approval) as
-`CATALYST_RELEASE_MANIFEST_SHA256`.
+`MANIFEST.sha256` (in the release directory, `sha256sum` format) lists exactly
+these inputs, and no others:
 
-Before it reserves the transition, takes a lock or stops anything, and again in the
-apply hook, `guarded-rollout.sh` refuses unless the manifest hashes to that digest,
-names exactly the six inputs, every file hashes as listed and is a regular file owned
-by root or the invoking user and not group- or world-writable, and the release's
-`check-rollout` is byte-identical to the reviewed one beside `guarded-rollout.sh`.
-The last comparison is what stops a manifest that blesses a stand-in readback that
-always succeeds. The staging adapters it sources come from the authenticated
-repository checkout, as before.
+- from the release directory: `check-rollout`, `apply.sh`, `smoke.sh`,
+  `deploy-wrapper.sh` and the operator's `rollout-evidence.json`;
+- `guarded-rollout.sh` itself;
+- the adapters the guard sources or runs, as `adapters/lib.sh`, `adapters/stack.sh`,
+  `adapters/predeploy.sh`, `adapters/capture.sh`, `adapters/receipt.sh` and
+  `adapters/health_receipts.py`, read from `deploy/staging/adapters/` of the checkout
+  beside this script;
+- the reviewed code those adapters run, as `config/__init__.py`, `config/release.py` and
+  `config/personal_data_scan.py`, read from `config/` of the same checkout.
+
+The release operator supplies the SHA-256 of the manifest file out of band (the
+authenticated release approval) as `CATALYST_RELEASE_MANIFEST_SHA256`.
+
+Before it sources or runs anything, reserves the transition, takes a lock or stops a
+container, and again in the apply hook, `guarded-rollout.sh` does the following in one
+program. It reads the manifest once and hashes that buffer against the supplied digest,
+then parses the same buffer. It reads each input once, through a descriptor whose owner
+and mode it has checked, hashes the bytes it read and compares them with the manifest.
+It requires every input file, its directory, and every parent directory up to the
+filesystem root to belong to root and be writable by nobody else; the invoking user does
+not count as an owner. It requires the readback beside the script to hash as the
+manifest's `check-rollout`, so a manifest cannot bless a stand-in readback that always
+succeeds. Finally it writes the same verified bytes into a private directory (mode 0700,
+removed when the run ends) laid out as the repository is. Everything after that is
+sourced or run from the private copy: the adapters, the reviewed code they import, the
+readback, `apply.sh`, `smoke.sh`, `deploy-wrapper.sh` and the evidence. Nothing can
+change between the check and the use. The apply hook, which the estate wrapper calls
+later, is this script again from the release directory: it authenticates anew and runs
+from a fresh private copy, so the delay before the switch is never trusted.
+`deploy-wrapper.sh` runs from its private copy and must not read files beside itself.
 
 ## The readback
 
@@ -49,41 +68,78 @@ restore-drill receipts, the Compose definition's digest and rendered configurati
 and runs the target image's read-only `manage.py catalyst_release readback <section>`
 for the database and journal facts (`fence`, `effects`, `roles`, `custody`,
 `publication`, `serving`; `config/release_readback.py`). The readback runs in a
-read-only transaction that is always rolled back and prints counts, codes and
-booleans only. The one operator input is `rollout-evidence.json`, authenticated by the
-manifest and bound to this deploy id, commit, target and previous image; it supplies
-what cannot be observed (window, references, expectations) and is compared with what
-is observed, never trusted over it. A refusal prints fixed codes, never data, and
-exits non-zero, which stops the transition.
+read-only transaction that is always rolled back and prints counts, codes, booleans and
+one-way digests of row identities only. The one operator input is
+`rollout-evidence.json`, authenticated by the manifest and bound to this deploy id,
+commit, target and previous image; it supplies what cannot be observed (window,
+references, expectations) and is compared with what is observed, never trusted over it.
+A refusal prints fixed codes, never data, and exits non-zero, which stops the
+transition.
 
 | Stage | Observed and judged |
 | --- | --- |
 | preflight | Image label and identity are the approved revision and target; the serving pointer and every running container are the baseline image and web and worker are up; free space and storage identity match the evidence; fresh backup and restore-drill receipts; the Compose definition's digest; the activation fences in the target's code equal the approved set; the publication mode (below); the maintenance window. |
-| fenced | No worker, fetcher or web process; nothing attached to the mail network and nothing but the egress proxy on the provider networks; the pending record is this release's; zero running ledger rows and exactly the accepted number of uncertain effects; the effect journal readable. The ledger counts and the journal head are saved as the baseline. |
+| fenced | No worker, fetcher or web process; nothing attached to the mail network and nothing but the egress proxy on the provider networks; the pending record is this release's; zero running ledger rows; the set of uncertain effects (every source below) is exactly the accepted number; the effect journal readable. The ledger's highest id and the database time of the fence, the journal's identity, position and head, and the identities of the uncertain effects are saved as the baseline. |
 | migrated | Every Catalyst database role exists with no elevated attribute and no membership in another; the runtime and retention grants of the release contract; the read-only `catalyst_source` role holds no write privilege; custody and journal health codes are on the allow-list; the target's commit, no pending migration and no forward-only blocker; the pointer and Compose digest unchanged. |
 | before-start | Still fenced; the target's rendered configuration names the target image for web, worker and fetcher; the publication mode again; the activation fences again. |
-| serving | The pointer and every running container are the target; exactly one worker; the target's commit and no pending migration; a live worker heartbeat; every health anomaly code on the allow-list; the count of completed applicant-facing effects, the effect journal head and the uncertain count unchanged from the fenced baseline and no ledger row missing. |
+| serving | The pointer and every running container are the target; exactly one worker; the target's commit and no pending migration; a live worker heartbeat; every health anomaly code on the allow-list; what finished since the fence (below); the fenced journal head is still in the current chain and only expected entry kinds followed it; no uncertain effect that was not in the fenced set. |
+
+**Uncertain effects.** The fenced stage counts, and the serving stage compares by
+identity, every place an attempt that may have left the process is recorded as not yet
+known: ledger rows in `uncertain`; agreement-envelope, mailbox-provisioning and outbound
+mail attempts still `sending`; credential rounds left `*_uncertain` or
+`invitation_sending`; and journal records begun and not done (a countersignature, an
+erasure intent). `accepted_uncertain.count` in the evidence is the total across these
+sources. A set larger than 500 per source is refused, never truncated. A table this
+release does not have holds no rows.
+
+**What finished since the fence.** The effects readback takes the baseline and
+classifies every ledger row that is newer than the fenced highest id or last changed at
+or after the fenced database time and is `done` or `failed`: a handler kind is exactly one
+of local (reads, sweeps), guarded (an effect the onboarding guard governs: discovered or
+held), exempt, unguarded (effects the guard never holds: filing, custody, cancellation,
+revocation, the CRM projection, the owner's recorded admission) or a message send, which
+is classified by what it carries (an address-change confirmation is exempt; a question,
+reminder, receipt, decline, staff reply and every other message is guarded). A kind
+nobody classified is guarded. In `fail_closed` mode serving refuses any guarded row that
+completed (`guarded_effect_completed_since_the_fence`) or failed
+(`guarded_effect_failed_since_the_fence`); the exempt four and everything unguarded are
+allowed and reported. The per-kind counts are printed (`observed completed since the
+fence: guarded[...] exempt[...] allowed[...]`), as fixed labels and numbers, never rows.
+In `signed` mode the guard decides on receipts, so a guarded completion is the guard's
+own work: it is reported and not refused. The journal check is the same in both modes:
+the baseline's identity, position and hash must be in the current chain
+(`journal.verify_anchor`), and the kinds appended since may be only the expected ones
+(model usage, reminders and approvals the ledger queues, staff and pause records, and the
+begun marker of a send or an address change; a countersignature, community effect,
+erasure, closure or restore marker is refused). A journal that is not the fenced one is
+refused; a journal that merely advanced is not.
 
 **Publication modes.** `fail_closed` (the first release) mounts no publication
-directory anywhere. The onboarding guard then finds no receipt, so every discovered or
-held effect waits and then holds, and none is dispatched on an absent receipt. Only
-the guard's exempt effects (withdrawal and identity confirmations, checklist creation)
-still send. It needs `owner_approval_ref`, recorded in the evidence file and therefore
-in the manifest the owner authenticated for this deploy id and commit. `signed`
-requires the commissioned overlay: read-only bind mounts in web and worker, none
-elsewhere, a root-owned directory and no hold marker. Verify the host's mounts,
+directory anywhere. The check refuses any mount, in any service of the Compose project,
+whose target is the publication directory, a parent of it or a path under it. The
+onboarding guard then finds no receipt, so every discovered or held effect waits and
+then holds, and none is dispatched on an absent receipt. Only the guard's four exempt
+effects still run: `withdrawal_confirmation`, `identity_confirmation`,
+`provision_checklist_create` and `provision_reveal_password` (the last is inert in
+production while the credential mode is not the one-time link). The set is
+`workflow/onboarding_sources.py` `EXEMPT`, pinned by a test. It needs
+`owner_approval_ref`, recorded in the evidence file and therefore in the manifest the
+owner authenticated for this deploy id and commit. `signed` requires the commissioned
+overlay: read-only bind mounts in web and worker, none in any other service and none
+overlapping, a root-owned directory and no hold marker. Verify the host's mounts,
 ownership, publisher provenance and a scoped test receipt as in the README before
 choosing it.
 
 The activation fences are named in `config/release_readback.py` and judged against
 `activations_approved` (default: every automatic step off). A name the readback
-reports that this release does not know is a refusal. The effect classification is
-fail-closed: a ledger kind not listed there as local counts as an effect.
+reports that this release does not know is a refusal. The ledger classification is
+fail-closed in the same way, and a test fails when a handler kind is unclassified or a
+registered provider effect sits in a handler classified local.
 
-A worker that finishes an applicant-facing effect between the fence and the serving
-check, or any change to the journal head, holds the release even when that effect was
-legitimate (for example a withdrawal confirmation): the operator reconciles it by
-forward recovery as below. This is deliberate; the window is seconds long.
+A serving failure after a correct switch stops the stack (the guard's failure path), so
+what serving refuses is limited to the guarded effects and journal and uncertainty facts
+above; the operator reconciles by forward recovery as below.
 
 ## Evidence file
 
@@ -93,9 +149,9 @@ serving); `recovery_point_ref`, `restore_drill_ref`, `rehearsal_ref`; `storage`
 (`path`, `source` as `df` reports it, `min_free_bytes`); `compose_sha256`;
 `publication_mode` and, for `fail_closed`, `owner_approval_ref`;
 `activations_approved` (name to value, normally empty); `accepted_uncertain` (`count`
-and, above zero, the reconciliation `ref`); `anomaly_allow_list` (health codes such as
-`part.code` the owner accepts for this deploy). The owner approves the allow-list at
-deploy time.
+across all sources and, above zero, the reconciliation `ref`); `anomaly_allow_list`
+(health codes such as `part.code` the owner accepts for this deploy). The owner
+approves the allow-list at deploy time.
 
 ## Failure and recovery
 
@@ -122,8 +178,24 @@ decision. Database reversal and queue replay have no automatic path here.
 drives the real guard and readback against synthetic stand-ins, one changed fact per
 fault across all five stages and the manifest, and proves each one stops, keeps the
 HOLD and pending record, never starts the previous image, writes no receipt and
-refuses the next run. `tests/test_or04_rollout.py` runs the same rehearsal.
+refuses the next run. It also proves a program swapped in the release directory after
+verification is never run. `tests/test_or04_rollout.py` runs the same rehearsal. An
+unprivileged user cannot own files as root, so the rehearsal builds its host under
+`/tmp` in a directory named `rollout-rehearsal-*` and sets
+`CATALYST_ROLLOUT_REHEARSAL` to its own user id; the guard accepts that only for such
+a host, and a fault proves it refuses the same inputs without it.
 
-The private release builder must ship `guarded-rollout.sh`, `check-rollout`, the
-manifest and the evidence with the three native programs and must not ship the
-historical `rollout.sh`.
+## Private release builder
+
+The private release builder must ship, with the three native programs
+(`apply.sh`, `smoke.sh`, `deploy-wrapper.sh`), `check-rollout`, the evidence and
+`MANIFEST.sha256` in the release directory, and must not ship the historical
+`rollout.sh`. It must also install the checkout the guard sits in
+(`deploy/production/guarded-rollout.sh`, `deploy/production/check-rollout`,
+`deploy/staging/adapters/{lib,stack,predeploy,capture,receipt}.sh` and
+`health_receipts.py`, and `config/{__init__,release,personal_data_scan}.py`) so that
+every one of those is owned by root, mode 755 for programs and 644 otherwise, in
+directories owned by root and not writable by group or others up to `/`. The manifest
+lists all of them (see above); `check-rollout` and `guarded-rollout.sh` must be the
+same bytes in the checkout and the release. `deploy-wrapper.sh` must be self-contained.
+The owner supplies the manifest digest.
