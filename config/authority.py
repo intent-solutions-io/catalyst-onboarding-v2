@@ -49,12 +49,14 @@ An action goes live only when the slice that implements it has shipped with its 
 from the map is Tier 3: the default is a person, never silence.
 """
 
+import unicodedata
 from dataclasses import dataclass
 from enum import IntEnum
 
 VERSION = 1
 AGENT_USERNAME = "catalyst-bob"
 AGENT_NAME = "Bob"
+BOB_REF_PREFIX = "agent:bob:"  # what `actor_ref` puts before the policy
 
 
 class Tier(IntEnum):
@@ -174,7 +176,33 @@ def actor_ref(policy: str) -> str:
         or not policy.replace("_", "").replace("-", "").isalnum()
     ):
         raise ValueError("policy must be a short identifier without colons")
-    return f"agent:bob:{policy}"
+    return f"{BOB_REF_PREFIX}{policy}"
+
+
+AGENT_REF_PREFIX = "agent:"
+# Characters that render as nothing or as a gap: format characters (zero-width space and joiners, word joiner, BOM, soft
+# hyphen, bidirectional controls), controls and every kind of space or separator.
+_INVISIBLE = frozenset({"Cf", "Cc", "Cs", "Co", "Zs", "Zl", "Zp"})
+
+
+def is_agent_actor(ref, actor_type="") -> bool:
+    """Whether a caller's actor reference or type names Bob (the agent), however it is spelled. Used to HOLD an actor to
+    the agent's rules, so it errs wide: after Unicode normalization every invisible or separator character is removed
+    (zero-width characters, soft hyphen, BOM, blanks) and the text is case-folded, then it counts when it starts with
+    `agent:` or is the agent's account name or display name on its own. The agent actor type counts too. A person's
+    reference is `user:<primary key>`, which can never match (a key is a number), so a staff principal is never read as
+    the agent."""
+    if getattr(actor_type, "value", actor_type) == AGENT_TYPE:
+        return True
+    text = "".join(
+        ch
+        for ch in unicodedata.normalize("NFKC", str(ref or ""))
+        if unicodedata.category(ch) not in _INVISIBLE
+    ).casefold()
+    return text.startswith(AGENT_REF_PREFIX) or text in {
+        AGENT_USERNAME.casefold(),
+        AGENT_NAME.casefold(),
+    }
 
 
 @dataclass(frozen=True)
@@ -208,6 +236,23 @@ SYSTEM_RUNS = {
         "held_release", "reconcile_sweep", "agent:bob:held_release"
     ),
 }
+# Every policy that writes as Bob (`agent:bob:<policy>`): the system-run actions' sub-roles (`SYSTEM_RUNS`) and the
+# policies the services name for themselves. A test reads each module's own actor and every `actor_ref("<policy>")`
+# literal in the code, so a new Bob policy that is not listed here fails the suite instead of being refused in service.
+BOB_POLICIES = frozenset(
+    {
+        "correspondence",  # assessments.agent_reply: answers from the knowledge base
+        "coordinator",
+        "lifecycle",
+        "address_change",
+        "item_resolver",
+        "standing_backfill",
+        "materiality",
+        "execute_recorded_admission",  # workflow.owner_execution
+    }
+    | {run.policy for run in SYSTEM_RUNS.values()}
+)
+
 ISSUE_ACTIONS = {"nda": "issue_nda", "user_agreement": "issue_user_agreement"}
 LEGACY_RELEASE_ACTOR = "auto-release"
 
@@ -273,6 +318,19 @@ def system_permitted(action: str) -> bool:
 def system_actor(action: str) -> str:
     """Bob's reference for a system-run action: `agent:bob:<policy>`."""
     return actor_ref(SYSTEM_RUNS[action].policy)
+
+
+def is_registered_agent(ref, actor_type) -> bool:
+    """Whether the pair is one a Bob policy writes: `agent:bob:<policy>` for a policy in `BOB_POLICIES`, with the agent
+    type. An agent-looking pair that is not this (a bare `bob`, `agent:ada`, `agent:bob:` plus a policy nobody runs, a
+    person's type with Bob's reference, Bob's type with a person's reference) is not Bob and is refused wherever the
+    agent's resolutions are gated."""
+    if getattr(actor_type, "value", actor_type) != AGENT_TYPE or not isinstance(
+        ref, str
+    ):
+        return False
+    prefix = BOB_REF_PREFIX
+    return ref.startswith(prefix) and ref.removeprefix(prefix) in BOB_POLICIES
 
 
 def accountable_actor(
