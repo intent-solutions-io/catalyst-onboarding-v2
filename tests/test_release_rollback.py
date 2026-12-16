@@ -19,6 +19,7 @@ import sys
 import uuid
 
 import psycopg
+import pytest
 from django.conf import settings
 from django.db import connection
 from django.db.migrations.loader import MigrationLoader
@@ -129,6 +130,21 @@ def migrate(database, *args, expect_ok=True):
     return result
 
 
+def restore_head(database, *args):
+    """Forward to head after a rehearsal, loudly: the shared test database must never be left reverted for the tests
+    that follow. A failed forward is retried once (so a transient fault still leaves the database at head) and then
+    fails the test with both errors, whatever the body of the test did."""
+    first = migrate(database, *args, expect_ok=False)
+    if first.returncode == 0:
+        return
+    second = migrate(database, expect_ok=False)
+    pytest.fail(
+        "migrating forward to head failed (retry "
+        + ("succeeded" if second.returncode == 0 else "also failed")
+        + f"): {first.stderr[-1200:]} || {second.stderr[-600:]}"
+    )
+
+
 def back_to_serving(database):
     for app, leaf in release.SERVING_LEAVES.items():
         migrate(database, app, leaf)
@@ -148,6 +164,9 @@ def serving_reference(owner):
     """The schema of the serving release, built from nothing: a scratch database migrated only to SERVING_LEAVES (and
     every app that is not Catalyst's, in full), read as the owner and dropped afterwards."""
     name = f"{connection.settings_dict['NAME']}_serving"[:60]
+    owner.execute(
+        f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'
+    )  # a leftover of a killed run
     owner.execute(f'CREATE DATABASE "{name}"')
     try:
         back_to_serving(name)
@@ -187,8 +206,9 @@ def old_release_rows(owner, new_columns):
     rows = {}
     for table in tables:
         drop = sorted(c for t, c in new_columns if t == table)
+        # Ordered by the row's own text (without the columns the newer schema adds), never by a constant.
         found = owner.execute(
-            f'SELECT to_jsonb(t) - %s::text[] FROM public."{table}" t ORDER BY 1::text',
+            f'SELECT j FROM (SELECT to_jsonb(t) - %s::text[] AS j FROM public."{table}" t) s ORDER BY j::text',
             [drop],
         ).fetchall()
         if found:
@@ -285,7 +305,7 @@ def test_9kg111_reversing_to_the_serving_release_restores_its_schema_exactly_and
                 == 1
             )
         finally:
-            migrate(database)
+            restore_head(database)
         assert applied(owner) == head_applied
         wrong = differences(head, catalog(owner))
         assert not wrong, (
@@ -303,17 +323,29 @@ def refused(result, *needles):
     assert all(n in result.stderr for n in needles), result.stderr[-1500:]
 
 
-def test_9kg111_a_mail_erasure_scope_refuses_the_reverse_and_the_evidence_survives(
-    privileged_reset, decided
-):
-    owner = privileged_reset.connect("owner", autocommit=True)
-    retention = privileged_reset.connect("retention", autocommit=True)
-    database = connection.settings_dict["NAME"]
-    head = catalog(owner)
+def insert_scope(retention):
     retention.execute(
         "INSERT INTO correspondence_mailerasurescope (subject_ref, request_ref, address_tag) VALUES (%s, %s, %s)",
         [str(uuid.uuid4()), "synthetic-request", "synthetic-tag"],
     )
+
+
+def scope_rows(owner):
+    return owner.execute(
+        "SELECT count(*) FROM correspondence_mailerasurescope"
+    ).fetchone()[0]
+
+
+def test_9kg111_a_mail_erasure_scope_refuses_the_erasure_reverse_and_the_evidence_survives(
+    privileged_reset, decided
+):
+    """Erasure 0010 depends on correspondence 0031, so it is the first guard a reverse meets; its own refusal is what
+    this proves (correspondence 0031's guard is proved separately, below, with 0010 faked off)."""
+    owner = privileged_reset.connect("owner", autocommit=True)
+    retention = privileged_reset.connect("retention", autocommit=True)
+    database = connection.settings_dict["NAME"]
+    head = catalog(owner)
+    insert_scope(retention)
     try:
         result = migrate(database, "erasure", "0009", expect_ok=False)
         refused(result, "rollback refused")
@@ -321,27 +353,47 @@ def test_9kg111_a_mail_erasure_scope_refuses_the_reverse_and_the_evidence_surviv
         done = applied(owner)
         assert ("erasure", "0010_subject_bound_erasure") in done
         assert ("erasure", "0011_retention_review_facts") not in done
-        result = migrate(database, "correspondence", "0030", expect_ok=False)
-        refused(result, "rollback refused")
-        assert (
-            owner.execute(
-                "SELECT count(*) FROM correspondence_mailerasurescope"
-            ).fetchone()[0]
-            == 1
-        )
+        assert ("correspondence", "0031_mail_erasure_scope") in done
+        assert scope_rows(owner) == 1
         assert (
             "trigger:correspondence_mailerasurescope:catalyst_append_only"
             in catalog(owner)
         )
     finally:
-        migrate(database)
+        restore_head(database)
     assert not differences(head, catalog(owner))
-    assert (
-        owner.execute(
-            "SELECT count(*) FROM correspondence_mailerasurescope"
-        ).fetchone()[0]
-        == 1
-    )
+    assert scope_rows(owner) == 1
+
+
+def test_9kg111_a_mail_erasure_scope_refuses_correspondence_0031s_own_reverse_and_the_evidence_survives(
+    privileged_reset, decided
+):
+    """Correspondence 0031's guard (mail_erasure_scope_evidence_present) only runs once erasure 0010, which refuses
+    first, is out of the way. Marking erasure 0010 and 0011 unapplied WITHOUT running them (`--fake`; their schema
+    stays) lets the reverse of 0031 itself be exercised; the same flag puts them back afterwards."""
+    owner = privileged_reset.connect("owner", autocommit=True)
+    retention = privileged_reset.connect("retention", autocommit=True)
+    database = connection.settings_dict["NAME"]
+    head = catalog(owner)
+    insert_scope(retention)
+    try:
+        migrate(database, "--fake", "erasure", "0009")
+        done = applied(owner)
+        assert ("erasure", "0010_subject_bound_erasure") not in done
+        assert ("correspondence", "0031_mail_erasure_scope") in done
+        result = migrate(database, "correspondence", "0030", expect_ok=False)
+        refused(result, "mail_erasure_scope_evidence_present")
+        assert ("correspondence", "0031_mail_erasure_scope") in applied(owner)
+        assert scope_rows(owner) == 1
+        now = catalog(owner)
+        assert "trigger:correspondence_mailerasurescope:catalyst_append_only" in now
+        assert "function:catalyst_mail_scope_retire()" in now
+    finally:
+        # Put erasure 0010 and 0011 back as applied (their schema was never touched), then everything else.
+        migrate(database, "--fake", "erasure")
+        restore_head(database)
+    assert not differences(head, catalog(owner))
+    assert scope_rows(owner) == 1
 
 
 def test_9kg111_a_one_time_link_series_refuses_the_credential_reveal_reverse_and_keeps_its_row(
@@ -383,7 +435,7 @@ def test_9kg111_a_one_time_link_series_refuses_the_credential_reveal_reverse_and
         assert "reveal_ciphertext" in now["function:catalyst_credential_setup_fixed()"]
     finally:
         CredentialSetup.objects.filter(pk=link.pk).update(state="cancelled")
-        migrate(database)
+        restore_head(database)
     assert not differences(head, catalog(owner))
 
 
@@ -416,3 +468,80 @@ def test_9kg111_the_schema_comparison_sees_a_stray_grant_and_a_stray_index(
             f'REVOKE SELECT (kind) ON TABLE workflow_pendingaction FROM "{retention}"'
         )
     assert not differences(before, catalog(owner))
+
+
+# One change each, on a scratch table so no release-specific object is named: what it does, what undoes it, and the
+# single difference the comparison must report.
+PROBE_CHANGES = (
+    (
+        "a changed column default",
+        "ALTER TABLE rollback_probe ALTER COLUMN note SET DEFAULT 'changed'",
+        "ALTER TABLE rollback_probe ALTER COLUMN note SET DEFAULT 'a'",
+        "~ column:rollback_probe.note",
+    ),
+    (
+        "a dropped NOT NULL",
+        "ALTER TABLE rollback_probe ALTER COLUMN quantity DROP NOT NULL",
+        "ALTER TABLE rollback_probe ALTER COLUMN quantity SET NOT NULL",
+        "~ column:rollback_probe.quantity",
+    ),
+    (
+        "a changed CHECK constraint",
+        "ALTER TABLE rollback_probe DROP CONSTRAINT probe_check,"
+        " ADD CONSTRAINT probe_check CHECK (quantity > 1)",
+        "ALTER TABLE rollback_probe DROP CONSTRAINT probe_check,"
+        " ADD CONSTRAINT probe_check CHECK (quantity > 0)",
+        "~ constraint:rollback_probe:probe_check",
+    ),
+    (
+        "a disabled trigger",
+        "ALTER TABLE rollback_probe DISABLE TRIGGER probe_trigger",
+        "ALTER TABLE rollback_probe ENABLE TRIGGER probe_trigger",
+        "~ trigger:rollback_probe:probe_trigger",
+    ),
+    (
+        "a changed function search_path",
+        "ALTER FUNCTION rollback_probe_fn() SET search_path = pg_catalog",
+        "ALTER FUNCTION rollback_probe_fn() RESET search_path",
+        "~ function:rollback_probe_fn()",
+    ),
+    (
+        "a changed function body",
+        "CREATE OR REPLACE FUNCTION rollback_probe_fn() RETURNS trigger LANGUAGE plpgsql"
+        " AS $$ BEGIN RETURN NULL; END $$",
+        "CREATE OR REPLACE FUNCTION rollback_probe_fn() RETURNS trigger LANGUAGE plpgsql"
+        " AS $$ BEGIN RETURN NEW; END $$",
+        "~ function:rollback_probe_fn()",
+    ),
+)
+
+
+def test_9kg111_the_schema_comparison_sees_each_kind_of_drift_a_rollback_could_leave(
+    privileged_reset,
+):
+    """A changed default, a dropped NOT NULL, a changed CHECK, a disabled trigger and a changed function search_path or
+    body are each reported by name and nothing else, and undoing each restores equality."""
+    owner = privileged_reset.connect("owner", autocommit=True)
+    try:
+        owner.execute(
+            "CREATE TABLE rollback_probe (id integer PRIMARY KEY, note text NOT NULL DEFAULT 'a',"
+            " quantity integer NOT NULL, CONSTRAINT probe_check CHECK (quantity > 0))"
+        )
+        owner.execute(
+            "CREATE FUNCTION rollback_probe_fn() RETURNS trigger LANGUAGE plpgsql"
+            " AS $$ BEGIN RETURN NEW; END $$"
+        )
+        owner.execute(
+            "CREATE TRIGGER probe_trigger BEFORE INSERT ON rollback_probe"
+            " FOR EACH ROW EXECUTE FUNCTION rollback_probe_fn()"
+        )
+        before = catalog(owner)
+        assert "trigger:rollback_probe:probe_trigger" in before
+        for label, change, undo, expected in PROBE_CHANGES:
+            owner.execute(change)
+            assert differences(before, catalog(owner)) == [expected], label
+            owner.execute(undo)
+            assert not differences(before, catalog(owner)), label
+    finally:
+        owner.execute("DROP TABLE IF EXISTS rollback_probe")
+        owner.execute("DROP FUNCTION IF EXISTS rollback_probe_fn()")
