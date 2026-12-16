@@ -3520,6 +3520,16 @@ P6_SUPPORTING = {
         "test_db_roles::test_bbl22_a_test_may_leave_the_process_declared_a_worker",
         "test_db_roles::test_bbl22_the_next_test_starts_as_the_management_process_again",
     ],
+    "9kg.111 the rollback to the serving release is rehearsed: reversing every migration after the pinned serving leaves restores the serving schema, grants, triggers and function bodies exactly, migrating forward restores the head, rows survive both ways, and a mail erasure scope (at erasure 0010 and at correspondence 0031 itself) or a link credential series refuses the reverse and keeps its data, and the schema comparison reports each kind of drift": [
+        "test_release_rollback::test_9kg111_the_pinned_serving_leaves_name_every_app_and_a_migration_that_exists",
+        "test_release_rollback::test_9kg111_a_pending_release_has_migrations_beyond_the_serving_leaves_or_none_at_all",
+        "test_release_rollback::test_9kg111_reversing_to_the_serving_release_restores_its_schema_exactly_and_forward_again_restores_the_head",
+        "test_release_rollback::test_9kg111_a_mail_erasure_scope_refuses_the_erasure_reverse_and_the_evidence_survives",
+        "test_release_rollback::test_9kg111_a_mail_erasure_scope_refuses_correspondence_0031s_own_reverse_and_the_evidence_survives",
+        "test_release_rollback::test_9kg111_a_one_time_link_series_refuses_the_credential_reveal_reverse_and_keeps_its_row",
+        "test_release_rollback::test_9kg111_the_schema_comparison_sees_a_stray_grant_and_a_stray_index",
+        "test_release_rollback::test_9kg111_the_schema_comparison_sees_each_kind_of_drift_a_rollback_could_leave",
+    ],
     "bbl.21 (PR 323 review follow-ups) a refused resolution inside Bob's reply settlement rolls the whole fenced finish back and the row fails boundedly, and the agent rules on a reply review follow the actor reference, never the caller's type": [
         "test_agent_correspondence::test_bbl21_a_refused_resolution_in_bobs_settlement_rolls_the_whole_finish_back",
         "test_agent_correspondence::test_bbl21_no_staff_principal_can_carry_an_agent_reference",

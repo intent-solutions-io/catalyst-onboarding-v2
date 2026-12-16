@@ -91,6 +91,24 @@ BASELINE: dict[str, str] = {
     "firstgen": "",  # bgl.16: likewise
     "crm": "",  # bgl.14: likewise
 }
+# 9kg.111: the newest migration of every Catalyst app in the release that is SERVING production, which is where a
+# rollback must be able to return the schema (`manage.py migrate <app> <leaf>` for each). tests/test_release_rollback.py
+# reverses a migrated database to exactly these and requires the schema, grants, triggers and function bodies to equal
+# a database migrated from scratch to them. UPDATE THIS DICTIONARY IN THE SAME CHANGE THAT RECORDS A NEW SERVING
+# RELEASE (each deploy): set every app to its newest migration in the image now serving. Release serving at the time of
+# writing: cedaaf760c90.
+SERVING_LEAVES: dict[str, str] = {
+    "accounts": "0007_staff_role_grants",
+    "agreements": "0015_adopted_countersign_claim",
+    "applications": "0012_event_agent_actor",
+    "assessments": "0015_agent_approval_purposes",
+    "correspondence": "0030_address_change",
+    "crm": "0002_grants",
+    "erasure": "0009_address_change",
+    "firstgen": "0002_protection",
+    "provisioning": "0010_community_protection",
+    "workflow": "0008_provider_retry_attempt_bound",
+}
 # Later migrations that contracting() flags but a reviewer found safe for the previous image, with the reason.
 EXPAND_SAFE: dict[str, str] = {
     "workflow.0008_provider_retry_attempt_bound": (
