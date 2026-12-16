@@ -171,6 +171,16 @@ def _script(path, content, interpreter="bash"):
     path.chmod(0o750)
 
 
+def host_base():
+    """The directory a rehearsal host is built in. The guard requires every input and every parent up to the top of its
+    chain to belong to the running owner and be closed to group and others. An unprivileged user cannot own anything the
+    guard accepts, so the seam ends the chain at the host itself, and the host sits under /tmp (the only place the seam
+    accepts). Root has no seam: the production rule applies unchanged, and /tmp (sticky, writable by everyone) can never
+    be part of a protected chain, so root's host sits under /run, which belongs to root. The result is the same whatever
+    the checkout's owner or umask: every input is copied into the host with modes the harness sets."""
+    return Path("/run") if os.geteuid() == 0 else Path("/tmp")
+
+
 def _sha(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -266,6 +276,11 @@ class World:
             os.geteuid() == 0
         ):  # root's own files already satisfy the rule; the seam refuses root
             del self.env["CATALYST_ROLLOUT_REHEARSAL"]
+
+    def private_base(self):
+        """Where the guard makes its private tree for this host (guarded-rollout.sh: the host in the rehearsal, /run
+        for root)."""
+        return Path("/run") if os.geteuid() == 0 else self.root
 
     # ---- construction -------------------------------------------------------------------------------------------
     def _shims(self):
@@ -1421,7 +1436,9 @@ def control(world, variant="none"):
 
 def rehearse(name):
     """One case in its own synthetic host: (name, the problems found)."""
-    with tempfile.TemporaryDirectory(prefix="rollout-rehearsal-", dir="/tmp") as root:
+    with tempfile.TemporaryDirectory(
+        prefix="rollout-rehearsal-", dir=host_base()
+    ) as root:
         world = World(root)
         return name, (
             control(world, name)[0] if name in CONTROLS else judge(world, name)

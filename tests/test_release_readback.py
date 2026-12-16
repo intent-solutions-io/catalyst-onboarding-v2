@@ -869,7 +869,9 @@ def test_dy7161_publication_distinguishes_the_fail_closed_mode_from_a_signed_dir
     os.chmod(directory, 0o750)
     (directory / ("a" * 64 + ".json")).write_text("{}")
     monkeypatch.setattr(onboarding_guard, "DIRECTORY", directory)
-    untrusted, _ = facts("publication")  # not owned by the trusted uid: never trusted
+    # not owned by the trusted uid: never trusted (a uid that is not ours, so root's own directory is no exception)
+    monkeypatch.setattr(onboarding_guard, "TRUSTED_UID", os.getuid() + 1)
+    untrusted, _ = facts("publication")
     assert (
         untrusted["directory_present"] is True
         and untrusted["trusted"] is False

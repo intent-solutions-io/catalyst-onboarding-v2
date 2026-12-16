@@ -48,8 +48,11 @@ DEFENCE_IN_DEPTH = {
 
 @pytest.fixture
 def world():
-    # The guard accepts the invoking user's own files only for a synthetic host named like this one, under /tmp.
-    root = Path(tempfile.mkdtemp(prefix="rollout-rehearsal-", dir="/tmp"))
+    # The guard accepts the invoking user's own files only for a synthetic host named like this one, under /tmp; root's
+    # host is under /run, where every parent is root's (the production chain rule, unchanged).
+    root = Path(
+        tempfile.mkdtemp(prefix="rollout-rehearsal-", dir=rehearsal.host_base())
+    )
     try:
         yield rehearsal.World(root)
     finally:
@@ -382,12 +385,9 @@ def test_the_apply_hook_runs_from_a_fresh_private_copy_and_cleans_it_up(world):
     """S3: the verified private tree is gone when a run ends, and the apply hook never runs from the first run's tree."""
     problems, result = rehearsal.control(world)
     assert problems == []
-    leftovers = [
-        p
-        for p in Path(tempfile.gettempdir()).glob("tmp*")
-        if (p / "release" / "check-rollout").exists()
-    ]
-    assert leftovers == []
+    base = world.private_base()
+    assert base.is_dir()
+    assert list(base.glob(".rollout-private.*")) == []
 
 
 def test_the_private_tree_is_pinned_to_a_protected_base_and_never_follows_tmpdir():
