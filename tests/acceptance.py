@@ -3516,6 +3516,10 @@ P6_SUPPORTING = {
         "test_coordinator::test_bbl22_the_step_is_denied_without_the_delegation_and_capped_by_case",
         "test_coordinator::test_bbl22_the_sweeps_fenced_finish_reowns_an_active_cases_reply_and_a_lost_lease_leaves_nothing",
     ],
+    "bbl.22 (CI shard order dependency) a test that leaves the process declared a worker cannot role-enforce the tests that follow it": [
+        "test_db_roles::test_bbl22_a_test_may_leave_the_process_declared_a_worker",
+        "test_db_roles::test_bbl22_the_next_test_starts_as_the_management_process_again",
+    ],
     "bbl.21 (PR 323 review follow-ups) a refused resolution inside Bob's reply settlement rolls the whole fenced finish back and the row fails boundedly, and the agent rules on a reply review follow the actor reference, never the caller's type": [
         "test_agent_correspondence::test_bbl21_a_refused_resolution_in_bobs_settlement_rolls_the_whole_finish_back",
         "test_agent_correspondence::test_bbl21_no_staff_principal_can_carry_an_agent_reference",

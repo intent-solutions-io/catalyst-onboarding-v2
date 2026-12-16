@@ -1401,3 +1401,19 @@ def test_6b6_reversing_the_grant_migration_revokes_and_reapplying_restores_it(co
     assert not can()
     manage_as_owner("migrate", "--verbosity", "0")
     assert can()
+
+
+# bbl.22: a test that runs the worker command leaves the process declared a `worker` (`run_worker` never undoes it), which
+# role-enforced every later test of the process. The autouse fixture in tests/conftest.py makes each test start and end as
+# `management`; these two run in this order to prove it (the first leaves the kind behind on purpose).
+def test_bbl22_a_test_may_leave_the_process_declared_a_worker():
+    from config import runtime
+
+    assert runtime.process_kind() == "management"
+    runtime.declare_process("worker")
+
+
+def test_bbl22_the_next_test_starts_as_the_management_process_again():
+    from config import runtime
+
+    assert runtime.process_kind() == "management"
