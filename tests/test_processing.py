@@ -1725,6 +1725,18 @@ def test_bbl21_the_agent_rules_follow_the_reference_not_the_callers_type(mailbox
         ("agent:ada", "staff"),
         ("agent:bob:", "agent"),
         ("agent:bob:a:b", "agent"),
+        ("agent:bob:not_a_policy", "agent"),  # well formed, but no Bob policy
+        ("agent:bob:Correspondence", "agent"),
+        # invisible characters do not hide the prefix (bbl.21 security review)
+        ("\u200bagent:bob:x", "staff"),  # zero-width space
+        ("agent\u200b:bob:x", "staff"),
+        ("ag\u00adent:bob:x", "staff"),  # soft hyphen
+        ("\ufeffagent:bob:x", "staff"),  # byte order mark
+        ("a\u200dgent:bob:x", "staff"),  # zero-width joiner
+        ("agent\u2060:bob:x", "staff"),  # word joiner
+        ("agent\u2028:bob:x", "staff"),  # line separator
+        ("\u202eagent:bob:x", "staff"),  # right-to-left override
+        ("b\u200bob", "staff"),
         ("bob", "staff"),
         ("Bob", "staff"),
         ("catalyst-bob", "staff"),
@@ -1751,8 +1763,11 @@ def test_bbl21_the_agent_rules_follow_the_reference_not_the_callers_type(mailbox
     assert received.status == "awaiting_processing"
     assert not ApplicationEvent.objects.filter(kind="staff_item_resolved").exists()
     # The registered pair passes this check and meets the send rule next; a person and the system never meet it.
-    assert authority.is_registered_agent("agent:bob:correspondence", "agent")
-    assert authority.is_registered_agent("agent:bob:item_resolver", "agent")
+    for policy in sorted(
+        authority.BOB_POLICIES
+    ):  # every policy that writes as Bob is accepted
+        assert authority.is_registered_agent(authority.actor_ref(policy), "agent")
+        assert not authority.is_registered_agent(authority.actor_ref(policy), "staff")
     for ref, kind in (
         ("user:12", "staff"),
         ("user:synthetic", "staff"),

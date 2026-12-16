@@ -306,16 +306,33 @@ def test_bbl5_an_agent_review_resolution_needs_the_send_frozen_for_that_reply(
     ).exists()
 
 
+@pytest.mark.parametrize(
+    "cause, refusal",
+    [
+        ("send_closed", "accepted_send_required"),
+        ("unlisted_policy", "agent_actor_not_registered"),
+    ],
+)
 def test_bbl21_a_refused_resolution_in_bobs_settlement_rolls_the_whole_finish_back(
-    b, monkeypatch, settings
+    b, monkeypatch, settings, cause, refusal
 ):
     """`_settle_review` resolves the review inside the fenced finish. When that resolution is refused (the frozen
-    send was closed before it, so its `send_ref` no longer binds), the whole finish rolls back: no frozen answer, no
-    send, the reply not flipped to processed and the review still open. The ledger row takes the bounded
-    handler-defect path: queued with the error class, then failed at its attempt bound, and never claimed again."""
+    send was closed before it, so its `send_ref` no longer binds; or Bob's reference names a policy nobody runs), the
+    whole finish rolls back: no frozen answer, no send, the reply not flipped to processed and the review still open.
+    The ledger row takes the bounded handler-defect path: queued with the error class, then failed at its attempt
+    bound, and never claimed again."""
     from django.db.models.functions import Now
 
     real_freeze = agent_reply.freeze_answer
+    refused = []
+    real_resolve = agent_reply.resolve_item
+
+    def spy_on_resolve(*args, **kwargs):
+        try:
+            return real_resolve(*args, **kwargs)
+        except processing.Refused as exc:
+            refused.append(str(exc))
+            raise
 
     def freeze_then_close_the_send(application, message, result):
         approved, code, attempted = real_freeze(application, message, result)
@@ -325,7 +342,11 @@ def test_bbl21_a_refused_resolution_in_bobs_settlement_rolls_the_whole_finish_ba
             )
         return approved, code, attempted
 
-    monkeypatch.setattr(agent_reply, "freeze_answer", freeze_then_close_the_send)
+    monkeypatch.setattr(agent_reply, "resolve_item", spy_on_resolve)
+    if cause == "send_closed":
+        monkeypatch.setattr(agent_reply, "freeze_answer", freeze_then_close_the_send)
+    else:
+        monkeypatch.setattr(agent_reply, "ACTOR", "agent:bob:unlisted_policy")
     settings.CATALYST_WORKER_RETRY_SECONDS = (
         3600  # the suite default is 0, which would retry inside one drain
     )
@@ -388,6 +409,10 @@ def test_bbl21_a_refused_resolution_in_bobs_settlement_rolls_the_whole_finish_ba
     action.refresh_from_db()
     assert (action.status, action.attempts) == ("failed", action.max_attempts)
     assert seen["calls"] == calls  # no third attempt: the row is not claimed again
+    assert refused == [
+        refusal,
+        refusal,
+    ]  # the real resolution refused, once per attempt, for this reason
 
 
 def test_bbl21_no_staff_principal_can_carry_an_agent_reference(b, runtime_agent):

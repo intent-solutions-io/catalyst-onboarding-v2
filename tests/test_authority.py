@@ -33,6 +33,44 @@ def test_039_an_unknown_action_is_tier_3_and_tier_3_is_never_permitted(monkeypat
     assert not any(authority.permitted(a) for a in human)
 
 
+def test_bbl21_every_policy_that_writes_as_bob_is_registered():
+    """`is_registered_agent` accepts only listed policies, so a new Bob policy missing from `BOB_POLICIES` would be
+    refused in service. Read the modules' own actors and every `actor_ref("<policy>")` literal in the code."""
+    import re
+    from pathlib import Path
+
+    from assessments import agent_reply, coordinator
+    from correspondence import address_change, item_resolver, lifecycle, processing
+    from workflow import owner_execution, release_held, standing_backfill
+
+    actors = {
+        agent_reply.ACTOR,
+        coordinator.ACTOR,
+        lifecycle.ACTOR,
+        address_change.ACTOR,
+        item_resolver.ACTOR,
+        standing_backfill.ACTOR,
+        owner_execution.ACTOR,
+        release_held.BOB_ACTOR,
+        processing.MATERIALITY_ACTOR,
+        *(authority.system_actor(action) for action in authority.SYSTEM_RUNS),
+    }
+    for ref in actors:
+        assert authority.is_registered_agent(ref, "agent"), ref
+    root = Path(__file__).resolve().parent.parent
+    literal = re.compile(r"\bactor_ref\(\s*\"([a-z_]+)\"\s*\)")
+    found = set()
+    for path in root.rglob("*.py"):
+        parts = path.relative_to(root).parts
+        if parts[0] in {"tests", ".git", ".venv", "venv"} or "migrations" in parts:
+            continue
+        found |= set(literal.findall(path.read_text(encoding="utf-8")))
+    assert {"coordinator", "standing_backfill", "item_resolver"} <= found
+    assert found <= authority.BOB_POLICIES, found - authority.BOB_POLICIES
+    assert not authority.is_registered_agent("agent:bob:unlisted_policy", "agent")
+    assert not authority.is_registered_agent("agent:bob:correspondence", "staff")
+
+
 def test_039_an_action_is_permitted_only_once_its_slice_is_live(monkeypatch):
     monkeypatch.setattr(authority, "LIVE", frozenset({"A"}))
     assert not authority.permitted("close_inactive")  # slice E not shipped
