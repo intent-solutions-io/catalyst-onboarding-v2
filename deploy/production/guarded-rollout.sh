@@ -19,6 +19,71 @@ target=${2:?usage: guarded-rollout.sh run|apply <content-addressed image>}
 valid_ref "$target" || fail "invalid image reference"
 identity=$(printf '%s\n' "$CATALYST_DEPLOY_ID" "$CATALYST_EXPECTED_COMMIT" "$target")
 
+# Authenticate the release before anything in it runs, on every invocation (run and the estate wrapper's apply hook):
+# the manifest file must hash to the digest the release operator supplied out of band, name exactly the six inputs
+# below, and each must hash as listed. The readback must also be byte-identical to the reviewed check-rollout beside
+# this script, so a manifest cannot be made to bless a stand-in that always succeeds. The release directory and its
+# files must belong to root (or the invoking user) and be writable by nobody else. Codes only on refusal.
+export CATALYST_ROLLOUT_ADAPTERS="$adapters"
+python3 -I - "$release" "$self" "${CATALYST_RELEASE_MANIFEST_SHA256:-}" <<'PYTHON' || fail "release manifest refused"
+import hashlib
+import os
+import re
+import stat
+import sys
+from pathlib import Path
+
+release, script, want = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+REQUIRED = {"guarded-rollout.sh", "check-rollout", "apply.sh", "smoke.sh", "deploy-wrapper.sh", "rollout-evidence.json"}
+
+
+def refuse(code):
+    print(f"release manifest: {code}", file=sys.stderr)
+    raise SystemExit(1)
+
+
+def protected(path, directory=False):
+    try:
+        meta = path.lstat()
+    except OSError:
+        refuse("missing_input")
+    kind = stat.S_ISDIR if directory else stat.S_ISREG
+    if not kind(meta.st_mode) or meta.st_uid not in (0, os.geteuid()) or meta.st_mode & 0o022:
+        refuse("input_not_protected")
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+if not re.fullmatch(r"[0-9a-f]{64}", want):
+    refuse("digest_not_supplied")
+protected(release, directory=True)
+manifest = release / "MANIFEST.sha256"
+protected(manifest)
+if digest(manifest) != want:
+    refuse("manifest_differs_from_the_supplied_digest")
+listed = {}
+for line in manifest.read_text().splitlines():
+    match = re.fullmatch(r"([0-9a-f]{64})  ([A-Za-z0-9._-]+)", line)
+    if not match or match[2] in listed:
+        refuse("manifest_line_invalid")
+    listed[match[2]] = match[1]
+if set(listed) != REQUIRED:
+    refuse("manifest_names_differ_from_the_required_inputs")
+for name, expected in listed.items():
+    path = script if name == "guarded-rollout.sh" else release / name
+    if name != "guarded-rollout.sh":
+        protected(path)
+    if digest(path) != expected:
+        refuse(f"{name}_differs_from_the_manifest")
+reviewed = script.parent / "check-rollout"
+if not reviewed.is_file() or reviewed.read_bytes() != (release / "check-rollout").read_bytes():
+    refuse("readback_is_not_the_reviewed_program")
+if not os.access(release / "check-rollout", os.X_OK):
+    refuse("readback_not_executable")
+PYTHON
+
 # The estate wrapper may call its apply hook twice, requesting the previous image
 # after a failed switch or smoke. Refuse it BEFORE its host config can be applied.
 if [[ "$1" == apply ]]; then

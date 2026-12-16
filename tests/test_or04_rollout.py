@@ -1,219 +1,308 @@
-"""Production release failure boundaries. All commands run against isolated synthetic state."""
+"""Production release failure boundaries. All commands run against isolated synthetic state.
 
+The harness is scripts/rollout_rehearsal.py (also run by scripts/rollout_drill.sh): the real guarded-rollout.sh and the
+real check-rollout against stand-ins for Compose, `df`, the estate wrapper, the backup and migration and the release's
+apply and smoke programs, answering from fixture JSON in the shape of `catalyst_release readback`. One fault changes one
+fact; the rollout must stop, keep its HOLD and pending record, never start the previous image and refuse the next run.
+"""
+
+import importlib.util
 import os
-from pathlib import Path
-import shutil
+import re
 import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
-
 ROOT = Path(__file__).resolve().parents[1]
-TARGET = "sha256:" + "a" * 64
-PREVIOUS = "sha256:" + "b" * 64
-REVISION = "c" * 40
 
+SCRIPT = ROOT / "scripts" / "rollout_rehearsal.py"
+spec = importlib.util.spec_from_file_location("rollout_rehearsal", SCRIPT)
+rehearsal = importlib.util.module_from_spec(spec)
+sys.modules["rollout_rehearsal"] = rehearsal
+spec.loader.exec_module(rehearsal)
 
-def _script(path, content):
-    path.write_text("#!/usr/bin/env bash\nset -eu\n" + content + "\n")
-    path.chmod(0o750)
+TARGET, PREVIOUS, REVISION = rehearsal.TARGET, rehearsal.PREVIOUS, rehearsal.REVISION
+STAGE_FAULTS = [
+    name for name, fault in rehearsal.FAULTS.items() if fault.reaches != "manifest"
+]
+MANIFEST_FAULTS = [
+    name
+    for name, fault in rehearsal.FAULTS.items()
+    if fault.reaches == "manifest" and name != "generic_success_readback"
+]
+# Refusals check-rollout keeps as a second line of defence for facts guarded-rollout.sh already refuses first (its own
+# label, pointer and process checks, and the apply hook's pending comparison): they cannot be reached through the guard.
+DEFENCE_IN_DEPTH = {
+    "image_revision_label_differs",
+    "pointer_is_not_the_baseline",
+    "pointer_changed",
+    "pending_record_is_not_this_release",
+    "serving_processes_running",
+}
 
 
 @pytest.fixture
-def rollout(tmp_path):
-    source = ROOT / "deploy"
-    production = tmp_path / "deploy" / "production"
-    adapters = tmp_path / "deploy" / "staging" / "adapters"
-    state = tmp_path / "state"
-    wrapper = state / "wrapper"
-    profile = tmp_path / "release"
-    tools = tmp_path / "bin"
-    for path in (production, adapters, wrapper, profile, tools):
-        path.mkdir(parents=True)
-    entry = production / "guarded-rollout.sh"
-    shutil.copy2(source / "production" / entry.name, entry)
-    for name in ("lib.sh", "stack.sh", "capture.sh"):
-        shutil.copy2(source / "staging" / "adapters" / name, adapters / name)
-    (state / "current-image").write_text(PREVIOUS)
-    (state / "events").touch()
-    _script(
-        tools / "docker",
-        """
-case "$1" in
-  image)
-    if [[ "$*" == *Labels* ]]; then
-      if [[ "$FAULT" == wrong_image ]]; then echo wrong; else echo "$CATALYST_EXPECTED_COMMIT"; fi
-    fi ;;
-  run) echo '["demo.first","demo.second"]';;
-  compose)
-    case "$*" in
-      *" stop "*) echo stop >> "$EVENTS";;
-      *" ps "*) ;;
-      *"web python -") cat >/dev/null; [[ "$FAULT" != grant_failure ]] || exit 14;;
-      *"catalyst_release applied")
-        if [[ "$FAULT" == unexpected_schema ]]; then echo '["demo.first"]'; else echo '["demo.first","demo.second"]'; fi ;;
-      *) exit 70;;
-    esac ;;
-  *) exit 71;;
-esac
-""",
-    )
-    _script(
-        profile / "check-rollout",
-        """
-echo "$1" >> "$EVENTS"
-case "$1:$FAULT" in
-  preflight:missing_storage|preflight:missing_publication|serving:readiness_failure) exit 10;;
-esac
-""",
-    )
-    _script(
-        adapters / "predeploy.sh",
-        """
-echo predeploy >> "$EVENTS"
-[[ "$FAULT" != before_commit ]] || exit 11
-touch "$CATALYST_DEPLOY_STATE/first-migration"
-[[ "$FAULT" != partial_commit ]] || exit 12
-if [[ "$FAULT" == uncertain_state ]]; then echo unknown > "$CATALYST_DEPLOY_STATE/current-image"; fi
-""",
-    )
-    _script(
-        profile / "apply.sh",
-        """
-echo "apply:$1" >> "$EVENTS"
-for service in web worker; do
-  echo "start:$service" >> "$EVENTS"
-  [[ "$FAULT" != "${service}_failure" ]] || exit 13
-done
-echo "$1" > "$CATALYST_DEPLOY_STATE/current-image"
-""",
-    )
-    _script(
-        profile / "smoke.sh", 'echo smoke >> "$EVENTS"; [[ "$FAULT" != smoke_failure ]]'
-    )
-    _script(adapters / "receipt.sh", 'echo receipt >> "$EVENTS"')
-    # Exercise the estate's contract, including its request to switch back after
-    # a failed apply or smoke. No host adapter may see that earlier image.
-    _script(
-        profile / "deploy-wrapper.sh",
-        r"""
-previous=$(eval "$DW_CAPTURE_CMD")
-if ! eval "$DW_DEPLOY_CMD \"\$1\"" || ! eval "$DW_SMOKE_CMD"; then
-    echo revert-request >> "$EVENTS"
-    eval "$DW_DEPLOY_CMD \"\$previous\"" || exit 3
-    exit 4
-fi
-""",
-    )
-    env = {
-        "PATH": str(tools) + os.pathsep + os.environ["PATH"],
-        "CATALYST_STACK_ENV": "production",
-        "CATALYST_COMPOSE_PROJECT": "isolated-rollout",
-        "CATALYST_COMPOSE_FILE": str(tmp_path / "fixture.yaml"),
-        "CATALYST_EXPECTED_COMMIT": REVISION,
-        "CATALYST_PREVIOUS_IMAGE": PREVIOUS,
-        "CATALYST_RELEASE_DIR": str(profile),
-        "CATALYST_DEPLOY_STATE": str(state),
-        "DW_STATE_DIR": str(wrapper),
-        "CATALYST_DEPLOY_ID": "test-release",
-        "CATALYST_RELEASE_LOCK": str(tmp_path / "release.lock"),
-        "EVENTS": str(state / "events"),
-    }
-
-    def run(fault, command="run"):
-        result = subprocess.run(
-            ["bash", str(entry), command, TARGET],
-            env={**env, "FAULT": fault},
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        return result, (state / "events").read_text().splitlines()
-
-    return run, state, wrapper
+def world(tmp_path):
+    return rehearsal.World(tmp_path / "host")
 
 
-@pytest.mark.parametrize(
-    "fault",
-    (
-        "before_commit",
-        "partial_commit",
-        "grant_failure",
-        "unexpected_schema",
-        "readiness_failure",
-        "worker_failure",
-        "web_failure",
-        "missing_publication",
-        "missing_storage",
-        "wrong_image",
-        "uncertain_state",
-        "smoke_failure",
-    ),
-)
-def test_production_rollout_holds_at_each_failure(rollout, fault):
-    run, state, wrapper = rollout
-    result, events = run(fault)
-    assert result.returncode != 0
-    assert (wrapper / "HOLD").exists()
-    assert (wrapper / "production-transition").read_text().splitlines() == [
-        "test-release",
-        REVISION,
-        TARGET,
-    ]
-    assert "receipt" not in events
-    assert f"apply:{PREVIOUS}" not in events
-    if fault in {"wrong_image", "missing_storage", "missing_publication"}:
-        assert "predeploy" not in events and "stop" not in events
-    else:
-        assert events[-1] == "stop"
-        assert (state / "first-migration").exists() == (fault != "before_commit")
-    if fault in {"worker_failure", "web_failure", "smoke_failure"}:
-        assert "revert-request" in events
-    if fault in {
-        "before_commit",
-        "partial_commit",
-        "grant_failure",
-        "unexpected_schema",
-        "uncertain_state",
-    }:
-        assert f"apply:{TARGET}" not in events
+@pytest.fixture(scope="module")
+def rehearsed():
+    """Every rehearsal case, run once and eight at a time (each is its own synthetic host and process tree); the
+    parametrized tests below read their own case's outcome."""
+    return rehearsal.run_all(jobs=8)
 
 
-def test_complete_rollout_releases_its_pending_record(rollout):
-    run, state, wrapper = rollout
-    result, events = run("none")
-    assert result.returncode == 0, result.stderr
-    assert events == [
-        "preflight",
+@pytest.mark.parametrize("fault", STAGE_FAULTS)
+def test_production_rollout_holds_at_each_failure(rehearsed, fault):
+    assert rehearsed[fault] == []
+
+
+def test_complete_rollout_releases_its_pending_record(world):
+    problems, result = rehearsal.control(world)
+    assert problems == [], problems
+    assert result.events == [
         "stop",
-        "fenced",
         "predeploy",
-        "migrated",
-        "before-start",
         f"apply:{TARGET}",
         "start:web",
         "start:worker",
         "smoke",
-        "serving",
         "receipt",
     ]
-    assert (state / "current-image").read_text().strip() == TARGET
-    assert not (wrapper / "HOLD").exists()
-    assert not (wrapper / "production-transition").exists()
-
-
-def test_interrupted_release_requires_forward_reconciliation(rollout):
-    run, _, wrapper = rollout
-    (wrapper / "production-transition").write_text("previous-interrupted-operation")
-    result, events = run("none")
-    assert result.returncode != 0 and not events
+    assert [
+        line for line in result.stdout.splitlines() if line.startswith("check-rollout:")
+    ] == [
+        f"check-rollout: {stage} ok"
+        for stage in ("preflight", "fenced", "migrated", "before-start", "serving")
+    ]
+    assert (world.state / "current-image").read_text().strip() == TARGET
+    assert not (world.wrapper / "HOLD").exists()
+    assert not (world.wrapper / "production-transition").exists()
+    baseline = (world.wrapper / "rollout-baseline.json").read_text()
     assert (
-        wrapper / "production-transition"
+        "effectful_done" in baseline and "@" not in baseline
+    )  # the fenced counts the serving check compares
+
+
+@pytest.mark.parametrize(
+    "variation", [name for name in rehearsal.CONTROLS if name != "none"]
+)
+def test_production_rollout_completes_under_each_approved_variation(world, variation):
+    """The refusals above mean something only if the same checks pass on approved facts: signed publication, an owner-
+    approved activation, an accepted uncertain-effect reconciliation and an allow-listed health anomaly."""
+    problems, _ = rehearsal.control(world, variation)
+    assert problems == [], problems
+
+
+def test_interrupted_release_requires_forward_reconciliation(world):
+    world.prepare()
+    (world.wrapper / "production-transition").write_text(
+        "previous-interrupted-operation"
+    )
+    result = world.run("none")
+    assert result.returncode != 0 and not result.events
+    assert (
+        world.wrapper / "production-transition"
     ).read_text() == "previous-interrupted-operation"
     # A matching pending identity can survive an interruption before grants
     # are verified. Replaying the standalone apply hook must still refuse.
-    (wrapper / "production-transition").write_text(
+    (world.wrapper / "production-transition").write_text(
         "\n".join(("test-release", REVISION, TARGET))
     )
-    result, events = run("none", command="apply")
-    assert result.returncode != 0 and not events
+    result = world.run("none", command="apply")
+    assert result.returncode != 0 and not result.events
+
+
+@pytest.mark.parametrize("fault", MANIFEST_FAULTS)
+def test_a_release_manifest_mismatch_is_refused_before_anything_runs(rehearsed, fault):
+    assert rehearsed[fault] == []
+
+
+def test_a_generic_success_readback_is_refused_even_when_the_manifest_blesses_it(world):
+    world.prepare("generic_success_readback")
+    stand_in = (world.release / "check-rollout").read_bytes()
+    assert stand_in != (world.production / "check-rollout").read_bytes()
+    manifest = (world.release / "MANIFEST.sha256").read_text()
+    assert (
+        f"{rehearsal._sha(stand_in)}  check-rollout" in manifest
+    )  # the manifest really lists the stand-in
+    result = world.run("none")
+    assert result.returncode != 0 and result.events == []
+    assert "readback_is_not_the_reviewed_program" in result.stderr
+    assert (
+        not (world.wrapper / "production-transition").exists()
+        and not (world.wrapper / "HOLD").exists()
+    )
+
+
+def test_the_apply_hook_authenticates_the_release_too(world):
+    """The estate wrapper calls the hook after the first run: an input changed in between is refused there as well."""
+    world.prepare("release_program_tampered")
+    (world.wrapper / "production-transition").write_text(
+        "\n".join(("test-release", REVISION, TARGET))
+    )
+    result = world.run("none", command="apply")
+    assert result.returncode != 0 and result.events == []
+    assert "apply.sh_differs_from_the_manifest" in result.stderr
+
+
+def test_the_readback_refuses_to_run_outside_the_guarded_transition(world):
+    world.prepare()
+    env = {
+        key: value
+        for key, value in world.env.items()
+        if key != "CATALYST_ROLLOUT_ADAPTERS"
+    }
+    result = subprocess.run(
+        ["bash", str(world.release / "check-rollout"), "preflight", TARGET],
+        env={**env, "FAULT": "none"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode != 0 and "ok" not in result.stdout
+    assert world.read_json(
+        "readback-fence.json"
+    )  # fixtures untouched; nothing was observed
+
+
+def test_every_stage_and_every_refusal_code_has_a_rehearsed_fault():
+    source = (ROOT / "deploy" / "production" / "check-rollout").read_text()
+    codes = set(re.findall(r'bad\("([a-z_]+)"\)', source))
+    codes |= {
+        code for code in re.findall(r'bad\(f"([a-z_{}]+)"\)', source) if "{" not in code
+    }
+    rehearsed = {fault.code for fault in rehearsal.FAULTS.values() if fault.code}
+    assert codes - rehearsed - DEFENCE_IN_DEPTH == set(), (
+        "a refusal code has no fault that fires it"
+    )
+    assert DEFENCE_IN_DEPTH <= codes  # the exclusions name real codes
+    assert {fault.reaches for fault in rehearsal.FAULTS.values()} == {
+        *rehearsal.STAGES,
+        "manifest",
+    }
+    manifest = (ROOT / "deploy" / "production" / "guarded-rollout.sh").read_text()
+    assert {c for c in re.findall(r'refuse\("([a-z_]+)"\)', manifest)} <= {
+        re.sub(r"^release manifest: ", "", f.code)
+        for f in rehearsal.FAULTS.values()
+        if f.code
+    } | {
+        "missing_input",
+        "manifest_line_invalid",
+        "readback_not_executable",
+        "input_not_protected",
+    }
+
+
+def test_the_guarded_rollout_has_no_old_restart_path_and_runs_the_readback_at_all_five_stages():
+    script = (ROOT / "deploy" / "production" / "guarded-rollout.sh").read_text()
+    for stage in ("preflight", "fenced", "migrated", "before-start", "serving"):
+        assert f'"$release/check-rollout" {stage} "$target"' in script
+    assert "rollout.sh" not in script.replace("guarded-rollout.sh", "").replace(
+        "check-rollout", ""
+    )
+
+
+# ---- scripts/rollout_drill.sh: dev box only ---------------------------------------------------------------------------
+def drill(
+    tmp_path,
+    *args,
+    env=None,
+    context="default",
+    endpoint="unix:///var/run/docker.sock",
+    name=None,
+    project_ids="",
+    volume=False,
+):
+    fake = tmp_path / "docker"
+    fake.write_text(f"""#!/bin/sh
+case "$*" in
+  "context show") echo "{context}" ;;
+  "context inspect"*) echo "{endpoint}" ;;
+  "info --format"*) echo "{name or os.uname().nodename}" ;;
+  *"label=com.docker.compose.project=catalyst-production"*) printf '%s' "{project_ids}" ;;
+  "volume inspect"*) [ {"0" if volume else "1"} = 0 ] && exit 0; exit 1 ;;
+esac
+exit 0
+""")
+    fake.chmod(0o755)
+    return subprocess.run(
+        ["bash", str(ROOT / "scripts" / "rollout_drill.sh"), *args],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env={"PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}", **(env or {})},
+    )
+
+
+def test_the_drill_runs_only_on_a_local_daemon_without_the_real_stack_and_without_release_variables(
+    tmp_path,
+):
+    cases = [
+        (
+            {"env": {"DOCKER_CONTEXT": "prod-ssh"}},
+            "DOCKER_CONTEXT names another daemon",
+        ),
+        ({"context": "prod-ssh"}, "the current Docker context is not the default one"),
+        (
+            {"env": {"DOCKER_HOST": "ssh://ops@192.0.2.1"}},
+            "DOCKER_HOST is not the local socket",
+        ),
+        (
+            {"endpoint": "unix:///tmp/forwarded.sock"},
+            "the default context does not use the local socket",
+        ),
+        ({"name": "another-host"}, "the Docker daemon is not this host's"),
+        (
+            {"project_ids": "abc123"},
+            "a catalyst-production project exists on this daemon",
+        ),
+        ({"volume": True}, "the volume catalyst-production-effects exists"),
+        (
+            {"env": {"CATALYST_RELEASE_DIR": "/srv/release"}},
+            "CATALYST_RELEASE_DIR is set in this shell",
+        ),
+        ({"env": {"DW_STATE_DIR": "/srv/state"}}, "DW_STATE_DIR is set in this shell"),
+    ]
+    for kwargs, reason in cases:
+        result = drill(tmp_path, **kwargs)
+        assert result.returncode == 2 and reason in result.stderr, (
+            kwargs,
+            result.stderr,
+        )
+        assert "PASS" not in result.stdout  # nothing was rehearsed
+
+
+def test_the_drill_guards_are_the_staging_checks_production_guards():
+    def block(path, first, last):
+        lines = (ROOT / "scripts" / path).read_text().splitlines()
+        start = next(
+            i for i, line in enumerate(lines) if line.strip().startswith(first)
+        )
+        end = next(i for i, line in enumerate(lines) if last in line)
+        return [
+            line.strip()
+            for line in lines[start : end + 1]
+            if not line.strip().startswith("#")
+        ]
+
+    first = '[ -z "${DOCKER_CONTEXT:-}" ]'
+    last = 'refuse "the volume catalyst-production-effects exists"'
+    assert block("rollout_drill.sh", first, last) == block(
+        "staging_check.sh", first, last
+    )
+
+
+def test_the_drill_rehearses_a_fault_and_the_control_on_a_clean_dev_box(tmp_path):
+    result = drill(tmp_path, "--fault", "window_closed")
+    assert result.returncode == 0 and "PASS window_closed" in result.stdout, (
+        result.stdout + result.stderr
+    )
+    result = drill(tmp_path, "--fault", "none")
+    assert result.returncode == 0 and "PASS none" in result.stdout, (
+        result.stdout + result.stderr
+    )

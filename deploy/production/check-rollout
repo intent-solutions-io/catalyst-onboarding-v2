@@ -1,0 +1,483 @@
+#!/usr/bin/env bash
+# Host readback for the guarded production transition (bead dy7.16.1; see the guarded-rollout runbook beside guarded-rollout.sh). Run by
+# guarded-rollout.sh from the authenticated release directory, never by hand:
+#
+#   check-rollout preflight|fenced|migrated|before-start|serving <content-addressed target image>
+#
+# Everything observable is observed: the host (image label and identity, the serving pointer, running containers,
+# networks, free space and storage identity, the recovery and drill receipts, the Compose definition's digest and its
+# rendered configuration) and the target image's own read-only facts (`manage.py catalyst_release readback`, see
+# config/release_readback.py). The only operator input is rollout-evidence.json, bound to this deploy id, commit and
+# image and authenticated by the release manifest, and it supplies what cannot be observed (window, approvals,
+# expectations); it is compared with observations, never trusted over them. Any refusal, unreadable fact or failed
+# command exits non-zero, which stops the transition. Output is stage names and fixed refusal codes, never data.
+#
+# Fail-closed publication mode (publication_mode "fail_closed", the first release): no publication directory is
+# mounted anywhere, so the onboarding guard finds no receipt and every discovered or held effect waits and then holds,
+# never dispatching on an absent receipt; only the guard's exempt effects (withdrawal and identity confirmations,
+# checklist creation) still send. It needs an owner approval reference bound to this deploy by the evidence file.
+# "signed" requires the commissioned read-only mounts and a trusted directory with no hold marker.
+set -euo pipefail
+umask 077
+self=$(realpath "${BASH_SOURCE[0]}")
+release=$(dirname "$self")
+: "${CATALYST_ROLLOUT_ADAPTERS:?run by guarded-rollout.sh}" "${CATALYST_RELEASE_MANIFEST_SHA256:?release manifest digest}"
+: "${CATALYST_RELEASE_DIR:?}" "${DW_STATE_DIR:?}" "${CATALYST_DEPLOY_ID:?}" "${CATALYST_EXPECTED_COMMIT:?}" "${CATALYST_PREVIOUS_IMAGE:?}"
+# shellcheck source=deploy/staging/adapters/lib.sh
+source "$CATALYST_ROLLOUT_ADAPTERS/lib.sh"
+stage=${1:?usage: check-rollout preflight|fenced|migrated|before-start|serving <image>}
+target=${2:?usage: check-rollout <stage> <image>}
+case "$stage" in preflight | fenced | migrated | before-start | serving) ;; *) fail "unknown stage" ;; esac
+valid_ref "$target" || fail "invalid image reference"
+[[ "$release" == "$(realpath "$CATALYST_RELEASE_DIR")" ]] || fail "readback is not the authenticated release's"
+obs=$(mktemp -d)
+trap 'rm -rf "$obs"' EXIT
+sha() { sha256sum -- "$1" | cut -d' ' -f1; }
+
+# The evidence is the file the manifest names, copied once and hashed as copied.
+manifest="$release/MANIFEST.sha256"
+[[ -f "$manifest" && ! -L "$manifest" && "$(sha "$manifest")" == "$CATALYST_RELEASE_MANIFEST_SHA256" ]] || fail "release manifest differs from the authenticated digest"
+cp -- "$release/rollout-evidence.json" "$obs/evidence.json"
+want=$(awk '$2 == "rollout-evidence.json" { print $1 }' "$manifest")
+[[ "$want" =~ ^[0-9a-f]{64}$ && "$(sha "$obs/evidence.json")" == "$want" ]] || fail "rollout evidence differs from the release manifest"
+
+# ---- host observations: each one a command whose failure is a refusal --------------------------------------------
+observe_common() {
+  CATALYST_IMAGE="$target" compose config --format json | python3 -I -c '
+import json, sys
+config = json.load(sys.stdin)
+facts = {}
+for name in ("web", "worker", "fetcher"):
+    service = config["services"][name]
+    facts[name] = {
+        "image": service["image"],
+        "mounts": [
+            {"target": v["target"], "read_only": bool(v.get("read_only")), "type": v.get("type"),
+             "create_host_path": (v.get("bind") or {}).get("create_host_path", True)}
+            for v in service.get("volumes", [])
+        ],
+    }
+json.dump(facts, sys.stdout)
+' > "$obs/config.json"
+  sha "$CATALYST_COMPOSE_FILE" > "$obs/compose_sha"
+  cat -- "$POINTER" > "$obs/pointer"
+}
+observe_running() {
+  compose ps --status running --format '{{.Service}} {{.Image}}' > "$obs/running"
+}
+observe_fence() {
+  compose ps --status running --services worker fetcher web > "$obs/workload"
+  for network in mail fetch egress; do
+    docker ps --filter "network=${CATALYST_COMPOSE_PROJECT}_${network}" --format '{{.Label "com.docker.compose.service"}}' > "$obs/net-$network"
+  done
+}
+readback_run() {  # a one-off web container: backend network only, no mail and no provider route
+  CATALYST_IMAGE="$target" compose run --rm --no-deps -T web python manage.py catalyst_release readback "$1" > "$obs/readback-$1.json" \
+    || fail "readback $1 failed"
+}
+readback_exec() {  # in the serving worker, which holds the heartbeat
+  compose exec -T worker python manage.py catalyst_release readback "$1" > "$obs/readback-$1.json" || fail "readback $1 failed"
+}
+
+case "$stage" in
+  preflight)
+    image_label "$target" > "$obs/label"
+    docker image inspect --format '{{.Id}} {{join .RepoDigests " "}}' "$target" > "$obs/image_ids"
+    observe_common
+    observe_running
+    storage=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["storage"]["path"])' "$obs/evidence.json") || fail "evidence names no storage path"
+    [[ "$storage" == /* ]] || fail "storage path must be absolute"
+    df --output=source,avail -B1 -- "$storage" > "$obs/df"
+    : "${CATALYST_BACKUP_RECEIPTS:?backup receipts directory}" "${CATALYST_DRILL_RECEIPTS:?restore-drill receipts directory}"
+    python3 -I "$CATALYST_ROLLOUT_ADAPTERS/health_receipts.py" backup "$CATALYST_BACKUP_RECEIPTS" && echo 1 > "$obs/backup_ok" || echo 0 > "$obs/backup_ok"
+    python3 -I "$CATALYST_ROLLOUT_ADAPTERS/health_receipts.py" drill "$CATALYST_DRILL_RECEIPTS" && echo 1 > "$obs/drill_ok" || echo 0 > "$obs/drill_ok"
+    readback_run fence
+    readback_run publication
+    ;;
+  fenced)
+    observe_fence
+    readback_run effects
+    readback_run fence
+    cp -- "$DW_STATE_DIR/production-transition" "$obs/pending"
+    [[ ! -e "$DW_STATE_DIR/HOLD" ]] || fail "estate HOLD present"
+    ;;
+  migrated)
+    observe_common
+    readback_run roles
+    readback_run custody
+    CATALYST_IMAGE="$target" compose run --rm --no-deps -T web python manage.py catalyst_release receipt > "$obs/receipt.json"
+    applied=$(CATALYST_IMAGE="$target" compose run --rm --no-deps -T web python manage.py catalyst_release applied)
+    known=$(in_image "$target" known)
+    recorded=$(recorded_forward_only)
+    in_image "$target" blockers "$applied" "$known" "$recorded" > "$obs/blockers"
+    ;;
+  before-start)
+    observe_common
+    observe_fence
+    readback_run fence
+    readback_run publication
+    cp -- "$DW_STATE_DIR/production-transition" "$obs/pending"
+    ;;
+  serving)
+    observe_common
+    observe_running
+    readback_exec serving
+    readback_exec effects
+    readback_exec publication
+    ;;
+esac
+
+# ---- judgement: facts only, fixed refusal codes -------------------------------------------------------------------
+python3 -I - "$stage" "$obs" "$target" "$DW_STATE_DIR" <<'PYTHON'
+import hashlib
+import json
+import os
+import re
+import sys
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+stage, obs, target, state = sys.argv[1], Path(sys.argv[2]), sys.argv[3], Path(sys.argv[4])
+env = os.environ
+identity = [env["CATALYST_DEPLOY_ID"], env["CATALYST_EXPECTED_COMMIT"], target]
+problems = []
+PUBLICATION = "/run/catalyst/onboarding-reconciliation"
+REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/#-]{2,119}")
+CODE = re.compile(r"[a-z_]+\.[a-z_]+")
+HEX64 = re.compile(r"[0-9a-f]{64}")
+ROLE_FLAGS = ("rolsuper", "rolcreaterole", "rolcreatedb", "rolbypassrls", "rolreplication")
+ROLE_KEYS = {"owner", "app", "retention", "backup", "fetcher", "source"}
+CONTRACT = {
+    "app_not_owner_member", "app_not_retention_member", "app_no_schema_create", "retention_reads_review_facts",
+    "app_cannot_read_review_facts", "retention_cannot_update_review_facts", "app_reads_erasure_scope",
+    "app_cannot_write_erasure_scope", "retention_cannot_write_erasure_decision",
+}
+# The fences this release knows, each with its off value. The target's readback must name exactly these.
+OFF = {
+    "activations": {
+        "CATALYST_REPLY_INTERPRETATION_ACTIVATION": 0, "CATALYST_AGENT_CORRESPONDENCE_ACTIVATION": 0,
+        "CATALYST_ASSESSMENT_LIVE_ACTIVATION": 0, "CATALYST_ROUTINE_ADVANCE_ACTIVATION": 0,
+    },
+    "switches": {
+        "CATALYST_COMMUNITY_GRANTS_ENABLED": False, "CATALYST_HOLD_NOTICE_ENABLED": False,
+        "CATALYST_ITEM_RESOLVER_ENABLED": False, "CATALYST_MAIL_TAKEOVER": False,
+    },
+    "modes": {
+        "CATALYST_AGREEMENT_COUNTERSIGN": "manual", "CATALYST_RELEASE_MODE": "owner",
+        "CATALYST_INTAKE_MODE": "invitation", "CATALYST_PROVISIONING_CREDENTIAL_MODE": "set_your_own",
+    },
+}
+
+
+def bad(code):
+    if code not in problems:
+        problems.append(code)
+
+
+def load(name):
+    try:
+        value = json.loads((obs / name).read_text())
+    except (OSError, ValueError):
+        bad(f"unreadable_{name.removesuffix('.json')}")
+        return {}
+    if not isinstance(value, dict):
+        bad(f"unreadable_{name.removesuffix('.json')}")
+        return {}
+    return value
+
+
+def text(name):
+    return (obs / name).read_text().strip()
+
+
+def number(value):
+    return type(value) is int and value >= 0
+
+
+def parse_time(value):
+    try:
+        return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return None
+
+
+def judge_evidence(ev):
+    if ev.get("schema") != "catalyst-rollout-evidence.v1":
+        bad("evidence_schema")
+    for key, expected in (("deploy_id", identity[0]), ("commit", identity[1]), ("target", target),
+                          ("previous", env["CATALYST_PREVIOUS_IMAGE"])):
+        if ev.get(key) != expected:
+            bad("evidence_not_bound_to_this_release")
+    for key in ("recovery_point_ref", "restore_drill_ref", "rehearsal_ref"):
+        if not isinstance(ev.get(key), str) or not REF.fullmatch(ev[key]):
+            bad(f"evidence_{key}")
+    storage = ev.get("storage")
+    if not (isinstance(storage, dict) and isinstance(storage.get("source"), str) and storage["source"]
+            and isinstance(storage.get("path"), str) and storage["path"].startswith("/")
+            and number(storage.get("min_free_bytes")) and storage["min_free_bytes"] > 0):
+        bad("evidence_storage")
+    if not (isinstance(ev.get("compose_sha256"), str) and HEX64.fullmatch(ev["compose_sha256"])):
+        bad("evidence_compose_sha256")
+    if ev.get("publication_mode") not in ("fail_closed", "signed"):
+        bad("evidence_publication_mode")
+    approved = ev.get("activations_approved")
+    if not isinstance(approved, dict):
+        bad("evidence_activations_approved")
+    allow = ev.get("anomaly_allow_list")
+    if not (isinstance(allow, list) and all(isinstance(c, str) and CODE.fullmatch(c) for c in allow)):
+        bad("evidence_anomaly_allow_list")
+    unc = ev.get("accepted_uncertain")
+    if not (isinstance(unc, dict) and number(unc.get("count")) and isinstance(unc.get("ref"), str)
+            and (unc["count"] == 0 or REF.fullmatch(unc["ref"]))):
+        bad("evidence_accepted_uncertain")
+    if ev.get("publication_mode") == "fail_closed" and not (
+            isinstance(ev.get("owner_approval_ref"), str) and REF.fullmatch(ev["owner_approval_ref"])):
+        bad("fail_closed_needs_owner_approval")
+    window = ev.get("window") if isinstance(ev.get("window"), dict) else {}
+    start, end = parse_time(window.get("start")), parse_time(window.get("end"))
+    if not (start and end and start < end):
+        bad("evidence_window")
+    elif stage != "serving" and not start <= datetime.now(timezone.utc) <= end:
+        bad("outside_maintenance_window")
+
+
+def image_digest(ref):
+    return ref.rsplit("@", 1)[-1]
+
+
+def judge_images(config):
+    for name in ("web", "worker", "fetcher"):
+        if config.get(name, {}).get("image") != target:
+            bad(f"{name}_image_is_not_the_target")
+
+
+def judge_publication(ev, config, publication):
+    mode = ev.get("publication_mode")
+    judge_images(config)
+    mounted = {n: [m for m in config.get(n, {}).get("mounts", []) if m["target"] == PUBLICATION]
+               for n in ("web", "worker", "fetcher")}
+    if mode == "fail_closed":
+        if any(mounted.values()) or publication.get("directory_present") is not False:
+            bad("publication_present_in_fail_closed_mode")
+    elif mode == "signed":
+        exact = [m for m in (*mounted["web"], *mounted["worker"])
+                 if m["read_only"] and m["type"] == "bind" and m["create_host_path"] is False]
+        if len(mounted["web"]) != 1 or len(mounted["worker"]) != 1 or len(exact) != 2 or mounted["fetcher"]:
+            bad("publication_mounts_not_read_only_in_web_and_worker")
+        if not (publication.get("directory_present") is True and publication.get("trusted") is True
+                and publication.get("hold_marker") is False and publication.get("guard_hold") is False):
+            bad("publication_directory_untrusted_or_held")
+
+
+def judge_fence(ev, fence):
+    approved = ev.get("activations_approved") if isinstance(ev.get("activations_approved"), dict) else {}
+    seen = set()
+    for group, defaults in OFF.items():
+        observed = fence.get(group)
+        if not isinstance(observed, dict) or set(observed) != set(defaults):
+            bad("fence_names_differ_from_this_review")
+            continue
+        for name, off in defaults.items():
+            seen.add(name)
+            want = approved.get(name, off)
+            if type(observed[name]) is not type(off) or observed[name] != want:
+                bad("activation_differs_from_the_approved_set")
+    if set(approved) - seen:
+        bad("approved_activation_is_unknown")
+    if fence.get("restore_hold") is not False:
+        bad("restore_hold_in_force")
+
+
+def judge_fenced_processes():
+    if text("workload"):
+        bad("serving_processes_running")
+    if text("net-mail"):
+        bad("mail_network_attached")
+    for name in ("fetch", "egress"):
+        if set(text(f"net-{name}").split()) - {"egress"}:
+            bad("provider_network_attached")
+
+
+def baseline_path():
+    return state / "rollout-baseline.json"
+
+
+def read_baseline():
+    try:
+        value = json.loads(baseline_path().read_text())
+    except (OSError, ValueError):
+        bad("baseline_missing")
+        return {}
+    if not isinstance(value, dict) or value.get("identity") != identity:
+        bad("baseline_not_this_release")
+        return {}
+    return value
+
+
+def write_baseline(value):
+    handle, name = tempfile.mkstemp(dir=state, prefix=".rollout-baseline.")
+    with os.fdopen(handle, "w") as out:
+        json.dump({"identity": identity, **value}, out, sort_keys=True)
+        out.flush()
+        os.fsync(out.fileno())
+    os.replace(name, baseline_path())
+
+
+ev = json.loads((obs / "evidence.json").read_text())
+if not isinstance(ev, dict):
+    ev = {}
+judge_evidence(ev)
+
+if stage == "preflight":
+    if text("label") != identity[1]:
+        bad("image_revision_label_differs")
+    if target not in text("image_ids").split():
+        bad("image_is_not_the_target")
+    if text("pointer") != env["CATALYST_PREVIOUS_IMAGE"]:
+        bad("pointer_is_not_the_baseline")
+    lines = [line.split() for line in text("running").splitlines()]
+    if any(len(line) != 2 or image_digest(line[1]) != image_digest(env["CATALYST_PREVIOUS_IMAGE"]) for line in lines):
+        bad("running_image_is_not_the_baseline")
+    if {line[0] for line in lines if len(line) == 2} < {"web", "worker"}:
+        bad("baseline_stack_not_serving")
+    df = text("df").splitlines()
+    fields = df[-1].split() if len(df) >= 2 else []
+    storage = ev.get("storage") if isinstance(ev.get("storage"), dict) else {}
+    if len(fields) != 2 or not fields[1].isdigit():
+        bad("storage_unreadable")
+    else:
+        if fields[0] != storage.get("source"):
+            bad("storage_identity_differs")
+        if int(fields[1]) < (storage.get("min_free_bytes") or 1 << 62):
+            bad("storage_capacity_low")
+    if text("backup_ok") != "1":
+        bad("recovery_receipt_stale_or_missing")
+    if text("drill_ok") != "1":
+        bad("restore_drill_receipt_stale_or_missing")
+    if text("compose_sha") != ev.get("compose_sha256"):
+        bad("compose_definition_differs")
+    judge_fence(ev, load("readback-fence.json"))
+    judge_publication(ev, load("config.json"), load("readback-publication.json"))
+    if not problems:
+        write_baseline({"compose_sha256": text("compose_sha")})
+
+elif stage == "fenced":
+    judge_fenced_processes()
+    if text("pending").splitlines() != identity:
+        bad("pending_record_is_not_this_release")
+    judge_fence(ev, load("readback-fence.json"))
+    effects = load("readback-effects.json")
+    ledger, journal = effects.get("ledger", {}), effects.get("journal", {})
+    if not all(number(ledger.get(k)) for k in ("rows", "running_live_lease", "running_expired_lease", "uncertain",
+                                                 "effectful_done")):
+        bad("ledger_facts_unreadable")
+    else:
+        if ledger["running_live_lease"] or ledger["running_expired_lease"]:
+            bad("in_flight_actions_not_reconciled")
+        unc = ev.get("accepted_uncertain") if isinstance(ev.get("accepted_uncertain"), dict) else {}
+        if ledger["uncertain"] != unc.get("count"):
+            bad("uncertain_effects_differ_from_the_accepted_reconciliation")
+    if not (journal.get("configured") is True and journal.get("readable") is True and number(journal.get("seq"))
+            and isinstance(journal.get("hash"), str) and HEX64.fullmatch(journal["hash"])):
+        bad("effect_journal_unreadable")
+    baseline = read_baseline()
+    if baseline and not problems:
+        write_baseline({**{k: v for k, v in baseline.items() if k != "identity"},
+                        "ledger": {k: ledger[k] for k in ("rows", "effectful_done", "uncertain")},
+                        "journal": {"seq": journal["seq"], "hash": journal["hash"]}})
+
+elif stage == "migrated":
+    roles = load("readback-roles.json")
+    found = roles.get("roles", {})
+    if set(found) != ROLE_KEYS or not all(isinstance(v, dict) and v.get("exists") is True for v in found.values()):
+        bad("database_role_missing")
+    else:
+        for key, value in found.items():
+            if key != "owner" and any(value.get(flag) is not False for flag in ROLE_FLAGS):
+                bad("database_role_has_an_elevated_attribute")
+        if any(roles.get("member_of", {}).get(key) for key in ROLE_KEYS - {"owner"}):
+            bad("database_role_inherits_another_catalyst_role")
+        contract = roles.get("contract", {})
+        if set(contract) != CONTRACT or not all(v is True for v in contract.values()):
+            bad("runtime_or_retention_grants_differ")
+        if roles.get("current_user_is_app") is not True:
+            bad("readback_not_run_as_the_runtime_role")
+        source = roles.get("source", {})
+        if not (number(source.get("readable_tables")) and source["readable_tables"] > 0
+                and source.get("writable_tables") == 0 and source.get("schema_create") is False):
+            bad("source_role_grants_differ")
+    custody = load("readback-custody.json")
+    allow = set(ev.get("anomaly_allow_list") if isinstance(ev.get("anomaly_allow_list"), list) else [])
+    if not isinstance(custody.get("anomalies"), list) or set(custody["anomalies"]) - allow:
+        bad("custody_or_journal_anomaly")
+    receipt = load("receipt.json")
+    if receipt.get("commit") != identity[1]:
+        bad("target_commit_differs")
+    if receipt.get("migrations_pending") != 0:
+        bad("migrations_pending")
+    if text("blockers"):
+        bad("forward_only_migration_blocks_the_baseline")
+    if text("pointer") != env["CATALYST_PREVIOUS_IMAGE"]:
+        bad("pointer_changed")
+    if text("compose_sha") != read_baseline().get("compose_sha256"):
+        bad("compose_definition_changed_during_migration")
+    judge_images(load("config.json"))
+
+elif stage == "before-start":
+    judge_fenced_processes()
+    if text("pending").splitlines() != identity:
+        bad("pending_record_is_not_this_release")
+    judge_fence(ev, load("readback-fence.json"))
+    judge_publication(ev, load("config.json"), load("readback-publication.json"))
+    if text("compose_sha") != read_baseline().get("compose_sha256"):
+        bad("compose_definition_changed_during_migration")
+
+elif stage == "serving":
+    if text("pointer") != target:
+        bad("pointer_is_not_the_target")
+    lines = [line.split() for line in text("running").splitlines()]
+    if any(len(line) != 2 or image_digest(line[1]) != image_digest(target) for line in lines):
+        bad("running_image_is_not_the_target")
+    services = [line[0] for line in lines if len(line) == 2]
+    if services.count("worker") != 1:
+        bad("not_exactly_one_worker")
+    if not services.count("web") or services.count("fetcher") > 1:
+        bad("web_or_fetcher_count")
+    serving = load("readback-serving.json")
+    receipt = serving.get("receipt", {})
+    if receipt.get("commit") != identity[1]:
+        bad("serving_commit_differs")
+    if receipt.get("migrations_pending") != 0:
+        bad("migrations_pending")
+    heartbeat = serving.get("heartbeat", {})
+    if not (heartbeat.get("configured") is True and number(heartbeat.get("age_seconds"))):
+        bad("worker_heartbeat_missing")
+    allow = set(ev.get("anomaly_allow_list") if isinstance(ev.get("anomaly_allow_list"), list) else [])
+    anomalies = serving.get("anomalies")
+    if not isinstance(anomalies, list) or set(anomalies) - allow:
+        bad("health_anomaly_not_on_the_allow_list")
+    baseline = read_baseline()
+    effects = load("readback-effects.json")
+    ledger, journal = effects.get("ledger", {}), effects.get("journal", {})
+    base_ledger, base_journal = baseline.get("ledger", {}), baseline.get("journal", {})
+    counted = ("rows", "effectful_done", "uncertain")
+    if not all(number(ledger.get(k)) and number(base_ledger.get(k)) for k in counted):
+        bad("ledger_facts_unreadable")
+    else:
+        if ledger["effectful_done"] != base_ledger["effectful_done"]:
+            bad("an_applicant_effect_completed_since_the_fence")
+        if ledger["rows"] < base_ledger["rows"]:
+            bad("ledger_rows_disappeared")
+        if ledger["uncertain"] > base_ledger["uncertain"]:
+            bad("a_new_uncertain_effect")
+    if not (journal.get("readable") is True and {k: journal.get(k) for k in ("seq", "hash")} == base_journal):
+        bad("effect_journal_head_moved")
+    publication = load("readback-publication.json")
+    judge_publication(ev, load("config.json"), publication)
+
+if problems:
+    print(f"check-rollout: {stage} refused: {' '.join(sorted(problems))}", file=sys.stderr)
+    raise SystemExit(1)
+print(f"check-rollout: {stage} ok")
+PYTHON
