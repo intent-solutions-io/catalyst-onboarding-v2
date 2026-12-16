@@ -51,7 +51,11 @@ filesystem root to belong to root and be writable by nobody else; the invoking u
 not count as an owner. It requires the readback beside the script to hash as the
 manifest's `check-rollout`, so a manifest cannot bless a stand-in readback that always
 succeeds. Finally it writes the same verified bytes into a private directory (mode 0700,
-removed when the run ends) laid out as the repository is. Everything after that is
+removed when the run ends) laid out as the repository is. That directory is made directly
+inside `/run`, which belongs to root, never under `TMPDIR` or the working directory; the
+program refuses (`private_directory_not_pinned`, `private_directory_missing`) unless the
+directory is a real directory of the running owner, closed to everyone else, whose parent is
+that protected base. Everything after that is
 sourced or run from the private copy: the adapters, the reviewed code they import, the
 readback, `apply.sh`, `smoke.sh`, `deploy-wrapper.sh` and the evidence. Nothing can
 change between the check and the use. The apply hook, which the estate wrapper calls
@@ -87,7 +91,9 @@ transition.
 **Uncertain effects.** The fenced stage counts, and the serving stage compares by
 identity, every place an attempt that may have left the process is recorded as not yet
 known: ledger rows in `uncertain`; agreement-envelope, mailbox-provisioning and outbound
-mail attempts still `sending`; credential rounds left `*_uncertain` or
+mail attempts still `sending` (an outbound attempt whose ledger action is running under a
+live lease is a send in flight, an exempt confirmation the serving worker is making now,
+and is not counted; an expired lease or any other ledger state is); credential rounds left `*_uncertain` or
 `invitation_sending`; and journal records begun and not done (a countersignature, an
 erasure intent). `accepted_uncertain.count` in the evidence is the total across these
 sources. A set larger than 500 per source is refused, never truncated. A table this
@@ -96,12 +102,17 @@ release does not have holds no rows.
 **What finished since the fence.** The effects readback takes the baseline and
 classifies every ledger row that is newer than the fenced highest id or last changed at
 or after the fenced database time and is `done` or `failed`: a handler kind is exactly one
-of local (reads, sweeps), guarded (an effect the onboarding guard governs: discovered or
-held), exempt, unguarded (effects the guard never holds: filing, custody, cancellation,
-revocation, the CRM projection, the owner's recorded admission) or a message send, which
-is classified by what it carries (an address-change confirmation is exempt; a question,
-reminder, receipt, decline, staff reply and every other message is guarded). A kind
-nobody classified is guarded. In `fail_closed` mode serving refuses any guarded row that
+of local (reads, sweeps), deciding, guarded, exempt, unguarded (effects the guard never
+holds: filing, custody, cancellation, revocation, the CRM projection, the owner's recorded
+admission) or a message send, which is classified by what it carries (an address-change
+confirmation is exempt; a question, reminder, receipt, decline, staff reply and every
+other message is guarded). A deciding kind (`coordinate_case`, `agent_reply`,
+`routine_advance`, `run_assessment`, `start_evidence_collection` and the other handlers
+whose class has no provider effect of its own) decides and queues: it can finish `done`
+on a pass that did nothing, so its `done` row is allowed, and what it queued is a row of
+its own kind, judged there. A guarded kind is one whose handler class itself sends,
+creates or distributes behind the onboarding guard; both classes are derived from the
+effect registry by tests. A kind nobody classified is guarded. In `fail_closed` mode serving refuses any guarded row that
 completed (`guarded_effect_completed_since_the_fence`) or failed
 (`guarded_effect_failed_since_the_fence`); the exempt four and everything unguarded are
 allowed and reported. The per-kind counts are printed (`observed completed since the
@@ -110,10 +121,16 @@ In `signed` mode the guard decides on receipts, so a guarded completion is the g
 own work: it is reported and not refused. The journal check is the same in both modes:
 the baseline's identity, position and hash must be in the current chain
 (`journal.verify_anchor`), and the kinds appended since may be only the expected ones
-(model usage, reminders and approvals the ledger queues, staff and pause records, and the
-begun marker of a send or an address change; a countersignature, community effect,
-erasure, closure or restore marker is refused). A journal that is not the fenced one is
-refused; a journal that merely advanced is not.
+(the kinds staff write on the live web: item resolutions, role changes, message
+confirmations, withdrawals, uncertain-send decisions, reply-link outcomes, community
+revocations and restrictions, address changes and model usage; the kinds the allowed
+handlers write: pauses, approvals, queued reminders, community effects, mail erasures,
+application closures and access revocations; and the begun marker of a send. A test
+derives the list from the effect registry, so the two cannot disagree. A countersignature,
+a custody record, an erasure record and a restore or repair marker are refused). A journal
+that was empty at the fence is fenced at the genesis hash with no identity and may gain
+its `genesis` entry; in any other journal a `genesis` entry is refused. A journal that is
+not the fenced one is refused; a journal that merely advanced is not.
 
 **Publication modes.** `fail_closed` (the first release) mounts no publication
 directory anywhere. The check refuses any mount, in any service of the Compose project,
@@ -183,7 +200,9 @@ verification is never run. `tests/test_or04_rollout.py` runs the same rehearsal.
 unprivileged user cannot own files as root, so the rehearsal builds its host under
 `/tmp` in a directory named `rollout-rehearsal-*` and sets
 `CATALYST_ROLLOUT_REHEARSAL` to its own user id; the guard accepts that only for such
-a host, and a fault proves it refuses the same inputs without it.
+a host whose directory also holds the estate state directory (`DW_STATE_DIR`) and the
+Compose definition (`CATALYST_COMPOSE_FILE`), the private tree is then made in that host
+directory, and a fault proves each refusal, the same inputs without it included.
 
 ## Private release builder
 
@@ -197,5 +216,6 @@ The private release builder must ship, with the three native programs
 every one of those is owned by root, mode 755 for programs and 644 otherwise, in
 directories owned by root and not writable by group or others up to `/`. The manifest
 lists all of them (see above); `check-rollout` and `guarded-rollout.sh` must be the
-same bytes in the checkout and the release. `deploy-wrapper.sh` must be self-contained.
+same bytes in the checkout and the release. The release runs as root on a host whose
+`/run` is root's own, as the release lock already requires. `deploy-wrapper.sh` must be self-contained.
 The owner supplies the manifest digest.

@@ -203,8 +203,11 @@ UNCERTAIN_SOURCES = {"ledger", "envelope_attempt", "provisioning_attempt", "outb
 # keeps the two lists equal). Every send is judged through its ledger row; anything else is an effect nobody approved.
 EXPECTED_JOURNAL = {
     "automation_pause", "staff_item_resolved", "staff_role_changed", "question_approved", "staff_message_confirmed",
-    "reminder_queued", "model_usage", "send_begun", "recipient_change",
+    "question_withdrawn", "uncertain_send_decided", "reply_link_outcome", "community_revoked", "community_restricted",
+    "recipient_change", "model_usage", "send_begun", "reminder_queued", "mail_erasure_effect", "community_effect",
+    "application_closed", "access_revocation",
 }
+GENESIS_HASH = "0" * 64
 BUCKETS = ("guarded", "exempt", "allowed")
 
 
@@ -395,6 +398,12 @@ def delta_line(label, groups):
         for bucket in BUCKETS)
 
 
+def baseline_empty_journal(baseline):
+    """True when the journal was empty at the fence: its genesis entry is then the first new entry, not a replacement."""
+    anchor = baseline.get("journal") if isinstance(baseline, dict) else None
+    return isinstance(anchor, dict) and anchor.get("seq") == 0 and anchor.get("hash") == GENESIS_HASH
+
+
 def judge_since_fence(ev, effects, baseline):
     """The serving comparison (W1, W2, W3): what the fenced baseline says about the ledger, the journal and uncertainty."""
     since = effects.get("since") if isinstance(effects.get("since"), dict) else {}
@@ -417,7 +426,8 @@ def judge_since_fence(ev, effects, baseline):
     journal = since.get("journal") if isinstance(since.get("journal"), dict) else {}
     if journal.get("ancestor") is not True or not isinstance(journal.get("new_kinds"), dict):
         bad("effect_journal_not_descended_from_the_fenced_head")
-    elif set(journal["new_kinds"]) - EXPECTED_JOURNAL or not all(number(n) for n in journal["new_kinds"].values()):
+    elif set(journal["new_kinds"]) - (EXPECTED_JOURNAL | ({"genesis"} if baseline_empty_journal(baseline) else set())) \
+            or not all(number(n) for n in journal["new_kinds"].values()):
         bad("unexpected_effect_journal_entry")
     now_sets, base_sets = uncertain_sets(effects), baseline.get("uncertain")
     if now_sets is not None and isinstance(base_sets, dict):
@@ -482,9 +492,13 @@ elif stage == "fenced":
         unc = ev.get("accepted_uncertain") if isinstance(ev.get("accepted_uncertain"), dict) else {}
         if sum(len(found) for found in sets.values()) != unc.get("count"):
             bad("uncertain_effects_differ_from_the_accepted_reconciliation")
-    if not (journal.get("configured") is True and journal.get("readable") is True and number(journal.get("seq"))
-            and journal["seq"] >= 1 and isinstance(journal.get("hash"), str) and HEX64.fullmatch(journal["hash"])
-            and isinstance(journal.get("id"), str) and JOURNAL_ID.fullmatch(journal["id"])):
+    # A journal that holds entries names itself; an empty one (nothing was ever journalled) is fenced at the genesis hash
+    # with no identity, and gains its genesis entry on first use, which the serving stage then expects (M2).
+    named = number(journal.get("seq")) and journal["seq"] >= 1 and isinstance(journal.get("id"), str) \
+        and JOURNAL_ID.fullmatch(journal["id"])
+    empty = journal.get("seq") == 0 and journal.get("id") == "" and journal.get("hash") == GENESIS_HASH
+    if not (journal.get("configured") is True and journal.get("readable") is True and (named or empty)
+            and isinstance(journal.get("hash"), str) and HEX64.fullmatch(journal["hash"])):
         bad("effect_journal_unreadable")
     baseline = read_baseline()
     if baseline and not problems:

@@ -673,6 +673,21 @@ def _wrong_rehearsal_seam(w):
     w.env["CATALYST_ROLLOUT_REHEARSAL"] = "4294967294"
 
 
+def _outside_state_dir(w):
+    w.env["CATALYST_ROLLOUT_REHEARSAL"] = str(os.geteuid())
+    w.env["DW_STATE_DIR"] = "/var/tmp/outside-the-rehearsal-host"
+
+
+def _outside_compose_file(w):
+    w.env["CATALYST_ROLLOUT_REHEARSAL"] = str(os.geteuid())
+    w.env["CATALYST_COMPOSE_FILE"] = "/var/tmp/outside-the-rehearsal-host.yaml"
+
+
+def _mktemp_shim(body):
+    """A `mktemp` ahead of the real one on PATH, to put the private tree where the guard must refuse it (L1)."""
+    return lambda w: _script(w.tools / "mktemp", body)
+
+
 def _open_ancestor(w):
     (w.root / "deploy" / "staging").chmod(
         0o777
@@ -1023,8 +1038,14 @@ FAULTS = {
         "serving",
         "unexpected_effect_journal_entry",
         _serving_since(
-            lambda since: since["journal"]["new_kinds"].update(community_effect=1)
+            lambda since: since["journal"]["new_kinds"].update(agreement_countersign=1)
         ),
+    ),
+    # a genesis entry is the first entry of an empty journal; in a journal that already held entries it is a replacement
+    "genesis_in_a_journal_that_was_not_empty": Fault(
+        "serving",
+        "unexpected_effect_journal_entry",
+        _serving_since(lambda since: since["journal"]["new_kinds"].update(genesis=1)),
     ),
     "effect_facts_missing": Fault(
         "serving",
@@ -1126,6 +1147,34 @@ FAULTS = {
     ),
     "rehearsal_seam_misused": Fault(
         "manifest", "rehearsal_not_permitted", None, _wrong_rehearsal_seam
+    ),
+    # the private tree must be a closed directory of this process's owner directly inside the pinned base
+    "private_tree_outside_the_pinned_base": Fault(
+        "manifest",
+        "private_directory_not_pinned",
+        None,
+        _mktemp_shim(
+            'dir=$(/usr/bin/mktemp -d -p "$ROLLOUT_HOST"); chmod 700 "$dir"; echo "$dir"'
+        ),
+    ),
+    "private_tree_open_to_others": Fault(
+        "manifest",
+        "private_directory_not_pinned",
+        None,
+        _mktemp_shim('dir=$(/usr/bin/mktemp "$@"); chmod 755 "$dir"; echo "$dir"'),
+    ),
+    "private_tree_missing": Fault(
+        "manifest",
+        "private_directory_missing",
+        None,
+        _mktemp_shim('echo "$ROLLOUT_HOST/never-made"'),
+    ),
+    # the seam also requires the estate state directory and the Compose definition to belong to the rehearsal host
+    "rehearsal_state_dir_outside_the_host": Fault(
+        "manifest", "rehearsal_not_permitted", None, _outside_state_dir
+    ),
+    "rehearsal_compose_file_outside_the_host": Fault(
+        "manifest", "rehearsal_not_permitted", None, _outside_compose_file
     ),
     **(
         {}
@@ -1272,6 +1321,46 @@ def _signed_guarded_completion(w):
     )
 
 
+def _hostile_tmpdir(w):
+    """TMPDIR points at a directory the caller controls; the private tree must not be made there (L1)."""
+    hostile = w.root / "hostile-tmp"
+    hostile.mkdir()
+    w.env["TMPDIR"] = str(hostile)
+
+
+def _empty_journal_at_the_fence(w):
+    """Nothing was ever journalled before the fence: it is fenced at the genesis hash with no identity, and the serving
+    release's first entry writes the journal's genesis (M2)."""
+    w.change(
+        "readback-effects.json",
+        lambda e: e["journal"].update(seq=0, hash="0" * 64, id=""),
+    )
+    w.change(
+        "readback-effects.serving.json",
+        lambda e: (
+            e["journal"].update(seq=2, id="journal-synthetic-0001"),
+            e["since"]["journal"].update(new_kinds={"genesis": 1, "send_begun": 1}),
+        ),
+    )
+
+
+def _staff_journal_kinds(w):
+    """The entries staff write on the live web and the allowed handlers write are legitimate in the window (B2)."""
+    w.change(
+        "readback-effects.serving.json",
+        lambda e: e["since"]["journal"]["new_kinds"].update(
+            question_withdrawn=1,
+            uncertain_send_decided=1,
+            reply_link_outcome=2,
+            access_revocation=1,
+            application_closed=1,
+            community_revoked=1,
+            community_effect=1,
+            mail_erasure_effect=1,
+        ),
+    )
+
+
 def _swap_after_verification(w):
     w.env["SWAP_SMOKE"] = (
         "1"  # the apply program swaps smoke.sh in the release directory; the run's copy is verified
@@ -1287,6 +1376,9 @@ CONTROLS = {
     "allow_listed_anomaly": _allowed_anomaly,
     "signed_guarded_completion": _signed_guarded_completion,
     "swap_after_verification_is_ignored": _swap_after_verification,
+    "private_tree_ignores_tmpdir": _hostile_tmpdir,
+    "empty_journal_gains_genesis": _empty_journal_at_the_fence,
+    "staff_and_allowed_journal_entries": _staff_journal_kinds,
 }
 
 
@@ -1318,6 +1410,10 @@ def control(world, variant="none"):
         and b"tampered-smoke" not in (world.release / "smoke.sh").read_bytes()
     ):
         problems.append("the swap never happened, so the control proves nothing")
+    if variant == "private_tree_ignores_tmpdir" and any(
+        (world.root / "hostile-tmp").iterdir()
+    ):
+        problems.append("the private tree was made where TMPDIR points")
     if "observed completed since the fence" not in result.stdout:
         problems.append("the per-kind deltas were not reported")
     return problems, result

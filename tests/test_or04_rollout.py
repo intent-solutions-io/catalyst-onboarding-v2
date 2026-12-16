@@ -388,3 +388,17 @@ def test_the_apply_hook_runs_from_a_fresh_private_copy_and_cleans_it_up(world):
         if (p / "release" / "check-rollout").exists()
     ]
     assert leftovers == []
+
+
+def test_the_private_tree_is_pinned_to_a_protected_base_and_never_follows_tmpdir():
+    """L1: the verified copies are made in /run (the rehearsal host directory in the rehearsal), never wherever TMPDIR
+    or the working directory points; the program checks the directory's parent, owner and mode again before it writes."""
+    script = (ROOT / "deploy" / "production" / "guarded-rollout.sh").read_text()
+    assert 'mktemp -d -p "$private_base" ' in script
+    assert "mktemp -d)" not in script and "mktemp)" not in script
+    assert "private_base=/run" in script
+    assert 'private_base=$(dirname -- "$CATALYST_RELEASE_DIR")' in script
+    program = script.split("<<'PYTHON'")[1].split("\nPYTHON\n")[0]
+    assert 'refuse("private_directory_not_pinned")' in program
+    assert 'refuse("private_directory_missing")' in program
+    assert "TMPDIR" not in program

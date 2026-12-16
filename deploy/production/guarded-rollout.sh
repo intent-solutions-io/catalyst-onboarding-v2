@@ -18,8 +18,11 @@ die() { echo "guarded-rollout: $*" >&2; exit 1; }
 # filesystem root, and every file read must belong to root and be writable by nobody else (the invoking user does not
 # count as an owner). The readback must also be byte-identical to the reviewed check-rollout beside this script, so a
 # manifest cannot be made to bless a stand-in that always succeeds. Codes only on refusal.
-private=$(mktemp -d)
-drop_private() { rm -rf -- "$private"; }
+# The private tree lives in a directory pinned here, never in $TMPDIR or the caller's working directory: /run (root's own)
+# in production, the rehearsal host directory in the rehearsal. The program below checks owner, mode and parent again.
+if [[ -n "${CATALYST_ROLLOUT_REHEARSAL:-}" ]]; then private_base=$(dirname -- "$CATALYST_RELEASE_DIR"); else private_base=/run; fi
+private=$(mktemp -d -p "$private_base" .rollout-private.XXXXXXXXXX 2>/dev/null) || private=
+drop_private() { [[ -z "$private" ]] || rm -rf -- "$private"; }
 trap drop_private EXIT
 python3 -I - "$CATALYST_RELEASE_DIR" "$self" "${CATALYST_RELEASE_MANIFEST_SHA256:-}" "$private" <<'PYTHON' || die "release manifest refused"
 import hashlib
@@ -65,6 +68,12 @@ if rehearsal:
     if (rehearsal != str(os.geteuid()) or os.geteuid() == 0 or host.parent not in (Path("/tmp"), Path("/var/tmp"))
             or not host.name.startswith("rollout-rehearsal-")):
         refuse("rehearsal_not_permitted")
+    # The estate state directory and the Compose definition the run reads and edits belong to that host too: a rehearsal
+    # cannot be pointed at a live path.
+    for variable in ("DW_STATE_DIR", "CATALYST_COMPOSE_FILE"):
+        value = os.environ.get(variable, "")
+        if not value.startswith("/") or host not in Path(os.path.realpath(value)).parents:
+            refuse("rehearsal_not_permitted")
     owner, top = os.geteuid(), host
 
 checked = set()
@@ -110,6 +119,7 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+
 if not re.fullmatch(r"[0-9a-f]{64}", want):
     refuse("digest_not_supplied")
 manifest, _ = read_protected(release / "MANIFEST.sha256")
@@ -136,6 +146,18 @@ if digest(reviewed) != listed["check-rollout"]:
 if not verified["check-rollout"][1] & 0o100:
     refuse("readback_not_executable")
 
+# The private tree is a fresh directory of this process's owner, closed to everyone else, directly inside the pinned
+# base (not wherever the caller's environment points), and the base is protected like every other input. Checked last,
+# so an input that is not protected is always the first refusal.
+pin = release.parent if rehearsal else Path("/run")
+protected_directory(pin)
+try:
+    made = os.lstat(private_arg)
+except OSError:
+    refuse("private_directory_missing")
+if (Path(private_arg).parent != pin or not stat.S_ISDIR(made.st_mode) or made.st_uid != owner
+        or os.geteuid() != owner or made.st_mode & 0o077):
+    refuse("private_directory_not_pinned")
 private = Path(private_arg)
 for name, (_, relative) in SOURCES.items():
     if relative is None:

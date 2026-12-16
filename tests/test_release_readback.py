@@ -259,6 +259,7 @@ def handler_kinds():
 
 CLASSES = {
     "local": readback.LOCAL_KINDS,
+    "deciding": readback.DECIDING_KINDS,
     "guarded": readback.GUARDED_KINDS,
     "exempt": readback.EXEMPT_KINDS,
     "unguarded_effect": readback.UNGUARDED_EFFECT_KINDS,
@@ -277,9 +278,13 @@ def test_dy7161_every_handler_kind_is_in_exactly_one_class():
 def test_dy7161_the_guarded_class_is_derived_from_the_onboarding_guard_registry():
     from workflow import onboarding_sources as sources
 
-    # Every ledger kind through which a discovered effect is found is guarded (or is a message, classed by content).
+    # Every ledger kind through which a discovered effect is found is guarded, or decides and queues (judged on what it
+    # queued), or is a message (classed by content).
     for kind in set(sources.DISCOVERY_KIND.values()):
-        assert kind in readback.GUARDED_KINDS | readback.MESSAGE_KINDS, kind
+        assert (
+            kind
+            in readback.GUARDED_KINDS | readback.DECIDING_KINDS | readback.MESSAGE_KINDS
+        ), kind
     # The held effects that are ledger kinds of their own.
     for effect in (
         "reminder",
@@ -298,7 +303,7 @@ def test_dy7161_the_guarded_class_is_derived_from_the_onboarding_guard_registry(
         "send_hold_notice",
         "agent_reply",
     ):
-        assert kind in readback.GUARDED_KINDS, kind
+        assert kind in readback.DECIDING_KINDS, kind
     # The exempt effects that are ledger kinds: the withdrawal confirmation; an identity confirmation is a message.
     assert "withdrawal_confirmation" in sources.EXEMPT
     assert "provision_withdraw_send" in readback.EXEMPT_KINDS
@@ -306,9 +311,9 @@ def test_dy7161_the_guarded_class_is_derived_from_the_onboarding_guard_registry(
     for kind in ("file_copy", "store_agreement", "cancel_envelope", "cancel_agreement", "provision_revoke",
                  "twenty_project", "twenty_details_fill", "community_reconcile", "community_revoke"):  # fmt: skip
         assert kind in readback.UNGUARDED_EFFECT_KINDS and kind not in sources.EFFECTS
-    for kind in ("send_receipt", "send_verification", "issue_nda", "create_agreement", "distribute_agreement",
+    for kind in ("send_receipt", "send_verification", "create_agreement", "distribute_agreement",
                  "send_signing_link", "countersign_agreement", "provision_create", "provision_invite",
-                 "provision_welcome_password", "provision_activate", "auto_release"):  # fmt: skip
+                 "provision_welcome_password"):  # fmt: skip
         assert kind in readback.GUARDED_KINDS, kind
 
 
@@ -471,7 +476,6 @@ def test_dy7161_since_the_fence_each_completion_is_classed_by_what_it_carried(
     assert since["done"] == {
         "guarded": {
             "a_kind_nobody_has_heard_of": 1,
-            "issue_nda": 1,
             "send_message": 1,
             "send_receipt": 1,
             "send_staff_message": 1,
@@ -481,7 +485,12 @@ def test_dy7161_since_the_fence_each_completion_is_classed_by_what_it_carried(
             "send_message.identity_confirmation": 1,
             "send_staff_message.identity_confirmation": 1,
         },
-        "allowed": {"collect": 1, "file_copy": 2, "store_agreement": 1},
+        "allowed": {
+            "collect": 1,
+            "file_copy": 2,
+            "issue_nda": 1,
+            "store_agreement": 1,
+        },
     }
     assert since["failed"] == {
         "guarded": {"send_message": 1, "send_verification": 1},
@@ -530,7 +539,7 @@ def test_dy7161_a_baseline_is_strictly_typed_and_only_the_effects_section_takes_
         {**good, "journal": {**good["journal"], "hash": "z" * 64}},
         {**good, "journal": {**good["journal"], "seq": True}},
         {**good, "journal": {**good["journal"], "identity": "has space"}},
-        {**good, "journal": {**good["journal"], "identity": ""}},
+        {**good, "journal": {**good["journal"], "identity": "", "seq": 4}},
     ]
     for value in broken:
         with pytest.raises((ValueError, KeyError, TypeError)):
@@ -755,17 +764,25 @@ def check_rollout_literals():
     code = source.split("<<'PYTHON'\n", 1)[1].rsplit("\nPYTHON", 1)[0]
     tree = ast.parse(code)
     return {
-        node.targets[0].id: ast.literal_eval(node.value)
+        node.targets[0].id: (
+            node.value.left.value * node.value.right.value
+            if node.targets[0].id == "GENESIS_HASH"  # `"0" * 64`
+            else ast.literal_eval(node.value)
+        )
         for node in tree.body
         if isinstance(node, ast.Assign)
         and isinstance(node.targets[0], ast.Name)
-        and node.targets[0].id in {"EXPECTED_JOURNAL", "UNCERTAIN_SOURCES", "BUCKETS"}
+        and node.targets[0].id
+        in {"EXPECTED_JOURNAL", "UNCERTAIN_SOURCES", "BUCKETS", "GENESIS_HASH"}
     }
 
 
 def test_dy7161_check_rollout_and_the_readback_agree_on_the_lists_they_share():
     literals = check_rollout_literals()
     assert literals["EXPECTED_JOURNAL"] == set(readback.EXPECTED_JOURNAL_KINDS)
+    from workflow import journal as effect_journal_module
+
+    assert literals["GENESIS_HASH"] == effect_journal_module.GENESIS
     assert literals["UNCERTAIN_SOURCES"] == {
         name for name, _, _ in readback.UNCERTAIN_SOURCES
     } | {"journal"}
@@ -775,10 +792,16 @@ def test_dy7161_check_rollout_and_the_readback_agree_on_the_lists_they_share():
 
     assert readback.EXPECTED_JOURNAL_KINDS <= set(journal.KINDS)
     assert {
-        "community_effect",
         "agreement_countersign",
         "erasure_intent",
+        "erasure_complete",
+        "erasure_handoff",
+        "custody_rotation",
+        "custody_key_destroyed",
+        "custody_orphan_reaped",
         "restore",
+        "repair",
+        "genesis",
     }.isdisjoint(readback.EXPECTED_JOURNAL_KINDS)
 
 
@@ -876,3 +899,297 @@ def test_dy7161_serving_carries_the_receipt_heartbeat_and_every_anomaly_code():
     assert set(data["heartbeat"]) == {"configured", "age_seconds"}
     assert data["anomalies"] == sorted(data["anomalies"])
     assert all(re.fullmatch(r"[a-z_]+\.[a-z_]+", code) for code in data["anomalies"])
+
+
+# ---- B1: what a DONE row of a kind says --------------------------------------------------------------------------------
+def provider_families():
+    return {"smtp", "django_mail", "documenso", "mailhost", "imap", "twenty"}
+
+
+def handler_class_sites():
+    """{ledger kind: the registry keys of a provider family inside that kind's handler class}."""
+    from django.conf import settings
+
+    from workflow import effects
+
+    by_class = {path: kind for kind, path in settings.CATALYST_ACTION_HANDLERS.items()}
+    found = {kind: [] for kind in settings.CATALYST_ACTION_HANDLERS}
+    for key, sites in effects.REGISTRY.items():
+        if not provider_families() & set(sites):
+            continue
+        module, _, function = key.partition(":")
+        owner = function.rpartition(".")[0]
+        kind = by_class.get(f"{module}.{owner}") if owner else None
+        if kind:
+            found[kind].append(key)
+    return found
+
+
+def test_dy7161_a_deciding_kind_has_no_provider_effect_of_its_own_and_can_finish_without_doing_anything():
+    """B1: `coordinate_case` finishes DONE on every pass, and agent_reply, routine_advance, run_assessment and
+    start_evidence_collection can finish DONE on a pass that decided nothing (superseded, ineligible, a cap, no
+    proposal). A DONE row of such a kind is no evidence of an applicant-facing effect, so it is allowed; what it queued
+    is a row of its own kind, judged there. The class is tied to workflow/effects.py: a handler gaining a provider site
+    has to leave it."""
+    sites = handler_class_sites()
+    for kind in sorted(readback.DECIDING_KINDS):
+        assert sites[kind] == [], (kind, sites[kind])
+        assert readback.classify(kind, False) == ("allowed", kind)
+    # The five kinds named in the review are in it, and none of them is guarded any more.
+    for kind in (
+        "coordinate_case",
+        "agent_reply",
+        "routine_advance",
+        "run_assessment",
+        "start_evidence_collection",
+    ):
+        assert kind in readback.DECIDING_KINDS and kind not in readback.GUARDED_KINDS
+    # The check can fire: a deciding kind whose handler class carries a send is found.
+    assert provider_effect_sites_in_local_handlers(
+        {"assessments.coordinator:CoordinateCase.run": {"django_mail": object()}},
+        {"coordinate_case": "assessments.coordinator.CoordinateCase"},
+        readback.DECIDING_KINDS,
+    ) == ["assessments.coordinator:CoordinateCase.run"]
+
+
+def test_dy7161_every_guarded_kind_is_an_effect_behind_its_own_onboarding_guard():
+    """B1: a kind is guarded only when its handler class itself sends, creates or distributes (a registered provider
+    site in the class) and the class passes the onboarding guard (a call site the dispatch scan maps to that kind's
+    effects). Before the guard its handler can only cancel, fail or requeue, or settle a replay of a send already
+    accepted; it never completes an applicant-facing effect, so a guarded DONE row is the guard's pass."""
+    import re
+
+    from django.conf import settings
+
+    from tests.support import ROOT
+    from tests.test_dispatch_coverage import SITES
+    from workflow import onboarding_sources as sources
+
+    sites = handler_class_sites()
+    for kind in sorted(readback.GUARDED_KINDS):
+        assert sites[kind], f"{kind}: guarded without a provider effect in its class"
+        module_path, _, cls = settings.CATALYST_ACTION_HANDLERS[kind].rpartition(".")
+        module_file = module_path.replace(".", "/") + ".py"
+        effects_asked = {kind} | {
+            effect
+            for effect, ledger_kind in sources.DISCOVERY_KIND.items()
+            if ledger_kind == kind
+        }
+        guards = [
+            site
+            for site, asked in SITES.items()
+            if site[0] == module_file
+            and site[1].split(".")[0] == cls
+            and asked & effects_asked
+        ]
+        assert guards, f"{kind}: no guard call in {cls}"
+    # The kinds that send, provision or sign and the kinds that only decide never overlap.
+    assert not readback.GUARDED_KINDS & readback.DECIDING_KINDS
+    # A pre-guard exit of the send handlers is a cancellation, a refusal or a requeue: only a settled replay is DONE.
+    for name in ("verification", "receipt"):
+        source = (ROOT / "correspondence" / f"{name}.py").read_text()
+        assert "Stop(Status.CANCELLED, reason)" in source
+        assert not re.search(r"Stop\(\s*Status\.DONE", source)
+    assert (
+        "intake_mail_already_accepted"
+        in (ROOT / "correspondence" / "intake_dispatch.py").read_text()
+    )
+
+
+@pytest.mark.django_db
+def test_dy7161_a_deciding_row_that_finished_is_allowed_and_what_it_queued_is_judged_on_its_own_kind():
+    for kind in sorted(readback.DECIDING_KINDS):
+        row(kind, "done")
+    row("send_message", "done")  # what a decider queued, finished
+    data, _ = facts(
+        "effects",
+        baseline_for(ledger={"fenced_at": "2999-01-01T00:00:00.000000Z", "max_id": 0}),
+    )
+    done = data["since"]["ledger"]["done"]
+    assert done["guarded"] == {"send_message": 1}
+    assert done["allowed"] == {kind: 1 for kind in sorted(readback.DECIDING_KINDS)}
+    assert done["exempt"] == {}
+
+
+# ---- B2: the journal entries the window may hold ---------------------------------------------------------------------
+# Writers with no ledger kind of their own: staff on the live web or an owner command. Every other writer is owned by a
+# handler class (or by the module of its handlers) and takes the class of that handler.
+STAFF_WEB_WRITERS = {
+    "accounts.journal_hooks",
+    "assessments.interpret",
+    "correspondence.address_change",
+    "correspondence.staff_actions",
+    "correspondence.staff_items",
+    "provisioning.community",
+}
+# A kind written here is refused in the window: a custody rotation, an erasure record, a restore or the journal's own
+# recovery; none is something a serving release does on its own.
+REFUSED_WRITERS = {
+    "agreements.keystore",
+    "agreements.management.commands.catalyst_custody_keys",
+    "config.backup",
+    "erasure.record",
+    "erasure.replay",
+}
+
+
+def journal_writers():
+    from django.conf import settings
+
+    from workflow import effects
+
+    by_class = {path: kind for kind, path in settings.CATALYST_ACTION_HANDLERS.items()}
+    for key, sites in effects.REGISTRY.items():
+        if "journal" not in sites:
+            continue
+        module, _, function = key.partition(":")
+        owner = function.rpartition(".")[0].split(".")[0]
+        if owner:
+            path = f"{module}.{owner}"
+            owners = {by_class[path]} if path in by_class else set()
+        else:
+            owners = {
+                kind for path, kind in by_class.items() if path.startswith(module + ".")
+            }
+        yield key, module, owners, set(sites["journal"].kinds)
+
+
+def test_dy7161_every_journal_kind_an_allowed_handler_or_a_staff_path_writes_is_expected():
+    """B2: derived from workflow/effects.py, so the readback's list and the registry cannot contradict. A kind a
+    handler that is not guarded writes (an allowed, exempt or message kind) and a kind staff write on the live web are
+    expected in the window; a kind only a guarded handler, custody, erasure or a restore writes is refused."""
+    derived, refused, seen = set(), set(), set()
+    for key, module, owners, kinds in journal_writers():
+        seen.add(module)
+        if owners:
+            if owners - readback.GUARDED_KINDS:
+                derived |= kinds
+            else:
+                refused |= kinds
+        elif module in STAFF_WEB_WRITERS:
+            derived |= kinds
+        else:
+            assert module in REFUSED_WRITERS, (
+                f"{key}: a journal writer nobody classified"
+            )
+            refused |= kinds
+    assert STAFF_WEB_WRITERS | REFUSED_WRITERS <= seen  # no stale module in either list
+    assert derived == set(readback.EXPECTED_JOURNAL_KINDS)
+    assert not refused & derived
+    # The kinds the review named as legitimate in the window, and the ones that stay refused.
+    assert {
+        "question_withdrawn",
+        "uncertain_send_decided",
+        "reply_link_outcome",
+        "access_revocation",
+        "application_closed",
+        "community_revoked",
+        "community_effect",
+        "mail_erasure_effect",
+    } <= set(readback.EXPECTED_JOURNAL_KINDS)
+    assert {
+        "agreement_countersign",
+        "custody_rotation",
+        "custody_key_destroyed",
+        "custody_orphan_reaped",
+    } <= refused
+
+
+def test_dy7161_the_writer_check_can_fire_on_a_kind_that_is_not_expected(monkeypatch):
+    """The comparison is not vacuous: dropping an allowed handler's kind from the expected list is found."""
+    monkeypatch.setattr(
+        readback,
+        "EXPECTED_JOURNAL_KINDS",
+        readback.EXPECTED_JOURNAL_KINDS - {"question_withdrawn"},
+    )
+    with pytest.raises(AssertionError):
+        test_dy7161_every_journal_kind_an_allowed_handler_or_a_staff_path_writes_is_expected()
+
+
+# ---- M1: an exempt send in flight ----------------------------------------------------------------------------------
+@pytest.mark.django_db
+@pytest.mark.usefixtures("uncommitted")
+def test_dy7161_a_send_in_flight_under_a_live_lease_is_not_a_new_uncertain_effect():
+    """M1: an exempt send the serving worker is making right now is `sending` with a live lease on its ledger row. It is
+    not left behind; a send whose lease ran out, or whose ledger row is not running, is."""
+    from datetime import timedelta
+
+    from correspondence.models import OutboundMessage
+    from django.utils import timezone
+
+    def sending(action):
+        return OutboundMessage.objects.create(
+            application_id=DANGLING,
+            pending_action=action,
+            attempt_number=1,
+            template_key="synthetic",
+            template_version="1",
+            recipient="applicant@example.test",
+            status="sending",
+        )
+
+    now = timezone.now()
+    live = row(
+        "send_message",
+        "running",
+        lease_token=uuid.uuid4(),
+        lease_expires_at=now + timedelta(hours=1),
+    )
+    expired = row(
+        "send_message",
+        "running",
+        lease_token=uuid.uuid4(),
+        lease_expires_at=now - timedelta(hours=1),
+    )
+    uncertain = row("send_message", "uncertain")
+    in_flight, left, unknown = sending(live), sending(expired), sending(uncertain)
+    data, _ = facts("effects")
+    found = data["uncertain"]["sets"]["outbound_message"]
+    assert digest_of("outbound_message", in_flight.id) not in found
+    assert set(found) == {
+        digest_of("outbound_message", left.id),
+        digest_of("outbound_message", unknown.id),
+    }
+
+
+# ---- M2: an empty journal ------------------------------------------------------------------------------------------
+@pytest.mark.django_db
+def test_dy7161_an_empty_journal_is_fenced_at_genesis_and_gains_its_genesis_entry(
+    effect_journal,
+):
+    """M2: nothing was ever journalled. The fence reads seq 0 at the genesis hash with no identity; the baseline is
+    accepted; the journal's first write adds its genesis entry, and the descent is reported with it among the new kinds
+    (the judge expects `genesis` only when the fenced journal was empty)."""
+    from workflow import journal
+
+    empty, _ = facts("effects")
+    assert empty["journal"] == {
+        "configured": True,
+        "readable": True,
+        "seq": 0,
+        "hash": journal.GENESIS,
+        "id": "",
+    }
+    anchor = {"identity": "", "seq": 0, "hash": journal.GENESIS}
+    unchanged, _ = facts("effects", baseline_for(journal=anchor))
+    assert unchanged["since"]["journal"] == {
+        "ancestor": True,
+        "code": "",
+        "new_kinds": {},
+    }
+    assert journal.append("model_usage", "usage:2026-10-20", {"requests": 1})
+    data, _ = facts("effects", baseline_for(journal=anchor))
+    assert data["since"]["journal"] == {
+        "ancestor": True,
+        "code": "",
+        "new_kinds": {"genesis": 1, "model_usage": 1},
+    }
+
+
+def test_dy7161_an_empty_anchor_is_accepted_only_for_an_empty_journal():
+    ok = baseline_for(journal={"identity": "", "seq": 0, "hash": "0" * 64})
+    assert readback.parse_baseline(ok) == json.loads(ok)
+    with pytest.raises(ValueError):
+        readback.parse_baseline(
+            baseline_for(journal={"identity": "", "seq": 3, "hash": "0" * 64})
+        )

@@ -23,7 +23,9 @@ section prints only its exception class).
     serving      run in the serving worker: release receipt facts, heartbeat and every health anomaly code
 
 The ledger classification (W1): every handler kind is exactly one of `LOCAL_KINDS` (reads, sweeps, reconciles),
-`GUARDED_KINDS` (an effect the onboarding guard governs: `workflow/onboarding_sources.py` DISCOVERED or HELD),
+`DECIDING_KINDS` (decide and queue: no provider effect of their own, and a pass may end DONE having done nothing; each
+row they queue is judged on its own kind), `GUARDED_KINDS` (a kind whose handler itself sends mail, creates or
+distributes an agreement, or creates or sets a mailbox or credential, behind the onboarding guard),
 `EXEMPT_KINDS` (the guard's exempt effects), `UNGUARDED_EFFECT_KINDS` (effects the guard never holds: filing, custody,
 cancellation, revocation, the CRM projection, the owner's recorded admission) or `MESSAGE_KINDS` (a message send, which is
 classed by the message it carries: an address-change confirmation is exempt, every other message is guarded). A kind this
@@ -96,31 +98,41 @@ LOCAL_KINDS = frozenset(
         "reconcile_sweep",
     }
 )
-GUARDED_KINDS = frozenset(
+# Decide and queue. None has a provider effect site of its own in workflow/effects.py (a test pins that), and each can
+# finish DONE on a pass that did nothing (superseded, ineligible, already finished), so a DONE row says nothing about an
+# applicant-facing effect. What they queue (a message, an agreement step, a mailbox step) is a row of its own kind,
+# judged there: that row is guarded, and the guard holds it in the fail-closed mode.
+DECIDING_KINDS = frozenset(
     {
-        "send_verification",
-        "send_receipt",
+        "coordinate_case",
+        "agent_reply",
+        "routine_advance",
+        "run_assessment",
+        "start_evidence_collection",
         "remind",
         "lapse",
         "remind_signing",
         "send_decline",
         "send_hold_notice",
-        "agent_reply",
         "issue_nda",
+        "advance_agreements",
+        "auto_release",
+        "provision_activate",
+    }
+)
+# The handler itself sends mail, creates or distributes an agreement, or creates or sets a mailbox or credential, and
+# passes the onboarding guard first (a test checks the registry site and the guard in the handler's module).
+GUARDED_KINDS = frozenset(
+    {
+        "send_verification",
+        "send_receipt",
         "create_agreement",
         "distribute_agreement",
         "send_signing_link",
-        "advance_agreements",
         "countersign_agreement",
-        "auto_release",
         "provision_create",
         "provision_invite",
-        "provision_activate",
         "provision_welcome_password",
-        "start_evidence_collection",
-        "run_assessment",
-        "routine_advance",
-        "coordinate_case",
     }
 )
 EXEMPT_KINDS = frozenset({"provision_withdraw_send"})
@@ -141,22 +153,34 @@ UNGUARDED_EFFECT_KINDS = frozenset(
 )
 MESSAGE_KINDS = frozenset({"send_message", "send_staff_message"})
 IDENTITY_CONFIRMATION = "identity_confirmation"
-# The journal entries a serving release may append in its first minutes without an effect the guard governs: the
-# journal's records of staff and automation state, the approvals and reminders the ledger queues, model usage, and the
-# begun-marker of a message send and of an address change (every send is judged through its ledger row, above).
-# Anything else (a countersignature, a community effect, an erasure, an access closure, a custody rotation, a restore
-# marker) is an effect nobody approved for the window, or a journal that is not the fenced one.
+# The journal entries a serving release may append in its first minutes. Every kind written by a handler of an allowed
+# class (derived from workflow/effects.py: a test fails when they disagree), and every kind staff write on the live web.
+# Sends are judged through their ledger rows, so their begun-marker (`send_begun`) is expected. Not expected, so refused: a
+# countersignature, any custody record, an erasure record, a restore marker or repair, a journal rotation. "genesis" is
+# added by the judge only when the fenced journal was empty.
 EXPECTED_JOURNAL_KINDS = frozenset(
     {
-        "automation_pause",
+        # staff on the live web
         "staff_item_resolved",
         "staff_role_changed",
-        "question_approved",
         "staff_message_confirmed",
-        "reminder_queued",
-        "model_usage",
-        "send_begun",
+        "question_withdrawn",
+        "uncertain_send_decided",
+        "community_revoked",
+        "community_restricted",
         "recipient_change",
+        "model_usage",
+        # the allowed handlers (and the shared approve and pause helpers)
+        "automation_pause",
+        "question_approved",
+        "reply_link_outcome",
+        "reminder_queued",
+        "mail_erasure_effect",
+        "community_effect",
+        "application_closed",
+        "access_revocation",
+        # every send is judged through its ledger row; its begun-marker is expected
+        "send_begun",
     }
 )
 # Tables holding a provider attempt that may have left the process and is not yet known: (name, table, condition).
@@ -170,7 +194,14 @@ UNCERTAIN_SOURCES = (
         "provisioning_provisioningattempt",
         "outcome = 'sending'",
     ),
-    ("outbound_message", "correspondence_outboundmessage", "status = 'sending'"),
+    (
+        "outbound_message",
+        "correspondence_outboundmessage",
+        # A send whose ledger action holds a live lease is in flight (an exempt send the serving worker is making now),
+        # not left behind: an expired or absent lease is.
+        "status = 'sending' AND NOT EXISTS (SELECT 1 FROM workflow_pendingaction a "
+        "WHERE a.id = pending_action_id AND a.status = 'running' AND a.lease_expires_at > now())",
+    ),
     (
         "credential_setup",
         "provisioning_credentialsetup",
@@ -262,7 +293,10 @@ def parse_baseline(raw: str) -> dict:
         and isinstance(anchor["hash"], str)
         and HEX64.fullmatch(anchor["hash"])
         and isinstance(anchor["identity"], str)
-        and CODE.fullmatch(anchor["identity"])
+        and (
+            CODE.fullmatch(anchor["identity"])
+            or (anchor["seq"] == 0 and anchor["identity"] == "")  # an empty journal
+        )
     )
     if not ok:
         raise ValueError("baseline")
@@ -365,7 +399,7 @@ def classify(kind: str, identity: bool) -> tuple[str, str]:
         return "guarded", kind
     if kind in EXEMPT_KINDS:
         return "exempt", kind
-    if kind in LOCAL_KINDS or kind in UNGUARDED_EFFECT_KINDS:
+    if kind in LOCAL_KINDS or kind in DECIDING_KINDS or kind in UNGUARDED_EFFECT_KINDS:
         return "allowed", kind
     return "guarded", kind  # GUARDED_KINDS and any kind this module has never heard of
 
