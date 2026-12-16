@@ -3503,6 +3503,23 @@ P6_SUPPORTING = {
         "test_injection_markers::test_bbl20_the_helper_fails_quadratic_work_done_in_c_by_cpu_growth",
         "test_injection_markers::test_bbl20_the_monitoring_tool_id_is_freed_after_every_count_even_when_the_scan_raises",
     ],
+    "bbl.22 (a promise to pass a step to the owner stays owned) the staff close reason passed_to_owner needs the accepted staff send, settles the reply and opens one owner_action_promised item that only a person resolves, and the coordinator re-owns an active case's orphaned reply once and reads nothing else for it": [
+        "test_processing::test_bbl22_passed_to_owner_needs_the_accepted_staff_send_and_changes_nothing_without_it",
+        "test_processing::test_bbl22_passed_to_owner_settles_the_reply_and_leaves_exactly_one_owned_item",
+        "test_processing::test_bbl22_a_review_resolved_as_passed_to_owner_settles_the_reply_only_with_its_bound_send",
+        "test_processing::test_bbl22_a_review_resolved_as_passed_to_owner_without_a_bound_send_keeps_the_reply_waiting",
+        "test_processing::test_bbl22_only_a_person_resolves_the_owner_action_item",
+        "test_processing::test_bbl22_a_restore_replays_the_recorded_action_and_counts_a_lost_item_as_information",
+        "test_coordinator::test_bbl22_an_active_case_with_an_orphan_reply_is_reowned_once_and_only_that",
+        "test_coordinator::test_bbl22_a_paused_case_is_left_alone",
+        "test_coordinator::test_bbl22_a_terminal_or_owned_case_is_left_alone",
+        "test_coordinator::test_bbl22_the_step_is_denied_without_the_delegation_and_capped_by_case",
+        "test_coordinator::test_bbl22_the_sweeps_fenced_finish_reowns_an_active_cases_reply_and_a_lost_lease_leaves_nothing",
+    ],
+    "bbl.22 (CI shard order dependency) a test that leaves the process declared a worker cannot role-enforce the tests that follow it": [
+        "test_db_roles::test_bbl22_a_test_may_leave_the_process_declared_a_worker",
+        "test_db_roles::test_bbl22_the_next_test_starts_as_the_management_process_again",
+    ],
     "bbl.21 (PR 323 review follow-ups) a refused resolution inside Bob's reply settlement rolls the whole fenced finish back and the row fails boundedly, and the agent rules on a reply review follow the actor reference, never the caller's type": [
         "test_agent_correspondence::test_bbl21_a_refused_resolution_in_bobs_settlement_rolls_the_whole_finish_back",
         "test_agent_correspondence::test_bbl21_no_staff_principal_can_carry_an_agent_reference",

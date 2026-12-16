@@ -2039,3 +2039,255 @@ def test_bbl1_a_restore_replay_resolves_through_resolve_item_and_settles_by_the_
     received.refresh_from_db()
     assert received.status == "awaiting_processing"
     assert restore.replay([entry], None)["reflected"] == 1
+
+
+# --- bbl.22: a "passed to the owner" promise stays owned until a person records the action --------------------------
+
+
+def _staff_answer(mailbox, app, text="Your request was passed to the owner."):
+    """A frozen staff message for the case (not yet sent)."""
+    from correspondence import staff_actions
+
+    draft = staff_actions.preview_staff_message(
+        app.pk, mailbox.operator, "Synthetic follow-up", text
+    )
+    return staff_actions.confirm_staff_message(
+        draft.pk, draft.content_sha256, mailbox.operator
+    )
+
+
+def _accepted_staff_answer(mailbox, settings):
+    """A staff message to the case, sent and accepted by the local fake server: the bound response a close names."""
+    settings.CATALYST_MAIL_SENT_FOLDER = "Sent"
+    answer = _staff_answer(mailbox, mailbox.app)
+    run_worker()
+    return answer
+
+
+def _owner_items(app):
+    return StaffItem.objects.filter(
+        application=app, reason_code="owner_action_promised"
+    )
+
+
+def test_bbl22_passed_to_owner_needs_the_accepted_staff_send_and_changes_nothing_without_it(
+    mailbox, monkeypatch, settings, reconciled_synthetic_sources
+):
+    from tests.test_outbound import verified_application
+
+    received = associated_reply_without_questions(mailbox, monkeypatch)
+    settings.CATALYST_MAIL_SENT_FOLDER = "Sent"
+    assert "passed_to_owner" in processing.CLOSE_REASONS
+    other = verified_application("other@example.test")
+    other_answer = _staff_answer(mailbox, other, "A synthetic note.")
+    unsent = _staff_answer(mailbox, mailbox.app)  # frozen for this case, never accepted
+    for ref in ("", "malformed", str(other_answer.send_ref), str(unsent.send_ref)):
+        with pytest.raises(Refused, match="accepted_staff_response_required"):
+            processing.close_reply_without_outcome(
+                received.pk, mailbox.operator, "passed_to_owner", send_ref=ref
+            )
+    received.refresh_from_db()
+    assert received.status == "awaiting_processing"
+    assert not _owner_items(mailbox.app).exists()
+    assert (
+        StaffItem.objects.filter(
+            application=mailbox.app, reason_code="reply_needs_review", status="open"
+        ).count()
+        == 1
+    )
+    # a reason that is not a staff response still refuses a send reference
+    with pytest.raises(Refused, match="unexpected_response_reference"):
+        processing.close_reply_without_outcome(
+            received.pk,
+            mailbox.operator,
+            "informational_no_response",
+            send_ref=str(unsent.send_ref),
+        )
+
+
+def test_bbl22_passed_to_owner_settles_the_reply_and_leaves_exactly_one_owned_item(
+    mailbox, monkeypatch, settings, reconciled_synthetic_sources
+):
+    from applications.staff import REASONS
+    from correspondence import staff_views
+    from correspondence.staff_items import (
+        person_owed,
+        reply_unowned,
+        unowned_human_replies,
+    )
+
+    received = associated_reply_without_questions(mailbox, monkeypatch)
+    answer = _accepted_staff_answer(mailbox, settings)
+    processing.close_reply_without_outcome(
+        received.pk, mailbox.operator, "passed_to_owner", send_ref=str(answer.send_ref)
+    )
+    received.refresh_from_db()
+    assert received.status == "processed" and received.processed_at is not None
+    [item] = _owner_items(mailbox.app)
+    assert (item.status, item.dedupe_key) == (
+        "open",
+        f"owner_action:{received.public_id}",
+    )
+    assert (
+        StaffItem.objects.filter(
+            application=mailbox.app, reason_code="reply_needs_review", status="open"
+        ).count()
+        == 0
+    )
+    evidence = reply_review.response_evidence(received)
+    assert evidence["review"] == "review_resolved"
+    assert evidence["response"] == "smtp_accepted_filed"
+    # the open item holds the case for a person (no automated reminders, no closure for silence)
+    assert person_owed(mailbox.app) == ("reserved_item_open", f"item:{item.public_id}")
+    # and it owns the reply even if the reply were to wait again
+    InboundMessage.objects.filter(pk=received.pk).update(status="awaiting_processing")
+    received.refresh_from_db()
+    assert not reply_unowned(received)
+    assert unowned_human_replies(mailbox.app) == []
+    # a second close is refused and opens nothing new
+    with pytest.raises(Refused):
+        processing.close_reply_without_outcome(
+            received.pk,
+            mailbox.operator,
+            "passed_to_owner",
+            send_ref=str(answer.send_ref),
+        )
+    assert _owner_items(mailbox.app).count() == 1
+    # the item says what it is on the staff screen and offers exactly one resolution, to a person who may resolve it
+    assert "owner" in REASONS["owner_action_promised"]
+    assert staff_views.resolutions_for(mailbox.decider, item) == [
+        "owner_action_recorded"
+    ]
+    reader = staff(mailbox, "reader", "Read-only staff")
+    assert staff_views.resolutions_for(reader, item) == []
+    assert "owner_action_recorded" in processing.RESOLUTION_LABELS
+
+
+def test_bbl22_a_review_resolved_as_passed_to_owner_settles_the_reply_only_with_its_bound_send(
+    mailbox, monkeypatch, settings, reconciled_synthetic_sources
+):
+    """`reply_review` reads the new reason as it reads `staff_response_accepted`: a person's resolution with the bound
+    accepted send is response evidence, so `settle_outcome` settles on resolution."""
+    from correspondence.staff_items import resolve_item
+
+    received = associated_reply_without_questions(mailbox, monkeypatch)
+    answer = _accepted_staff_answer(mailbox, settings)
+    [item] = StaffItem.objects.filter(reason_code="reply_needs_review", status="open")
+    assert resolve_item(
+        item,
+        code="closed_without_outcome",
+        actor_ref="user:synthetic",
+        effects={"reason": "passed_to_owner", "send_ref": str(answer.send_ref)},
+    )
+    received.refresh_from_db()
+    assert received.status == "processed"
+    assert mailbox.app.events.filter(kind="reply_settled_after_review").count() == 1
+
+
+def test_bbl22_a_review_resolved_as_passed_to_owner_without_a_bound_send_keeps_the_reply_waiting(
+    mailbox,
+):
+    from correspondence.staff_items import resolve_item
+
+    received, item = _reviewed_reply_without_question(mailbox)
+    assert resolve_item(
+        item,
+        code="closed_without_outcome",
+        actor_ref="user:synthetic",
+        effects={"reason": "passed_to_owner", "send_ref": str(uuid.uuid4())},
+    )
+    received.refresh_from_db()
+    assert received.status == "awaiting_processing"
+
+
+def test_bbl22_only_a_person_resolves_the_owner_action_item(
+    mailbox, monkeypatch, settings, reconciled_synthetic_sources
+):
+    from correspondence import item_resolver
+    from correspondence.staff_items import (
+        RESERVED_REASONS,
+        person_owed,
+        resolve_item,
+    )
+
+    received = associated_reply_without_questions(mailbox, monkeypatch)
+    answer = _accepted_staff_answer(mailbox, settings)
+    processing.close_reply_without_outcome(
+        received.pk, mailbox.operator, "passed_to_owner", send_ref=str(answer.send_ref)
+    )
+    [item] = _owner_items(mailbox.app)
+    assert "owner_action_promised" in RESERVED_REASONS
+    # the moot-item resolver never reads it
+    assert "owner_action_promised" in item_resolver.RESERVED
+    assert "owner_action_promised" not in item_resolver.REASONS
+    assert item_resolver.evaluate(item) == item_resolver.Result(
+        False, item_resolver.RESERVED_KIND
+    )
+    # no agent spelling resolves it, and nothing is written
+    for ref, kind in (
+        ("agent:bob:item_resolver", "agent"),
+        ("agent:bob:coordinator", "agent"),
+        ("agent:bob:correspondence", "staff"),
+        ("bob", "staff"),
+        ("user:1", "agent"),
+    ):
+        with pytest.raises(Refused, match="owner_action_needs_a_person"):
+            resolve_item(
+                item, code="owner_action_recorded", actor_ref=ref, actor_type=kind
+            )
+    item.refresh_from_db()
+    assert item.status == "open"
+    assert not StaffItemResolution.objects.filter(item=item).exists()
+    # an acknowledgement is not accepted for it, and a read-only account cannot record the action
+    with pytest.raises(Refused, match="not_allowed"):
+        processing.resolve_exception(item.pk, "acknowledge", mailbox.decider)
+    with pytest.raises(PermissionDenied):
+        processing.resolve_exception(
+            item.pk,
+            "owner_action_recorded",
+            staff(mailbox, "reader", "Read-only staff"),
+        )
+    # a person records it: the item is resolved with the code and the case is no longer held for the owner
+    processing.resolve_exception(
+        item.pk, "owner_action_recorded", mailbox.decider, note="Done by the owner."
+    )
+    item.refresh_from_db()
+    assert item.status == "resolved"
+    assert (
+        StaffItemResolution.objects.get(item=item).resolution_code
+        == "owner_action_recorded"
+    )
+    assert person_owed(mailbox.app) == ("", "")
+
+
+def test_bbl22_a_restore_replays_the_recorded_action_and_counts_a_lost_item_as_information(
+    mailbox, monkeypatch, settings, reconciled_synthetic_sources
+):
+    from types import SimpleNamespace
+
+    from correspondence import restore
+
+    received = associated_reply_without_questions(mailbox, monkeypatch)
+    answer = _accepted_staff_answer(mailbox, settings)
+    processing.close_reply_without_outcome(
+        received.pk, mailbox.operator, "passed_to_owner", send_ref=str(answer.send_ref)
+    )
+    [item] = _owner_items(mailbox.app)
+    recorded = SimpleNamespace(
+        kind="staff_item_resolved",
+        key=f"item:{item.public_id}",
+        data={"resolution": "owner_action_recorded"},
+        seq=1,
+    )
+    assert restore.replay([recorded], None)["replayed"] == 1
+    item.refresh_from_db()
+    assert item.status == "resolved"
+    assert restore.replay([recorded], None)["reflected"] == 1
+    # an item opened after the backup is not in the restored tables: information, never an error
+    missing = SimpleNamespace(
+        kind="staff_item_resolved",
+        key=f"item:{uuid.uuid4()}",
+        data={"resolution": "owner_action_recorded"},
+        seq=2,
+    )
+    assert restore.replay([missing], None)["target_missing"] == 1

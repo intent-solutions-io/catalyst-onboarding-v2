@@ -195,6 +195,9 @@ def resolve_item(
     `agent_reply_resolution_refusal` first (bbl.5), and must be a registered Bob pair (bbl.21): it raises `Refused` and
     changes nothing."""
     note = clean_note(note)
+    if item.reason_code == OWNER_ACTION_REASON and _agent_actor(actor_ref, actor_type):
+        # bbl.22: the owner's action happens outside Catalyst, so no agent can verify it; only a person records it.
+        raise Refused("owner_action_needs_a_person")
     if _agent_actor(actor_ref, actor_type) and item.reason_code in REPLY_REVIEW_REASONS:
         refusal = (
             ""
@@ -308,6 +311,17 @@ def agent_reply_resolution_refusal(item, code: str, effects: dict) -> str:
 # `reply_needs_review` counts: an `unmatched_known_applicant` message is held as `exception`, never
 # `awaiting_processing`, so it has nothing to settle, and the response evidence below reads no other reason.
 REPLY_REVIEW_REASONS = frozenset({"reply_needs_review"})
+
+# bbl.22: the obligation left when the applicant was told a step was passed to the owner (close reason `passed_to_owner`).
+# Keyed `owner_action:<reply public id>`, so `reply_unowned` reads it as owning that reply (every key for a reply carries its
+# public id) and one reply opens one item. Only a person resolves it (`owner_action_recorded`).
+OWNER_ACTION_REASON = "owner_action_promised"
+
+
+def owner_action_key(message) -> str:
+    return f"owner_action:{message.public_id}"
+
+
 _OWNING_ACTION_STATES = ("queued", "running", "held")
 
 
@@ -387,7 +401,9 @@ RESERVED_REASONS = (
     PROTECTIVE_REASONS
     | frozenset(IDENTITY_HOLDS)
     | REPLY_REVIEW_REASONS
-    | frozenset({"unmatched_known_applicant", "address_change_reply"})
+    | frozenset(
+        {"unmatched_known_applicant", "address_change_reply", OWNER_ACTION_REASON}
+    )
 )
 HUMAN_REPLY_PENDING = "human_reply_pending"
 RESERVED_ITEM_OPEN = "reserved_item_open"

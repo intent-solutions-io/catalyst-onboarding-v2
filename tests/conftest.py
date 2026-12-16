@@ -171,6 +171,20 @@ SUITE_PUBLIC_ENTRY = {
 
 
 @pytest.fixture(autouse=True)
+def process_kind_is_management():
+    """Every test starts and ends as the undeclared `management` process (config.runtime). The `run_worker` command
+    declares the process a `worker` and never undoes it, so a test that ran the worker without restoring the kind left
+    every later test in its process role-enforced: a management command refused with `not_a_management_process`, and the
+    database teardown's connection was checked as a worker. Tests that need another kind declare it themselves and
+    restore it; this makes a forgotten restore harmless instead of order dependent."""
+    from config import runtime
+
+    runtime._declared["kind"] = "management"
+    yield
+    runtime._declared["kind"] = "management"
+
+
+@pytest.fixture(autouse=True)
 def suite_public_entry(settings):
     for name, value in SUITE_PUBLIC_ENTRY.items():
         setattr(settings, name, value)

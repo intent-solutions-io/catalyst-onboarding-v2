@@ -62,7 +62,15 @@ from .models import (
 from .questions import answers_settled
 from .common import Refused, actor_ref, require
 from .messages import verified_address
-from .staff_items import NOTE_LIMIT, clean_note, event, open_item, resolve_item
+from .staff_items import (
+    NOTE_LIMIT,
+    OWNER_ACTION_REASON,
+    clean_note,
+    event,
+    open_item,
+    owner_action_key,
+    resolve_item,
+)
 
 logger = logging.getLogger(__name__)
 Status = PendingAction.Status
@@ -140,6 +148,9 @@ RESOLUTIONS = {
     # oc4.11: the decline notice bounced permanently, so the declined applicant was not told. The decision-maker
     # records, with a note, how it was settled (told another way, or deliberately not); nothing is resent from here.
     "decline_not_notified": {"acknowledge": "decide_uncertain_send"},
+    # bbl.22: the applicant was told a step was passed to the owner. Only a person records that it is done (the step
+    # happens outside Catalyst and Bob cannot verify it); `resolve_item` refuses an agent actor for this reason too.
+    "owner_action_promised": {"owner_action_recorded": "resolve_exception"},
 }
 # 9kg.100: how the owner-run re-check (`correspondence_retrust`) resolves a `reply_unverified` item whose reply passes
 # the trust rule now in force. A system resolution like `confirmed`: deliberately not in RESOLUTIONS, so no staff
@@ -235,6 +246,7 @@ RESOLUTION_LABELS = {
     "associate": "Link the message to the application",
     "mark_spoof": "Mark the message as spoofed",
     "acknowledge": "Acknowledge as seen",
+    "owner_action_recorded": "Record that the owner's action is done",
 }
 
 
@@ -1477,8 +1489,14 @@ CLOSE_REASONS = (
     "no_questions",
     "informational_no_response",
     "staff_response_accepted",
+    "passed_to_owner",
     "approved_referral",
 )
+
+# bbl.22: the accepted staff response told the applicant a step was passed to the owner. Closing the reply this way
+# settles it and leaves one open `owner_action_promised` item, so the promise stays owned until a person records the
+# action (`owner_action_recorded`); the external step itself happens outside Catalyst.
+STAFF_RESPONSE_REASONS = ("staff_response_accepted", "passed_to_owner")
 
 
 def close_reply_without_outcome(
@@ -1538,7 +1556,7 @@ def close_reply_without_outcome(
                 effects["referral_items"] = sorted(set(referrals))
             elif referrals:
                 raise Refused("substantive_referral_outstanding")
-        if reason == "staff_response_accepted":
+        if reason in STAFF_RESPONSE_REASONS:
             try:
                 ref = UUID(str(send_ref))
             except ValueError:
@@ -1566,7 +1584,7 @@ def close_reply_without_outcome(
         if (
             reason
             in (
-                "staff_response_accepted",
+                *STAFF_RESPONSE_REASONS,
                 "informational_no_response",
                 "approved_referral",
             )
@@ -1585,6 +1603,13 @@ def close_reply_without_outcome(
                 actor_ref=actor,
                 note=note,
                 effects=effects,
+            )
+        if reason == "passed_to_owner":
+            # Same transaction as the settlement: the reply is never settled without the promise being owned.
+            open_item(
+                OWNER_ACTION_REASON,
+                owner_action_key(message),
+                application=message.application,
             )
     message.refresh_from_db()
     return message

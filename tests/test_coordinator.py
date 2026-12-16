@@ -1328,3 +1328,179 @@ def test_bbl9_the_reconcile_sweep_closes_the_hand_off_in_its_fenced_finish(p2):
     item.refresh_from_db()
     assert item.status == "resolved"
     assert item.resolution.resolved_by == coordinator.ACTOR
+
+
+# --- bbl.22: an active case's orphaned reply is re-owned once, and nothing else is read for a finished case --------------
+
+
+def _coordinator_events(app):
+    return ApplicationEvent.objects.filter(application=app, kind=coordinator.EVENT)
+
+
+def test_bbl22_an_active_case_with_an_orphan_reply_is_reowned_once_and_only_that(case):
+    env, app = case
+    set_stage(env, app, "active")
+    message = unowned_reply(app)
+    queued = PendingAction.objects.filter(subject_id=app.public_ref).count()
+    sent_before = app.outbound_messages.count()
+    # an active case is not an open case: the sweep's table never lists it and `classify` still says it is done
+    assert app.pk not in [a.pk for a in coordinator.open_cases()]
+    assert coordinator.classify(app).code == "done"
+    with transaction.atomic():
+        counts = coordinator.reown_active_replies()
+    assert dict(counts) == {"reopened": 1}
+    key = f"inbound:{message.public_id}"
+    assert (
+        StaffItem.objects.filter(
+            application=app,
+            reason_code="reply_needs_review",
+            dedupe_key=key,
+            status="open",
+        ).count()
+        == 1
+    )
+    [reopened] = ApplicationEvent.objects.filter(
+        application=app, kind="reply_review_reopened"
+    )
+    assert reopened.data == {"message": str(message.public_id)}
+    assert (reopened.actor_type, reopened.actor_ref) == ("agent", coordinator.ACTOR)
+    # nothing else: no coordinator event, no queued coordinate_case, no send
+    assert not _coordinator_events(app).exists()
+    assert PendingAction.objects.filter(subject_id=app.public_ref).count() == queued
+    assert app.outbound_messages.count() == sent_before
+    # a second pass, and a second sweep, find nothing to do
+    with transaction.atomic():
+        assert dict(coordinator.reown_active_replies()) == {}
+    # staff resolve the review without settling the reply: it is unowned again but is never reopened a second time
+    from correspondence.staff_items import resolve_item
+
+    resolve_item(
+        StaffItem.objects.get(dedupe_key=key),
+        code="answered",
+        actor_ref="synthetic-staff",
+    )
+    assert InboundMessage.objects.get(pk=message.pk).status == "awaiting_processing"
+    with transaction.atomic():
+        assert dict(coordinator.reown_active_replies()) == {}
+    assert (
+        ApplicationEvent.objects.filter(
+            application=app, kind="reply_review_reopened"
+        ).count()
+        == 1
+    )
+    assert not StaffItem.objects.filter(application=app, status="open").exists()
+    assert not _coordinator_events(app).exists()
+
+
+def test_bbl22_a_paused_case_is_left_alone(case):
+    env, app = case
+    set_stage(env, app, "active")
+    unowned_reply(app)
+    AutomationPause.objects.create(
+        subject_type="application", subject_id=app.public_ref, reason="t", actor_ref="t"
+    )
+    with transaction.atomic():
+        assert dict(coordinator.reown_active_replies()) == {}
+    # the same check under the case lock refuses too (a pause set after the candidate was read)
+    with transaction.atomic():
+        assert coordinator._reown_active_case(app.pk) == "paused"
+    assert not StaffItem.objects.filter(application=app).exists()
+    assert not ApplicationEvent.objects.filter(
+        application=app, kind="reply_review_reopened"
+    ).exists()
+
+
+def test_bbl22_a_terminal_or_owned_case_is_left_alone(case):
+    env, app = case
+    set_stage(env, app, "active")
+    message = unowned_reply(app)
+    for stage in (
+        "withdrawn",
+        "closed",
+    ):  # a declined case needs a recorded decision to reach by setup
+        set_stage(env, app, stage)
+        with transaction.atomic():
+            assert dict(coordinator.reown_active_replies()) == {}
+        assert not StaffItem.objects.filter(application=app).exists(), stage
+    assert not ApplicationEvent.objects.filter(
+        application=app, kind="reply_review_reopened"
+    ).exists()
+    # a reply something owns is not an orphan: an open item for it, or a pending link, or work of its own
+    set_stage(env, app, "active")
+    open_item(
+        "owner_action_promised", f"owner_action:{message.public_id}", application=app
+    )
+    with transaction.atomic():
+        assert dict(coordinator.reown_active_replies()) == {}
+    assert StaffItem.objects.filter(application=app).count() == 1
+    # an open case keeps its existing path: classified, not handled by this step
+    set_stage(env, app, "contact_verified")
+    StaffItem.objects.filter(application=app).update(status="resolved")
+    assert coordinator.classify(app).code == "reply_unowned"
+    with transaction.atomic():
+        assert dict(coordinator.reown_active_replies()) == {}
+
+
+def test_bbl22_the_step_is_denied_without_the_delegation_and_capped_by_case(
+    case, monkeypatch
+):
+    env, app = case
+    set_stage(env, app, "active")
+    unowned_reply(app)
+    monkeypatch.setattr(
+        coordinator.principals, "delegated", lambda action: action != "reown_reply"
+    )
+    with transaction.atomic():
+        assert dict(coordinator.reown_active_replies()) == {"denied": 1}
+    assert not StaffItem.objects.filter(application=app).exists()
+    monkeypatch.undo()
+    # the cap bounds the cases opened in one sweep; the rest wait for the next one
+    others = [
+        set_stage(env, quiet(verified_application(f"c{n}@example.test")), "active")
+        for n in range(2)
+    ]
+    for other in others:
+        unowned_reply(other)
+    monkeypatch.setattr(coordinator, "MAX_ACTIVE_REOWN", 2)
+    with transaction.atomic():
+        assert dict(coordinator.reown_active_replies()) == {"reopened": 2}
+    with transaction.atomic():
+        assert dict(coordinator.reown_active_replies()) == {"reopened": 1}
+    with transaction.atomic():
+        assert dict(coordinator.reown_active_replies()) == {}
+
+
+def test_bbl22_the_sweeps_fenced_finish_reowns_an_active_cases_reply_and_a_lost_lease_leaves_nothing(
+    case,
+):
+    from django.db.models.functions import Now
+
+    from workflow import ledger
+
+    env, app = case
+    set_stage(env, app, "active")
+    message = unowned_reply(app)
+    handler = coordinator.ReconcileSweep()
+
+    def claim():
+        coordinator.schedule_sweep()
+        PendingAction.objects.filter(kind=coordinator.SWEEP, status="queued").update(
+            due_at=Now()
+        )
+        return ledger.claim_next({coordinator.SWEEP: handler})
+
+    lost = claim()
+    PendingAction.objects.filter(pk=lost.id).update(lease_token=uuid.uuid4())
+    handler.run(lost)  # the fence fails: nothing the sweep wrote remains
+    assert not StaffItem.objects.filter(application=app).exists()
+    PendingAction.objects.filter(
+        kind=coordinator.SWEEP, status__in=("queued", "running")
+    ).update(status="done")
+    handler.run(claim())
+    assert StaffItem.objects.filter(
+        application=app,
+        reason_code="reply_needs_review",
+        dedupe_key=f"inbound:{message.public_id}",
+        status="open",
+    ).exists()
+    assert not _coordinator_events(app).exists()
