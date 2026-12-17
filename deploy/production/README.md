@@ -472,6 +472,7 @@ network-filesystem mount (`destination_not_off_host`), so a local directory can 
 | `receiver/journal-cycle-run`, `receiver/journal-receiver-deadman`, `receiver/journal-receiver-alert` | `/usr/local/libexec/catalyst-journal-receiver/` | root, 0755 |
 | `journal-cipher-cycle.sh`, `journal_ciphertext.py` | the same directory, beside the three scripts | root, 0755 |
 | `receiver/receiver.env.example` | `/etc/catalyst-journal-receiver/receiver.env`, edited | root, 0600 |
+| `receiver/install.sh` | run in place; installs nothing of itself | run as root by the receiver operator |
 
 What they do. `catalyst-journal-cycle.timer` starts the service two minutes after boot and every five minutes after
 each start. `journal-cycle-run` takes a lock (a second cycle exits 75 and is skipped, never counted), runs
@@ -486,6 +487,19 @@ man's unit fails and `OnFailure=` raises `journal.receiver_deadman_failed` by th
 sends nothing, so the production health report's `effect_journal_ship_lag`, `effect_journal_ship_stale` and
 `effect_journal_never_shipped` remain the independent, cross-host monitor; the dead man covers a stopped timer, a
 stalled cycle and a receiver whose every cycle fails.
+
+Steps 1 to 5 below are done by one installer, `receiver/install.sh`, run as root on the receiver by the receiver
+operator: `bash deploy/production/receiver/install.sh --store /srv/catalyst-journal/store` is a dry run that prints every
+action and changes nothing; the same command with `--apply` performs them. `--store` is the private store directory
+inside the independent volume, and its parent must be that volume's mount point (the installer refuses otherwise, and
+refuses a bare mount point that already carries a marker). `--source-tree <dir>` names a checkout holding
+`deploy/production` when the script is not run from one. It creates the account, the store and its two markers, the
+configuration directory and, only if absent, `receiver.env` from the example (an existing one is never overwritten, and
+must name the same store); installs the five scripts and five units; prints each installed file's SHA-256 beside its
+source's and fails if they differ; runs `systemd-analyze verify`, `systemctl daemon-reload` and
+`systemd-analyze security`; and stops. A second run changes nothing and says `unchanged`. It never enables or starts a
+unit and never creates or touches a private key, `ssh_config` or `allowed-signers`: it prints the exact key-generation
+commands and README steps 6 to 10 for the operator to run. Each step is listed below for review and for doing by hand.
 
 Commissioning, in this order. Each step is the receiver operator's, and none is evidence until read back on the host.
 
