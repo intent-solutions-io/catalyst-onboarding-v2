@@ -462,6 +462,90 @@ def test_the_private_tree_is_pinned_to_a_protected_base_and_never_follows_tmpdir
     assert "TMPDIR" not in program
 
 
+def _compose_services():
+    """deploy/production/compose.yaml is JSON (a generated file) with leading comment lines."""
+    text = (ROOT / "deploy" / "production" / "compose.yaml").read_text()
+    body = "".join(line for line in text.splitlines(True) if not line.startswith("#"))
+    return json.loads(body)["services"]
+
+
+def _long_running(services):
+    """The services Compose keeps running: restarted unless stopped and not behind a profile (the rest are one-off)."""
+    return {
+        name
+        for name, service in services.items()
+        if service.get("restart") == "unless-stopped" and not service.get("profiles")
+    }
+
+
+def _release_services():
+    source = (ROOT / "deploy" / "production" / "check-rollout").read_text()
+    found = re.search(r"^RELEASE_SERVICES = \(([^)]*)\)", source, re.M)
+    return set(re.findall(r'"([a-z-]+)"', found.group(1)))
+
+
+def test_dy7165_the_judged_services_are_the_catalyst_services_the_release_recreates():
+    """The running-image checks judge the services the release stops and recreates from the target image, and nothing
+    else: the database and the proxy run their own pinned images, and egress (also the Catalyst image) is not recreated."""
+    services = _compose_services()
+    catalyst = {
+        name
+        for name in _long_running(services)
+        if services[name]["image"].startswith("${CATALYST_IMAGE")
+    }
+    assert catalyst == {"web", "worker", "fetcher", "egress"}
+    judged = _release_services()
+    recreated = re.search(
+        r"compose up -d --no-deps --force-recreate ([a-z ]+?) >",
+        (ROOT / "deploy" / "staging" / "adapters" / "deploy.sh").read_text(),
+    )
+    assert recreated and set(recreated.group(1).split()) == judged
+    assert re.search(
+        rf"compose stop -t 180 {' '.join(['worker', 'fetcher', 'web'])}\n",
+        (ROOT / "deploy" / "production" / "guarded-rollout.sh").read_text(),
+    )
+    assert (
+        judged < catalyst
+    )  # egress is a Catalyst-image service the release does not judge
+    assert not {"db", "proxy"} & judged
+
+
+def test_dy7165_the_rehearsed_stack_lists_the_services_the_real_stack_lists():
+    """The stand-in `compose ps` shows what production shows (read-only capture, 2026-12-17): six services, the database
+    and proxy on their own pinned images, never the app set alone."""
+    listed = {
+        line.split()[0]
+        for line in (
+            "web x\nworker x\nfetcher x\n" + rehearsal.OTHER_SERVICES
+        ).splitlines()
+    }
+    assert listed == _long_running(_compose_services())
+
+
+def test_dy7165_the_image_digest_is_read_from_every_reference_form():
+    source = (ROOT / "deploy" / "production" / "check-rollout").read_text()
+    block = source[
+        source.index("IMAGE_DIGEST = ") : source.index("def running_images_differ")
+    ]
+    scope = {"re": re}
+    exec(block, scope)  # noqa: S102 - the reviewed program's own function, nothing else
+    digest = "sha256:" + "a" * 64
+    for reference in (
+        digest,
+        f"catalyst@{digest}",
+        f"registry.example.test/catalyst:1.2@{digest}",
+    ):
+        assert scope["image_digest"](reference) == digest
+    for reference in (
+        "catalyst:latest",
+        "catalyst",
+        "sha256:" + "a" * 63,
+        f"{digest}x",
+        "",
+    ):
+        assert scope["image_digest"](reference) is None
+
+
 def test_dy7164_the_rehearsal_passes_from_a_checkout_with_group_writable_files(
     monkeypatch, tmp_path
 ):

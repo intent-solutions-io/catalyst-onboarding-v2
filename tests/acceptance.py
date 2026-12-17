@@ -3599,6 +3599,13 @@ P6_SUPPORTING = {
     "dy7.16.4 the production rollout drill passes from a checkout whose files are group writable, as the dev box's are, because the harness sets the mode of every path the guard reads (the reviewed readback beside the script included) while the guard still refuses a group-writable input": [
         "test_or04_rollout::test_dy7164_the_rehearsal_passes_from_a_checkout_with_group_writable_files",
     ],
+    "dy7.16.5 the rollout's running-image checks judge only the services the release recreates (web, worker and fetcher, pinned to compose.yaml and the deploy adapter), so the database, the proxy and egress on their own images no longer refuse every real deploy, while a release service on another image or missing is still refused at preflight and at serving, and the digest is read from a bare id, name@digest and name:tag@digest alike": [
+        "test_or04_rollout::test_dy7165_the_judged_services_are_the_catalyst_services_the_release_recreates",
+        "test_or04_rollout::test_dy7165_the_rehearsed_stack_lists_the_services_the_real_stack_lists",
+        "test_or04_rollout::test_dy7165_the_image_digest_is_read_from_every_reference_form",
+        "test_or04_rollout::test_production_rollout_holds_at_each_failure",
+        "test_or04_rollout::test_production_rollout_completes_under_each_approved_variation",
+    ],
     "bbl.21 (PR 323 review follow-ups) a refused resolution inside Bob's reply settlement rolls the whole fenced finish back and the row fails boundedly, and the agent rules on a reply review follow the actor reference, never the caller's type": [
         "test_agent_correspondence::test_bbl21_a_refused_resolution_in_bobs_settlement_rolls_the_whole_finish_back",
         "test_agent_correspondence::test_bbl21_no_staff_principal_can_carry_an_agent_reference",

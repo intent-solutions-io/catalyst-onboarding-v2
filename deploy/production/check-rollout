@@ -292,8 +292,30 @@ def judge_evidence(ev):
         bad("outside_maintenance_window")
 
 
+# The long-running services this release stops, recreates from the target image and starts (guarded-rollout.sh's
+# `compose stop`, the deploy adapter's `compose up --force-recreate`). Only these are judged against the baseline and
+# target digests: the database and the proxy run their own pinned images, and the egress proxy is not recreated by a
+# release. tests/test_or04_rollout.py pins this set to deploy/production/compose.yaml and the adapter (dy7.16.5).
+RELEASE_SERVICES = ("web", "worker", "fetcher")
+IMAGE_DIGEST = re.compile(r"(?:^|@)(sha256:[0-9a-f]{64})$")
+
+
 def image_digest(ref):
-    return ref.rsplit("@", 1)[-1]
+    """The sha256 digest a `compose ps` Image column or an image reference carries: `name:tag@sha256:...`,
+    `name@sha256:...` or a bare `sha256:...` (what Compose prints for a container made from an image id). None for
+    anything else, which therefore never matches."""
+    found = IMAGE_DIGEST.search(ref)
+    return found.group(1) if found else None
+
+
+def running_images_differ(lines, want):
+    """Whether a release service runs anything but `want`, or a line is unreadable. Services that are not the
+    release's (the database, the proxy, egress) are ignored, whatever they run."""
+    wanted = image_digest(want)
+    return any(
+        len(line) != 2 or (line[0] in RELEASE_SERVICES and (wanted is None or image_digest(line[1]) != wanted))
+        for line in lines
+    )
 
 
 def judge_images(config):
@@ -506,9 +528,9 @@ if stage == "preflight":
     if text("pointer") != env["CATALYST_PREVIOUS_IMAGE"]:
         bad("pointer_is_not_the_baseline")
     lines = [line.split() for line in text("running").splitlines()]
-    if any(len(line) != 2 or image_digest(line[1]) != image_digest(env["CATALYST_PREVIOUS_IMAGE"]) for line in lines):
+    if running_images_differ(lines, env["CATALYST_PREVIOUS_IMAGE"]):
         bad("running_image_is_not_the_baseline")
-    if {line[0] for line in lines if len(line) == 2} < {"web", "worker"}:
+    if not set(RELEASE_SERVICES) <= {line[0] for line in lines if len(line) == 2}:
         bad("baseline_stack_not_serving")
     df = text("df").splitlines()
     fields = df[-1].split() if len(df) >= 2 else []
@@ -623,12 +645,12 @@ elif stage == "serving":
     if text("pointer") != target:
         bad("pointer_is_not_the_target")
     lines = [line.split() for line in text("running").splitlines()]
-    if any(len(line) != 2 or image_digest(line[1]) != image_digest(target) for line in lines):
+    if running_images_differ(lines, target):
         bad("running_image_is_not_the_target")
     services = [line[0] for line in lines if len(line) == 2]
     if services.count("worker") != 1:
         bad("not_exactly_one_worker")
-    if not services.count("web") or services.count("fetcher") > 1:
+    if services.count("web") < 1 or services.count("fetcher") != 1:
         bad("web_or_fetcher_count")
     serving = load("readback-serving.json")
     receipt = serving.get("receipt", {})
