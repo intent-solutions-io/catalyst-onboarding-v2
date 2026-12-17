@@ -240,18 +240,51 @@ a host whose directory also holds the estate state directory (`DW_STATE_DIR`) an
 Compose definition (`CATALYST_COMPOSE_FILE`), the private tree is then made in that host
 directory, and a fault proves each refusal, the same inputs without it included.
 
-## Private release builder
+## Building the package
 
-The private release builder must ship, with the three native programs
-(`apply.sh`, `smoke.sh`, `deploy-wrapper.sh`), `check-rollout`, the evidence and
-`MANIFEST.sha256` in the release directory, and must not ship the historical
-`rollout.sh`. It must also install the checkout the guard sits in
-(`deploy/production/guarded-rollout.sh`, `deploy/production/check-rollout`,
-`deploy/staging/adapters/{lib,stack,predeploy,capture,receipt}.sh` and
-`health_receipts.py`, and `config/{__init__,release,personal_data_scan}.py`) so that
-every one of those is owned by root, mode 755 for programs and 644 otherwise, in
-directories owned by root and not writable by group or others up to `/`. The manifest
-lists all of them (see above); `check-rollout` and `guarded-rollout.sh` must be the
-same bytes in the checkout and the release. The release runs as root on a host whose
-`/run` is root's own, as the release lock already requires. `deploy-wrapper.sh` must be self-contained.
-The owner supplies the manifest digest.
+The package is built locally from a reviewed commit, in two commands (bead dy7.16.6). Neither
+contacts a host, a registry or a provider.
+
+```bash
+python3 scripts/build_release_package.py <commit> --out <new directory> \
+  --host-programs <directory with apply.sh smoke.sh deploy-wrapper.sh> \
+  [--previous-payload payload-sha256.json]
+python3 scripts/rollout_evidence.py --release <out>/release --deploy-id <id> --commit <full commit> \
+  --target <image> --previous-image <serving image> --window-start <UTC> --window-end <UTC> \
+  --recovery-point-ref <ref> --restore-drill-ref <ref> --rehearsal-ref <ref> \
+  --storage-path </abs> --storage-source <df source> --storage-min-free-bytes <n> \
+  --compose-file <compose file> --publication-mode fail_closed --owner-approval-ref <ref> \
+  [--allow part.code ...] [--activation NAME=VALUE ...]
+```
+
+The first command writes `<out>/base` (the checkout the guard sits in: `deploy/production/guarded-rollout.sh`
+and `check-rollout`, the adapters and the config files the guard lists), `<out>/release` (`check-rollout` and
+the three host programs) and `<out>/install-map.json`. Every repository file is read from the
+commit's tree object, never from the working tree. The file lists are read from the commit's own
+`guarded-rollout.sh` (`RELEASE_FILES`, `ADAPTERS`, `CONFIG`, `EXECUTABLE`), so the package cannot drift
+from what the guard verifies, and `rollout.sh` is never included. The three host programs belong to the
+estate: they come from `--host-programs` and, with `--previous-payload` (the serving release's
+`payload-sha256.json`), must hash exactly as that release recorded them. The map lists every file with
+its tree (`base` or `release`), path, root owner and group, and mode (`0755` programs, `0644` data) and
+the directories above them (`0755`, root).
+
+The second command refuses a missing or invalid field with fixed codes (check-rollout's own where it
+has one) and writes nothing. Otherwise it writes `rollout-evidence.json`, then `MANIFEST.sha256` over exactly
+the names the guard verifies, and prints the manifest's SHA-256 alone on standard output: the value the owner
+supplies out of band as `CATALYST_RELEASE_MANIFEST_SHA256`. It first checks that the release directory holds
+only the guard's programs, that the readback beside the guard and the release's copy are the same bytes and
+that nothing the builder made has changed since (the install map's hashes). Run it again after any change.
+
+The private wrapper keeps the rest, and it needs the owner's go: verify the image artifact and its
+attestation, upload the package and the digest to the host, install `base` and `release` with the map's
+owners and modes (as root, in directories not writable by group or others up to `/`), compare the installed
+files with the map, stage the image, and invoke `guarded-rollout.sh run` with the variables above.
+
+## Private release builder (superseded)
+
+The private builder's remaining job is the wrapper's list above. It must not ship the historical
+`rollout.sh`, and it must install the package's `base` tree so every file the guard reads is owned by
+root, mode 755 for programs and 644 otherwise, in directories owned by root and not writable by group
+or others up to `/`. `check-rollout` and `guarded-rollout.sh` must be the same bytes in the checkout
+and the release. The release runs as root on a host whose `/run` is root's own, as the release lock
+already requires. `deploy-wrapper.sh` must be self-contained. The owner supplies the manifest digest.

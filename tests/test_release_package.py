@@ -1,0 +1,783 @@
+"""The in-repo release package builder and evidence helper (bead dy7.16.6).
+
+scripts/build_release_package.py assembles the layout deploy/production/guarded-rollout.sh verifies, from a commit's own
+tree; scripts/rollout_evidence.py writes the evidence check-rollout reads and the manifest the guard authenticates. The
+positive control installs a built package into the rehearsal's synthetic host with the install map's modes and runs the
+real guard and the real readback through it; the other tests pin the package's contents, its refusals and the digest.
+Everything is synthetic: a throwaway git repository seeded from the checkout, stand-in host programs, example refs.
+"""
+
+import importlib.util
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _load(name, filename):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / filename)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+sys.path.insert(
+    0, str(ROOT / "scripts")
+)  # the helper imports the builder as a sibling, as it does when run
+builder = _load("build_release_package", "build_release_package.py")
+helper = _load("rollout_evidence", "rollout_evidence.py")
+rehearsal = _load("rollout_rehearsal", "rollout_rehearsal.py")
+
+GIT_ENV = {
+    **os.environ,
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_CONFIG_SYSTEM": os.devnull,
+    "GIT_AUTHOR_NAME": "Synthetic Builder",
+    "GIT_AUTHOR_EMAIL": "builder@example.test",
+    "GIT_COMMITTER_NAME": "Synthetic Builder",
+    "GIT_COMMITTER_EMAIL": "builder@example.test",
+}
+TARGET, PREVIOUS = rehearsal.TARGET, rehearsal.PREVIOUS
+# The two adapters that drive a real Compose daemon (backup and migration, the receipt): the rehearsal host keeps its own
+# stand-ins for them, so the positive control installs every other file of the package.
+STAND_INS = (
+    "deploy/staging/adapters/predeploy.sh",
+    "deploy/staging/adapters/receipt.sh",
+)
+
+
+def git(repo, *args):
+    done = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        env=GIT_ENV,
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    return done.stdout.strip()
+
+
+def make_repo(path):
+    """A throwaway repository holding the checkout's production guard, readback, adapters and config, plus decoys: the
+    historical rollout.sh and an adapter the guard does not list."""
+    for relative in (
+        Path("deploy") / "production",
+        Path("deploy") / "staging" / "adapters",
+        Path("config"),
+    ):
+        wanted = (
+            {"guarded-rollout.sh", "check-rollout", "rollout.sh"}
+            if relative.name == "production"
+            else None
+        )
+        destination = path / relative
+        destination.mkdir(parents=True)
+        for item in sorted((ROOT / relative).iterdir()):
+            if item.is_file() and (wanted is None or item.name in wanted):
+                shutil.copy2(item, destination / item.name)
+    (path / "deploy" / "production" / "rollout.sh").write_text(
+        "#!/usr/bin/env bash\n# the historical rollout, a decoy\n"
+    )
+    (path / "deploy" / "staging" / "adapters" / "not-listed.sh").write_text("echo x\n")
+    git(path, "init", "-q")
+    git(path, "add", "-A")
+    git(path, "commit", "-q", "-m", "synthetic seed")
+    return git(path, "rev-parse", "HEAD")
+
+
+@pytest.fixture(scope="module")
+def repo(tmp_path_factory):
+    path = tmp_path_factory.mktemp("package-repo")
+    commit = make_repo(path)
+    return path, commit
+
+
+@pytest.fixture
+def host_programs(tmp_path):
+    """Stand-ins for the estate's three programs (they are not in this repository)."""
+    directory = tmp_path / "host-programs"
+    directory.mkdir()
+    for name, body in (
+        ("apply.sh", 'echo "apply:$1" >> "$EVENTS"'),
+        ("smoke.sh", 'echo smoke >> "$EVENTS"'),
+        ("deploy-wrapper.sh", 'echo wrapper >> "$EVENTS"'),
+    ):
+        (directory / name).write_text(f"#!/usr/bin/env bash\n{body}\n")
+    return directory
+
+
+@pytest.fixture
+def built(repo, host_programs, tmp_path):
+    path, commit = repo
+    out = tmp_path / "out"
+    install_map = builder.build(commit, out, host_programs, repo=path)
+    return out, commit, install_map
+
+
+def inputs(**changes):
+    now = datetime.now(timezone.utc)
+    values = {
+        "deploy_id": "release-0001",
+        "commit": "c" * 40,
+        "target": TARGET,
+        "previous": PREVIOUS,
+        "window_start": (now - timedelta(hours=1)).strftime(helper.TIME),
+        "window_end": (now + timedelta(hours=1)).strftime(helper.TIME),
+        "recovery_point_ref": "recovery:synthetic-0001",
+        "restore_drill_ref": "drill:synthetic-0001",
+        "rehearsal_ref": "rehearsal:synthetic-0001",
+        "storage_path": "/srv/synthetic",
+        "storage_source": "/dev/fixture0",
+        "storage_min_free_bytes": 1_000_000,
+        "compose_sha256": "d" * 64,
+        "publication_mode": "fail_closed",
+        "owner_approval_ref": "approval:synthetic-0001",
+        "anomaly_allow_list": [],
+        "activations_approved": {},
+        "accepted_uncertain_count": 0,
+        "accepted_uncertain_ref": "",
+    }
+    values.update(changes)
+    return values
+
+
+def seal(out, commit, **changes):
+    return helper.seal(
+        out / "release",
+        out / "base",
+        inputs(commit=commit, **changes),
+        out / "install-map.json",
+    )
+
+
+def tree_of(out):
+    return sorted(
+        str(path.relative_to(out)) for path in Path(out).rglob("*") if path.is_file()
+    )
+
+
+def install(out, install_map, destinations, spare=()):
+    """What the private wrapper's install does: every file of the map into its tree, with the map's mode (the owner is
+    root on a host; the rehearsal host belongs to the running user, which the guard accepts only in its own seam)."""
+    for entry in install_map["files"]:
+        source = out / entry["source"]
+        if entry["path"] in spare or not source.exists():
+            continue
+        target = destinations[entry["tree"]] / entry["path"]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+        target.chmod(int(entry["mode"], 8))
+
+
+@pytest.fixture
+def world():
+    root = Path(
+        tempfile.mkdtemp(prefix="rollout-rehearsal-", dir=rehearsal.host_base())
+    )
+    try:
+        yield rehearsal.World(root)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+# ---- the package -----------------------------------------------------------------------------------------------------
+def test_dy7166_the_package_is_the_guards_layout_and_nothing_else(built):
+    out, commit, install_map = built
+    lists = builder.guard_lists((ROOT / builder.GUARD).read_text())
+    expected = {
+        "install-map.json",
+        "base/deploy/production/guarded-rollout.sh",
+        "base/deploy/production/check-rollout",
+        *(f"base/deploy/staging/adapters/{name}" for name in lists["ADAPTERS"]),
+        *(f"base/config/{name}" for name in lists["CONFIG"]),
+        "release/check-rollout",
+        "release/apply.sh",
+        "release/smoke.sh",
+        "release/deploy-wrapper.sh",
+    }
+    assert set(tree_of(out)) == expected
+    assert install_map["commit"] == commit
+    assert not [name for name in tree_of(out) if Path(name).name == "rollout.sh"]
+    assert "not-listed.sh" not in " ".join(tree_of(out))
+
+
+def test_dy7166_the_file_lists_are_the_guards_own_and_the_rehearsals(built):
+    """One source of truth: the builder reads RELEASE_FILES, ADAPTERS, CONFIG and EXECUTABLE from the guard, and the
+    rehearsal harness (which the guard's manifest check is rehearsed through) names the same inputs."""
+    lists = builder.guard_lists((ROOT / builder.GUARD).read_text())
+    assert lists["RELEASE_FILES"] == rehearsal.RELEASE_INPUTS
+    assert lists["ADAPTERS"] == rehearsal.ADAPTER_INPUTS
+    assert lists["CONFIG"] == rehearsal.CONFIG_INPUTS
+    assert set(lists["EXECUTABLE"]) == {
+        "check-rollout",
+        "apply.sh",
+        "smoke.sh",
+        "deploy-wrapper.sh",
+    }
+    out, commit, _ = built
+    seal(out, commit)
+    named = {
+        line.split("  ", 1)[1]
+        for line in (out / "release" / "MANIFEST.sha256").read_text().splitlines()
+    }
+    assert named == {
+        "guarded-rollout.sh",
+        *lists["RELEASE_FILES"],
+        *(f"adapters/{name}" for name in lists["ADAPTERS"]),
+        *(f"config/{name}" for name in lists["CONFIG"]),
+    }
+
+
+def test_dy7166_a_guard_whose_lists_the_builder_cannot_read_is_refused(tmp_path):
+    good = (ROOT / builder.GUARD).read_text()
+    for broken in (
+        good.replace("ADAPTERS = (", "ADAPTERZ = ("),
+        re.sub(r"^CONFIG = .*$", 'CONFIG = ("../escape.py",)', good, flags=re.M),
+        good.replace('"deploy-wrapper.sh", "rollout-evidence.json"', '"rollout.sh"'),
+    ):
+        assert broken != good
+        with pytest.raises(builder.Refusal):
+            builder.guard_lists(broken)
+
+
+def test_dy7166_files_come_from_the_commit_not_the_working_tree(
+    repo, host_programs, tmp_path
+):
+    path, commit = repo
+    edited = path / "config" / "release.py"
+    original = edited.read_bytes()
+    (path / "config" / "untracked.py").write_text("x = 1\n")
+    edited.write_bytes(original + b"\n# an uncommitted edit\n")
+    try:
+        out = tmp_path / "out"
+        builder.build(commit, out, host_programs, repo=path)
+        assert (out / "base" / "config" / "release.py").read_bytes() == original
+        assert (out / "base" / "config" / "release.py").read_bytes() == subprocess.run(
+            ["git", "-C", str(path), "cat-file", "blob", f"{commit}:config/release.py"],
+            capture_output=True,
+            env=GIT_ENV,
+        ).stdout
+        assert not (out / "base" / "config" / "untracked.py").exists()
+    finally:
+        edited.write_bytes(original)
+        (path / "config" / "untracked.py").unlink()
+
+
+def test_dy7166_the_install_map_names_root_owned_755_programs_and_644_data(built):
+    out, commit, install_map = built
+    programs = {
+        "deploy/production/guarded-rollout.sh",
+        "deploy/production/check-rollout",
+        "check-rollout",
+        "apply.sh",
+        "smoke.sh",
+        "deploy-wrapper.sh",
+        *(
+            f"deploy/staging/adapters/{name}"
+            for name in rehearsal.ADAPTER_INPUTS
+            if name.endswith(".sh")
+        ),
+    }
+    modes = {entry["path"]: entry["mode"] for entry in install_map["files"]}
+    for entry in install_map["files"]:
+        assert (entry["owner"], entry["group"]) == ("root", "root")
+        assert entry["mode"] == ("0755" if entry["path"] in programs else "0644"), entry
+    for entry in install_map["directories"]:
+        assert (entry["owner"], entry["group"], entry["mode"]) == (
+            "root",
+            "root",
+            "0755",
+        )
+    assert modes["rollout-evidence.json"] == modes["MANIFEST.sha256"] == "0644"
+    assert modes["deploy/staging/adapters/health_receipts.py"] == "0644"
+    assert {d["path"] for d in install_map["directories"] if d["tree"] == "base"} >= {
+        ".",
+        "deploy",
+        "deploy/production",
+        "deploy/staging",
+        "deploy/staging/adapters",
+        "config",
+    }
+    assert json.loads((out / "install-map.json").read_text()) == install_map
+
+
+def test_dy7166_a_build_is_repeatable(repo, host_programs, tmp_path):
+    path, commit = repo
+    for name in ("one", "two"):
+        builder.build(commit, tmp_path / name, host_programs, repo=path)
+    assert tree_of(tmp_path / "one") == tree_of(tmp_path / "two")
+    for name in tree_of(tmp_path / "one"):
+        assert (tmp_path / "one" / name).read_bytes() == (
+            tmp_path / "two" / name
+        ).read_bytes()
+
+
+def test_dy7166_host_programs_are_checked_against_the_previous_payload(
+    repo, host_programs, tmp_path
+):
+    path, commit = repo
+    recorded = {
+        name: builder.sha256((host_programs / name).read_bytes())
+        for name in builder.HOST_PROGRAMS
+    }
+    payload = tmp_path / "payload-sha256.json"
+    payload.write_text(json.dumps({**recorded, "backup.sh": "e" * 64}))
+    builder.build(
+        commit, tmp_path / "ok", host_programs, payload, repo=path
+    )  # extra entries (the estate's other programs) are not ours to judge
+    (host_programs / "smoke.sh").write_text("#!/usr/bin/env bash\necho changed\n")
+    with pytest.raises(
+        builder.Refusal, match="host_program_differs_from_the_previous_payload"
+    ):
+        builder.build(commit, tmp_path / "changed", host_programs, payload, repo=path)
+    assert not (tmp_path / "changed").exists()  # nothing half-built
+    del recorded["apply.sh"]
+    payload.write_text(json.dumps(recorded))
+    with pytest.raises(builder.Refusal, match="previous_payload_lacks_a_host_program"):
+        builder.build(commit, tmp_path / "short", host_programs, payload, repo=path)
+    payload.write_text("[1]")
+    with pytest.raises(builder.Refusal, match="previous_payload_unreadable"):
+        builder.build(commit, tmp_path / "list", host_programs, payload, repo=path)
+
+
+def test_dy7166_the_builder_refuses_what_it_cannot_build_whole(
+    repo, host_programs, tmp_path
+):
+    path, commit = repo
+    out = tmp_path / "out"
+    builder.build(commit, out, host_programs, repo=path)
+    with pytest.raises(builder.Refusal, match="output_directory_not_empty"):
+        builder.build(commit, out, host_programs, repo=path)
+    with pytest.raises(builder.Refusal, match="commit_not_found"):
+        builder.build("0" * 40, tmp_path / "x1", host_programs, repo=path)
+    with pytest.raises(builder.Refusal, match="commit_not_found"):
+        builder.build("--output=/x", tmp_path / "x2", host_programs, repo=path)
+    (host_programs / "apply.sh").unlink()
+    with pytest.raises(builder.Refusal, match="host_program_missing"):
+        builder.build(commit, tmp_path / "x3", host_programs, repo=path)
+    (host_programs / "apply.sh").symlink_to(host_programs / "smoke.sh")
+    with pytest.raises(builder.Refusal, match="host_program_missing"):
+        builder.build(commit, tmp_path / "x4", host_programs, repo=path)
+
+
+def test_dy7166_a_listed_file_missing_or_not_regular_at_the_commit_is_refused(
+    host_programs, tmp_path
+):
+    path = tmp_path / "repo"
+    make_repo(path)
+    (path / "config" / "release.py").unlink()
+    git(path, "commit", "-aqm", "drop a listed file")
+    with pytest.raises(builder.Refusal, match="missing_at_the_commit"):
+        builder.build("HEAD", tmp_path / "a", host_programs, repo=path)
+    (path / "config" / "release.py").symlink_to("../elsewhere.py")
+    git(path, "add", "-A")
+    git(path, "commit", "-qm", "a link in its place")
+    with pytest.raises(builder.Refusal, match="not_a_regular_file_at_the_commit"):
+        builder.build("HEAD", tmp_path / "b", host_programs, repo=path)
+
+
+def test_dy7166_the_command_builds_and_prints_no_path(repo, host_programs, tmp_path):
+    path, commit = repo
+    done = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            str(ROOT / "scripts" / "build_release_package.py"),
+            commit[:12],
+            "--out",
+            str(tmp_path / "out"),
+            "--host-programs",
+            str(host_programs),
+            "--repo",
+            str(path),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    assert str(tmp_path) not in done.stdout + done.stderr
+    assert "NOT checked against a previous payload" in done.stderr
+    assert (
+        json.loads((tmp_path / "out" / "install-map.json").read_text())["commit"]
+        == commit
+    )
+    refused = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            str(ROOT / "scripts" / "build_release_package.py"),
+            commit,
+            "--out",
+            str(tmp_path / "out"),
+            "--host-programs",
+            str(host_programs),
+            "--repo",
+            str(path),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert refused.returncode == 1
+    assert "refused: output_directory_not_empty" in refused.stderr
+
+
+# ---- the evidence and the manifest -------------------------------------------------------------------------------------
+REQUIRED = {
+    "deploy_id": "evidence_deploy_id",
+    "commit": "evidence_commit",
+    "target": "evidence_target",
+    "previous": "evidence_previous",
+    "window_start": "evidence_window",
+    "window_end": "evidence_window",
+    "recovery_point_ref": "evidence_recovery_point_ref",
+    "restore_drill_ref": "evidence_restore_drill_ref",
+    "rehearsal_ref": "evidence_rehearsal_ref",
+    "storage_path": "evidence_storage",
+    "storage_source": "evidence_storage",
+    "storage_min_free_bytes": "evidence_storage",
+    "compose_sha256": "evidence_compose_sha256",
+    "publication_mode": "evidence_publication_mode",
+    "owner_approval_ref": "fail_closed_needs_owner_approval",
+    "anomaly_allow_list": "evidence_anomaly_allow_list",
+    "activations_approved": "evidence_activations_approved",
+    "accepted_uncertain_count": "evidence_accepted_uncertain",
+    "accepted_uncertain_ref": "evidence_accepted_uncertain",
+}
+
+
+@pytest.mark.parametrize("field", sorted(REQUIRED))
+def test_dy7166_the_evidence_helper_refuses_a_missing_field(built, field):
+    out, commit, _ = built
+    values = inputs(commit=commit)
+    del values[field]
+    with pytest.raises(builder.Refusal) as refused:
+        helper.seal(out / "release", out / "base", values)
+    assert REQUIRED[field] in str(refused.value)
+    assert not (out / "release" / "rollout-evidence.json").exists()
+    assert not (out / "release" / "MANIFEST.sha256").exists()
+
+
+@pytest.mark.parametrize(
+    "changes, code",
+    [
+        ({"commit": "abc123"}, "evidence_commit"),
+        ({"commit": "C" * 40}, "evidence_commit"),
+        ({"deploy_id": "has space"}, "evidence_deploy_id"),
+        ({"target": "latest"}, "evidence_target"),
+        ({"previous": TARGET}, "evidence_target_is_the_previous_image"),
+        ({"recovery_point_ref": "x"}, "evidence_recovery_point_ref"),
+        ({"storage_path": "relative/path"}, "evidence_storage"),
+        ({"storage_min_free_bytes": 0}, "evidence_storage"),
+        ({"storage_min_free_bytes": "100"}, "evidence_storage"),
+        ({"compose_sha256": "d" * 63}, "evidence_compose_sha256"),
+        ({"publication_mode": "open"}, "evidence_publication_mode"),
+        ({"owner_approval_ref": ""}, "fail_closed_needs_owner_approval"),
+        (
+            {"publication_mode": "signed", "owner_approval_ref": "no"},
+            "evidence_owner_approval_ref",
+        ),
+        ({"anomaly_allow_list": ["Part.Code"]}, "evidence_anomaly_allow_list"),
+        ({"anomaly_allow_list": "part.code"}, "evidence_anomaly_allow_list"),
+        ({"activations_approved": ["X"]}, "evidence_activations_approved"),
+        (
+            {"accepted_uncertain_count": 2, "accepted_uncertain_ref": ""},
+            "evidence_accepted_uncertain",
+        ),
+        ({"accepted_uncertain_count": -1}, "evidence_accepted_uncertain"),
+        (
+            {
+                "window_start": "2026-12-20T10:00:00Z",
+                "window_end": "2026-12-20T09:00:00Z",
+            },
+            "evidence_window",
+        ),
+        (
+            {
+                "window_start": "2020-01-01T00:00:00Z",
+                "window_end": "2020-01-02T00:00:00Z",
+            },
+            "evidence_window_already_ended",
+        ),
+        ({"window_start": "2026-12-20 10:00"}, "evidence_window"),
+    ],
+)
+def test_dy7166_the_evidence_helper_refuses_an_invalid_field(built, changes, code):
+    out, commit, _ = built
+    with pytest.raises(builder.Refusal) as refused:
+        helper.seal(out / "release", out / "base", {**inputs(commit=commit), **changes})
+    assert code in str(refused.value)
+    assert not (out / "release" / "rollout-evidence.json").exists()
+
+
+def test_dy7166_the_evidence_has_check_rollouts_schema_and_nothing_else(built, world):
+    out, commit, _ = built
+    seal(out, commit)
+    written = json.loads((out / "release" / "rollout-evidence.json").read_text())
+    assert set(written) == set(world.evidence)
+    assert written["schema"] == "catalyst-rollout-evidence.v1"
+    assert written["window"].keys() == world.evidence["window"].keys()
+    assert written["storage"].keys() == world.evidence["storage"].keys()
+    assert (
+        written["accepted_uncertain"].keys()
+        == world.evidence["accepted_uncertain"].keys()
+    )
+    # An approved activation and an allow-listed anomaly are recorded as given, in the types the readback compares.
+    seal(
+        out,
+        commit,
+        activations_approved={"CATALYST_ROUTINE_ADVANCE_ACTIVATION": 1},
+        anomaly_allow_list=["health.restore_hold", "custody.stale"],
+    )
+    written = json.loads((out / "release" / "rollout-evidence.json").read_text())
+    assert written["activations_approved"] == {"CATALYST_ROUTINE_ADVANCE_ACTIVATION": 1}
+    assert written["anomaly_allow_list"] == ["custody.stale", "health.restore_hold"]
+
+
+def test_dy7166_the_activation_option_reads_the_three_value_kinds():
+    assert helper.parse_activation("CATALYST_ROUTINE_ADVANCE_ACTIVATION=1") == (
+        "CATALYST_ROUTINE_ADVANCE_ACTIVATION",
+        1,
+    )
+    assert helper.parse_activation("CATALYST_MAIL_TAKEOVER=false") == (
+        "CATALYST_MAIL_TAKEOVER",
+        False,
+    )
+    assert helper.parse_activation("CATALYST_RELEASE_MODE=owner") == (
+        "CATALYST_RELEASE_MODE",
+        "owner",
+    )
+    for bad in ("lower=1", "CATALYST_X", "CATALYST_X=Value!", "CATALYST_X="):
+        with pytest.raises(ValueError):
+            helper.parse_activation(bad)
+
+
+def test_dy7166_the_manifest_digest_printed_is_the_manifests_own(built, tmp_path):
+    out, commit, _ = built
+    compose = tmp_path / "compose.yaml"
+    compose.write_text("name: synthetic\n")
+    command = [
+        sys.executable,
+        "-I",
+        str(ROOT / "scripts" / "rollout_evidence.py"),
+        "--release",
+        str(out / "release"),
+        "--deploy-id",
+        "release-0001",
+        "--commit",
+        commit,
+        "--target",
+        TARGET,
+        "--previous-image",
+        PREVIOUS,
+        "--window-start",
+        (datetime.now(timezone.utc) - timedelta(hours=1)).strftime(helper.TIME),
+        "--window-end",
+        (datetime.now(timezone.utc) + timedelta(hours=1)).strftime(helper.TIME),
+        "--recovery-point-ref",
+        "recovery:synthetic-0001",
+        "--restore-drill-ref",
+        "drill:synthetic-0001",
+        "--rehearsal-ref",
+        "rehearsal:synthetic-0001",
+        "--storage-path",
+        "/srv/synthetic",
+        "--storage-source",
+        "/dev/fixture0",
+        "--storage-min-free-bytes",
+        "1000000",
+        "--compose-file",
+        str(compose),
+        "--publication-mode",
+        "fail_closed",
+        "--owner-approval-ref",
+        "approval:synthetic-0001",
+        "--allow",
+        "part.code",
+        "--activation",
+        "CATALYST_ROUTINE_ADVANCE_ACTIVATION=0",
+    ]
+    done = subprocess.run(command, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    digest = done.stdout.strip()
+    assert digest == builder.sha256((out / "release" / "MANIFEST.sha256").read_bytes())
+    assert len(done.stdout.splitlines()) == 1  # the value alone, so it can be captured
+    assert "CATALYST_RELEASE_MANIFEST_SHA256" in done.stderr
+    written = json.loads((out / "release" / "rollout-evidence.json").read_text())
+    assert written["compose_sha256"] == builder.sha256(b"name: synthetic\n")
+    assert written["anomaly_allow_list"] == ["part.code"]
+    assert written["activations_approved"] == {"CATALYST_ROUTINE_ADVANCE_ACTIVATION": 0}
+    # Run again: the same inputs give the same digest; a different input gives a different one.
+    again = subprocess.run(command, capture_output=True, text=True)
+    assert again.stdout.strip() == digest
+    changed = command[:]
+    changed[changed.index("--deploy-id") + 1] = "release-0002"
+    other = subprocess.run(changed, capture_output=True, text=True)
+    assert other.returncode == 0 and other.stdout.strip() != digest
+    # The command refuses, with codes only, and writes nothing, when a field is missing.
+    short = (
+        command[: command.index("--rehearsal-ref")]
+        + command[command.index("--storage-path") :]
+    )
+    for leftover in ("MANIFEST.sha256", "rollout-evidence.json"):
+        (out / "release" / leftover).unlink()
+    refused = subprocess.run(short, capture_output=True, text=True)
+    assert refused.returncode == 1 and refused.stdout == ""
+    assert "evidence_rehearsal_ref" in refused.stderr
+    assert str(tmp_path) not in refused.stderr
+    assert not (out / "release" / "MANIFEST.sha256").exists()
+
+
+def test_dy7166_a_package_that_is_not_whole_or_not_as_built_is_refused(built):
+    out, commit, _ = built
+    # A stray historical rollout.sh (or anything else) in the release directory.
+    (out / "release" / "rollout.sh").write_text("#!/usr/bin/env bash\n")
+    with pytest.raises(
+        builder.Refusal, match="release_directory_holds_an_unexpected_file"
+    ):
+        seal(out, commit)
+    (out / "release" / "rollout.sh").unlink()
+    # The commit the map records is not the one the evidence names.
+    with pytest.raises(builder.Refusal, match="install_map_is_for_another_commit"):
+        seal(out, "a" * 40)
+    # A file changed after it was built.
+    adapter = out / "base" / "deploy" / "staging" / "adapters" / "stack.sh"
+    adapter.write_text(adapter.read_text() + "\n# edited\n")
+    with pytest.raises(builder.Refusal, match="file_differs_from_the_install_map"):
+        seal(out, commit)
+    adapter.unlink()
+    with pytest.raises(builder.Refusal, match="package_file_missing"):
+        seal(out, commit)
+
+
+def test_dy7166_the_readback_beside_the_guard_must_be_the_releases_copy(built):
+    out, commit, _ = built
+    (out / "release" / "check-rollout").write_text("#!/usr/bin/env bash\nexit 0\n")
+    for use_the_map in (True, False):
+        with pytest.raises(
+            builder.Refusal,
+            match="readback_beside_the_guard_differs_from_the_release_copy",
+        ):
+            helper.seal(
+                out / "release",
+                out / "base",
+                inputs(commit=commit),
+                out / "install-map.json" if use_the_map else None,
+            )
+
+
+# ---- the guard accepts it ----------------------------------------------------------------------------------------------
+def _install_into_the_host(out, install_map, world):
+    """The package into the rehearsal host: the map's files and modes, except the two stand-ins."""
+    install(
+        out,
+        install_map,
+        {"base": world.root, "release": world.release},
+        spare=STAND_INS,
+    )
+
+
+def _seal_in_the_host(world, **changes):
+    evidence = world.evidence
+    values = inputs(
+        deploy_id=evidence["deploy_id"],
+        commit=evidence["commit"],
+        target=evidence["target"],
+        previous=evidence["previous"],
+        window_start=evidence["window"]["start"],
+        window_end=evidence["window"]["end"],
+        recovery_point_ref=evidence["recovery_point_ref"],
+        restore_drill_ref=evidence["restore_drill_ref"],
+        rehearsal_ref=evidence["rehearsal_ref"],
+        storage_path=evidence["storage"]["path"],
+        storage_source=evidence["storage"]["source"],
+        storage_min_free_bytes=evidence["storage"]["min_free_bytes"],
+        compose_sha256=evidence["compose_sha256"],
+        owner_approval_ref=evidence["owner_approval_ref"],
+        **changes,
+    )
+    digest = helper.seal(world.release, world.root, values)
+    world.env["CATALYST_RELEASE_MANIFEST_SHA256"] = digest
+    return digest
+
+
+def test_dy7166_the_built_package_passes_the_guards_positive_control(
+    repo, host_programs, world, tmp_path
+):
+    """The package the builder made, the evidence and manifest the helper wrote, installed with the map's modes into the
+    rehearsal host and run by the REAL guard and readback: every stage passes and the release completes."""
+    path, commit = repo
+    shutil.copy2(world.release / "apply.sh", host_programs / "apply.sh")
+    shutil.copy2(world.release / "smoke.sh", host_programs / "smoke.sh")
+    shutil.copy2(
+        world.release / "deploy-wrapper.sh", host_programs / "deploy-wrapper.sh"
+    )
+    out = tmp_path / "out"
+    install_map = builder.build(commit, out, host_programs, repo=path)
+    _install_into_the_host(out, install_map, world)
+    digest = _seal_in_the_host(world)
+    assert (world.release / "MANIFEST.sha256").read_bytes()
+    assert digest == builder.sha256((world.release / "MANIFEST.sha256").read_bytes())
+    assert not (world.release / "rollout.sh").exists()
+    # The installed bytes are the package's.
+    for entry in install_map["files"]:
+        installed = (world.root if entry["tree"] == "base" else world.release) / entry[
+            "path"
+        ]
+        if entry["path"] in STAND_INS:
+            continue
+        if entry["sha256"]:
+            assert builder.sha256(installed.read_bytes()) == entry["sha256"], entry[
+                "path"
+            ]
+        assert installed.stat().st_mode & 0o777 == int(entry["mode"], 8)
+    result = world.run("none")
+    assert result.returncode == 0, result.stderr
+    assert [
+        line for line in result.stdout.splitlines() if line.startswith("check-rollout:")
+    ] == [
+        f"check-rollout: {stage} ok"
+        for stage in ("preflight", "fenced", "migrated", "before-start", "serving")
+    ]
+    assert not (world.wrapper / "HOLD").exists()
+    assert not (world.wrapper / "production-transition").exists()
+    assert (world.state / "current-image").read_text().strip() == TARGET
+    assert result.events[-1] == "receipt"
+
+
+def test_dy7166_the_manifest_the_helper_wrote_is_enforced_by_the_guard(
+    repo, host_programs, world, tmp_path
+):
+    """The same package, one byte changed after the manifest was written, or the wrong digest supplied: the guard stops
+    before it reserves a transition or stops a container."""
+    path, commit = repo
+    out = tmp_path / "out"
+    install_map = builder.build(commit, out, host_programs, repo=path)
+    _install_into_the_host(out, install_map, world)
+    digest = _seal_in_the_host(world)
+    wrong = dict(world.env, CATALYST_RELEASE_MANIFEST_SHA256="0" * 64)
+    refused = subprocess.run(
+        ["bash", str(world.production / "guarded-rollout.sh"), "run", TARGET],
+        env={**wrong, "FAULT": "none"},
+        capture_output=True,
+        text=True,
+    )
+    assert refused.returncode != 0
+    assert "manifest_differs_from_the_supplied_digest" in refused.stderr
+    assert world.env["CATALYST_RELEASE_MANIFEST_SHA256"] == digest
+    adapter = world.adapters / "stack.sh"
+    adapter.write_text(adapter.read_text() + "\n# changed after the manifest\n")
+    result = world.run("none")
+    assert result.returncode != 0
+    assert "adapters/stack.sh_differs_from_the_manifest" in result.stderr
+    assert result.events == []
+    assert not (world.wrapper / "production-transition").exists()
