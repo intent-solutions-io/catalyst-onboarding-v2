@@ -3596,6 +3596,9 @@ P6_SUPPORTING = {
         "test_or04_rollout::test_dy7163_signed_mode_reports_guarded_effect_evidence_without_refusing_it",
         "test_or04_rollout::test_dy7163_the_evidence_sources_and_tables_are_the_readbacks",
     ],
+    "dy7.16.4 the production rollout drill passes from a checkout whose files are group writable, as the dev box's are, because the harness sets the mode of every path the guard reads (the reviewed readback beside the script included) while the guard still refuses a group-writable input": [
+        "test_or04_rollout::test_dy7164_the_rehearsal_passes_from_a_checkout_with_group_writable_files",
+    ],
     "bbl.21 (PR 323 review follow-ups) a refused resolution inside Bob's reply settlement rolls the whole fenced finish back and the row fails boundedly, and the agent rules on a reply review follow the actor reference, never the caller's type": [
         "test_agent_correspondence::test_bbl21_a_refused_resolution_in_bobs_settlement_rolls_the_whole_finish_back",
         "test_agent_correspondence::test_bbl21_no_staff_principal_can_carry_an_agent_reference",

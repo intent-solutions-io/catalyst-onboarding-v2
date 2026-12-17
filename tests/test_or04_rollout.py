@@ -460,3 +460,47 @@ def test_the_private_tree_is_pinned_to_a_protected_base_and_never_follows_tmpdir
     assert 'refuse("private_directory_not_pinned")' in program
     assert 'refuse("private_directory_missing")' in program
     assert "TMPDIR" not in program
+
+
+def test_dy7164_the_rehearsal_passes_from_a_checkout_with_group_writable_files(
+    monkeypatch, tmp_path
+):
+    """dy7.16.4: the guard refuses any input a group or others can write, and the dev box's checkout is group writable
+    (775 directories, 664 files). The harness takes its inputs from the checkout, so it must set the mode of every path
+    the guard reads, including the reviewed readback beside the script that is not a manifest name. The production rule
+    is unchanged: the same file made group-writable in the host is still refused."""
+    source = tmp_path / "checkout"
+    for relative in (
+        Path("deploy") / "production",
+        Path("deploy") / "staging" / "adapters",
+        Path("config"),
+    ):
+        shutil.copytree(
+            ROOT / relative,
+            source / relative,
+            ignore=shutil.ignore_patterns("__pycache__"),
+        )
+    for path in (source, *source.rglob("*")):
+        executable = path.is_dir() or bool(path.stat().st_mode & 0o100)
+        path.chmod(0o775 if executable else 0o664)
+    reviewed = source / "deploy" / "production" / "check-rollout"
+    assert (
+        reviewed.stat().st_mode & 0o020
+    )  # the control really starts from a group-writable file
+    assert (source / "config" / "release.py").stat().st_mode & 0o777 == 0o664
+    monkeypatch.setattr(rehearsal, "REPO", source)
+    root = Path(
+        tempfile.mkdtemp(prefix="rollout-rehearsal-", dir=rehearsal.host_base())
+    )
+    try:
+        world = rehearsal.World(root)
+        problems, _ = rehearsal.control(world)
+        assert problems == [], problems
+        beside_the_script = world.production / "check-rollout"
+        assert beside_the_script.stat().st_mode & 0o022 == 0
+        beside_the_script.chmod(0o775)
+        refused = world.run("none")
+        assert refused.returncode != 0
+        assert "release manifest: input_not_protected" in refused.stderr
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
