@@ -2245,7 +2245,19 @@ def test_dy7112_the_assessment_checks_refuse_a_decision_another_queued_run_and_a
     try:
         evidence.refused_by("another queued run", _another_run(run, "queued"))
     finally:
-        owner.execute(indexdef)
+        # Restored as the migration (assessments 0004) wrote it. Executing the `indexdef` read back above would
+        # re-parse its deparsed predicate into an equivalent but differently cast expression, and the shared test
+        # database would keep a catalog entry no fresh database has (tests/test_release_rollback.py compares them).
+        owner.execute(
+            "CREATE UNIQUE INDEX assessment_run_one_in_flight ON assessments_assessmentrun (application_id)"
+            " WHERE status IN ('queued', 'reserved')"
+        )
+    assert (
+        owner.execute(
+            "SELECT indexdef FROM pg_indexes WHERE indexname = 'assessment_run_one_in_flight'"
+        ).fetchone()[0]
+        == indexdef
+    ), "the index was not restored exactly"
     # A run on a version other than the one the applicant adopted (the owner is the only role that may edit a run).
     other = owner.execute(
         "INSERT INTO applications_submissionversion (application_id, public_id, version_number, origin, submitted_fields)"
