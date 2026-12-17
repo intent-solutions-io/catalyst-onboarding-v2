@@ -609,7 +609,9 @@ def test_dy7166_the_evidence_has_check_rollouts_schema_and_nothing_else(built, w
     out, commit, _ = built
     seal(out, commit)
     written = json.loads((out / "release" / "rollout-evidence.json").read_text())
-    assert set(written) == set(world.evidence)
+    # check-rollout's own keys, plus the one the manifest uses to cover the install map (which it ignores).
+    assert set(written) - {"install_map_sha256"} == set(world.evidence)
+    assert re.fullmatch(r"[0-9a-f]{64}", written["install_map_sha256"])
     assert written["schema"] == "catalyst-rollout-evidence.v1"
     assert written["window"].keys() == world.evidence["window"].keys()
     assert written["storage"].keys() == world.evidence["storage"].keys()
@@ -1149,3 +1151,199 @@ def test_dy7166_a_review_summary_precedes_the_digest(built, capsys):
         "window",
     ):
         assert expected in shown, expected
+
+
+# ---- residuals of the security review (dy7.16.6 follow-up) --------------------------------------------------------------
+def test_dy7166_the_origin_main_commit_seen_at_build_time_is_recorded_printed_and_reviewed(
+    host_programs, tmp_path, capsys
+):
+    path = tmp_path / "repo"
+    merged = make_repo(path)
+    none = build_package(merged, tmp_path / "x0", host_programs, path)
+    assert (
+        none["origin_main"] is None
+    )  # no origin/main here: recorded as such, not guessed
+    release_py = path / "config" / "release.py"
+    release_py.write_text(release_py.read_text() + "\n# a later change\n")
+    git(path, "commit", "-aqm", "later")
+    later = git(path, "rev-parse", "HEAD")
+    git(path, "update-ref", "refs/remotes/origin/main", later)
+    out = tmp_path / "x1"
+    install_map = build_package(merged, out, host_programs, path, allow_unmerged=False)
+    assert install_map["origin_main"] == later != merged
+    assert json.loads((out / "install-map.json").read_text())["origin_main"] == later
+    # The command prints it for the person building, and the evidence step repeats it with the instruction.
+    payload = tmp_path / "payload.json"
+    payload.write_text(
+        json.dumps(
+            {
+                name: builder.sha256((host_programs / name).read_bytes())
+                for name in builder.HOST_PROGRAMS
+            }
+        )
+    )
+    done = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            str(ROOT / "scripts" / "build_release_package.py"),
+            merged,
+            "--out",
+            str(tmp_path / "x2"),
+            "--host-programs",
+            str(host_programs),
+            "--repo",
+            str(path),
+            "--previous-payload",
+            str(payload),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    assert later in done.stderr and later not in done.stdout
+    assert "confirm it and the commit against GitHub" in done.stderr
+    capsys.readouterr()
+    seal(out, merged)
+    shown = capsys.readouterr().err
+    assert f"origin/main seen {later}" in shown
+    assert "CONFIRM the commit and that origin/main value against GitHub" in shown
+    assert "before you supply the digest" in shown
+
+
+def test_dy7166_a_map_without_the_origin_main_field_is_refused(built):
+    out, commit, _ = built
+    recorded = json.loads((out / "install-map.json").read_text())
+    for change in ("remove", "malformed"):
+        altered = dict(recorded)
+        if change == "remove":
+            del altered["origin_main"]
+        else:
+            altered["origin_main"] = "not-a-commit"
+        (out / "install-map.json").write_text(json.dumps(altered))
+        with pytest.raises(builder.Refusal, match="install_map_unreadable"):
+            seal(out, commit)
+    assert not (out / "release" / "MANIFEST.sha256").exists()
+
+
+def test_dy7166_the_review_summary_shows_the_accepted_uncertain_count_and_the_storage(
+    built, capsys
+):
+    out, commit, _ = built
+    capsys.readouterr()
+    seal(
+        out,
+        commit,
+        accepted_uncertain_count=2,
+        accepted_uncertain_ref="accepted:synthetic-0002",
+        storage_source="/dev/fixture7",
+        storage_min_free_bytes=123456789,
+    )
+    shown = capsys.readouterr().err
+    for expected in (
+        "storage id       /dev/fixture7",
+        "at least 123456789 bytes free",
+        "accepted uncertain 2 (accepted:synthetic-0002)",
+    ):
+        assert expected in shown, expected
+    capsys.readouterr()
+    seal(out, commit)
+    assert "accepted uncertain 0 (no ref)" in capsys.readouterr().err
+
+
+def test_dy7166_the_output_may_not_be_inside_the_scripts_own_checkout_either(
+    repo, host_programs, tmp_path, monkeypatch
+):
+    """--repo names another checkout, so the guard on that one passes; the checkout the script itself lives in is still
+    refused, also through a link and through a subdirectory of its git work tree."""
+    path, commit = repo
+    own = tmp_path / "own-checkout"
+    (own / "scripts").mkdir(parents=True)
+    git(own, "init", "-q")
+    monkeypatch.setattr(builder, "REPO", own)
+    link = tmp_path / "link-to-own"
+    link.symlink_to(own)
+    for target in (own / "out", own, own / "scripts" / "new", link / "out"):
+        with pytest.raises(builder.Refusal, match="output_inside_the_checkout"):
+            build_package(commit, target, host_programs, path)
+        assert not (own / "out").exists() and not (own / "scripts" / "new").exists()
+    # Outside both checkouts the same build goes through.
+    assert build_package(commit, tmp_path / "elsewhere", host_programs, path)
+    # And the command, run from the real checkout with --repo elsewhere, refuses an output beneath itself.
+    refused = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            str(ROOT / "scripts" / "build_release_package.py"),
+            commit,
+            "--out",
+            str(ROOT / "synthetic-out-must-not-exist"),
+            "--host-programs",
+            str(host_programs),
+            "--repo",
+            str(path),
+            "--first-release-unchecked",
+            "--allow-unmerged",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    assert refused.returncode == 1
+    assert "refused: output_inside_the_checkout" in refused.stderr
+    assert not (ROOT / "synthetic-out-must-not-exist").exists()
+
+
+def test_dy7166_the_install_map_is_covered_by_the_evidence_and_the_manifest(
+    built, tmp_path
+):
+    out, commit, _ = built
+    seal(out, commit)
+    release, map_path = out / "release", out / "install-map.json"
+    recorded = json.loads((release / "rollout-evidence.json").read_text())
+    assert recorded["install_map_sha256"] == builder.sha256(map_path.read_bytes())
+    manifest = (release / "MANIFEST.sha256").read_text()
+    evidence_hash = builder.sha256((release / "rollout-evidence.json").read_bytes())
+    assert f"{evidence_hash}  rollout-evidence.json" in manifest
+    assert "install-map" not in manifest  # the guard's list is unchanged
+    helper.verify(release, map_path)
+    command = [
+        sys.executable,
+        "-I",
+        str(ROOT / "scripts" / "rollout_evidence.py"),
+        "--release",
+        str(release),
+        "--verify",
+    ]
+    good = subprocess.run(command, capture_output=True, text=True)
+    assert good.returncode == 0 and good.stdout == "", good.stderr
+    # A map changed after sealing no longer matches; sealing again records the new hash and a new manifest digest.
+    before = builder.sha256((release / "MANIFEST.sha256").read_bytes())
+    altered = json.loads(map_path.read_text())
+    altered["directories"][0]["mode"] = "0777"
+    map_path.write_text(json.dumps(altered))
+    with pytest.raises(builder.Refusal, match="install_map_differs_from_the_evidence"):
+        helper.verify(release, map_path)
+    refused = subprocess.run(command, capture_output=True, text=True)
+    assert refused.returncode == 1
+    assert "install_map_differs_from_the_evidence" in refused.stderr
+    assert str(tmp_path) not in refused.stderr
+    assert seal(out, commit) != before
+    helper.verify(release, map_path)
+
+
+def test_dy7166_verify_refuses_an_evidence_file_the_manifest_does_not_cover(built):
+    out, commit, _ = built
+    release, map_path = out / "release", out / "install-map.json"
+    with pytest.raises(builder.Refusal, match="package_file_missing"):
+        helper.verify(release, map_path)  # not sealed yet
+    seal(out, commit)
+    evidence = json.loads((release / "rollout-evidence.json").read_text())
+    # The evidence is edited after sealing: the manifest no longer covers it.
+    (release / "rollout-evidence.json").write_text(json.dumps({**evidence, "x": 1}))
+    with pytest.raises(builder.Refusal, match="evidence_differs_from_the_manifest"):
+        helper.verify(release, map_path)
+    # An evidence file that records no map digest (sealed some other way) is refused.
+    without = {k: v for k, v in evidence.items() if k != "install_map_sha256"}
+    (release / "rollout-evidence.json").write_text(json.dumps(without))
+    with pytest.raises(builder.Refusal, match="evidence_records_no_install_map_digest"):
+        helper.verify(release, map_path)

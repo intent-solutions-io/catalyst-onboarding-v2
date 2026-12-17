@@ -3705,6 +3705,12 @@ P6_SUPPORTING = {
         "test_release_package::test_dy7166_the_allow_list_is_short_and_made_of_codes_the_commit_can_report",
         "test_release_package::test_dy7166_an_activation_must_be_a_fence_check_rollout_judges_with_its_type",
         "test_release_package::test_dy7166_a_review_summary_precedes_the_digest",
+        "test_release_package::test_dy7166_the_origin_main_commit_seen_at_build_time_is_recorded_printed_and_reviewed",
+        "test_release_package::test_dy7166_a_map_without_the_origin_main_field_is_refused",
+        "test_release_package::test_dy7166_the_review_summary_shows_the_accepted_uncertain_count_and_the_storage",
+        "test_release_package::test_dy7166_the_output_may_not_be_inside_the_scripts_own_checkout_either",
+        "test_release_package::test_dy7166_the_install_map_is_covered_by_the_evidence_and_the_manifest",
+        "test_release_package::test_dy7166_verify_refuses_an_evidence_file_the_manifest_does_not_cover",
     ],
     "dy7.16.7 every release recreates egress, the fetcher's outbound proxy and deny-list boundary, from the target image: the guard stops it with worker, fetcher and web (nothing depends on it and the fetcher is already fenced), the deploy adapter recreates it, and check-rollout judges it with the release services (present and on the baseline at preflight; on the target, exactly one and healthy at serving), with the pinning test holding the judged set, the compose services on the Catalyst image, the recreate list and the stop list as one set": [
         "test_or04_rollout::test_dy7165_the_judged_services_are_the_catalyst_services_the_release_recreates",
