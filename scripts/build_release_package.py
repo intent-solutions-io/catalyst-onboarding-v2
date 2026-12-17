@@ -2,7 +2,7 @@
 """Assemble the guarded production release package locally, from a commit (bead dy7.16.6). Standard library only.
 
     python3 scripts/build_release_package.py <commit> --out <new directory> --host-programs <directory> \
-        [--previous-payload payload-sha256.json] [--repo <checkout>]
+        (--previous-payload payload-sha256.json | --first-release-unchecked) [--allow-unmerged] [--repo <checkout>]
 
 The output directory is created here and must not exist (or be empty):
 
@@ -18,8 +18,16 @@ scripts/rollout_evidence.py, which also prints the manifest digest the release o
 
 Everything that is not a host program is read from the commit's own tree object (`git cat-file`), never from the working
 tree, so uncommitted edits and untracked files cannot enter a package. The three host programs (apply.sh, smoke.sh,
-deploy-wrapper.sh) belong to the estate, not to this repository: they come from --host-programs and, when
---previous-payload (the serving release's payload-sha256.json) is given, must hash as that release recorded them.
+deploy-wrapper.sh) belong to the estate, not to this repository: they come from --host-programs and must hash as the
+serving release recorded them (--previous-payload, its payload-sha256.json). That is mandatory: without it the build is
+refused, unless --first-release-unchecked says there is no serving release to check against. The flag is recorded in
+install-map.json, and scripts/rollout_evidence.py then demands a matching acknowledgement and warns loudly.
+The commit must be an ancestor of origin/main (a reviewed, merged commit); --allow-unmerged is for tests and rehearsals
+and is recorded in the map the same way. The output directory may not be inside the checkout, and the git commands run
+with no GIT_* variable from the caller's environment. The map also records the health codes the commit can report
+(read from its config/system_health.py and correspondence/health.py), which the evidence helper checks an anomaly
+allow-list against; reading them needs Python 3.14 (the repository's own syntax), so run
+`uv run --python 3.14 --no-project python scripts/build_release_package.py ...` where python3 is older.
 The file lists are the guard's own: they are read from the RELEASE_FILES, ADAPTERS, CONFIG and EXECUTABLE lines of the
 commit's deploy/production/guarded-rollout.sh, so a package cannot drift from what the guard verifies. The historical
 rollout.sh is never part of a package. A refusal prints a fixed code and exits 1; no path or content is printed.
@@ -50,6 +58,11 @@ PROGRAM, DATA = "0755", "0644"
 NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,63}")
 COMMIT = re.compile(r"[0-9a-f]{40}")
 HEX64 = re.compile(r"[0-9a-f]{64}")
+ORIGIN_MAIN = "refs/remotes/origin/main"
+HEALTH_SOURCES = ("config/system_health.py", "correspondence/health.py")
+HEALTH_REPORT = "config/system_health.py"
+HEALTH_WORD = re.compile(r"[a-z][a-z0-9_]{2,63}")
+ACTIVATION_NAME = re.compile(r"CATALYST_[A-Z0-9_]+")
 # Tuples, so that no `except A, B:` appears: the formatter targets Python 3.14, but this runs on the dev box's older python3 too.
 LITERAL_ERRORS = (ValueError, SyntaxError)
 READ_ERRORS = (OSError, ValueError)
@@ -94,16 +107,29 @@ def guard_lists(text):
     return found
 
 
-def git(repo, *args):
-    proc = subprocess.run(
-        ["git", "--no-replace-objects", "-C", str(repo), *args], capture_output=True
+def git_environment():
+    """The caller's environment without any GIT_* variable (GIT_DIR, GIT_OBJECT_DIRECTORY, GIT_ALTERNATE_OBJECT_DIRECTORIES,
+    GIT_INDEX_FILE, GIT_WORK_TREE, injected configuration and the rest): the commit is read from the named checkout only."""
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+
+def run_git(repo, *args):
+    return subprocess.run(
+        ["git", "--no-replace-objects", "-C", str(repo), *args],
+        capture_output=True,
+        env=git_environment(),
     )
+
+
+def git(repo, *args):
+    proc = run_git(repo, *args)
     if proc.returncode:
         raise Refusal("git_refused")
     return proc.stdout
 
 
-def resolve(repo, revision):
+def resolve(repo, revision, allow_unmerged=False):
+    """The full commit id; refused unless it is an ancestor of origin/main (a reviewed, merged commit)."""
     if not isinstance(revision, str) or not revision or revision.startswith("-"):
         raise Refusal("commit_not_found")
     try:
@@ -116,7 +142,81 @@ def resolve(repo, revision):
         raise Refusal("commit_not_found") from None
     if not COMMIT.fullmatch(full):
         raise Refusal("commit_not_found")
+    if not allow_unmerged:
+        # 0: an ancestor; 1: not one; anything else (no origin/main here, git failed): the question is unanswered.
+        answer = run_git(repo, "merge-base", "--is-ancestor", full, ORIGIN_MAIN)
+        if answer.returncode == 1:
+            raise Refusal("commit_not_reachable_from_origin_main")
+        if answer.returncode:
+            raise Refusal("origin_main_unavailable")
     return full
+
+
+def health_catalog(repo, commit):
+    """The health parts and anomaly codes the commit can report, read from its own sources (no import, no database).
+    Parts: the keys of system_health.report(). Codes: every identifier-like string in a function of the health modules
+    that handles `anomalies`, and the literal start of a code built from a name (`effect_journal_...`). A superset of the
+    real codes that no typo or invented name is in. Needs the parser of the Python the sources are written for."""
+    parts, codes, prefixes = set(), set(), set()
+    for path in HEALTH_SOURCES:
+        text = blob(repo, commit, path).decode("utf-8", "replace")
+        try:
+            tree = ast.parse(text)
+        except SyntaxError:
+            raise Refusal("health_sources_need_python_3_14") from None
+        for function in ast.walk(tree):
+            if not isinstance(function, ast.FunctionDef):
+                continue
+            nodes = list(ast.walk(function))
+            if path == HEALTH_REPORT and function.name == "report":
+                for node in nodes:
+                    if isinstance(node, ast.Dict):
+                        parts.update(
+                            key.value
+                            for key in node.keys
+                            if isinstance(key, ast.Constant)
+                            and isinstance(key.value, str)
+                        )
+            if not any(
+                isinstance(n, ast.Constant) and n.value == "anomalies" for n in nodes
+            ):
+                continue
+            for node in nodes:
+                if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                    if HEALTH_WORD.fullmatch(node.value):
+                        codes.add(node.value)
+                elif isinstance(node, ast.JoinedStr) and node.values:
+                    first = node.values[0]
+                    if isinstance(first, ast.Constant) and HEALTH_WORD.fullmatch(
+                        first.value.rstrip("_")
+                    ):
+                        prefixes.add(first.value)
+    if not parts or not codes:
+        raise Refusal("health_catalog_empty")
+    return {
+        "parts": sorted(parts),
+        "codes": sorted(codes),
+        "prefixes": sorted(prefixes),
+    }
+
+
+def readback_activations(text):
+    """The activation, switch and mode names (with their off values) check-rollout judges, from its OFF table."""
+    found = re.findall(r"^OFF = (\{.*?^\})", text, flags=re.M | re.S)
+    if len(found) != 1:
+        raise Refusal("readback_fences_not_found")
+    try:
+        table = ast.literal_eval(found[0])
+    except LITERAL_ERRORS:
+        raise Refusal("readback_fences_unreadable") from None
+    if not isinstance(table, dict) or not all(
+        isinstance(group, dict) for group in table.values()
+    ):
+        raise Refusal("readback_fences_unreadable")
+    names = {name: off for group in table.values() for name, off in group.items()}
+    if not names or not all(ACTIVATION_NAME.fullmatch(name) for name in names):
+        raise Refusal("readback_fences_unreadable")
+    return names
 
 
 def blob(repo, commit, path):
@@ -175,13 +275,41 @@ def mode_of(name, executable):
     return PROGRAM if name in executable or name.endswith(".sh") else DATA
 
 
-def build(commit, out, host_programs, previous_payload=None, repo=REPO):
+def inside(path, directory):
+    path, directory = Path(path).resolve(), Path(directory).resolve()
+    return path == directory or directory in path.parents
+
+
+def build(
+    commit,
+    out,
+    host_programs,
+    previous_payload=None,
+    repo=REPO,
+    *,
+    first_release_unchecked=False,
+    allow_unmerged=False,
+):
     """Assemble the package; returns the install map (also written to <out>/install-map.json)."""
     out = Path(out)
+    if previous_payload is not None and first_release_unchecked:
+        raise Refusal("previous_payload_and_first_release_unchecked_conflict")
+    if previous_payload is None and not first_release_unchecked:
+        raise Refusal("previous_payload_required")
+    if inside(out, repo):
+        raise Refusal("output_inside_the_checkout")
+    top = run_git(repo, "rev-parse", "--show-toplevel")
+    if (
+        top.returncode == 0
+        and top.stdout.strip()
+        and inside(out, top.stdout.decode().strip())
+    ):
+        raise Refusal("output_inside_the_checkout")
     if out.exists() and (not out.is_dir() or any(out.iterdir())):
         raise Refusal("output_directory_not_empty")
-    full = resolve(repo, commit)
+    full = resolve(repo, commit, allow_unmerged)
     lists = guard_lists(blob(repo, full, GUARD).decode("utf-8", "replace"))
+    health = health_catalog(repo, full)
 
     base = {GUARD: blob(repo, full, GUARD), READBACK: blob(repo, full, READBACK)}
     for name in lists["ADAPTERS"]:
@@ -191,7 +319,7 @@ def build(commit, out, host_programs, previous_payload=None, repo=REPO):
     programs = {
         name: read_regular(Path(host_programs) / name) for name in HOST_PROGRAMS
     }
-    if previous_payload is not None:
+    if not first_release_unchecked:
         check_previous_payload(previous_payload, programs)
     # The guard requires the readback beside it and the release's copy to be the same bytes.
     release = {"check-rollout": base[READBACK], **programs}
@@ -271,6 +399,10 @@ def build(commit, out, host_programs, previous_payload=None, repo=REPO):
     install_map = {
         "schema": MAP_SCHEMA,
         "commit": full,
+        "host_programs_checked": not first_release_unchecked,
+        "first_release_unchecked": first_release_unchecked,
+        "allow_unmerged": allow_unmerged,
+        "health": health,
         "directories": directories,
         "files": files,
     }
@@ -286,6 +418,8 @@ def main(argv=None):
     parser.add_argument("--out", required=True)
     parser.add_argument("--host-programs", required=True)
     parser.add_argument("--previous-payload")
+    parser.add_argument("--first-release-unchecked", action="store_true")
+    parser.add_argument("--allow-unmerged", action="store_true")
     parser.add_argument("--repo", default=str(REPO))
     options = parser.parse_args(argv)
     try:
@@ -295,13 +429,21 @@ def main(argv=None):
             options.host_programs,
             options.previous_payload,
             options.repo,
+            first_release_unchecked=options.first_release_unchecked,
+            allow_unmerged=options.allow_unmerged,
         )
     except Refusal as refusal:
         print(f"build_release_package: refused: {refusal}", file=sys.stderr)
         return 1
-    if not options.previous_payload:
+    if options.first_release_unchecked:
         print(
-            "build_release_package: host programs were NOT checked against a previous payload",
+            "build_release_package: WARNING: the host programs were NOT checked against a previous payload "
+            "(first release); the evidence step will demand an acknowledgement",
+            file=sys.stderr,
+        )
+    if options.allow_unmerged:
+        print(
+            "build_release_package: WARNING: the commit was NOT required to be on origin/main (tests and rehearsals only)",
             file=sys.stderr,
         )
     built = [f for f in install_map["files"] if f["produced_by"] == "builder"]

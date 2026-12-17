@@ -246,34 +246,48 @@ The package is built locally from a reviewed commit, in two commands (bead dy7.1
 contacts a host, a registry or a provider.
 
 ```bash
-python3 scripts/build_release_package.py <commit> --out <new directory> \
+uv run --python 3.14 --no-project python scripts/build_release_package.py <commit> --out <new directory> \
   --host-programs <directory with apply.sh smoke.sh deploy-wrapper.sh> \
-  [--previous-payload payload-sha256.json]
+  --previous-payload payload-sha256.json     # or, for a first release only: --first-release-unchecked
 python3 scripts/rollout_evidence.py --release <out>/release --deploy-id <id> --commit <full commit> \
   --target <image> --previous-image <serving image> --window-start <UTC> --window-end <UTC> \
   --recovery-point-ref <ref> --restore-drill-ref <ref> --rehearsal-ref <ref> \
   --storage-path </abs> --storage-source <df source> --storage-min-free-bytes <n> \
   --compose-file <compose file> --publication-mode fail_closed --owner-approval-ref <ref> \
-  [--allow part.code ...] [--activation NAME=VALUE ...]
+  [--allow part.code ...] [--activation NAME=VALUE ...] [--acknowledge-first-release-unchecked]
 ```
 
 The first command writes `<out>/base` (the checkout the guard sits in: `deploy/production/guarded-rollout.sh`
 and `check-rollout`, the adapters and the config files the guard lists), `<out>/release` (`check-rollout` and
 the three host programs) and `<out>/install-map.json`. Every repository file is read from the
-commit's tree object, never from the working tree. The file lists are read from the commit's own
+commit's tree object, never from the working tree, with no `GIT_*` variable of the caller's environment
+(the git commands run in the checkout named by `--repo`). The commit must be an ancestor of `origin/main`;
+`--allow-unmerged` exists for tests and rehearsals and is recorded in the map. The output directory may not
+be inside the checkout. The file lists are read from the commit's own
 `guarded-rollout.sh` (`RELEASE_FILES`, `ADAPTERS`, `CONFIG`, `EXECUTABLE`), so the package cannot drift
 from what the guard verifies, and `rollout.sh` is never included. The three host programs belong to the
-estate: they come from `--host-programs` and, with `--previous-payload` (the serving release's
-`payload-sha256.json`), must hash exactly as that release recorded them. The map lists every file with
-its tree (`base` or `release`), path, root owner and group, and mode (`0755` programs, `0644` data) and
-the directories above them (`0755`, root).
+estate: they come from `--host-programs` and must hash exactly as the serving release recorded them in its
+`payload-sha256.json` (`--previous-payload`, mandatory; a build without it is refused). Only a first
+release, which has no serving release to compare with, may pass `--first-release-unchecked`; the map
+records it, and the second command then refuses to run without `--acknowledge-first-release-unchecked`
+(and refuses the acknowledgement for any other package) and prints a warning. The map also records the
+health codes the commit can report, read from its `config/system_health.py` and
+`correspondence/health.py`; that needs Python 3.14, the repository's own, hence `uv run --python 3.14`
+where `python3` is older. The map lists every file with its tree (`base` or `release`), path, root owner
+and group, and mode (`0755` programs, `0644` data) and the directories above them (`0755`, root).
 
-The second command refuses a missing or invalid field with fixed codes (check-rollout's own where it
-has one) and writes nothing. Otherwise it writes `rollout-evidence.json`, then `MANIFEST.sha256` over exactly
-the names the guard verifies, and prints the manifest's SHA-256 alone on standard output: the value the owner
-supplies out of band as `CATALYST_RELEASE_MANIFEST_SHA256`. It first checks that the release directory holds
-only the guard's programs, that the readback beside the guard and the release's copy are the same bytes and
-that nothing the builder made has changed since (the install map's hashes). Run it again after any change.
+The second command requires the map. It refuses a missing or invalid field with fixed codes
+(check-rollout's own where it has one) and writes nothing. It also refuses a window longer than 12
+hours, an anomaly allow-list of more than 10 codes or with a duplicate or a code the commit's health
+sources do not report, and an activation that is not a fence check-rollout judges or has the wrong
+type. Otherwise it prints a review summary to standard error (deploy id, commit, target, publication
+mode, approval reference, allow-list, activations and window, and any warning above), writes
+`rollout-evidence.json`, then `MANIFEST.sha256` over exactly the names the guard verifies, and
+prints the manifest's SHA-256 alone on standard output: the value the owner supplies out of band as
+`CATALYST_RELEASE_MANIFEST_SHA256`. It first checks that the release directory holds only the guard's
+programs, that the readback beside the guard and the release's copy are the same bytes, that the map
+names `--commit` and that nothing the builder made has changed since (the map's hashes). Run it again
+after any change.
 
 The private wrapper keeps the rest, and it needs the owner's go: verify the image artifact and its
 attestation, upload the package and the digest to the host, install `base` and `release` with the map's

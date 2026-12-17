@@ -6,7 +6,7 @@
         --rehearsal-ref R --storage-path /abs --storage-source DEVICE --storage-min-free-bytes N \
         (--compose-sha256 HEX | --compose-file FILE) --publication-mode fail_closed|signed [--owner-approval-ref R] \
         [--allow part.code ...] [--activation NAME=VALUE ...] [--accepted-uncertain-count N --accepted-uncertain-ref R] \
-        [--base <out>/base] [--install-map <out>/install-map.json]
+        [--base <out>/base] [--install-map <out>/install-map.json] [--acknowledge-first-release-unchecked]
 
 It writes `rollout-evidence.json` (schema catalyst-rollout-evidence.v1, exactly what deploy/production/check-rollout
 reads and judges) and then `MANIFEST.sha256` (`sha256sum` format) over exactly the names the installed guard verifies
@@ -15,9 +15,13 @@ prints the manifest's SHA-256 alone on standard output: the value the release op
 CATALYST_RELEASE_MANIFEST_SHA256. Run it again after any change and the digest changes with it.
 
 Nothing is written unless every input is valid and the package is whole: the release directory holds exactly the guard's
-programs, the readback beside the guard is the same bytes as the release's, and, when the install map is present, every
-file the builder made still hashes as built and the map's commit is --commit. A refusal prints fixed codes only
-(the evidence codes are check-rollout's own where it has one) and exits 1.
+programs, the readback beside the guard is the same bytes as the release's, and the builder's install map (required)
+names --commit and every file the builder made still hashes as built. The window may not be longer than 12 hours; the
+anomaly allow-list holds at most 10 codes, each one a health code the commit's own sources can report (recorded in the
+map); an activation must be a fence name check-rollout judges, of the type it expects. A package built for a first release
+(no previous payload to check the host programs against) needs --acknowledge-first-release-unchecked, and an
+acknowledgement for any other package is refused. A review summary of what is being sealed goes to standard error before
+the digest. A refusal prints fixed codes only (the evidence codes are check-rollout's own where it has one) and exits 1.
 """
 
 import argparse
@@ -25,7 +29,7 @@ import json
 import os
 import re
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(
@@ -42,6 +46,7 @@ from build_release_package import (  # noqa: E402
     READBACK,
     Refusal,
     guard_lists,
+    readback_activations,
     sha256,
 )
 
@@ -55,6 +60,8 @@ DEPLOY_ID = re.compile(r"[A-Za-z0-9._-]+")
 IMAGE = re.compile(r"([a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9._-]+)?@)?sha256:[0-9a-f]{64}")
 ACTIVATION = re.compile(r"CATALYST_[A-Z0-9_]+")
 MODES = ("fail_closed", "signed")
+MAX_WINDOW = timedelta(hours=12)
+MAX_ALLOW = 10
 TIME = "%Y-%m-%dT%H:%M:%SZ"
 # Tuples, so that no `except A, B:` appears: the formatter targets Python 3.14, but this runs on the dev box's older python3 too.
 TIME_ERRORS = (TypeError, ValueError)
@@ -83,8 +90,16 @@ def parse_activation(text):
     raise ValueError
 
 
-def evidence_from(values, now=None):
-    """The evidence document and the list of refusal codes (empty when every field is present and valid)."""
+def known_health_code(code, health):
+    part, _, name = code.partition(".")
+    return part in health["parts"] and (
+        name in health["codes"] or any(name.startswith(p) for p in health["prefixes"])
+    )
+
+
+def evidence_from(values, known, now=None):
+    """The evidence document and the list of refusal codes (empty when every field is present and valid). `known` holds
+    what only the package can say: the fence names check-rollout judges and the health codes of the commit."""
     now = now or datetime.now(timezone.utc)
     problems = []
 
@@ -111,6 +126,7 @@ def evidence_from(values, now=None):
     need("evidence_window", bool(start and end and start < end))
     if start and end and start < end:
         need("evidence_window_already_ended", end > now)
+        need("evidence_window_too_long", end - start <= MAX_WINDOW)
     path, source, free = (
         values.get("storage_path"),
         values.get("storage_source"),
@@ -139,8 +155,29 @@ def evidence_from(values, now=None):
         isinstance(allow, list)
         and all(isinstance(c, str) and CODE.fullmatch(c) for c in allow),
     )
+    if isinstance(allow, list) and all(isinstance(c, str) for c in allow):
+        need("evidence_anomaly_allow_list_too_long", len(allow) <= MAX_ALLOW)
+        need("evidence_anomaly_allow_list_duplicate", len(set(allow)) == len(allow))
+        need(
+            "evidence_anomaly_allow_list_unknown_code",
+            all(
+                known_health_code(c, known["health"])
+                for c in allow
+                if CODE.fullmatch(c)
+            ),
+        )
     approved = values.get("activations_approved")
     need("evidence_activations_approved", isinstance(approved, dict))
+    if isinstance(approved, dict):
+        need("evidence_activation_unknown", set(approved) <= set(known["activations"]))
+        need(
+            "evidence_activation_type",
+            all(
+                type(value) is type(known["activations"][name])
+                for name, value in approved.items()
+                if name in known["activations"]
+            ),
+        )
     count, ref = (
         values.get("accepted_uncertain_count"),
         values.get("accepted_uncertain_ref"),
@@ -203,18 +240,36 @@ def package(release, base):
     return sources
 
 
-def check_install_map(path, commit, release, base):
-    """When the builder's map is present: the commit is the one named and every file it made still hashes as built."""
+def load_install_map(path):
+    """The builder's map, which is required: it is how the commit, the first-release and unmerged flags, the health codes
+    and the hashes as built reach this step."""
+    if path is None or not Path(path).is_file():
+        raise Refusal("install_map_missing")
     try:
         install_map = json.loads(Path(path).read_text(encoding="utf-8"))
     except READ_ERRORS:
         raise Refusal("install_map_unreadable") from None
+    health = install_map.get("health") if isinstance(install_map, dict) else None
     if (
         not isinstance(install_map, dict)
         or install_map.get("schema") != MAP_SCHEMA
         or not isinstance(install_map.get("files"), list)
+        or not isinstance(install_map.get("commit"), str)
+        or type(install_map.get("first_release_unchecked")) is not bool
+        or type(install_map.get("allow_unmerged")) is not bool
+        or not isinstance(health, dict)
+        or not all(
+            isinstance(health.get(key), list)
+            and all(isinstance(x, str) for x in health[key])
+            for key in ("parts", "codes", "prefixes")
+        )
     ):
         raise Refusal("install_map_unreadable")
+    return install_map
+
+
+def check_install_map(install_map, commit, release, base):
+    """The map's commit is the one named and every file it made still hashes as built."""
     if install_map.get("commit") != commit:
         raise Refusal("install_map_is_for_another_commit")
     roots = {"base": Path(base), "release": Path(release)}
@@ -240,16 +295,64 @@ def write_atomic(path, data):
     os.replace(temporary, path)
 
 
-def seal(release, base, values, install_map=None, now=None):
+def review(evidence, install_map, release):
+    """What is being sealed, for the person who is about to supply its digest (refs and names only)."""
+    approved = evidence["activations_approved"]
+    lines = [
+        "rollout_evidence: review before supplying the digest:",
+        f"  deploy id        {evidence['deploy_id']}",
+        f"  commit           {evidence['commit']}",
+        f"  target image     {evidence['target']}",
+        f"  publication mode {evidence['publication_mode']}",
+        f"  owner approval   {evidence.get('owner_approval_ref', '(none)')}",
+        f"  anomaly allow    {', '.join(evidence['anomaly_allow_list']) or '(none)'}",
+        f"  activations      {', '.join(f'{k}={v}' for k, v in sorted(approved.items())) or '(none: every automatic step off)'}",
+        f"  window           {evidence['window']['start']} to {evidence['window']['end']}",
+    ]
+    if install_map["first_release_unchecked"]:
+        lines.append(
+            "  WARNING: the host programs were NOT checked against a previous payload (first release, acknowledged)"
+        )
+    if install_map["allow_unmerged"]:
+        lines.append(
+            "  WARNING: the commit was NOT required to be on origin/main (tests and rehearsals only)"
+        )
+    print("\n".join(lines), file=sys.stderr)
+
+
+def seal(
+    release,
+    base,
+    values,
+    install_map,
+    now=None,
+    acknowledge_first_release_unchecked=False,
+):
     """Validate, then write the evidence and the manifest; returns the manifest's SHA-256."""
     release = Path(release)
     base = Path(base)
-    evidence, problems = evidence_from(values, now)
+    loaded = load_install_map(install_map)
+    if loaded["first_release_unchecked"] != acknowledge_first_release_unchecked:
+        raise Refusal(
+            "first_release_unchecked_not_acknowledged"
+            if loaded["first_release_unchecked"]
+            else "acknowledgement_for_a_package_that_was_checked"
+        )
+    readback = base / READBACK
+    if readback.is_symlink() or not readback.is_file():
+        raise Refusal("package_file_missing")
+    known = {
+        "activations": readback_activations(
+            readback.read_text(encoding="utf-8", errors="replace")
+        ),
+        "health": loaded["health"],
+    }
+    evidence, problems = evidence_from(values, known, now)
     if problems:
         raise Refusal(", ".join(problems))
     sources = package(release, base)
-    if install_map is not None:
-        check_install_map(install_map, evidence["commit"], release, base)
+    check_install_map(loaded, evidence["commit"], release, base)
+    review(evidence, loaded, release)
     write_atomic(release / EVIDENCE, json.dumps(evidence, sort_keys=True).encode())
     lines = "".join(
         f"{sha256(path.read_bytes())}  {name}\n"
@@ -265,6 +368,7 @@ def main(argv=None):
     parser.add_argument("--release", required=True)
     parser.add_argument("--base")
     parser.add_argument("--install-map")
+    parser.add_argument("--acknowledge-first-release-unchecked", action="store_true")
     for flag in (
         "deploy-id",
         "commit",
@@ -291,11 +395,7 @@ def main(argv=None):
     options = parser.parse_args(argv)
     release = Path(options.release)
     base = Path(options.base) if options.base else release.parent / "base"
-    install_map = options.install_map or (
-        release.parent / INSTALL_MAP
-        if (release.parent / INSTALL_MAP).exists()
-        else None
-    )
+    install_map = options.install_map or release.parent / INSTALL_MAP
     problems = []
     activations = {}
     for item in options.activation:
@@ -328,7 +428,13 @@ def main(argv=None):
     try:
         if problems:
             raise Refusal(", ".join(problems))
-        digest = seal(release, base, values, install_map)
+        digest = seal(
+            release,
+            base,
+            values,
+            install_map,
+            acknowledge_first_release_unchecked=options.acknowledge_first_release_unchecked,
+        )
     except Refusal as refusal:
         print(f"rollout_evidence: refused: {refusal}", file=sys.stderr)
         return 1
