@@ -78,8 +78,8 @@ def hardening_problems(unit):
 
 def test_9kg_78_6_the_receiver_directory_holds_exactly_the_reviewed_files():
     names = {path.name for path in RECEIVER.iterdir()}
-    assert names == {*UNITS, *SCRIPTS, "receiver.env.example"}
-    for name in SCRIPTS:
+    assert names == {*UNITS, *SCRIPTS, "receiver.env.example", "install.sh"}  # 9kg.78.7
+    for name in (*SCRIPTS, "install.sh"):
         assert os.access(RECEIVER / name, os.X_OK), name
         assert (RECEIVER / name).read_text().startswith("#!/usr/bin/env bash\n")
 
@@ -189,7 +189,10 @@ def test_9kg_78_6_nothing_here_schedules_the_compose_ship_or_carries_a_secret():
     text = ""
     for path in RECEIVER.iterdir():
         content = path.read_text()
-        text += content
+        # 9kg.78.7: the installer prints the operator's enable and start commands as text and never runs them
+        # (tests/test_receiver_installer.py); every other file is a definition and holds none.
+        if path.name != "install.sh":
+            text += content
         # One shipping method per source journal: the pull sequence never runs the direct-mount service.
         for forbidden in (
             "journal-ship",
