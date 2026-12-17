@@ -425,9 +425,15 @@ def baseline_for(**changes):
     value = {
         "ledger": {"max_id": 0, "fenced_at": "2000-01-01T00:00:00.000000Z"},
         "journal": {"identity": "journal-synthetic-0001", "seq": 0, "hash": "0" * 64},
+        "evidence": {
+            "max_ids": {name: 0 for name in readback.EVIDENCE_NAMES},
+            "retries": [],
+        },
     }
     value["ledger"].update(changes.pop("ledger", {}))
     value["journal"].update(changes.pop("journal", {}))
+    value["evidence"]["max_ids"].update(changes.pop("max_ids", {}))
+    value["evidence"]["retries"] = changes.pop("retries", [])
     assert not changes
     return json.dumps(value)
 
@@ -540,6 +546,26 @@ def test_dy7161_a_baseline_is_strictly_typed_and_only_the_effects_section_takes_
         {**good, "journal": {**good["journal"], "seq": True}},
         {**good, "journal": {**good["journal"], "identity": "has space"}},
         {**good, "journal": {**good["journal"], "identity": "", "seq": 4}},
+        {"ledger": good["ledger"], "journal": good["journal"]},  # no evidence
+        {**good, "evidence": {**good["evidence"], "extra": 1}},
+        {**good, "evidence": {"max_ids": good["evidence"]["max_ids"]}},
+        {**good, "evidence": {**good["evidence"], "max_ids": {"outbound_message": 0}}},
+        {
+            **good,
+            "evidence": {
+                **good["evidence"],
+                "max_ids": {**good["evidence"]["max_ids"], "outbound_message": -1},
+            },
+        },
+        {
+            **good,
+            "evidence": {
+                **good["evidence"],
+                "max_ids": {**good["evidence"]["max_ids"], "outbound_message": True},
+            },
+        },
+        {**good, "evidence": {**good["evidence"], "retries": ["not-a-digest"]}},
+        {**good, "evidence": {**good["evidence"], "retries": ["a" * 16] * 501}},
     ]
     for value in broken:
         with pytest.raises((ValueError, KeyError, TypeError)):
@@ -773,7 +799,14 @@ def check_rollout_literals():
         if isinstance(node, ast.Assign)
         and isinstance(node.targets[0], ast.Name)
         and node.targets[0].id
-        in {"EXPECTED_JOURNAL", "UNCERTAIN_SOURCES", "BUCKETS", "GENESIS_HASH"}
+        in {
+            "EXPECTED_JOURNAL",
+            "UNCERTAIN_SOURCES",
+            "BUCKETS",
+            "GENESIS_HASH",
+            "EVIDENCE_NAMES",
+            "EVIDENCE_SOURCES",
+        }
     }
 
 
@@ -787,15 +820,14 @@ def test_dy7161_check_rollout_and_the_readback_agree_on_the_lists_they_share():
         name for name, _, _ in readback.UNCERTAIN_SOURCES
     } | {"journal"}
     assert set(literals["BUCKETS"]) == {"guarded", "exempt", "allowed"}
+    assert literals["EVIDENCE_NAMES"] == set(readback.EVIDENCE_NAMES)
+    assert literals["EVIDENCE_SOURCES"] == set(readback.EVIDENCE_SOURCES)
     # The journal kinds the window expects are real kinds, and never one the guard or a restore treats as an effect.
     from workflow import journal
 
     assert readback.EXPECTED_JOURNAL_KINDS <= set(journal.KINDS)
     assert {
         "agreement_countersign",
-        "erasure_intent",
-        "erasure_complete",
-        "erasure_handoff",
         "custody_rotation",
         "custody_key_destroyed",
         "custody_orphan_reaped",
@@ -1023,14 +1055,15 @@ STAFF_WEB_WRITERS = {
     "correspondence.staff_actions",
     "correspondence.staff_items",
     "provisioning.community",
+    # An owner-run erasure (it only removes): its intent, completion and handoff records may fall in the window.
+    "erasure.record",
 }
-# A kind written here is refused in the window: a custody rotation, an erasure record, a restore or the journal's own
-# recovery; none is something a serving release does on its own.
+# A kind written here is refused in the window: a custody rotation, a restore or the journal's own recovery, and the
+# replay marker of erasures after a restore; none is something a serving release does on its own.
 REFUSED_WRITERS = {
     "agreements.keystore",
     "agreements.management.commands.catalyst_custody_keys",
     "config.backup",
-    "erasure.record",
     "erasure.replay",
 }
 
@@ -1088,6 +1121,9 @@ def test_dy7161_every_journal_kind_an_allowed_handler_or_a_staff_path_writes_is_
         "community_revoked",
         "community_effect",
         "mail_erasure_effect",
+        "erasure_intent",
+        "erasure_complete",
+        "erasure_handoff",
     } <= set(readback.EXPECTED_JOURNAL_KINDS)
     assert {
         "agreement_countersign",
@@ -1195,3 +1231,524 @@ def test_dy7161_an_empty_anchor_is_accepted_only_for_an_empty_journal():
         readback.parse_baseline(
             baseline_for(journal={"identity": "", "seq": 3, "hash": "0" * 64})
         )
+
+
+# ---- dy7.16.3: effect evidence, not only finished ledger rows ---------------------------------------------------------
+FAR_FUTURE = "2999-01-01T00:00:00.000000Z"
+
+
+def outbound(action, status="sending"):
+    from correspondence.models import OutboundMessage
+
+    return OutboundMessage.objects.create(
+        application_id=DANGLING,
+        pending_action=action,
+        attempt_number=1,
+        template_key="synthetic",
+        template_version="1",
+        recipient="applicant@example.test",
+        status=status,
+    )
+
+
+def fenced():
+    """The fence: the highest id of every evidence table and the retried guarded rows, as the host stores them."""
+    data, _ = facts("effects")
+    evidence = data["evidence"]
+    assert evidence["retries"]["too_many"] is False
+    return {"max_ids": evidence["max_ids"], "retries": evidence["retries"]["digests"]}
+
+
+def baseline_from(evidence, **ledger):
+    """A baseline fenced now (by id only unless a time is given), with the fenced effect evidence."""
+    top = (
+        PendingAction.objects.order_by("-id").values_list("id", flat=True).first() or 0
+    )
+    return baseline_for(
+        ledger={"max_id": top, "fenced_at": FAR_FUTURE, **ledger},
+        max_ids=evidence["max_ids"],
+        retries=evidence["retries"],
+    )
+
+
+def evidence_since(evidence, **ledger):
+    data, text = facts("effects", baseline_from(evidence, **ledger))
+    return data["since"]["evidence"], text
+
+
+def address_change(identity, challenge):
+    from correspondence.models import AddressChange
+    from django.utils import timezone
+
+    AddressChange.objects.create(
+        application_id=DANGLING,
+        held_message_id=DANGLING,
+        verified_request_id=identity.id,
+        new_address_challenge_id=challenge.id,
+        new_address="new@example.test",
+        expires_at=timezone.now(),
+    )
+
+
+def instance_with_envelope(number):
+    """A native instance holding an envelope: what a countersignature claim is taken on (the database refuses a claim
+    on any other)."""
+    from agreements.models import (
+        AgreementInstance,
+        AgreementTemplateVersion,
+        AgreementType,
+    )
+    from django.utils import timezone
+
+    kind = AgreementType.objects.get(key="nda")
+    template = AgreementTemplateVersion.objects.filter(
+        agreement_type=kind, status="approved"
+    ).first()
+    if template is None:
+        template = AgreementTemplateVersion.objects.create(
+            agreement_type=kind,
+            version=91,
+            provider_template_ref="synthetic-template",
+            provider_template_number=91,
+            recipient_slots={"SIGNER:1": 1},
+            pdf_sha256="0" * 64,
+        )
+        AgreementTemplateVersion.objects.filter(pk=template.pk).update(
+            status="approved", approved_by="user:synthetic", approved_at=timezone.now()
+        )
+    instance = AgreementInstance.objects.create(
+        application_id=DANGLING,
+        agreement_type=kind,
+        template_version=template,
+        external_key=f"ag_synthetic{number:04d}",
+    )  # a new instance starts uncreated; the envelope is recorded as the exchange would
+    AgreementInstance.objects.filter(pk=instance.pk).update(
+        envelope_id=f"envelope_synthetic{number:04d}"
+    )
+    instance.refresh_from_db()
+    return instance
+
+
+def claim_of(instance):
+    from agreements.models import CountersignClaim
+
+    return CountersignClaim.objects.create(
+        instance=instance,
+        envelope_id=instance.envelope_id,
+        external_key=instance.external_key,
+        holder="catalyst_v2",
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("uncommitted")
+def test_dy7163_the_fence_records_the_highest_id_of_every_evidence_table_and_the_retried_guarded_rows(
+    monkeypatch,
+):
+    from agreements.models import EnvelopeAttempt
+    from provisioning.models import CredentialSetup, ProvisioningAttempt
+
+    empty, _ = facts("effects")
+    assert empty["evidence"] == {
+        "max_ids": {name: 0 for name in readback.EVIDENCE_NAMES},
+        "retries": {"digests": [], "too_many": False},
+    }
+    sent = outbound(row("send_message", "done"))
+    envelope = EnvelopeAttempt.objects.create(
+        instance_id=DANGLING, step="create", external_key="synthetic"
+    )
+    claim = claim_of(instance_with_envelope(1))
+    attempt = ProvisioningAttempt.objects.create(request_id=DANGLING, step="create")
+    setup = CredentialSetup.objects.create(
+        request_id=DANGLING, series=1, recipient="applicant@example.test"
+    )
+    retried = row("send_receipt", "queued", attempts=1)
+    row("file_copy", "queued", attempts=2)  # a kind the guard never holds
+    row("send_verification", "queued", attempts=0)  # nothing was dispatched
+    row("send_verification", "held", attempts=1)  # not retrying
+    data, text = facts("effects")
+    assert data["evidence"] == {
+        "max_ids": {
+            "outbound_message": sent.id,
+            "envelope_attempt": envelope.id,
+            "countersign_claim": claim.id,
+            "provisioning_attempt": attempt.id,
+            "credential_setup": setup.id,
+        },
+        "retries": {
+            "digests": [readback._digest("retry", retried.id, 1)],
+            "too_many": False,
+        },
+    }
+    assert "example.test" not in text
+    # More retried rows than the limit are reported as too many, never silently truncated.
+    monkeypatch.setattr(readback, "MAX_UNCERTAIN", 1)
+    row("send_staff_message", "queued", attempts=1)
+    big, _ = facts("effects")
+    assert big["evidence"]["retries"]["too_many"] is True
+    assert len(big["evidence"]["retries"]["digests"]) == 1
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("uncommitted")
+def test_dy7163_a_guarded_message_row_after_the_fence_is_evidence_whatever_its_status():
+    """A send still `sending`, a rendered row and a row whose ledger action is only queued are a message that began; a
+    row owned by an address-change confirmation or the withdrawal confirmation is exempt. A row from before the fence is
+    not counted."""
+    outbound(row("send_message", "done"))  # before the fence
+    base = fenced()
+    identity, challenge, question = (
+        synthetic_message(),
+        synthetic_message(),
+        synthetic_message(),
+    )
+    address_change(identity, challenge)
+    outbound(row("send_message", "queued", input_ref=str(question.send_ref)))
+    outbound(
+        row(
+            "send_message",
+            "running",
+            input_ref=str(question.send_ref),
+            lease_token=uuid.uuid4(),
+            lease_expires_at="2999-01-01T00:00:00Z",
+        ),
+        "rendered",
+    )
+    outbound(row("send_verification", "done"), "accepted")
+    outbound(
+        row("collect", "done")
+    )  # a kind that never writes a message: not an exempt send, whatever it is
+    outbound(row("send_message", "done", input_ref=str(identity.send_ref)))
+    outbound(row("send_staff_message", "queued", input_ref=str(challenge.send_ref)))
+    outbound(row("provision_withdraw_send", "done"))
+    found, text = evidence_since(base)
+    assert found["outbound_message"] == {
+        "guarded": {"collect": 1, "send_message": 2, "send_verification": 1},
+        "exempt": {
+            "provision_withdraw_send": 1,
+            "send_message.identity_confirmation": 1,
+            "send_staff_message.identity_confirmation": 1,
+        },
+        "allowed": {},
+    }
+    assert "example.test" not in text and str(question.send_ref) not in text
+    # Fenced after all of them, nothing is new.
+    again, _ = evidence_since(fenced())
+    assert again["outbound_message"] == {"guarded": {}, "exempt": {}, "allowed": {}}
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("uncommitted")
+def test_dy7163_a_documenso_or_mailbox_call_after_the_fence_is_evidence_and_a_cancel_or_read_is_not():
+    from agreements.models import EnvelopeAttempt
+    from provisioning.models import ProvisioningAttempt
+
+    EnvelopeAttempt.objects.create(
+        instance_id=DANGLING, step="create", external_key="k0"
+    )
+    ProvisioningAttempt.objects.create(request_id=DANGLING, step="create")
+    base = fenced()
+    EnvelopeAttempt.objects.create(
+        instance_id=DANGLING, step="create", external_key="k1"
+    )
+    EnvelopeAttempt.objects.create(
+        instance_id=DANGLING, step="distribute", external_key="k2", outcome="sending"
+    )
+    EnvelopeAttempt.objects.create(
+        instance_id=DANGLING, step="cancel", external_key="k3"
+    )
+    EnvelopeAttempt.objects.create(
+        instance_id=DANGLING, step="create", external_key="k4", outcome="orphan_found"
+    )
+    ProvisioningAttempt.objects.create(request_id=DANGLING - 5, step="create")
+    ProvisioningAttempt.objects.create(request_id=DANGLING - 1, step="read")
+    claim_of(instance_with_envelope(2))
+    found, text = evidence_since(base)
+    assert found["envelope_attempt"] == {
+        "guarded": {"create": 1, "distribute": 1},
+        "exempt": {},
+        "allowed": {"cancel": 1, "orphan_found": 1},
+    }
+    assert found["provisioning_attempt"] == {
+        "guarded": {"create": 1},
+        "exempt": {},
+        "allowed": {"read": 1},
+    }
+    assert found["countersign_claim"] == {
+        "guarded": {"claim": 1},
+        "exempt": {},
+        "allowed": {},
+    }
+    assert "k1" not in text and "envelope_synthetic" not in text
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("uncommitted")
+def test_dy7163_a_credential_series_is_evidence_once_it_moves_past_being_opened():
+    from provisioning.models import CredentialSetup
+
+    def setup(series, state):
+        sent = state in ("invited", "presented", "set_pending", "completed")
+        return CredentialSetup.objects.create(
+            request_id=DANGLING - series,
+            series=series,
+            recipient="applicant@example.test",
+            state=state,
+            # a series that was invited carries its token and expiry
+            token_sha256=f"{series:064x}" if sent else "",
+            expires_at="2999-01-01T00:00:00Z" if sent else None,
+        )
+
+    for series, state in enumerate(
+        ("invitation_pending", "invited", "presented", "invitation_sending"), 1
+    ):
+        setup(series, state)
+    base = fenced()
+    for series, state in enumerate(
+        (
+            "invitation_pending",
+            "expired",
+            "cancelled",
+            "superseded",
+            "invited",
+            "set_uncertain",
+            "completed",
+        ),
+        10,
+    ):
+        setup(series, state)
+    # Newer series: opened (and ended without a send) are allowed; any state that follows a send or a set is evidence.
+    found, _ = evidence_since(base)
+    assert found["credential_setup"] == {
+        "guarded": {"advanced": 3},
+        "exempt": {},
+        "allowed": {"opened": 4},
+    }
+    # Older series count when they reached a sent state after the fence (by the time they last changed): invited and a
+    # send that started are evidence; one the applicant presented, and one only opened, are not.
+    later, _ = evidence_since(base, fenced_at="2000-01-01T00:00:00.000000Z")
+    assert later["credential_setup"]["guarded"] == {"advanced": 3 + 2}
+    assert later["credential_setup"]["allowed"] == {"opened": 4}
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("uncommitted")
+def test_dy7163_a_welcome_round_started_after_the_fence_on_an_older_series_is_evidence_and_the_applicants_own_set_is_not():
+    """provision_welcome_password sets the password of a series opened before the fence (modes one_time_password and
+    one_time_link): `set_started_at` at or after the fence marks the worker's round, whatever state it has reached since.
+    The applicant's own set is mode set_your_own, which the sweep and the web move to set_pending by their own act."""
+    from datetime import UTC, timedelta
+
+    from django.utils import timezone
+    from provisioning.models import CredentialSetup
+
+    def older(series, mode, state, started):
+        own = mode == "set_your_own"
+        return CredentialSetup.objects.create(
+            request_id=DANGLING - series,
+            series=series,
+            recipient="applicant@example.test",
+            mode=mode,
+            state=state,
+            set_started_at=started,
+            token_sha256=f"{series:064x}" if own else "",
+            expires_at="2999-01-01T00:00:00Z" if own else None,
+        )
+
+    now = timezone.now()
+    before = now - timedelta(days=1)
+    older(
+        1, "one_time_password", "set_pending", before
+    )  # a round from before the fence
+    older(2, "one_time_password", "invitation_pending", None)  # never started
+    base = fenced()
+    older(3, "one_time_password", "set_pending", now)  # a welcome round, in progress
+    older(4, "one_time_link", "set_pending", now)
+    older(5, "one_time_password", "completed", now)  # the round finished since
+    older(6, "set_your_own", "set_pending", now)  # the applicant's own set
+    older(7, "set_your_own", "completed", now)
+    # Created after the fenced ids, each of these is evidence by id (a series that already holds a set is past opened).
+    by_id, _ = evidence_since(base)
+    assert by_id["credential_setup"]["guarded"] == {"advanced": 5}
+    # Fenced after all of them, they are older series: only the time the worker's round started can show it, and the
+    # applicant's own set (mode set_your_own) is not seen.
+    after = fenced()
+    fenced_at = (
+        (now - timedelta(hours=1)).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    )
+    still, _ = evidence_since(after, fenced_at=fenced_at)
+    assert still["credential_setup"] == {
+        "guarded": {"advanced": 3},
+        "exempt": {},
+        "allowed": {},
+    }
+    # A fence made after the rounds started sees none of them.
+    none, _ = evidence_since(after)  # fenced in the future
+    assert none["credential_setup"] == {"guarded": {}, "exempt": {}, "allowed": {}}
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("uncommitted")
+def test_dy7163_a_guarded_ledger_row_left_running_or_retried_is_evidence_and_a_live_lease_is_only_reported():
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    now = timezone.now()
+    already = row("send_receipt", "queued", attempts=1)  # retried before the fence
+    base = fenced()
+    expired = {
+        "lease_token": uuid.uuid4(),
+        "lease_expires_at": now - timedelta(hours=1),
+    }
+    live = {"lease_token": uuid.uuid4(), "lease_expires_at": now + timedelta(hours=1)}
+    row("send_verification", "running", **expired)
+    row("send_message", "running", **live)  # the guard's own first pass can be this
+    row("collect", "running", **expired)  # a kind the guard does not hold
+    row("provision_withdraw_send", "running", **expired)
+    row("send_receipt", "queued", attempts=2)  # not the fenced row: a new retry
+    row("create_agreement", "queued", attempts=1)
+    row("file_copy", "queued", attempts=1)
+    row(
+        "send_staff_message", "queued", attempts=0
+    )  # a guard that waits refunds its attempt
+    found, _ = evidence_since(base)
+    assert found["ledger_in_flight"] == {
+        "guarded": {"create_agreement": 1, "send_receipt": 1, "send_verification": 1},
+        "exempt": {"provision_withdraw_send": 1},
+        "allowed": {},
+    }
+    assert found["ledger_running_live"] == {
+        "guarded": {"send_message": 1},
+        "exempt": {},
+        "allowed": {},
+    }
+    # The row retried before the fence is the fenced one, unchanged: not new. When its attempt count moved, it is.
+    PendingAction.objects.filter(pk=already.pk).update(attempts=2)
+    moved, _ = evidence_since(base)
+    assert moved["ledger_in_flight"]["guarded"]["send_receipt"] == 2
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("uncommitted")
+def test_dy7163_the_journal_names_a_guarded_send_or_a_grant_and_allows_what_restricts(
+    effect_journal,
+):
+    """A send begun for anything but an address-change confirmation is guarded (so is a key that names no message), a
+    community grant is guarded, and a revocation, an erasure and a closure are allowed."""
+    from workflow import journal
+
+    journal.ensure_genesis()
+    identity, challenge, question = (
+        synthetic_message(),
+        synthetic_message(),
+        synthetic_message(),
+    )
+    address_change(identity, challenge)
+    seq, digest, ident = journal.head()
+    anchor = {"identity": ident, "seq": seq, "hash": digest}
+    send = {"kind": "question", "series": 1, "attempt": 1}
+    assert journal.append("send_begun", f"send:{identity.send_ref}", send)
+    assert journal.append(
+        "send_begun", f"send:{identity.send_ref}", {**send, "attempt": 2}
+    )
+    assert journal.append("send_begun", f"send:{question.send_ref}", send)
+    assert journal.append("send_begun", f"send:{uuid.uuid4()}", send)  # no such message
+    assert journal.append(
+        "community_effect",
+        "community:one",
+        {"revision": 1, "operation": "revoke", "role": "member"},
+    )
+    assert journal.append("mail_erasure_effect", "erasure:one", {"phase": "done"})
+    assert journal.append(
+        "access_revocation", "access:one", {"state": "verified", "phase": "done"}
+    )
+    assert journal.append(
+        "application_closed", "closed:one", {"outcome": "declined", "phase": "done"}
+    )
+    base = baseline_for(journal=anchor, ledger={"fenced_at": FAR_FUTURE})
+    data, text = facts("effects", base)
+    assert data["since"]["evidence"]["journal"] == {
+        "sends": {"exempt": 2, "guarded": 2},
+        "community_grants": 0,
+    }
+    # The restrictive kinds are expected in the window (the existing journal check allows them); a countersignature
+    # is not (it is refused as before).
+    assert set(data["since"]["journal"]["new_kinds"]) <= readback.EXPECTED_JOURNAL_KINDS
+    assert "agreement_countersign" not in readback.EXPECTED_JOURNAL_KINDS
+    assert str(identity.send_ref) not in text and str(question.send_ref) not in text
+    assert journal.append(
+        "community_effect",
+        "community:two",
+        {"revision": 2, "operation": "grant", "role": "member"},
+    )
+    granted, _ = facts("effects", base)
+    assert granted["since"]["evidence"]["journal"]["community_grants"] == 1
+    # A journal that does not descend from the fenced head has no entries to classify.
+    broken, _ = facts("effects", baseline_for(journal={**anchor, "hash": "1" * 64}))
+    assert broken["since"]["evidence"]["journal"] == {
+        "sends": {"exempt": 0, "guarded": 0},
+        "community_grants": 0,
+    }
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("uncommitted")
+def test_dy7163_the_evidence_readback_writes_nothing_and_prints_no_identifier():
+    from agreements.models import EnvelopeAttempt
+    from provisioning.models import CredentialSetup, ProvisioningAttempt
+
+    base = fenced()
+    action = row("send_message", "queued")
+    outbound(action)
+    EnvelopeAttempt.objects.create(
+        instance_id=DANGLING, step="create", external_key="k-secret-1"
+    )
+    ProvisioningAttempt.objects.create(request_id=DANGLING, step="create")
+    CredentialSetup.objects.create(
+        request_id=DANGLING,
+        series=1,
+        recipient="applicant@example.test",
+        state="invited",
+        token_sha256="f" * 64,
+        expires_at="2999-01-01T00:00:00Z",
+    )
+    tables = (
+        "workflow_pendingaction",
+        "correspondence_outboundmessage",
+        "agreements_envelopeattempt",
+        "provisioning_provisioningattempt",
+        "provisioning_credentialsetup",
+        "agreements_countersignclaim",
+    )
+
+    def counts():
+        with connection.cursor() as cursor:
+            out = []
+            for table in tables:
+                cursor.execute(f"SELECT count(*) FROM {table}")  # noqa: S608 (fixed names)
+                out.append(cursor.fetchone()[0])
+            return out
+
+    before = counts()
+    found, text = evidence_since(base)
+    assert counts() == before
+    assert found["outbound_message"]["guarded"] == {"send_message": 1}
+    assert "example.test" not in text and "k-secret-1" not in text
+    assert "@" not in text and "/" not in text and action.input_ref not in text
+
+
+@pytest.mark.django_db
+def test_dy7163_a_table_this_release_does_not_have_holds_no_evidence(monkeypatch):
+    real = readback._exists
+    missing = {table for _, table in readback.EVIDENCE_TABLES}
+    monkeypatch.setattr(
+        readback,
+        "_exists",
+        lambda cursor, table: table not in missing and real(cursor, table),
+    )
+    base = fenced()
+    assert base["max_ids"] == {name: 0 for name in readback.EVIDENCE_NAMES}
+    found, _ = evidence_since(base)
+    for source in readback.EVIDENCE_SOURCES:
+        assert found[source] == {"guarded": {}, "exempt": {}, "allowed": {}}

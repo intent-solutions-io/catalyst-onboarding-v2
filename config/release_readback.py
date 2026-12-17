@@ -36,6 +36,19 @@ registered provider-effect site lives in a handler class of a `LOCAL_KINDS` kind
 `effects` with a baseline also reports what completed or failed since the fence (by class, never by row) and whether the
 effect journal still descends from the fenced head (W2). The uncertainty it reports is a set of one-way digests of row
 identities (W3), so the judge compares sets and nothing identifying leaves the host.
+
+Effect evidence (dy7.16.3). A finished ledger row is not the only trace of a leaked applicant-facing effect: a send still
+`sending`, a retry queued after a provider refusal and a Documenso or mailbox call that has not finished leave no done or
+failed row yet. So the fenced `effects` also records the highest id of every table that records such a call
+(`EVIDENCE_TABLES`) and the guarded ledger rows already retried (as digests), and the serving `effects` reports, by class
+and label and never by row, what was created after those ids: outbound message rows and the ledger kind that owns each
+(an address-change confirmation and the withdrawal confirmation are exempt, every other message is guarded), Documenso
+create and distribute attempts, countersignature claims, mailbox create attempts and credential series that moved past
+being opened; the guarded ledger rows `running` under an expired lease or retried since the fence (a row running under a
+live lease is reported, not counted: the guard decides on its first pass and that pass can be in progress at the moment
+of the readback, and any effect it then has writes the evidence rows above first); and the journal entries since the
+fenced head that are a send begun for anything but an address-change confirmation, or a community grant. The judge
+refuses these in the fail-closed mode and only reports them in the signed mode.
 """
 
 import hashlib
@@ -76,6 +89,38 @@ FENCE_MODES = (
     ),
 )
 TAKEOVER_VALUE = "first-generation-poll-stopped"  # the one value config.guards accepts
+
+# Tables whose rows record a provider call or the series of one (dy7.16.3): (source name, table). The fenced readback
+# records the highest id of each; the serving readback classifies what was created after it. A table the release does
+# not have holds no rows. The names are the ones UNCERTAIN_SOURCES uses.
+EVIDENCE_TABLES = (
+    ("outbound_message", "correspondence_outboundmessage"),
+    ("envelope_attempt", "agreements_envelopeattempt"),
+    ("countersign_claim", "agreements_countersignclaim"),
+    ("provisioning_attempt", "provisioning_provisioningattempt"),
+    ("credential_setup", "provisioning_credentialsetup"),
+)
+EVIDENCE_NAMES = tuple(name for name, _ in EVIDENCE_TABLES)
+# What serving reports besides the tables: guarded ledger rows (running with an expired lease, or retried since the
+# fence) and guarded ledger rows running under a live lease (reported, never refused).
+EVIDENCE_SOURCES = (*EVIDENCE_NAMES, "ledger_in_flight", "ledger_running_live")
+# A credential series is opened `invitation_pending` and may be superseded, cancelled or expire without anything sent;
+# any other state of a series created after the fence is a send or a set. An older series that is `invited` (or had a
+# send start, fail or end uncertain) after the fence got there by a send; the states it reaches by an applicant's own
+# act on the web (presented, set pending, completed) are not evidence, with one exception: in the two modes where the
+# worker sets the password (`provision_welcome_password`), a series that entered `set_pending` at or after the fence
+# (`set_started_at`) is the worker's welcome round, which is guarded, whatever state it has reached since. The applicant's
+# own set is mode `set_your_own` only (a one-time-password series has no token to redeem and a link series refuses it).
+SETUP_WORKER_ROUND_MODES = ("one_time_password", "one_time_link")
+SETUP_NOT_AN_EFFECT = ("invitation_pending", "expired", "cancelled", "superseded")
+SETUP_OLDER_EFFECT = (
+    "invitation_sending",
+    "invited",
+    "invitation_uncertain",
+    "invitation_failed",
+    "set_uncertain",
+)
+SEND_KEY = re.compile(r"send:([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})")
 
 # Every handler kind is in exactly one of these sets (module docstring).
 LOCAL_KINDS = frozenset(
@@ -156,8 +201,9 @@ IDENTITY_CONFIRMATION = "identity_confirmation"
 # The journal entries a serving release may append in its first minutes. Every kind written by a handler of an allowed
 # class (derived from workflow/effects.py: a test fails when they disagree), and every kind staff write on the live web.
 # Sends are judged through their ledger rows, so their begun-marker (`send_begun`) is expected. Not expected, so refused: a
-# countersignature, any custody record, an erasure record, a restore marker or repair, a journal rotation. "genesis" is
-# added by the judge only when the fenced journal was empty.
+# countersignature, any custody record, a restore marker or repair, a journal rotation. An owner-run erasure may happen in
+# the window (it only removes), so its three records are expected. "genesis" is added by the judge only when the fenced
+# journal was empty.
 EXPECTED_JOURNAL_KINDS = frozenset(
     {
         # staff on the live web
@@ -179,6 +225,10 @@ EXPECTED_JOURNAL_KINDS = frozenset(
         "community_effect",
         "application_closed",
         "access_revocation",
+        # an owner-run erasure (erasure.record)
+        "erasure_intent",
+        "erasure_complete",
+        "erasure_handoff",
         # every send is judged through its ledger row; its begun-marker is expected
         "send_begun",
     }
@@ -226,6 +276,7 @@ ROLE_FLAGS = (
 STATEMENT_TIMEOUT_MS = 8000
 TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z")
 HEX64 = re.compile(r"[0-9a-f]{64}")
+DIGEST16 = re.compile(r"[0-9a-f]{16}")
 CODE = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 
 
@@ -277,11 +328,22 @@ def _digest(*parts) -> str:
 
 def parse_baseline(raw: str) -> dict:
     """The fenced facts the host passes back to `effects`: the ledger's highest id and the database clock at the fence,
-    and the journal anchor (identity, seq, hash). Strictly typed: anything else is refused, not interpreted."""
+    the journal anchor (identity, seq, hash) and the effect evidence (the highest id of each evidence table and the
+    digests of the guarded rows already retried). Strictly typed: anything else is refused, not interpreted."""
     value = json.loads(raw)
-    ledger, anchor = value["ledger"], value["journal"]
+    ledger, anchor, evidence = value["ledger"], value["journal"], value["evidence"]
     ok = (
-        set(value) == {"ledger", "journal"}
+        set(value) == {"ledger", "journal", "evidence"}
+        and isinstance(evidence, dict)
+        and set(evidence) == {"max_ids", "retries"}
+        and isinstance(evidence["max_ids"], dict)
+        and set(evidence["max_ids"]) == set(EVIDENCE_NAMES)
+        and all(type(n) is int and n >= 0 for n in evidence["max_ids"].values())
+        and isinstance(evidence["retries"], list)
+        and len(evidence["retries"]) <= MAX_UNCERTAIN
+        and all(
+            isinstance(d, str) and DIGEST16.fullmatch(d) for d in evidence["retries"]
+        )
         and set(ledger) == {"max_id", "fenced_at"}
         and set(anchor) == {"identity", "seq", "hash"}
         and type(ledger["max_id"]) is int
@@ -304,7 +366,8 @@ def parse_baseline(raw: str) -> dict:
 
 
 def journal_state(baseline=None):
-    """(head facts, the digests of journal records begun and not done, the descent from the baseline or None).
+    """(head facts, the digests of journal records begun and not done, the descent from the baseline or None, the
+    entries appended since the baseline's position: empty unless the descent holds).
 
     The descent is `journal.verify_anchor`: the baseline's identity, seq and hash must be in the current chain at that
     position, so the entries appended since are descendants of the fenced head and a replaced, truncated or restored
@@ -316,6 +379,7 @@ def journal_state(baseline=None):
             {"configured": False, "readable": False, "seq": 0, "hash": "", "id": ""},
             [],
             None,
+            [],
         )
     try:
         entries = journal.read()
@@ -331,6 +395,7 @@ def journal_state(baseline=None):
             },
             [],
             None,
+            [],
         )
     head = {
         "configured": True,
@@ -348,14 +413,15 @@ def journal_state(baseline=None):
         for (kind, key), phase in last.items()
         if phase == JOURNAL_OPEN_PHASES[kind]
     )
-    since = None
+    since, appended = None, []
     if baseline is not None:
         anchor = baseline["journal"]
         try:
             journal.verify_anchor(
                 entries, anchor["identity"], anchor["seq"], anchor["hash"]
             )
-            kinds = Counter(entry.kind for entry in entries[anchor["seq"] :])
+            appended = entries[anchor["seq"] :]
+            kinds = Counter(entry.kind for entry in appended)
             since = {
                 "ancestor": True,
                 "code": "",
@@ -363,7 +429,7 @@ def journal_state(baseline=None):
             }
         except journal.JournalError as exc:
             since = {"ancestor": False, "code": exc.code, "new_kinds": {}}
-    return head, open_, since
+    return head, open_, since, appended
 
 
 def _exists(cursor, table) -> bool:
@@ -404,14 +470,12 @@ def classify(kind: str, identity: bool) -> tuple[str, str]:
     return "guarded", kind  # GUARDED_KINDS and any kind this module has never heard of
 
 
-def ledger_since(cursor, baseline) -> dict:
-    """What finished since the fence, by class and kind: a row counts when it is newer than the fenced highest id or was
-    last updated at or after the fenced database time (a row queued before the fence and finished after it counts)."""
-    ledger = baseline["ledger"]
-    changes = _exists(cursor, "correspondence_addresschange") and _exists(
+def _identity_parts(cursor) -> tuple[str, str]:
+    """(the SQL condition "this ledger row `a` carried an address-change confirmation", the join it needs). Without the
+    two tables (a schema that has no address changes) no row is an identity confirmation."""
+    if _exists(cursor, "correspondence_addresschange") and _exists(
         cursor, "correspondence_approvedmessage"
-    )
-    if changes:
+    ):
         identity = (
             "EXISTS (SELECT 1 FROM correspondence_addresschange c "
             "WHERE c.verified_request_id = m.id OR c.new_address_challenge_id = m.id)"
@@ -420,8 +484,15 @@ def ledger_since(cursor, baseline) -> dict:
             "LEFT JOIN correspondence_approvedmessage m "
             "ON a.kind = ANY(%(messages)s) AND m.send_ref::text = a.input_ref"
         )
-    else:
-        identity, join = "false", ""
+        return identity, join
+    return "false", ""
+
+
+def ledger_since(cursor, baseline) -> dict:
+    """What finished since the fence, by class and kind: a row counts when it is newer than the fenced highest id or was
+    last updated at or after the fenced database time (a row queued before the fence and finished after it counts)."""
+    ledger = baseline["ledger"]
+    identity, join = _identity_parts(cursor)
     cursor.execute(
         f"""
         SELECT a.kind, a.status, ({identity}) AS identity, count(*)
@@ -447,6 +518,221 @@ def ledger_since(cursor, baseline) -> dict:
     }
 
 
+def _buckets() -> dict:
+    return {"guarded": Counter(), "exempt": Counter(), "allowed": Counter()}
+
+
+def _shown(buckets) -> dict:
+    return {name: dict(sorted(found.items())) for name, found in buckets.items()}
+
+
+def _known(value, allowed) -> str:
+    """A database value as a label: one of the values the schema allows, else `other` (never echoed)."""
+    return value if value in allowed else "other"
+
+
+def _retried_guarded(cursor) -> list:
+    """(digest, kind) of every guarded ledger row that is queued after an attempt was counted. A guard that waits
+    refunds the attempt it took, so a row that waits keeps its attempts; a row whose attempt stands was dispatched, and
+    a provider that refused it left it queued for another try."""
+    identity, join = _identity_parts(cursor)
+    cursor.execute(
+        f"""
+        SELECT a.id, a.kind, a.attempts, ({identity})
+          FROM workflow_pendingaction a {join}
+         WHERE a.status = 'queued' AND a.attempts > 0
+         ORDER BY a.id
+        """,  # noqa: S608
+        {"messages": sorted(MESSAGE_KINDS)},
+    )
+    return [
+        (_digest("retry", pk, attempts), kind)
+        for pk, kind, attempts, is_identity in cursor.fetchall()
+        if classify(kind, bool(is_identity))[0] == "guarded"
+    ]
+
+
+def evidence_baseline(cursor) -> dict:
+    """The fenced effect evidence: the highest id of each evidence table and the digests of the guarded ledger rows
+    already retried. Counts and digests only."""
+    max_ids = {}
+    for name, table in EVIDENCE_TABLES:
+        if _exists(cursor, table):
+            cursor.execute(f"SELECT coalesce(max(id), 0) FROM {table}")  # noqa: S608
+            max_ids[name] = cursor.fetchone()[0]
+        else:
+            max_ids[name] = 0
+    retried = sorted({digest for digest, _ in _retried_guarded(cursor)})
+    return {
+        "max_ids": max_ids,
+        "retries": {
+            "digests": retried[:MAX_UNCERTAIN],
+            "too_many": len(retried) > MAX_UNCERTAIN,
+        },
+    }
+
+
+def _outbound_since(cursor, max_id, found, identity, join):
+    cursor.execute(
+        f"""
+        SELECT a.kind, ({identity}) AS identity, count(*)
+          FROM correspondence_outboundmessage o
+          JOIN workflow_pendingaction a ON a.id = o.pending_action_id {join}
+         WHERE o.id > %(max_id)s
+         GROUP BY 1, 2
+        """,  # noqa: S608
+        {"messages": sorted(MESSAGE_KINDS), "max_id": max_id},
+    )
+    for kind, is_identity, count in cursor.fetchall():
+        bucket, label = classify(kind, bool(is_identity))
+        # Exempt are the rows of an address-change confirmation and of `provision_withdraw_send` (the withdrawal
+        # confirmation); a message row owned by any other kind of ledger row is not an exempt send, whatever that kind is.
+        found["exempt" if bucket == "exempt" else "guarded"][label] += count
+
+
+def _count_since(cursor, sql, params, found, label_of):
+    cursor.execute(sql, params)
+    for *values, count in cursor.fetchall():
+        bucket, label = label_of(*values)
+        found[bucket][label] += count
+
+
+def _ledger_running_since(cursor, retries, identity, join):
+    """Guarded rows left or retried: `running` under an expired lease and `queued` with an attempt that stands, against
+    the fenced digests; and, reported apart, the rows `running` now under a live lease. The fenced stage proved no row was
+    running, so every running row was claimed after the fence."""
+    in_flight, live = _buckets(), _buckets()
+    cursor.execute(
+        f"""
+        SELECT a.kind, coalesce(a.lease_expires_at > now(), false), ({identity}), count(*)
+          FROM workflow_pendingaction a {join}
+         WHERE a.status = 'running'
+         GROUP BY 1, 2, 3
+        """,  # noqa: S608
+        {"messages": sorted(MESSAGE_KINDS)},
+    )
+    for kind, leased, is_identity, count in cursor.fetchall():
+        bucket, label = classify(kind, bool(is_identity))
+        if bucket == "allowed":
+            continue
+        (live if leased else in_flight)[bucket][label] += count
+    known = set(retries)
+    for digest, kind in _retried_guarded(cursor):
+        if digest not in known:
+            in_flight["guarded"][kind] += 1
+    return in_flight, live
+
+
+def journal_evidence(cursor, appended) -> dict:
+    """The entries since the fenced head that say a guarded effect began: a send begun for anything but an address-change
+    confirmation (its key names the approved message, resolved here and never printed; a key that names none is
+    guarded) and a community grant. A restrictive entry (a revocation, a restriction, an erasure) is neither."""
+    refs, unresolved, grants = [], 0, 0
+    for entry in appended:
+        if entry.kind == "send_begun":
+            named = SEND_KEY.fullmatch(entry.key)
+            if named:
+                refs.append(named.group(1))
+            else:
+                unresolved += 1
+        elif (
+            entry.kind == "community_effect" and entry.data.get("operation") == "grant"
+        ):
+            grants += 1
+    identity, _ = _identity_parts(cursor)
+    exempt_refs = set()
+    if refs and identity != "false":
+        cursor.execute(
+            "SELECT m.send_ref::text FROM correspondence_approvedmessage m "  # noqa: S608
+            f"WHERE m.send_ref::text = ANY(%s) AND ({identity})",
+            [sorted(set(refs))],
+        )
+        exempt_refs = {value for (value,) in cursor.fetchall()}
+    exempt = sum(1 for ref in refs if ref in exempt_refs)
+    return {
+        "sends": {"exempt": exempt, "guarded": len(refs) - exempt + unresolved},
+        "community_grants": grants,
+    }
+
+
+def evidence_since(cursor, baseline, appended) -> dict:
+    """What was created after the fence in each evidence table, and the guarded ledger rows still in flight, by class and
+    label: counts, never rows (module docstring, dy7.16.3)."""
+    evidence = baseline["evidence"]
+    max_ids = evidence["max_ids"]
+    since = baseline["ledger"]["fenced_at"]
+    identity, join = _identity_parts(cursor)
+    found = {name: _buckets() for name in EVIDENCE_SOURCES}
+    if _exists(cursor, "correspondence_outboundmessage"):
+        _outbound_since(
+            cursor,
+            max_ids["outbound_message"],
+            found["outbound_message"],
+            identity,
+            join,
+        )
+    if _exists(cursor, "agreements_envelopeattempt"):
+
+        def envelope(step, orphan):
+            # A cancel is an effect the guard never holds; an orphan row records a match, not a call.
+            if orphan:
+                return "allowed", "orphan_found"
+            label = _known(step, ("create", "distribute", "cancel"))
+            return ("allowed" if label == "cancel" else "guarded"), label
+
+        _count_since(
+            cursor,
+            "SELECT step, outcome = 'orphan_found', count(*) FROM agreements_envelopeattempt "
+            "WHERE id > %s GROUP BY 1, 2",
+            [max_ids["envelope_attempt"]],
+            found["envelope_attempt"],
+            envelope,
+        )
+    if _exists(cursor, "agreements_countersignclaim"):
+        _count_since(
+            cursor,
+            "SELECT count(*) FROM agreements_countersignclaim WHERE id > %s",
+            [max_ids["countersign_claim"]],
+            found["countersign_claim"],
+            lambda: ("guarded", "claim"),
+        )
+    if _exists(cursor, "provisioning_provisioningattempt"):
+        _count_since(
+            cursor,
+            "SELECT step, count(*) FROM provisioning_provisioningattempt WHERE id > %s GROUP BY 1",
+            [max_ids["provisioning_attempt"]],
+            found["provisioning_attempt"],
+            lambda step: (
+                ("guarded", "create") if step == "create" else ("allowed", "read")
+            ),
+        )
+    if _exists(cursor, "provisioning_credentialsetup"):
+        _count_since(
+            cursor,
+            "SELECT id > %(max_id)s, state, count(*) FROM provisioning_credentialsetup "
+            "WHERE id > %(max_id)s OR (updated_at >= %(since)s::timestamptz AND state = ANY(%(older)s)) "
+            "OR (mode = ANY(%(rounds)s) AND set_started_at >= %(since)s::timestamptz) "
+            "GROUP BY 1, 2",
+            {
+                "max_id": max_ids["credential_setup"],
+                "since": since,
+                "older": list(SETUP_OLDER_EFFECT),
+                "rounds": list(SETUP_WORKER_ROUND_MODES),
+            },
+            found["credential_setup"],
+            lambda new, state: (
+                ("allowed", "opened")
+                if new and state in SETUP_NOT_AN_EFFECT
+                else ("guarded", "advanced")
+            ),
+        )
+    in_flight, live = _ledger_running_since(cursor, evidence["retries"], identity, join)
+    found["ledger_in_flight"], found["ledger_running_live"] = in_flight, live
+    shown = {name: _shown(buckets) for name, buckets in found.items()}
+    shown["journal"] = journal_evidence(cursor, appended)
+    return shown
+
+
 def effects(cursor, baseline=None) -> dict:
     cursor.execute(
         """
@@ -463,7 +749,7 @@ def effects(cursor, baseline=None) -> dict:
         """
     )
     rows, queued, live, expired, uncertain, held, done, max_id, now = cursor.fetchone()
-    head, journal_open, since_journal = journal_state(baseline)
+    head, journal_open, since_journal, appended = journal_state(baseline)
     facts = {
         "ledger": {
             "rows": rows,
@@ -479,10 +765,13 @@ def effects(cursor, baseline=None) -> dict:
         "uncertain": uncertain_sets(cursor, journal_open),
         "journal": head,
     }
-    if baseline is not None:
+    if baseline is None:
+        facts["evidence"] = evidence_baseline(cursor)
+    else:
         facts["since"] = {
             "ledger": ledger_since(cursor, baseline),
             "journal": since_journal,
+            "evidence": evidence_since(cursor, baseline, appended),
         }
     return facts
 
