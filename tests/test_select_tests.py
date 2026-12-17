@@ -32,11 +32,14 @@ REACHES_NO_PACKAGE = {
     "test_release_gate",
     "test_parity_activation",
     "test_or04_rollout",
+    "test_release_package",
     "test_ci_lane",
 }
 # test_ci_lane exercises scripts/ci_lane.py and scripts/ci_shards.py alone (a change under scripts/ runs the whole suite).
 # test_parity_activation exercises config/ only, which always selects the full suite.
 # test_live_canary exercises scripts/live_canary.py alone (a change under scripts/ runs the whole suite).
+# test_release_package exercises scripts/build_release_package.py and scripts/rollout_evidence.py with the rollout rehearsal
+# (a change under scripts/ or deploy/ runs the whole suite).
 
 
 def test_every_test_module_is_covered_by_the_map():
