@@ -2,6 +2,7 @@
 # The measured restore drill (026 sections 6 and 11; 6B.13): synthetic data only, on this host, removed afterwards.
 #
 #   scripts/restore_drill.sh
+#   CATALYST_STACK_ENV=production scripts/restore_drill.sh  # the production definition, synthetic inputs (9kg.78.6)
 #
 # A source stack takes synthetic applicants through its public form and is backed up as the backup role. The set is
 # archived on the host (0700) and restored from that archive into a second, separate stack, as the owner with the
@@ -20,6 +21,301 @@
 # is restored, and the replay, its controls, a second replay, the review, the lift and a later backup are shown.
 set -uo pipefail
 cd "$(dirname "$0")/.."
+
+# --- the production definition (9kg.78.6) -------------------------------------------------------------------------
+# CATALYST_STACK_ENV=production rehearses a production recovery from a synthetic backup and a synthetic copy of the
+# journal on this host: the production image and deploy/production/compose.yaml, a Compose project and journal volumes
+# of its own, synthetic inputs only, the same daemon and ownership refusals as alert_drill.sh, and nothing of it live. It
+# is a different, shorter drill than the staging one below (the staging drill is unchanged): there is no public form, no
+# serving stack and no provider here. What it proves, with counts and digests only:
+#   - a production restore names the journal's off-host copy (--shipped-from) and never takes
+#     --accept-journal-behind-shipped (a missing copy, `none`, and a journal behind the copy are each refused first);
+#   - the manifest digest the backup receipt recorded is given to the restore (--expect-manifest-sha256);
+#   - the erasure replay is given the out-of-band head (--expect-head), the post-restore step runs as a review only, and
+#     the restore hold stays in force (no lift);
+#   - the production `catalyst_journal_ship` refuses a local directory (destination_not_off_host);
+#   - the restored data is the backup's (counts, digest), not the later change; RPO and RTO are measured.
+# The "recovered copy" is made with the library calls the command wraps, because the command (rightly) refuses a local
+# directory here; it stands in for the receiver's copy and says nothing about the receiver, the transport or off-host
+# custody. Those stay NOT RUN.
+stack="${CATALYST_STACK_ENV:-staging}"
+case "$stack" in
+  staging|production) ;;
+  *) echo "CATALYST_STACK_ENV must be staging or production" >&2; exit 2 ;;
+esac
+if [ "$stack" = production ]; then
+  refuse() { echo "restore_drill: $1; refusing (dev box only)" >&2; exit 2; }
+  [ -z "${DOCKER_CONTEXT:-}" ] || [ "$DOCKER_CONTEXT" = default ] || refuse "DOCKER_CONTEXT names another daemon"
+  [ "$(docker context show 2>/dev/null)" = default ] || refuse "the current Docker context is not the default one"
+  case "${DOCKER_HOST:-unix:///var/run/docker.sock}" in
+    unix:///var/run/docker.sock|unix:///run/docker.sock) ;;
+    *) refuse "DOCKER_HOST is not the local socket" ;;
+  esac
+  [ "$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null)" = unix:///var/run/docker.sock ] \
+    || refuse "the default context does not use the local socket"
+  [ "$(docker info --format '{{.Name}}' 2>/dev/null)" = "$(uname -n)" ] || refuse "the Docker daemon is not this host's"
+  production_containers="$(docker ps -aq --filter label=com.docker.compose.project=catalyst-production)" || refuse "cannot inspect containers"
+  production_volumes="$(docker volume ls -q --filter label=com.docker.compose.project=catalyst-production)" || refuse "cannot inspect volumes"
+  [ -z "$production_containers$production_volumes" ] || refuse "a catalyst-production project exists on this daemon"
+  docker volume inspect catalyst-production-effects >/dev/null 2>&1 && refuse "the volume catalyst-production-effects exists"
+  [ -z "${CATALYST_DRILL_RECEIPTS:-}" ] || refuse "CATALYST_DRILL_RECEIPTS is set; a rehearsal never writes the host's drill receipt"
+  drill="catalyst-restore-drill-$$-$RANDOM"
+  src_project="$drill-src" tgt_project="$drill-tgt"
+  src_effects="$src_project-effects" tgt_effects="$tgt_project-effects"
+  work="$(mktemp -d)"
+  fail=0 created_volumes=""
+  export CATALYST_PUBLIC_HOST=catalyst-v2.production-check.test CATALYST_STAFF_HOST=staff-v2.production-check.test \
+    CATALYST_PUBLIC_PUBLISH=127.0.0.1 CATALYST_STAFF_PUBLISH=127.0.0.2 CATALYST_PUBLIC_PORT=18443 \
+    CATALYST_STAFF_PORT=18444 CATALYST_PRODUCTION_SECRETS="$work/secrets" CATALYST_IMAGE="catalyst-restore-drill:$$"
+  # Never inherit live receipt paths or trust overrides into this isolated drill.
+  unset CATALYST_BACKUP_RECEIPTS CATALYST_DRILL_RECEIPTS CATALYST_PROBE_CA_FILE
+  CATALYST_MAIL_USER_SHA256="$(printf '%s' v2-check@example.test | sha256sum | cut -d' ' -f1)" || exit 1
+  CATALYST_MAIL_DENIED_USER_SHA256="$(printf '%s' legacy-check@example.test | sha256sum | cut -d' ' -f1)" || exit 1
+  export CATALYST_MAIL_USER_SHA256 CATALYST_MAIL_DENIED_USER_SHA256
+  export CATALYST_CHALLENGE_LIFETIME_SECONDS=3600 \
+    CATALYST_MAIL_ALLOWED_HOSTS=mail.production-check.test CATALYST_MAIL_HOST=mail.production-check.test \
+    CATALYST_MAIL_PORT=587 CATALYST_MAIL_USER=v2-check@example.test CATALYST_MAIL_SENT_FOLDER=Sent \
+    CATALYST_MAIL_TRUSTED_AUTHSERV_ID=mail.production-check.test \
+    CATALYST_JOURNAL_SHIP_LAG_SECONDS=900 CATALYST_FROM_EMAIL=onboarding@catalyst-v2.production-check.test \
+    CATALYST_HEALTH_AGED_WAITS_PAGE=replies_awaiting_processing CATALYST_HEALTH_PENDING_AGE_SECONDS=3600 \
+    CATALYST_EGRESS_DENY_FILE="$PWD/deploy/staging/egress-deny" CATALYST_JOURNAL_SHIP_DIR="$work/ship"
+  # One compose invocation per stack, from that stack's own rendering (the project name is baked into the rendering).
+  src() { docker compose --project-name "$src_project" -f "$work/src.json" "$@"; }
+  tgt() { docker compose --project-name "$tgt_project" -f "$work/tgt.json" "$@"; }
+  ours() { [ "$(docker volume inspect --format '{{index .Labels "catalyst.restore-drill"}}' "$1" 2>/dev/null)" = "$drill" ]; }
+  cleanup() {
+    src --profile provision --profile ops down -v --remove-orphans >/dev/null 2>&1
+    tgt --profile provision --profile ops down -v --remove-orphans >/dev/null 2>&1
+    for volume in $created_volumes; do ours "$volume" && docker volume rm "$volume" >/dev/null 2>&1; done
+    docker run --rm --user 0 -v "$work:/w" "$CATALYST_IMAGE" sh -c 'rm -rf /w/archive /w/shipped /w/erasure-secrets' >/dev/null 2>&1  # owned by 10001
+    docker image rm "$CATALYST_IMAGE" >/dev/null 2>&1
+    rm -rf "$work"
+  }
+  trap cleanup EXIT
+  check() { local name="$1"; shift; if "$@"; then echo "PASS $name"; else echo "FAIL $name"; fail=1; fi; }
+  as_root() { docker run --rm --user 0 "$@"; }  # the archive and the copy are owned by the containers' 10001
+  field() { python3 -c 'import json,sys;print(json.loads(sys.argv[1]).get(sys.argv[2], ""))' "$1" "$2" 2>/dev/null; }
+  refused_with() { grep -q "$1" "$work/refusal.out"; }  # this exact refusal, not any failure
+  create_volume() {  # create_volume <name>: the journal is an external volume: this run creates it, labels it and removes only it
+    docker volume inspect "$1" >/dev/null 2>&1 && refuse "the drill journal $1 already exists"
+    docker volume create --label "catalyst.restore-drill=$drill" "$1" >/dev/null || exit 1
+    ours "$1" || refuse "the journal $1 is not this run's"
+    created_volumes="$created_volumes $1"
+  }
+  render() {  # render <project> <effects volume> <file>: the production definition, the journal volume renamed to this run's
+    docker compose --project-name "$1" -f deploy/production/compose.yaml --profile provision --profile ops config --format json > "$work/rendered.json" || exit 1
+    python3 - "$work/rendered.json" "$3" "$2" <<'PYCODE' || exit 1
+import json, sys
+from pathlib import Path
+config = json.loads(Path(sys.argv[1]).read_text())
+config["volumes"]["catalyst-effects"]["name"] = sys.argv[3]
+Path(sys.argv[2]).write_text(json.dumps(config))
+PYCODE
+  }
+  # The content-free state of a stack as the owner sees it: drill staff items, all pending actions, a digest of the drill
+  # rows' keys, drill accounts and applications (the restore's own "not empty" test reads applications and pending actions).
+  snapshot() {
+    "$1" run --rm --no-deps -T migrate python manage.py shell -c "
+import hashlib
+from accounts.models import User
+from applications.models import Application
+from correspondence.models import StaffItem
+from workflow.models import PendingAction
+keys = sorted(StaffItem.objects.filter(dedupe_key__startswith='restore-drill:').values_list('dedupe_key', flat=True))
+keys += sorted(Application.objects.filter(email_key__startswith='restore-drill-').values_list('email_key', flat=True))
+print(len(keys) - Application.objects.filter(email_key__startswith='restore-drill-').count(), PendingAction.objects.count(), hashlib.sha256('|'.join(keys).encode()).hexdigest(), User.objects.filter(username__startswith='drill-staff-').count(), Application.objects.count())
+" 2>/dev/null | tail -1
+  }
+  seed_items() {  # seed_items <stack> <count> <label>: synthetic staff items, pending actions and applications, as the owner
+    "$1" run --rm --no-deps -T migrate python manage.py shell -c "
+import uuid
+from applications.models import Application
+from correspondence.models import StaffItem
+from workflow.models import PendingAction
+for n in range($2):
+    address = 'restore-drill-$3-%d@example.test' % n
+    StaffItem.objects.create(reason_code='hard_bounce', dedupe_key='restore-drill:$3-%d' % n)
+    PendingAction.objects.create(kind='drill_never_claimed', subject_type='application', subject_id=uuid.uuid4(),
+                                 input_ref='restore-drill', idempotency_key='restore-drill:$3-%d' % n)
+    Application.objects.create(email=address, email_key=address, display_name='Synthetic Applicant')
+" >/dev/null 2>&1
+  }
+  add_account() {  # add_account <stack> <name>: a staff account, whose grant the journal records
+    "$1" run --rm --no-deps -T -e CATALYST_DRILL_STAFF_PASSWORD="synthetic-drill-$(head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24)" \
+      migrate python manage.py add_readonly_staff "$2" --password-env CATALYST_DRILL_STAFF_PASSWORD \
+      --approval-ref "restore drill (synthetic)" 2>/dev/null | tail -1
+  }
+  restore() {  # restore <set> [catalyst_restore arguments]: the exit status; the output kept for the reason
+    printf '%s\n' "${*:2}" >> "$work/restore-args.log"  # what every restore was given, to show it never took the acceptance
+    tgt --profile ops run --rm --no-deps -T -v "$work/archive:/archive:ro" -v "$work/shipped:/shipped:ro" restore \
+      python manage.py catalyst_restore --from "/archive/$1" --storage-dir /var/lib/catalyst/custody/restored \
+      --confirm-database catalyst "${@:2}" >"$work/refusal.out" 2>&1
+    echo $?
+  }
+
+  install -d -m 0700 "$work/secrets" "$work/archive" "$work/shipped" "$work/ship"
+  secret_names="secret_key verification_key admin_password owner_password app_password retention_password backup_password fetcher_password source_password mail_password"
+  for name in $secret_names; do
+    printf 'synthetic-%s-%s' "$name" "$(head -c 96 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 64)" > "$work/secrets/$name"
+  done
+  : > "$work/secrets/verification_fallback_keys"
+  printf 'synthetic-erasure-%s' "$(head -c 96 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 48)" > "$work/secrets/erasure_key"
+  chmod 0444 "$work/secrets"/*
+  # The erasure replay runs as the retention login with the erasure key, from a secrets directory of its own.
+  install -d -m 0755 "$work/erasure-secrets"
+  for name in secret_key verification_key verification_fallback_keys erasure_key; do cp "$work/secrets/$name" "$work/erasure-secrets/"; done
+  cp "$work/secrets/retention_password" "$work/erasure-secrets/db_password" && chmod 0444 "$work/erasure-secrets"/*
+  create_volume "$src_effects"
+  create_volume "$tgt_effects"
+  render "$src_project" "$src_effects" "$work/src.json"
+  render "$tgt_project" "$tgt_effects" "$work/tgt.json"
+  docker build -q --target production --build-arg "CATALYST_COMMIT=$(git rev-parse HEAD)" -t "$CATALYST_IMAGE" . >/dev/null || exit 1
+  as_root -v "$work:/w" "$CATALYST_IMAGE" sh -c 'chown 10001:10001 /w/archive /w/shipped && chmod 0700 /w/archive /w/shipped'
+
+  # --- the source: synthetic rows, a journal with its genesis, an account, the backup ---------------------------------
+  src up -d --wait db >/dev/null 2>&1 || { echo "FAIL the source database did not start"; exit 1; }
+  src --profile provision run --rm provision-roles >/dev/null 2>&1 || { echo "FAIL the source roles were not provisioned"; exit 1; }
+  src run --rm --no-deps -T migrate python manage.py migrate --noinput >/dev/null 2>&1 || { echo "FAIL the source did not migrate"; exit 1; }
+  src run --rm --no-deps -T migrate python manage.py shell -c "from workflow import journal; journal.ensure_genesis()" >/dev/null 2>&1
+  seed_items src 3 before
+  check "the source holds a synthetic account created before the backup" test "$(add_account src drill-staff-before)" = "created read-only staff account 'drill-staff-before'"
+  at_backup="$(snapshot src)"
+  check "the source has three drill rows (staff items, pending actions, applications) and one drill account at the backup" \
+    test "$(cut -d' ' -f1,2,4,5 <<<"$at_backup")" = "3 3 1 3"
+  backup_started=$(date +%s)
+  receipt="$(src --profile ops run --rm backup 2>/dev/null | tail -1)"
+  backup_finished=$(date +%s)
+  set_name="$(field "$receipt" name)" manifest="$(field "$receipt" manifest_sha256)"
+  check "the production backup wrote a set with a manifest digest" test -n "$set_name" -a -n "$manifest"
+  [ -n "$set_name" ] || { echo "  backup said: $(printf '%s' "$receipt" | head -c 200)"; exit 1; }
+  check "the backup receipt holds no personal data" bash -c "! grep -q '@' <<<'$receipt'"
+  # After the backup: a database change and an effect, both of which the backup cannot hold.
+  seed_items src 1 after
+  check "an account created after the backup is an effect the backup cannot know" test "$(add_account src drill-staff-after)" = "created read-only staff account 'drill-staff-after'"
+  # The set is archived on the host (0700), as the host's backup chain would carry it.
+  as_root -v "${src_project}_catalyst-backups:/sets:ro" -v "$work/archive:/archive" "$CATALYST_IMAGE" \
+    sh -c "cp -a /sets/$set_name /archive/ && chown -R 10001:10001 /archive"
+  backup_seq="$(as_root -v "$work/archive:/archive:ro" "$CATALYST_IMAGE" python -c 'import json,sys; print(json.load(open(sys.argv[1]))["effect_journal_seq"])' "/archive/$set_name/receipt.json" 2>/dev/null)"
+  check "the backup is anchored to the journal's identity (a seq of at least 1)" test "${backup_seq:-0}" -ge 1
+  check "the archived set is 0700 and its files 0600" bash -c "[ \"\$(docker run --rm --user 0 -v '$work/archive:/archive:ro' '$CATALYST_IMAGE' sh -c 'stat -c %a /archive/$set_name; find /archive/$set_name -type f -exec stat -c %a {} + | sort -u')\" = \$'700\\n600' ]"
+
+  # --- the journal's copy -------------------------------------------------------------------------------------------
+  # The production command refuses a local directory: a bind mount of this host's disk is not an off-host mount.
+  src run --rm --no-deps -T -v "$work/ship:/var/lib/catalyst/ship" migrate python manage.py catalyst_journal_ship \
+    --to /var/lib/catalyst/ship >"$work/refusal.out" 2>&1
+  check "the production journal shipping command refuses a local directory" test $? = 1
+  check "... for that reason (destination_not_off_host)" refused_with "journal shipping refused: destination_not_off_host"
+  check "... and wrote nothing and recorded no ship" bash -c "[ -z \"\$(ls -A '$work/ship')\" ]"
+  # The stand-in for the receiver's recovered copy: the same library calls the command wraps, into its own directory.
+  shipped="$(src run --rm --no-deps -T -v "$work/shipped:/var/lib/catalyst/ship" migrate python manage.py shell -c "
+import json
+from workflow import shipping
+shipping.provision('/var/lib/catalyst/ship')
+print(json.dumps(shipping.ship('/var/lib/catalyst/ship')))" 2>/dev/null | tail -1)"
+  copy_seq="$(field "$shipped" shipped_seq)"
+  check "a synthetic copy of the journal and its head was made (the stand-in for the receiver's copy)" test -n "$copy_seq"
+  # One more effect after the copy: lost with the host, the journal's recovery point gap.
+  src run --rm --no-deps -T migrate python manage.py shell -c "
+from workflow import journal
+journal.append('model_usage', 'usage:2026-12-17', {'requests': 1})" >/dev/null 2>&1
+  journal_head_seq="$(src run --rm --no-deps -T migrate python manage.py shell -c "from workflow import journal; print(journal.head()[0])" 2>/dev/null | tail -1)"
+  check "the journal holds an entry after the copy" test "${journal_head_seq:-0}" -gt "${copy_seq:-0}"
+  shipped_at="$(as_root -v "$work/shipped:/shipped:ro" "$CATALYST_IMAGE" python -c 'import json,sys;from datetime import datetime;print(int(datetime.fromisoformat(json.load(open(sys.argv[1]))["shipped_at"]).timestamp()))' /shipped/head.json 2>/dev/null)"
+  loss_at=$(date +%s)
+  src --profile provision --profile ops down -v --remove-orphans >/dev/null 2>&1  # the host is lost: only the archive and the copy remain
+  docker volume rm "$src_effects" >/dev/null 2>&1
+
+  # --- the target: a separate, migrated, empty stack with no journal ----------------------------------------------------
+  recovery_started=$(date +%s)  # the RTO clock starts with an empty host
+  tgt up -d --wait db >/dev/null 2>&1 || { echo "FAIL the target database did not start"; exit 1; }
+  tgt --profile provision run --rm provision-roles >/dev/null 2>&1 || { echo "FAIL the target roles were not provisioned"; exit 1; }
+  tgt run --rm --no-deps -T migrate python manage.py migrate --noinput >/dev/null 2>&1 || { echo "FAIL the target did not migrate"; exit 1; }
+  check "the empty target holds no drill row, no application and no drill account" test "$(snapshot tgt | cut -d' ' -f1,2,4,5)" = "0 0 0 0"
+  # Each refusal happens before the load and leaves the target empty for the real restore. The restore checks the set
+  # and its digest first, then that the host's journal holds the backup's anchor, then the off-host copy's head.
+  check "a restore with the wrong manifest digest is refused" \
+    test "$(restore "$set_name" --expect-manifest-sha256 "$(printf '0%.0s' $(seq 64))" --shipped-from /shipped)" = 1
+  check "... for that reason" refused_with "the manifest does not match the digest given on the command line"
+  check "a restore into a host with no journal is refused" \
+    test "$(restore "$set_name" --expect-manifest-sha256 "$manifest" --shipped-from /shipped)" = 1
+  check "... because the backup's anchor is not in the journal" refused_with "journal_mismatch"
+  # A journal that holds the backup's anchor but not the copy's head (the recovery host's journal is older than the copy).
+  as_root -v "$work/shipped:/shipped:ro" -v "$tgt_effects:/effects" "$CATALYST_IMAGE" \
+    sh -c "head -n $backup_seq /shipped/effects.jsonl > /effects/effects.jsonl && chown -R 10001:10001 /effects && chmod 0700 /effects"
+  check "a restore into a host whose journal is behind the copy is refused" \
+    test "$(restore "$set_name" --expect-manifest-sha256 "$manifest" --shipped-from /shipped)" = 1
+  check "... because the journal does not hold the copy's head" refused_with "journal_behind_shipped"
+  # The journal is restored from the copy first, as the runbook says; the remaining refusals are then the off-host copy's.
+  as_root -v "$work/shipped:/shipped:ro" -v "$tgt_effects:/effects" "$CATALYST_IMAGE" \
+    sh -c 'cp /shipped/effects.jsonl /effects/effects.jsonl && chown -R 10001:10001 /effects && chmod 0700 /effects'
+  check "a production restore that names no off-host copy is refused" test "$(restore "$set_name" --expect-manifest-sha256 "$manifest")" = 1
+  check "... for that reason" refused_with "a live restore names the journal's off-host copy"
+  check "a production restore that says nothing was ever shipped is refused without the owner's acceptance" \
+    test "$(restore "$set_name" --expect-manifest-sha256 "$manifest" --shipped-from none)" = 1
+  check "... for that reason" refused_with "a live restore with no off-host copy needs --accept-journal-behind-shipped"
+  check "the refused restores changed nothing" test "$(snapshot tgt | cut -d' ' -f1,2,4,5)" = "0 0 0 0"
+  restore_started=$(date +%s)
+  check "the set restores from the archive with its digest and the journal's off-host copy named" \
+    test "$(restore "$set_name" --expect-manifest-sha256 "$manifest" --shipped-from /shipped)" = 0
+  [ "$fail" = 0 ] || sed 's/^/  restore said: /' "$work/refusal.out" | tail -3  # a reason code, never data
+  check "the restore marked the journal (it needed no acceptance of a lost tail)" \
+    test "$(field "$(tail -1 "$work/refusal.out")" effect_journal)" = marked
+  check "a second restore into the now non-empty target is refused" test "$(restore "$set_name" --expect-manifest-sha256 "$manifest" --shipped-from /shipped)" = 1
+  check "... because the target is not empty" refused_with "the target database is not empty\|the custody directory to restore into is not empty"
+  [ "$fail" = 0 ] || sed 's/^/  second restore said: /' "$work/refusal.out" | tail -3
+  as_retention() {  # the retention login with the erasure key, from its own secrets directory
+    tgt run --rm --no-deps -T -e CATALYST_DB_USER=catalyst_retention -e CATALYST_SECRETS_DIR=/run/erasure-secrets \
+      -v "$work/erasure-secrets:/run/erasure-secrets:ro" migrate python manage.py "$@"
+  }
+  tgt --profile ops run --rm --no-deps -T restore python manage.py catalyst_post_restore --confirm-database catalyst >"$work/post-unreplayed.out" 2>&1
+  check "the post-restore review refuses before the erasure replay" test $? = 1
+  check "... for that reason" grep -q "erasure replay missing (unreplayed)" "$work/post-unreplayed.out"
+  as_retention catalyst_erasure_replay --expect-head none >"$work/replay.out" 2>&1
+  check "the erasure replay runs as the retention login with the out-of-band head (no erasure was ever made: none)" test $? = 0
+  [ "$fail" = 0 ] || sed 's/^/  replay said: /' "$work/replay.out" | tail -3
+  tgt --profile ops run --rm --no-deps -T restore python manage.py catalyst_post_restore --confirm-database catalyst >"$work/post.out" 2>"$work/post.err"
+  check "the post-restore review runs (a review only: the lift is never run here)" test $? = 0
+  [ "$fail" = 0 ] || sed 's/^/  post-restore said: /' "$work/post.out" "$work/post.err" | tail -4
+  recovery_finished=$(date +%s)
+  report="$(tail -1 "$work/post.out")"
+  effect_item="$(python3 -c 'import json,sys;r=json.loads(sys.argv[1]);print(next((i for i in r["effect_items_open"] if i.startswith("restore_effect_staff_account:")), ""))' "$report" 2>/dev/null)"
+  check "the review read the journal the restore was anchored to" test "$(python3 -c 'import json,sys;print(json.loads(sys.argv[1])["effects"]["journal"])' "$report" 2>/dev/null)" = ok
+  check "the account created after the backup is a staff item for the owner, not a replay" test -n "$effect_item"
+  hold="$(tgt run --rm --no-deps -T migrate python manage.py shell -c "
+from workflow.models import AutomationPause
+from config.backup import RESTORE_HOLD
+print(AutomationPause.objects.filter(subject_type=RESTORE_HOLD[0], subject_id=RESTORE_HOLD[1]).count())" 2>/dev/null | tail -1)"
+  check "the restore hold is still in force (the drill never lifts it)" test "$hold" = 1
+  after="$(snapshot tgt)"
+  check "the restored counts and digest are the backup's (staff items, pending actions, accounts, applications, SHA-256)" \
+    test "$after" = "$at_backup"
+  check "the change and the account after the backup are absent (the recovery point)" \
+    test "$(tgt run --rm --no-deps -T migrate python manage.py shell -c "
+from accounts.models import User
+from applications.models import Application
+from correspondence.models import StaffItem
+print(User.objects.filter(username='drill-staff-after').count(), StaffItem.objects.filter(dedupe_key__startswith='restore-drill:after').count(), Application.objects.filter(email_key__startswith='restore-drill-after').count())" 2>/dev/null | tail -1)" = "0 0 0"
+  held="$(tgt run --rm --no-deps -T -v "$work/shipped:/shipped:ro" migrate python manage.py shell -c "
+from workflow import journal, shipping
+head = shipping.copy_head('/shipped')
+entries = journal.read()
+journal.verify_anchor(entries, head['identity'], head['seq'], head['hash'])
+print(len(entries) >= head['seq'], any(entry.key == 'usage:2026-12-17' for entry in entries))" 2>/dev/null | tail -1)"
+  check "the target's journal holds the copy's head and not the entry written after the copy" test "$held" = "True False"
+  check "no restore of this drill was given --accept-journal-behind-shipped" bash -c "! grep -q -e '--accept-journal-behind-shipped' '$work/restore-args.log'"
+  check "every restore of this drill was given the manifest digest" bash -c "! grep -qv -e '--expect-manifest-sha256' '$work/restore-args.log'"
+
+  echo "MEASURED backup: $((backup_finished - backup_started)) s"
+  echo "MEASURED recovery from an empty host to the reviewed restore (target prepared, refusals, journal, restore, replay, review): $((recovery_finished - recovery_started)) s"
+  echo "MEASURED restore alone, with the review: $((recovery_finished - restore_started)) s"
+  echo "MEASURED database RPO at the loss: $((loss_at - backup_started)) s after the backup started (the rows and account after it are absent)"
+  echo "MEASURED journal RPO at the loss: ${shipped_at:+$((loss_at - shipped_at))} s after the copy (the copy holds seq $copy_seq of $journal_head_seq: $((journal_head_seq - copy_seq)) entries not in it)"
+  echo "BY DESIGN the rehearsal's counts and digests describe synthetic rows: no applicant data is in this run"
+  echo "NOT RUN the receiver, the transport and the off-host copy: the copy here is a synthetic directory on this host"
+  echo "NOT RUN a production backup, the real journal and any recovery of production data (9kg.78.4, bgl.18.14)"
+  echo "NOT RUN the lift of the restore hold: a review only"
+  exit "$fail"
+fi
 work="$(mktemp -d)"
 fail=0
 export CATALYST_PUBLIC_HOST=catalyst.staging.test CATALYST_STAFF_HOST=staff.staging.test \

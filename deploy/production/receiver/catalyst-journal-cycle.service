@@ -1,0 +1,56 @@
+# 9kg.78.6: one receiver-initiated journal cycle (journal-cipher-cycle.sh: export, store, verify, acknowledge).
+# Install as /etc/systemd/system/catalyst-journal-cycle.service on the independent receiver (a definition; the receiver
+# operator installs it, and nothing here enables or starts anything). Layout, ownership and commissioning order are in
+# deploy/production/README.md, "Receiver journal-cycle timer". Never also schedule the direct-mount shipping method:
+# one method per source journal.
+[Unit]
+Description=Catalyst receiver-initiated journal cycle (pull, verify, acknowledge)
+After=network-online.target
+Wants=network-online.target
+# A failed cycle, including a refused one, reaches the alert floor; the dead man catches a stalled or stopped one.
+OnFailure=catalyst-journal-receiver-alert@cycle_failed.service
+
+[Service]
+Type=oneshot
+User=catalyst-journal-receiver
+Group=catalyst-journal-receiver
+# Paths only (no secret value): the SSH config, the ciphertext store, the signing key and signers, the reserve.
+EnvironmentFile=/etc/catalyst-journal-receiver/receiver.env
+Environment=CATALYST_JOURNAL_STATE=/var/lib/catalyst-journal-receiver
+# Exit 75 means another cycle holds the lock: skipped, not failed, and it never counts as a success.
+ExecStart=/usr/local/libexec/catalyst-journal-receiver/journal-cycle-run
+SuccessExitStatus=75
+# The cycle's own bounds are 180 s + 240 s + 180 s; nothing may outlive them by more than the slack.
+TimeoutStartSec=660s
+StateDirectory=catalyst-journal-receiver
+StateDirectoryMode=0700
+UMask=0077
+# The one place the receiver writes: the independent volume's private store. A missing volume fails the start (there is
+# no local fallback), so the cycle fails and alerts instead of filling the system disk.
+ReadWritePaths=/srv/catalyst-journal/store
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+CapabilityBoundingSet=
+AmbientCapabilities=
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RemoveIPC=yes
+# The cycle reaches the source and the verifier over SSH; nothing else.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources

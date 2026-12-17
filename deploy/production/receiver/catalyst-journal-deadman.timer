@@ -1,0 +1,15 @@
+# 9kg.78.6: the dead man's own schedule, independent of the cycle timer. After a boot it waits long enough for the first
+# cycle (two minutes) to write its marker before it judges one.
+# Install as /etc/systemd/system/catalyst-journal-deadman.timer.
+[Unit]
+Description=Schedule the Catalyst receiver journal-cycle dead man
+
+[Timer]
+OnBootSec=20min
+OnUnitActiveSec=5min
+AccuracySec=10s
+Persistent=no
+Unit=catalyst-journal-deadman.service
+
+[Install]
+WantedBy=timers.target
