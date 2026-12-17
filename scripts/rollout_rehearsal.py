@@ -37,6 +37,9 @@ TARGET = "sha256:" + "a" * 64
 PREVIOUS = "sha256:" + "b" * 64
 OTHER = "sha256:" + "d" * 64
 REVISION = "c" * 40
+DB_IMAGE = "postgres:16.15@sha256:" + "e" * 64
+PROXY_IMAGE = "caddy:2.10.2-alpine@sha256:" + "f" * 64
+OTHER_SERVICES = f"db {DB_IMAGE}\negress {PREVIOUS}\nproxy {PROXY_IMAGE}\n"
 DEPLOY_ID = "test-release"
 PUBLICATION = "/run/catalyst/onboarding-reconciliation"
 RELEASE_INPUTS = (
@@ -129,7 +132,9 @@ elif args[0] == "compose":
     running = host / "running"
     if rest[0] == "stop":
         events("stop")
-        running.write_text("")
+        # Only what is named stops; the database, the proxy and egress keep running, as on the real stack.
+        stopped = [a for a in rest[1:] if not a.startswith("-") and not a.isdigit()]
+        running.write_text("".join(l + "\n" for l in running.read_text().splitlines() if l.split()[0] not in stopped))
         baseline = Path(os.environ["DW_STATE_DIR"]) / "rollout-baseline.json"
         if fault == "baseline_lost" and baseline.exists():
             baseline.unlink()
@@ -329,7 +334,13 @@ for service in web worker; do
 done
 fetcher="$1"
 [[ "$FAULT" != running_old_image ]] || fetcher="$CATALYST_PREVIOUS_IMAGE"
-printf 'web %s\nworker %s\nfetcher %s\n' "$1" "$1" "$fetcher" > "$ROLLOUT_HOST/running"
+# `docker compose ps` prints the image reference a container was made from: the bare id, or a name with a digest.
+form=""
+[[ ! -f "$ROLLOUT_HOST/image-prefix" ]] || form=$(cat "$ROLLOUT_HOST/image-prefix")
+# The stack the release leaves: the services it did not stop (database, proxy, egress; fixtures) alongside its own.
+cp "$ROLLOUT_HOST/other-services" "$ROLLOUT_HOST/running"
+printf 'web %s\nworker %s\n' "$form$1" "$form$1" >> "$ROLLOUT_HOST/running"
+[[ "$FAULT" == fetcher_missing_at_serving ]] || printf 'fetcher %s\n' "$form$fetcher" >> "$ROLLOUT_HOST/running"
 [[ "$FAULT" != two_workers ]] || echo "worker $1" >> "$ROLLOUT_HOST/running"
 [[ "$FAULT" != two_fetchers ]] || echo "fetcher $1" >> "$ROLLOUT_HOST/running"
 [[ "$FAULT" == pointer_not_switched ]] || echo "$1" > "$CATALYST_DEPLOY_STATE/current-image"
@@ -367,8 +378,11 @@ fi
 
     def _fixtures(self):
         host = self.host
+        # The real stack lists six services: the database and the proxy run their own pinned images, and egress runs the
+        # Catalyst image the release does not recreate (dy7.16.5, from read-only production output).
+        host.joinpath("other-services").write_text(OTHER_SERVICES)
         host.joinpath("running").write_text(
-            f"web {PREVIOUS}\nworker {PREVIOUS}\nfetcher {PREVIOUS}\n"
+            f"web {PREVIOUS}\nworker {PREVIOUS}\nfetcher {PREVIOUS}\n" + OTHER_SERVICES
         )
         host.joinpath("image_ids").write_text(f"{TARGET} \n")
         host.joinpath("df").write_text(
@@ -614,6 +628,40 @@ def _foreign_running(w):
     )
 
 
+def _running(**release_services):
+    """The baseline stack with the release services' images changed (None leaves a service out); the database, the proxy
+    and egress as the real stack lists them unless a case replaces them."""
+
+    def mutate(w):
+        images = {"web": PREVIOUS, "worker": PREVIOUS, "fetcher": PREVIOUS}
+        images.update(release_services)
+        lines = "".join(f"{n} {i}\n" for n, i in images.items() if i is not None)
+        w.host.joinpath("running").write_text(lines + OTHER_SERVICES)
+
+    return mutate
+
+
+def _other_services_run_other_images(w):
+    """Not the release's concern: the database, the proxy and egress may run anything, before and after."""
+    other = (
+        f"db postgres:16.16@sha256:{'1' * 64}\negress registry.example.test/egress:9@sha256:{'2' * 64}\n"
+        f"proxy {OTHER}\n"
+    )
+    w.host.joinpath("other-services").write_text(other)
+    w.host.joinpath("running").write_text(
+        f"web {PREVIOUS}\nworker {PREVIOUS}\nfetcher {PREVIOUS}\n" + other
+    )
+
+
+def _image_forms(w):
+    """`docker compose ps` prints a bare image id, `name@sha256:...` or `name:tag@sha256:...`; all three are the digest."""
+    w.host.joinpath("running").write_text(
+        f"web {PREVIOUS}\nworker catalyst@{PREVIOUS}\n"
+        f"fetcher registry.example.test/catalyst:1.2@{PREVIOUS}\n" + OTHER_SERVICES
+    )
+    w.host.joinpath("image-prefix").write_text("registry.example.test/catalyst:1.2@")
+
+
 def _closed_window(w):
     old = _now() - timedelta(days=2)
     w.evidence["window"] = {
@@ -801,6 +849,17 @@ FAULTS = {
     ),
     "running_image_unexpected": Fault(
         "preflight", "running_image_is_not_the_baseline", _foreign_running
+    ),
+    "fetcher_runs_another_image_at_preflight": Fault(
+        "preflight", "running_image_is_not_the_baseline", _running(fetcher=OTHER)
+    ),
+    "web_runs_an_undigested_image_at_preflight": Fault(
+        "preflight",
+        "running_image_is_not_the_baseline",
+        _running(web="catalyst:latest"),
+    ),
+    "fetcher_missing_at_preflight": Fault(
+        "preflight", "baseline_stack_not_serving", _running(fetcher=None)
     ),
     "compose_definition_differs": Fault(
         "preflight", "compose_definition_differs", _evidence(compose_sha256="9" * 64)
@@ -1048,6 +1107,7 @@ FAULTS = {
     "two_workers": Fault("serving", "not_exactly_one_worker"),
     "running_old_image": Fault("serving", "running_image_is_not_the_target"),
     "two_fetchers": Fault("serving", "web_or_fetcher_count"),
+    "fetcher_missing_at_serving": Fault("serving", "web_or_fetcher_count"),
     "pointer_not_switched": Fault("serving", "pointer_is_not_the_target"),
     "heartbeat_missing": Fault(
         "serving",
@@ -1567,6 +1627,9 @@ CONTROLS = {
     "private_tree_ignores_tmpdir": _hostile_tmpdir,
     "empty_journal_gains_genesis": _empty_journal_at_the_fence,
     "staff_and_allowed_journal_entries": _staff_journal_kinds,
+    # dy7.16.5: only the release's services are judged; the other services of the real six-service stack are not.
+    "other_services_run_other_images": _other_services_run_other_images,
+    "image_references_in_every_form": _image_forms,
 }
 
 
