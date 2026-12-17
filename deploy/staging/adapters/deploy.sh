@@ -39,6 +39,6 @@ record_forward_only "$target" >/dev/null  # before switching: a revert away know
 tmp="$(mktemp "$CATALYST_DEPLOY_STATE/.deploy.XXXXXX")"
 trap 'rm -f "$tmp"' EXIT
 printf '%s\n' "$target" > "$tmp"
-CATALYST_IMAGE="$target" compose up -d --no-deps --force-recreate web worker fetcher >/dev/null || fail "compose up failed"
+CATALYST_IMAGE="$target" compose up -d --no-deps --force-recreate web worker fetcher egress >/dev/null || fail "compose up failed"
 mv -f "$tmp" "$POINTER"  # recorded only once the containers were recreated from it; the smoke checks they stay up
 echo "catalyst-deploy: $role $target (deploy $CATALYST_DEPLOY_ID)" >&2

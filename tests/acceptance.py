@@ -3648,6 +3648,12 @@ P6_SUPPORTING = {
         "test_release_package::test_dy7166_an_activation_must_be_a_fence_check_rollout_judges_with_its_type",
         "test_release_package::test_dy7166_a_review_summary_precedes_the_digest",
     ],
+    "dy7.16.7 every release recreates egress, the fetcher's outbound proxy and deny-list boundary, from the target image: the guard stops it with worker, fetcher and web (nothing depends on it and the fetcher is already fenced), the deploy adapter recreates it, and check-rollout judges it with the release services (present and on the baseline at preflight; on the target, exactly one and healthy at serving), with the pinning test holding the judged set, the compose services on the Catalyst image, the recreate list and the stop list as one set": [
+        "test_or04_rollout::test_dy7165_the_judged_services_are_the_catalyst_services_the_release_recreates",
+        "test_or04_rollout::test_dy7167_egress_can_be_stopped_during_the_window",
+        "test_or04_rollout::test_production_rollout_holds_at_each_failure",
+        "test_or04_rollout::test_production_rollout_completes_under_each_approved_variation",
+    ],
     "bbl.21 (PR 323 review follow-ups) a refused resolution inside Bob's reply settlement rolls the whole fenced finish back and the row fails boundedly, and the agent rules on a reply review follow the actor reference, never the caller's type": [
         "test_agent_correspondence::test_bbl21_a_refused_resolution_in_bobs_settlement_rolls_the_whole_finish_back",
         "test_agent_correspondence::test_bbl21_no_staff_principal_can_carry_an_agent_reference",
