@@ -87,6 +87,8 @@ REVIEWED_READERS = {
     "so a change to it always takes the full lane",
     "tests/test_release_readback.py": "reads deploy/production/guarded-rollout.md, outside the documentation "
     "allow-list, so a change to it always takes the full lane",
+    "tests/test_journal_receiver.py": "reads deploy/production/README.md and the receiver unit files, which are outside "
+    "the documentation allow-list, so a change to them always takes the full lane",
     "tests/test_source_cycle.py": "reads deploy/production/README.md and unit files, which are outside the documentation "
     "allow-list, so a change to them always takes the full lane",
     "scripts/ci_lane.py": "this classifier",
