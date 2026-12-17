@@ -301,6 +301,26 @@ Every gate after a is a separate act that needs the owner's go at that moment; n
 - **b. Wording.** The draft `provisioning_welcome_link` version is published as a draft; the owner approves it with
   `approve_template_version` (class 4, `039` section 10). Until then a link round cancels the series before it sets
   a password or sends anything, and opens a staff item.
+
+  The owner's approved wording is not in this repository. The deploy-window operator publishes it as the draft from
+  private files (outside any checkout of this repository: a path inside it is refused) with the command below, run
+  as the one-off command of the released image. Replace the placeholders with the private paths and the decision code
+  the owner gave for the wording:
+
+  ```text
+  manage.py catalyst_load_private_template --key provisioning_welcome_link \
+      --subject-file <private-dir>/subject.txt --text-file <private-dir>/welcome.txt --html-file <private-dir>/welcome.html \
+      --bind FIRST_NAME=first_name --bind MAILBOX_ADDRESS=mailbox_address --bind PASSWORD_LINK=link
+  ```
+
+  Without `--apply` this is a dry run: it writes nothing and prints the key, the version number it would add, the
+  content digest, the variables and the secret-bearing flag, never the wording. Run it first and read the variables
+  (`first_name`, `link`, `mailbox_address`). Then run the same line with `--apply --approval-ref <decision code>`
+  appended: it adds one draft version, not approved. A second `--apply` adds nothing (it matches the digest). It
+  refuses, and writes nothing, for an unbound `{{TOKEN}}`, a password variable, a version that does not place the link
+  in the text and in an href of the HTML, or a path inside the repository. Authoring comments in the HTML are removed
+  first. The owner then approves that draft on the staff template screen (`approve_template_version`, which pins the
+  digest: it must match the digest the command printed). The command never approves.
 - **c. Rehearsal** on the dev-box staging with synthetic recipients: the whole path, including the browser check of the
   reveal page on a phone-sized screen. In the production layout it also checks that the web process holds no mail key and
   has no egress to the mail host, yet the reveal works; and a restore drill shows no revealable row.
