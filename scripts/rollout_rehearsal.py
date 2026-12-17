@@ -233,6 +233,7 @@ class World:
         self.root = Path(root)
         self.production = self.root / "deploy" / "production"
         self.adapters = self.root / "deploy" / "staging" / "adapters"
+        self.reviewed_readback = self.production / "check-rollout"
         self.state = self.root / "state"
         self.wrapper = self.state / "wrapper"
         self.release = self.root / "release"
@@ -512,6 +513,11 @@ fi
             if path.exists():
                 data = name == "rollout-evidence.json" or name.endswith(".py")
                 path.chmod(0o640 if data else 0o750)
+        # The guard reads one more file that is not a manifest name: the reviewed readback beside itself, which it
+        # compares with the release's copy. It is copied from the checkout like the rest, so its mode must be set here too
+        # (a checkout with group-writable files, as the dev box has, would otherwise be refused as not protected).
+        if self.reviewed_readback.exists():
+            self.reviewed_readback.chmod(0o750)
         manifest = self.release / "MANIFEST.sha256"
         if manifest.exists():
             manifest.chmod(0o640)
