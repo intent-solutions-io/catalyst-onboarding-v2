@@ -229,7 +229,7 @@ finish() {
     fi
     sync -f "$DW_STATE_DIR" || true
     if (( quiesced )); then
-      compose stop -t 180 worker fetcher web >&2 || echo 'Operator fence required: service stop failed' >&2
+      compose stop -t 180 worker fetcher web egress >&2 || echo 'Operator fence required: service stop failed' >&2
     fi
   fi
   drop_private
@@ -242,8 +242,8 @@ label=$(image_label "$target") || fail "could not verify target image"
 "$release/check-rollout" preflight "$target"
 phase=fence
 quiesced=1
-compose stop -t 180 worker fetcher web
-running=$(compose ps --status running --services worker fetcher web)
+compose stop -t 180 worker fetcher web egress
+running=$(compose ps --status running --services worker fetcher web egress)
 [[ -z "$running" ]] || fail "serving processes still active"
 "$release/check-rollout" fenced "$target"
 

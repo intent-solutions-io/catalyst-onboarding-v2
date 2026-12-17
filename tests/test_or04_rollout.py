@@ -486,7 +486,9 @@ def _release_services():
 
 def test_dy7165_the_judged_services_are_the_catalyst_services_the_release_recreates():
     """The running-image checks judge the services the release stops and recreates from the target image, and nothing
-    else: the database and the proxy run their own pinned images, and egress (also the Catalyst image) is not recreated."""
+    else: the database and the proxy run their own pinned images. Egress, the fetcher's outbound proxy, is also the
+    Catalyst image and is recreated by every release, so the judged set, the compose services on the Catalyst image,
+    the adapter's recreate list and the guard's stop list are one set (dy7.16.5, dy7.16.7)."""
     services = _compose_services()
     catalyst = {
         name
@@ -495,19 +497,27 @@ def test_dy7165_the_judged_services_are_the_catalyst_services_the_release_recrea
     }
     assert catalyst == {"web", "worker", "fetcher", "egress"}
     judged = _release_services()
+    assert judged == catalyst
     recreated = re.search(
         r"compose up -d --no-deps --force-recreate ([a-z ]+?) >",
         (ROOT / "deploy" / "staging" / "adapters" / "deploy.sh").read_text(),
     )
     assert recreated and set(recreated.group(1).split()) == judged
-    assert re.search(
-        rf"compose stop -t 180 {' '.join(['worker', 'fetcher', 'web'])}\n",
-        (ROOT / "deploy" / "production" / "guarded-rollout.sh").read_text(),
-    )
-    assert (
-        judged < catalyst
-    )  # egress is a Catalyst-image service the release does not judge
+    guard = (ROOT / "deploy" / "production" / "guarded-rollout.sh").read_text()
+    stops = re.findall(r"compose stop -t 180 ([a-z ]+?)(?: >&2|\n)", guard)
+    assert len(stops) == 2  # the fence, and the cleanup after a failure
+    assert all(set(stop.split()) == judged for stop in stops)
+    assert "--services worker fetcher web egress)" in guard
     assert not {"db", "proxy"} & judged
+
+
+def test_dy7167_egress_can_be_stopped_during_the_window():
+    """The fence stops egress with the rest, which is safe only while nothing needs it up during the migration: no
+    service waits on it, and serving can confirm its health from Compose because it defines a health check."""
+    services = _compose_services()
+    for name, service in services.items():
+        assert "egress" not in (service.get("depends_on") or {}), name
+    assert services["egress"].get("healthcheck")
 
 
 def test_dy7165_the_rehearsed_stack_lists_the_services_the_real_stack_lists():
@@ -516,7 +526,7 @@ def test_dy7165_the_rehearsed_stack_lists_the_services_the_real_stack_lists():
     listed = {
         line.split()[0]
         for line in (
-            "web x\nworker x\nfetcher x\n" + rehearsal.OTHER_SERVICES
+            "web x\nworker x\nfetcher x\negress x\n" + rehearsal.OTHER_SERVICES
         ).splitlines()
     }
     assert listed == _long_running(_compose_services())

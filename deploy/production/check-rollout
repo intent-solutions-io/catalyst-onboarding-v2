@@ -69,8 +69,11 @@ json.dump(facts, sys.stdout)
 observe_running() {
   compose ps --status running --format '{{.Service}} {{.Image}}' > "$obs/running"
 }
+observe_health() {  # Compose's own health state per running service: empty where a service defines no health check
+  compose ps --status running --format '{{.Service}} {{.Health}}' > "$obs/health"
+}
 observe_fence() {
-  compose ps --status running --services worker fetcher web > "$obs/workload"
+  compose ps --status running --services worker fetcher web egress > "$obs/workload"
   for network in mail fetch egress; do
     docker ps --filter "network=${CATALYST_COMPOSE_PROJECT}_${network}" --format '{{.Label "com.docker.compose.service"}}' > "$obs/net-$network"
   done
@@ -147,6 +150,7 @@ case "$stage" in
   serving)
     observe_common
     observe_running
+    observe_health
     readback_exec serving
     readback_effects_since_fence
     readback_exec publication
@@ -294,9 +298,11 @@ def judge_evidence(ev):
 
 # The long-running services this release stops, recreates from the target image and starts (guarded-rollout.sh's
 # `compose stop`, the deploy adapter's `compose up --force-recreate`). Only these are judged against the baseline and
-# target digests: the database and the proxy run their own pinned images, and the egress proxy is not recreated by a
-# release. tests/test_or04_rollout.py pins this set to deploy/production/compose.yaml and the adapter (dy7.16.5).
-RELEASE_SERVICES = ("web", "worker", "fetcher")
+# target digests: the database and the proxy run their own pinned images. Egress, the fetcher's outbound proxy and
+# deny-list boundary, runs the Catalyst image and is recreated by every release, so a fix to its deny logic cannot ship
+# without running (dy7.16.7). tests/test_or04_rollout.py pins this set to deploy/production/compose.yaml, the adapter
+# and the guard's stop list (dy7.16.5).
+RELEASE_SERVICES = ("web", "worker", "fetcher", "egress")
 IMAGE_DIGEST = re.compile(r"(?:^|@)(sha256:[0-9a-f]{64})$")
 
 
@@ -310,7 +316,7 @@ def image_digest(ref):
 
 def running_images_differ(lines, want):
     """Whether a release service runs anything but `want`, or a line is unreadable. Services that are not the
-    release's (the database, the proxy, egress) are ignored, whatever they run."""
+    release's (the database, the proxy) are ignored, whatever they run."""
     wanted = image_digest(want)
     return any(
         len(line) != 2 or (line[0] in RELEASE_SERVICES and (wanted is None or image_digest(line[1]) != wanted))
@@ -319,7 +325,7 @@ def running_images_differ(lines, want):
 
 
 def judge_images(config):
-    for name in ("web", "worker", "fetcher"):
+    for name in RELEASE_SERVICES:
         if config.get(name, {}).get("image") != target:
             bad(f"{name}_image_is_not_the_target")
 
@@ -652,6 +658,11 @@ elif stage == "serving":
         bad("not_exactly_one_worker")
     if services.count("web") < 1 or services.count("fetcher") != 1:
         bad("web_or_fetcher_count")
+    if services.count("egress") != 1:
+        bad("egress_count")
+    health = [line.split() for line in text("health").splitlines()]
+    if [line[1:] for line in health if line[:1] == ["egress"]] != [["healthy"]]:
+        bad("egress_not_healthy")
     serving = load("readback-serving.json")
     receipt = serving.get("receipt", {})
     if receipt.get("commit") != identity[1]:
