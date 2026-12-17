@@ -3370,6 +3370,16 @@ P6_SUPPORTING = {
         "test_link_canary::test_bbl146_the_worker_logs_the_line_before_it_takes_work_and_refuses_a_canary_without_a_key",
         "test_link_canary::test_bbl146_system_health_reports_the_effective_mode_and_the_canary_size_and_no_address",
     ],
+    "bbl.14 the approved link welcome wording is published as an unapproved draft from private files, idempotently, and refused when unsafe (14.7)": [
+        "test_private_template_loader::test_bbl147_a_dry_run_writes_nothing_and_reports_the_would_be_version",
+        "test_private_template_loader::test_bbl147_apply_adds_one_unapproved_draft_with_the_converted_wording_and_a_second_apply_is_a_no_op",
+        "test_private_template_loader::test_bbl147_a_text_only_version_is_loaded_when_no_html_file_is_given",
+        "test_private_template_loader::test_bbl147_approval_stays_with_the_staff_service_and_the_approved_html_carries_the_link",
+        "test_private_template_loader::test_bbl147_the_key_is_limited_to_the_allow_list_and_a_missing_template_is_refused",
+        "test_private_template_loader::test_bbl147_every_unsafe_input_is_refused_and_nothing_is_written",
+        "test_private_template_loader::test_bbl147_malformed_bindings_subjects_and_paths_are_refused",
+        "test_private_template_loader::test_bbl147_writing_needs_apply_with_a_decision_code",
+    ],
     "bbl.12 rows held past the history-wait limit have a named owner, a case item and a deterministic release": [
         "test_held_release::test_bbl12_a_dry_run_changes_nothing_and_a_second_apply_is_a_no_op",
         "test_held_release::test_bbl12_apply_needs_an_approval_reference_and_one_selector",
