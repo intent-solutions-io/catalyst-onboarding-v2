@@ -170,9 +170,22 @@ def test_dy7163_signed_mode_reports_guarded_effect_evidence_without_refusing_it(
         "observed provisioning_attempt rows since the fence: guarded[create=1]",
         "observed credential_setup rows since the fence: guarded[advanced=1]",
         "observed ledger_in_flight rows since the fence: guarded[send_receipt=1]",
-        "observed journal sends begun since the fence: exempt=1 guarded=2; community grants=1",
+        "observed journal sends begun since the fence: exempt=1 guarded=2; community grants=0",
     ):
         assert line in result.stdout, line
+
+
+@pytest.mark.parametrize(
+    "variation", ["approved_community_grant", "approved_community_grant_signed"]
+)
+def test_dy7163_a_community_grant_passes_only_when_the_evidence_approves_it(
+    world, variation
+):
+    """The same grant entries are refused in either publication mode when the evidence does not approve the switch (the
+    faults `community_grant_in_the_journal` and `..._in_signed_mode`)."""
+    problems, result = rehearsal.control(world, variation)
+    assert problems == [], problems
+    assert "community grants=2" in result.stdout
 
 
 def test_dy7163_the_evidence_sources_and_tables_are_the_readbacks():

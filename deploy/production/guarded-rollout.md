@@ -125,9 +125,11 @@ the baseline's identity, position and hash must be in the current chain
 confirmations, withdrawals, uncertain-send decisions, reply-link outcomes, community
 revocations and restrictions, address changes and model usage; the kinds the allowed
 handlers write: pauses, approvals, queued reminders, community effects, mail erasures,
-application closures and access revocations; and the begun marker of a send. A test
-derives the list from the effect registry, so the two cannot disagree. A countersignature,
-a custody record, an erasure record and a restore or repair marker are refused). A journal
+application closures and access revocations; the three records of an owner-run
+erasure, which only removes (`erasure_intent`, `erasure_complete`, `erasure_handoff`);
+and the begun marker of a send. A test derives the list from the effect registry, so the
+two cannot disagree. A countersignature, a custody record, an erasure replay marker and a
+restore or repair marker are refused). A journal
 that was empty at the fence is fenced at the genesis hash with no identity and may gain
 its `genesis` entry; in any other journal a `genesis` entry is refused. A journal that is
 not the fenced one is refused; a journal that merely advanced is not.
@@ -145,7 +147,7 @@ exempt[...] allowed[...]`). The sources are:
 | `envelope_attempt` | Documenso attempts created after the fenced id | `create` and `distribute` | `cancel` and a recorded `orphan_found` match |
 | `countersign_claim` | countersignature claims | every one (`claim`) | none |
 | `provisioning_attempt` | mailbox attempts | `create` | `read` |
-| `credential_setup` | series created after the fenced id, and older series that reached a sent state after the fence | a series created in any state but opened, expired, cancelled or superseded, and an older one that is now `invited`, `invitation_sending`, `invitation_uncertain`, `invitation_failed` or `set_uncertain` (`advanced`) | a series only opened (`opened`) |
+| `credential_setup` | series created after the fenced id, and older series that reached a sent state after the fence | a series created in any state but opened, expired, cancelled or superseded, and an older one that is now `invited`, `invitation_sending`, `invitation_uncertain`, `invitation_failed` or `set_uncertain`, or one in mode `one_time_password` or `one_time_link` whose `set_started_at` is at or after the fence (the worker's welcome round, `provision_welcome_password`; the applicant's own set is mode `set_your_own` and is not counted) (`advanced`) | a series only opened (`opened`) |
 | `ledger_in_flight` | guarded ledger rows `running` under an expired lease, and `queued` with an attempt that stands and was not already retried at the fence | those rows | an exempt row in the same state |
 | `ledger_running_live` | guarded ledger rows `running` under a live lease | reported only, never refused: the guard's own first pass over a row is a running row, and any effect it then has writes the evidence rows above first | |
 | journal | `send_begun` and `community_effect` entries after the fenced head | a send begun for any message but an address-change confirmation (a key that names no message counts), and a community `grant` | a send begun for an address-change confirmation; a community revocation; the erasure, access-revocation and application-closed entries |
@@ -156,7 +158,10 @@ source (`guarded_outbound_message_since_the_fence`, `guarded_envelope_attempt_si
 `guarded_credential_setup_since_the_fence`, `guarded_ledger_row_in_flight_since_the_fence`,
 `guarded_send_begun_since_the_fence`, `community_grant_journalled_since_the_fence`), and
 `effect_evidence_unreadable` when the readback does not carry every source. In `signed`
-mode it is printed and not refused. The fenced stage refuses a readback that does not
+mode it is printed and not refused, except a community grant: in either mode a grant
+entry in the journal is refused unless `activations_approved` in the evidence names
+`CATALYST_COMMUNITY_GRANTS_ENABLED` true (the fence check has already compared that with
+the target's setting). The fenced stage refuses a readback that does not
 carry the evidence baseline (`effect_evidence_baseline_unreadable`) or has more than 500
 retried guarded rows (`effect_evidence_baseline_too_large`). A countersignature journal
 entry is refused in both modes as before (`unexpected_effect_journal_entry`). The

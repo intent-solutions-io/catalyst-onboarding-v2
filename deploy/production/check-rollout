@@ -214,7 +214,7 @@ EXPECTED_JOURNAL = {
     "automation_pause", "staff_item_resolved", "staff_role_changed", "question_approved", "staff_message_confirmed",
     "question_withdrawn", "uncertain_send_decided", "reply_link_outcome", "community_revoked", "community_restricted",
     "recipient_change", "model_usage", "send_begun", "reminder_queued", "mail_erasure_effect", "community_effect",
-    "application_closed", "access_revocation",
+    "application_closed", "access_revocation", "erasure_intent", "erasure_complete", "erasure_handoff",
 }
 GENESIS_HASH = "0" * 64
 BUCKETS = ("guarded", "exempt", "allowed")
@@ -416,9 +416,10 @@ def baseline_empty_journal(baseline):
 def judge_effect_evidence(ev, evidence):
     """dy7.16.3: a guarded applicant-facing effect leaves evidence before and besides a finished ledger row: a message row
     still `sending`, a Documenso or mailbox attempt, a countersignature claim, a credential series that moved past being
-    opened, a guarded row left running or retried, a send begun and a community grant in the journal. In the fail-closed
-    mode no guarded effect may have begun, so any such evidence after the fence is refused; in the signed mode the guard
-    decided on receipts, so it is reported only. The exempt classes and what the guard never holds are allowed. A row
+    opened (or a worker welcome round on an older series), a guarded row left running or retried, a send begun and a
+    community grant in the journal. In the fail-closed mode no guarded effect may have begun, so any such evidence after
+    the fence is refused; in the signed mode the guard decided on receipts, so it is reported only. A community grant is
+    the exception: in either mode it is refused unless the evidence approves CATALYST_COMMUNITY_GRANTS_ENABLED. The exempt classes and what the guard never holds are allowed. A row
     running under a live lease is reported and never refused: the guard's own first pass is a running row."""
     journal = evidence.get("journal") if isinstance(evidence, dict) else None
     shaped = (
@@ -437,6 +438,11 @@ def judge_effect_evidence(ev, evidence):
         print(delta_line(f"observed {name} rows since the fence", evidence[name]))
     print(f"observed journal sends begun since the fence: exempt={journal['sends']['exempt']} "
           f"guarded={journal['sends']['guarded']}; community grants={journal['community_grants']}")
+    # A community grant is the owner's approved activation or nothing, in either publication mode: it is refused unless
+    # the evidence approves CATALYST_COMMUNITY_GRANTS_ENABLED (which judge_fence has already compared with the target's).
+    approved = ev.get("activations_approved") if isinstance(ev.get("activations_approved"), dict) else {}
+    if journal["community_grants"] and approved.get("CATALYST_COMMUNITY_GRANTS_ENABLED") is not True:
+        bad("community_grant_journalled_since_the_fence")
     if ev.get("publication_mode") != "fail_closed":
         return
     for name, code in (
@@ -451,8 +457,6 @@ def judge_effect_evidence(ev, evidence):
             bad(code)
     if journal["sends"]["guarded"]:
         bad("guarded_send_begun_since_the_fence")
-    if journal["community_grants"]:
-        bad("community_grant_journalled_since_the_fence")
 
 
 def judge_since_fence(ev, effects, baseline):

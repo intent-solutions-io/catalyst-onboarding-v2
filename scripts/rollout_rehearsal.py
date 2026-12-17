@@ -1139,6 +1139,12 @@ FAULTS = {
         "community_grant_journalled_since_the_fence",
         _journal_evidence(community_grants=1),
     ),
+    # a grant is the owner's approved activation or nothing, in either publication mode
+    "community_grant_in_the_journal_in_signed_mode": Fault(
+        "serving",
+        "community_grant_journalled_since_the_fence",
+        _both(_signed_publication, _journal_evidence(community_grants=1)),
+    ),
     "effect_evidence_missing": Fault(
         "serving",
         "effect_evidence_unreadable",
@@ -1446,9 +1452,7 @@ def _signed_guarded_evidence(w):
             ("ledger_in_flight", "send_receipt"),
         ):
             evidence[source]["guarded"][label] = 1
-        evidence["journal"].update(
-            sends={"exempt": 1, "guarded": 2}, community_grants=1
-        )
+        evidence["journal"].update(sends={"exempt": 1, "guarded": 2})
 
     w.change("readback-effects.serving.json", lambda e: leaked(e["since"]))
 
@@ -1473,6 +1477,20 @@ def _evidence_that_is_allowed(w):
         )
 
     w.change("readback-effects.serving.json", lambda e: allowed(e["since"]))
+
+
+def _approved_community_grant(w):
+    """The owner approved community grants for this release: the fence shows the switch on, and a grant in the journal
+    is the approved activation's own work, in either publication mode."""
+    w.evidence["activations_approved"] = {"CATALYST_COMMUNITY_GRANTS_ENABLED": True}
+    w.change(
+        "readback-fence.json",
+        lambda f: f["switches"].update(CATALYST_COMMUNITY_GRANTS_ENABLED=True),
+    )
+    w.change(
+        "readback-effects.serving.json",
+        lambda e: e["since"]["evidence"]["journal"].update(community_grants=2),
+    )
 
 
 def _hostile_tmpdir(w):
@@ -1511,6 +1529,9 @@ def _staff_journal_kinds(w):
             community_revoked=1,
             community_effect=1,
             mail_erasure_effect=1,
+            erasure_intent=1,
+            erasure_complete=1,
+            erasure_handoff=1,
         ),
     )
 
@@ -1531,6 +1552,11 @@ CONTROLS = {
     "signed_guarded_completion": _signed_guarded_completion,
     "signed_guarded_effect_evidence": _signed_guarded_evidence,
     "fail_closed_evidence_that_is_allowed": _evidence_that_is_allowed,
+    "approved_community_grant": _approved_community_grant,
+    "approved_community_grant_signed": lambda w: (
+        _signed_publication(w),
+        _approved_community_grant(w),
+    ),
     "swap_after_verification_is_ignored": _swap_after_verification,
     "private_tree_ignores_tmpdir": _hostile_tmpdir,
     "empty_journal_gains_genesis": _empty_journal_at_the_fence,

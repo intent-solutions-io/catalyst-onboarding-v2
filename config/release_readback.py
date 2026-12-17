@@ -107,7 +107,11 @@ EVIDENCE_SOURCES = (*EVIDENCE_NAMES, "ledger_in_flight", "ledger_running_live")
 # A credential series is opened `invitation_pending` and may be superseded, cancelled or expire without anything sent;
 # any other state of a series created after the fence is a send or a set. An older series that is `invited` (or had a
 # send start, fail or end uncertain) after the fence got there by a send; the states it reaches by an applicant's own
-# act on the web (presented, set pending, completed) are not evidence.
+# act on the web (presented, set pending, completed) are not evidence, with one exception: in the two modes where the
+# worker sets the password (`provision_welcome_password`), a series that entered `set_pending` at or after the fence
+# (`set_started_at`) is the worker's welcome round, which is guarded, whatever state it has reached since. The applicant's
+# own set is mode `set_your_own` only (a one-time-password series has no token to redeem and a link series refuses it).
+SETUP_WORKER_ROUND_MODES = ("one_time_password", "one_time_link")
 SETUP_NOT_AN_EFFECT = ("invitation_pending", "expired", "cancelled", "superseded")
 SETUP_OLDER_EFFECT = (
     "invitation_sending",
@@ -197,8 +201,9 @@ IDENTITY_CONFIRMATION = "identity_confirmation"
 # The journal entries a serving release may append in its first minutes. Every kind written by a handler of an allowed
 # class (derived from workflow/effects.py: a test fails when they disagree), and every kind staff write on the live web.
 # Sends are judged through their ledger rows, so their begun-marker (`send_begun`) is expected. Not expected, so refused: a
-# countersignature, any custody record, an erasure record, a restore marker or repair, a journal rotation. "genesis" is
-# added by the judge only when the fenced journal was empty.
+# countersignature, any custody record, a restore marker or repair, a journal rotation. An owner-run erasure may happen in
+# the window (it only removes), so its three records are expected. "genesis" is added by the judge only when the fenced
+# journal was empty.
 EXPECTED_JOURNAL_KINDS = frozenset(
     {
         # staff on the live web
@@ -220,6 +225,10 @@ EXPECTED_JOURNAL_KINDS = frozenset(
         "community_effect",
         "application_closed",
         "access_revocation",
+        # an owner-run erasure (erasure.record)
+        "erasure_intent",
+        "erasure_complete",
+        "erasure_handoff",
         # every send is judged through its ledger row; its begun-marker is expected
         "send_begun",
     }
@@ -576,7 +585,8 @@ def _outbound_since(cursor, max_id, found, identity, join):
     )
     for kind, is_identity, count in cursor.fetchall():
         bucket, label = classify(kind, bool(is_identity))
-        # A message row owned by any other kind of ledger row is not an exempt send, whatever that kind is.
+        # Exempt are the rows of an address-change confirmation and of `provision_withdraw_send` (the withdrawal
+        # confirmation); a message row owned by any other kind of ledger row is not an exempt send, whatever that kind is.
         found["exempt" if bucket == "exempt" else "guarded"][label] += count
 
 
@@ -701,11 +711,13 @@ def evidence_since(cursor, baseline, appended) -> dict:
             cursor,
             "SELECT id > %(max_id)s, state, count(*) FROM provisioning_credentialsetup "
             "WHERE id > %(max_id)s OR (updated_at >= %(since)s::timestamptz AND state = ANY(%(older)s)) "
+            "OR (mode = ANY(%(rounds)s) AND set_started_at >= %(since)s::timestamptz) "
             "GROUP BY 1, 2",
             {
                 "max_id": max_ids["credential_setup"],
                 "since": since,
                 "older": list(SETUP_OLDER_EFFECT),
+                "rounds": list(SETUP_WORKER_ROUND_MODES),
             },
             found["credential_setup"],
             lambda new, state: (

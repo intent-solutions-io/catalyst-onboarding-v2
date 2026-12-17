@@ -3591,6 +3591,8 @@ P6_SUPPORTING = {
         "test_release_readback::test_dy7163_the_journal_names_a_guarded_send_or_a_grant_and_allows_what_restricts",
         "test_release_readback::test_dy7163_the_evidence_readback_writes_nothing_and_prints_no_identifier",
         "test_release_readback::test_dy7163_a_table_this_release_does_not_have_holds_no_evidence",
+        "test_release_readback::test_dy7163_a_welcome_round_started_after_the_fence_on_an_older_series_is_evidence_and_the_applicants_own_set_is_not",
+        "test_or04_rollout::test_dy7163_a_community_grant_passes_only_when_the_evidence_approves_it",
         "test_or04_rollout::test_dy7163_signed_mode_reports_guarded_effect_evidence_without_refusing_it",
         "test_or04_rollout::test_dy7163_the_evidence_sources_and_tables_are_the_readbacks",
     ],

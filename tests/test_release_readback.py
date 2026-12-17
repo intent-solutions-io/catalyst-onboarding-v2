@@ -828,9 +828,6 @@ def test_dy7161_check_rollout_and_the_readback_agree_on_the_lists_they_share():
     assert readback.EXPECTED_JOURNAL_KINDS <= set(journal.KINDS)
     assert {
         "agreement_countersign",
-        "erasure_intent",
-        "erasure_complete",
-        "erasure_handoff",
         "custody_rotation",
         "custody_key_destroyed",
         "custody_orphan_reaped",
@@ -1058,14 +1055,15 @@ STAFF_WEB_WRITERS = {
     "correspondence.staff_actions",
     "correspondence.staff_items",
     "provisioning.community",
+    # An owner-run erasure (it only removes): its intent, completion and handoff records may fall in the window.
+    "erasure.record",
 }
-# A kind written here is refused in the window: a custody rotation, an erasure record, a restore or the journal's own
-# recovery; none is something a serving release does on its own.
+# A kind written here is refused in the window: a custody rotation, a restore or the journal's own recovery, and the
+# replay marker of erasures after a restore; none is something a serving release does on its own.
 REFUSED_WRITERS = {
     "agreements.keystore",
     "agreements.management.commands.catalyst_custody_keys",
     "config.backup",
-    "erasure.record",
     "erasure.replay",
 }
 
@@ -1123,6 +1121,9 @@ def test_dy7161_every_journal_kind_an_allowed_handler_or_a_staff_path_writes_is_
         "community_revoked",
         "community_effect",
         "mail_erasure_effect",
+        "erasure_intent",
+        "erasure_complete",
+        "erasure_handoff",
     } <= set(readback.EXPECTED_JOURNAL_KINDS)
     assert {
         "agreement_countersign",
@@ -1528,6 +1529,62 @@ def test_dy7163_a_credential_series_is_evidence_once_it_moves_past_being_opened(
     later, _ = evidence_since(base, fenced_at="2000-01-01T00:00:00.000000Z")
     assert later["credential_setup"]["guarded"] == {"advanced": 3 + 2}
     assert later["credential_setup"]["allowed"] == {"opened": 4}
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("uncommitted")
+def test_dy7163_a_welcome_round_started_after_the_fence_on_an_older_series_is_evidence_and_the_applicants_own_set_is_not():
+    """provision_welcome_password sets the password of a series opened before the fence (modes one_time_password and
+    one_time_link): `set_started_at` at or after the fence marks the worker's round, whatever state it has reached since.
+    The applicant's own set is mode set_your_own, which the sweep and the web move to set_pending by their own act."""
+    from datetime import UTC, timedelta
+
+    from django.utils import timezone
+    from provisioning.models import CredentialSetup
+
+    def older(series, mode, state, started):
+        own = mode == "set_your_own"
+        return CredentialSetup.objects.create(
+            request_id=DANGLING - series,
+            series=series,
+            recipient="applicant@example.test",
+            mode=mode,
+            state=state,
+            set_started_at=started,
+            token_sha256=f"{series:064x}" if own else "",
+            expires_at="2999-01-01T00:00:00Z" if own else None,
+        )
+
+    now = timezone.now()
+    before = now - timedelta(days=1)
+    older(
+        1, "one_time_password", "set_pending", before
+    )  # a round from before the fence
+    older(2, "one_time_password", "invitation_pending", None)  # never started
+    base = fenced()
+    older(3, "one_time_password", "set_pending", now)  # a welcome round, in progress
+    older(4, "one_time_link", "set_pending", now)
+    older(5, "one_time_password", "completed", now)  # the round finished since
+    older(6, "set_your_own", "set_pending", now)  # the applicant's own set
+    older(7, "set_your_own", "completed", now)
+    # Created after the fenced ids, each of these is evidence by id (a series that already holds a set is past opened).
+    by_id, _ = evidence_since(base)
+    assert by_id["credential_setup"]["guarded"] == {"advanced": 5}
+    # Fenced after all of them, they are older series: only the time the worker's round started can show it, and the
+    # applicant's own set (mode set_your_own) is not seen.
+    after = fenced()
+    fenced_at = (
+        (now - timedelta(hours=1)).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    )
+    still, _ = evidence_since(after, fenced_at=fenced_at)
+    assert still["credential_setup"] == {
+        "guarded": {"advanced": 3},
+        "exempt": {},
+        "allowed": {},
+    }
+    # A fence made after the rounds started sees none of them.
+    none, _ = evidence_since(after)  # fenced in the future
+    assert none["credential_setup"] == {"guarded": {}, "exempt": {}, "allowed": {}}
 
 
 @pytest.mark.django_db
