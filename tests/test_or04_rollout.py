@@ -93,13 +93,19 @@ def test_complete_rollout_releases_its_pending_record(world):
     assert not (world.wrapper / "HOLD").exists()
     assert not (world.wrapper / "production-transition").exists()
     baseline = json.loads((world.wrapper / "rollout-baseline.json").read_text())
-    # What the serving check compares: the ledger's highest id and fence time, the journal anchor, the uncertainty sets.
+    # What the serving check compares: the ledger's highest id and fence time, the journal anchor, the uncertainty sets
+    # and the effect evidence (the highest id of each table that records a provider call, the retried guarded rows).
     assert set(baseline) == {
         "identity",
         "compose_sha256",
         "ledger",
         "journal",
         "uncertain",
+        "evidence",
+    }
+    assert baseline["evidence"] == {
+        "max_ids": rehearsal.EVIDENCE_MAX_IDS,
+        "retries": ["a" * 16],
     }
     assert baseline["ledger"] == {
         "max_id": 500,
@@ -118,7 +124,11 @@ def test_complete_rollout_releases_its_pending_record(world):
     ]
     assert len(calls) == 2 and "--baseline" not in calls[0] and "--baseline" in calls[1]
     sent = json.loads(calls[1].split("--baseline ", 1)[1])
-    assert sent == {"ledger": baseline["ledger"], "journal": baseline["journal"]}
+    assert sent == {
+        "ledger": baseline["ledger"],
+        "journal": baseline["journal"],
+        "evidence": baseline["evidence"],
+    }
     # The per-kind deltas are reported, as fixed kind labels and counts: what the release finished since the fence.
     assert (
         "observed completed since the fence: guarded[] "
@@ -127,6 +137,15 @@ def test_complete_rollout_releases_its_pending_record(world):
     assert (
         "observed failed since the fence: guarded[] exempt[] allowed[]" in result.stdout
     )
+    # The effect evidence is reported per source, as fixed labels and counts (dy7.16.3).
+    for line in (
+        "observed outbound_message rows since the fence: guarded[] "
+        "exempt[send_message.identity_confirmation=1] allowed[]",
+        "observed credential_setup rows since the fence: guarded[] exempt[] allowed[opened=1]",
+        "observed envelope_attempt rows since the fence: guarded[] exempt[] allowed[]",
+        "observed journal sends begun since the fence: exempt=1 guarded=0; community grants=0",
+    ):
+        assert line in result.stdout, line
 
 
 @pytest.mark.parametrize(
@@ -137,6 +156,32 @@ def test_production_rollout_completes_under_each_approved_variation(world, varia
     approved activation, an accepted uncertain-effect reconciliation and an allow-listed health anomaly."""
     problems, _ = rehearsal.control(world, variation)
     assert problems == [], problems
+
+
+def test_dy7163_signed_mode_reports_guarded_effect_evidence_without_refusing_it(world):
+    """In signed mode the guard decided on receipts, so evidence of a guarded effect is reported per source, never
+    refused; the same facts refuse in the fail-closed mode (the faults above)."""
+    problems, result = rehearsal.control(world, "signed_guarded_effect_evidence")
+    assert problems == [], problems
+    for line in (
+        "observed outbound_message rows since the fence: guarded[send_message=1]",
+        "observed envelope_attempt rows since the fence: guarded[create=1]",
+        "observed countersign_claim rows since the fence: guarded[claim=1]",
+        "observed provisioning_attempt rows since the fence: guarded[create=1]",
+        "observed credential_setup rows since the fence: guarded[advanced=1]",
+        "observed ledger_in_flight rows since the fence: guarded[send_receipt=1]",
+        "observed journal sends begun since the fence: exempt=1 guarded=2; community grants=1",
+    ):
+        assert line in result.stdout, line
+
+
+def test_dy7163_the_evidence_sources_and_tables_are_the_readbacks():
+    """The host program and the readback name the same tables and sources; the fenced baseline holds the highest id of
+    every table the readback records evidence from."""
+    from config import release_readback
+
+    assert set(rehearsal.EVIDENCE_MAX_IDS) == set(release_readback.EVIDENCE_NAMES)
+    assert set(rehearsal.EVIDENCE_SOURCES) == set(release_readback.EVIDENCE_SOURCES)
 
 
 def test_interrupted_release_requires_forward_reconciliation(world):

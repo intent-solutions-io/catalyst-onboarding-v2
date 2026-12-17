@@ -67,6 +67,15 @@ UNCERTAIN_SOURCES = (
     "credential_setup",
     "journal",
 )
+# The tables whose rows are effect evidence (the fenced baseline holds their highest ids) and what serving reports.
+EVIDENCE_MAX_IDS = {
+    "outbound_message": 40,
+    "envelope_attempt": 30,
+    "countersign_claim": 2,
+    "provisioning_attempt": 20,
+    "credential_setup": 10,
+}
+EVIDENCE_SOURCES = (*EVIDENCE_MAX_IDS, "ledger_in_flight", "ledger_running_live")
 ROLES = ("owner", "app", "retention", "backup", "fetcher", "source")
 CONTRACT = (
     "app_not_owner_member", "app_not_retention_member", "app_no_schema_create", "retention_reads_review_facts",
@@ -409,6 +418,7 @@ fi
         sets = {name: [] for name in UNCERTAIN_SOURCES}
         self.write_json("readback-effects.json", {
             "ledger": ledger, "uncertain": {"sets": sets, "too_many": False}, "journal": journal,
+            "evidence": {"max_ids": dict(EVIDENCE_MAX_IDS), "retries": {"digests": ["a" * 16], "too_many": False}},
         })  # fmt: skip
         # Serving: more rows, a send_begun entry and what finished since the fence. An identity confirmation and the
         # filing of a mail copy are not guarded effects: a release that sends them is not refused.
@@ -422,6 +432,14 @@ fi
                     "failed": {"guarded": {}, "exempt": {}, "allowed": {}},
                 },
                 "journal": {"ancestor": True, "code": "", "new_kinds": {"send_begun": 1}},
+                # The identity confirmation's own rows, the begun marker of its send and a credential series opened (and
+                # not sent): the effect evidence of a release that did nothing a guard holds.
+                "evidence": {
+                    **{name: {"guarded": {}, "exempt": {}, "allowed": {}} for name in EVIDENCE_SOURCES},
+                    "outbound_message": {"guarded": {}, "exempt": {"send_message.identity_confirmation": 1}, "allowed": {}},
+                    "credential_setup": {"guarded": {}, "exempt": {}, "allowed": {"opened": 1}},
+                    "journal": {"sends": {"exempt": 1, "guarded": 0}, "community_grants": 0},
+                },
             },
         })  # fmt: skip
         self.write_json("readback-roles.json", {
@@ -713,6 +731,17 @@ def _serving_since(mutator):
     return lambda w: w.change(
         "readback-effects.serving.json", lambda e: mutator(e["since"])
     )
+
+
+def _evidence_since(source, bucket, label, count=1):
+    """Serving: `count` rows of `label` in `bucket` of the effect evidence `source` (dy7.16.3)."""
+    return _serving_since(
+        lambda since: since["evidence"][source][bucket].update({label: count})
+    )
+
+
+def _journal_evidence(**changes):
+    return _serving_since(lambda since: since["evidence"]["journal"].update(changes))
 
 
 FAULTS = {
@@ -1067,6 +1096,72 @@ FAULTS = {
         "effect_facts_unreadable",
         _effects_serving(lambda e: e.pop("since")),
     ),
+    # dy7.16.3: effect evidence that is not a finished ledger row. A message row still `sending` or queued, a Documenso or
+    # mailbox attempt, a countersignature claim, a credential series sent, a guarded ledger row left running or retried,
+    # a guarded send begun and a community grant in the journal, each after the fence, are a leaked guarded effect.
+    "guarded_outbound_message_row": Fault(
+        "serving",
+        "guarded_outbound_message_since_the_fence",
+        _evidence_since("outbound_message", "guarded", "send_message"),
+    ),
+    "guarded_documenso_attempt_row": Fault(
+        "serving",
+        "guarded_envelope_attempt_since_the_fence",
+        _evidence_since("envelope_attempt", "guarded", "create"),
+    ),
+    "guarded_countersign_claim_row": Fault(
+        "serving",
+        "guarded_countersign_claim_since_the_fence",
+        _evidence_since("countersign_claim", "guarded", "claim"),
+    ),
+    "guarded_mailbox_attempt_row": Fault(
+        "serving",
+        "guarded_provisioning_attempt_since_the_fence",
+        _evidence_since("provisioning_attempt", "guarded", "create"),
+    ),
+    "guarded_credential_series_sent": Fault(
+        "serving",
+        "guarded_credential_setup_since_the_fence",
+        _evidence_since("credential_setup", "guarded", "advanced"),
+    ),
+    "guarded_ledger_row_left_running": Fault(
+        "serving",
+        "guarded_ledger_row_in_flight_since_the_fence",
+        _evidence_since("ledger_in_flight", "guarded", "send_receipt"),
+    ),
+    "guarded_send_begun_in_the_journal": Fault(
+        "serving",
+        "guarded_send_begun_since_the_fence",
+        _journal_evidence(sends={"exempt": 1, "guarded": 1}),
+    ),
+    "community_grant_in_the_journal": Fault(
+        "serving",
+        "community_grant_journalled_since_the_fence",
+        _journal_evidence(community_grants=1),
+    ),
+    "effect_evidence_missing": Fault(
+        "serving",
+        "effect_evidence_unreadable",
+        _serving_since(lambda since: since.pop("evidence")),
+    ),
+    "effect_evidence_misshapen": Fault(
+        "serving",
+        "effect_evidence_unreadable",
+        _serving_since(lambda since: since["evidence"].pop("ledger_in_flight")),
+    ),
+    "effect_evidence_baseline_missing": Fault(
+        "fenced",
+        "effect_evidence_baseline_unreadable",
+        _readback("readback-effects.json", lambda e: e.pop("evidence")),
+    ),
+    "effect_evidence_baseline_too_large": Fault(
+        "fenced",
+        "effect_evidence_baseline_too_large",
+        _readback(
+            "readback-effects.json",
+            lambda e: e["evidence"]["retries"].update(too_many=True),
+        ),
+    ),
     "new_uncertain_effect": Fault(
         "serving",
         "a_new_uncertain_effect",
@@ -1336,6 +1431,50 @@ def _signed_guarded_completion(w):
     )
 
 
+def _signed_guarded_evidence(w):
+    """In signed mode every kind of guarded evidence is the guard's own work after a receipt: reported, not refused."""
+    _signed_publication(w)
+
+    def leaked(since):
+        evidence = since["evidence"]
+        for source, label in (
+            ("outbound_message", "send_message"),
+            ("envelope_attempt", "create"),
+            ("countersign_claim", "claim"),
+            ("provisioning_attempt", "create"),
+            ("credential_setup", "advanced"),
+            ("ledger_in_flight", "send_receipt"),
+        ):
+            evidence[source]["guarded"][label] = 1
+        evidence["journal"].update(
+            sends={"exempt": 1, "guarded": 2}, community_grants=1
+        )
+
+    w.change("readback-effects.serving.json", lambda e: leaked(e["since"]))
+
+
+def _evidence_that_is_allowed(w):
+    """Fail-closed, and everything that is not a leaked guarded effect: an identity confirmation and the withdrawal
+    confirmation (exempt), a cancelled envelope and an orphan match, a mailbox read, a credential series only opened,
+    a guarded row running under a live lease (the guard's own first pass) and the journal's restrictive entries."""
+
+    def allowed(since):
+        evidence = since["evidence"]
+        evidence["outbound_message"]["exempt"].update(
+            {"provision_withdraw_send": 1, "send_message.identity_confirmation": 2}
+        )
+        evidence["envelope_attempt"]["allowed"].update(cancel=1, orphan_found=1)
+        evidence["provisioning_attempt"]["allowed"].update(read=3)
+        evidence["credential_setup"]["allowed"].update(opened=2)
+        evidence["ledger_in_flight"]["exempt"].update(provision_withdraw_send=1)
+        evidence["ledger_running_live"]["guarded"].update(send_verification=1)
+        since["journal"]["new_kinds"].update(
+            access_revocation=1, community_effect=1, mail_erasure_effect=1
+        )
+
+    w.change("readback-effects.serving.json", lambda e: allowed(e["since"]))
+
+
 def _hostile_tmpdir(w):
     """TMPDIR points at a directory the caller controls; the private tree must not be made there (L1)."""
     hostile = w.root / "hostile-tmp"
@@ -1390,6 +1529,8 @@ CONTROLS = {
     "accepted_uncertain_reconciliation": _accepted_uncertain,
     "allow_listed_anomaly": _allowed_anomaly,
     "signed_guarded_completion": _signed_guarded_completion,
+    "signed_guarded_effect_evidence": _signed_guarded_evidence,
+    "fail_closed_evidence_that_is_allowed": _evidence_that_is_allowed,
     "swap_after_verification_is_ignored": _swap_after_verification,
     "private_tree_ignores_tmpdir": _hostile_tmpdir,
     "empty_journal_gains_genesis": _empty_journal_at_the_fence,

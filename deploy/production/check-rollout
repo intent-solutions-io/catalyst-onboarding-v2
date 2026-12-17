@@ -18,7 +18,9 @@
 # never dispatching on an absent receipt; only the guard's four exempt effects (workflow/onboarding_sources.py EXEMPT:
 # withdrawal_confirmation, identity_confirmation, provision_checklist_create and provision_reveal_password) still run.
 # Serving refuses a guarded effect (discovered or held) that completed or failed after the fence, whatever its kind,
-# and allows what the guard never holds and the exempt four. It needs an owner approval reference bound to this deploy
+# and any evidence of one that has not finished (an outbound message, Documenso, countersignature or mailbox attempt row,
+# a credential series sent, a guarded ledger row left running or retried, a guarded send or a grant in the journal,
+# dy7.16.3), and allows what the guard never holds and the exempt four. It needs an owner approval reference bound to this deploy
 # by the evidence file. "signed" requires the commissioned read-only mounts and a trusted directory with no hold marker.
 set -euo pipefail
 umask 077
@@ -87,7 +89,8 @@ try:
     with open(sys.argv[1]) as handle:
         value = json.load(handle)
     assert value["identity"] == sys.argv[2:5]
-    print(json.dumps({"ledger": value["ledger"], "journal": value["journal"]}, separators=(",", ":"), sort_keys=True))
+    print(json.dumps({"ledger": value["ledger"], "journal": value["journal"], "evidence": value["evidence"]},
+                     separators=(",", ":"), sort_keys=True))
 except Exception:
     raise SystemExit(1)
 PY
@@ -196,6 +199,12 @@ OFF = {
         "CATALYST_INTAKE_MODE": "invitation", "CATALYST_PROVISIONING_CREDENTIAL_MODE": "set_your_own",
     },
 }
+# The tables whose rows record a provider call or the series of one: the fenced baseline holds the highest id of each and
+# serving reports what was created after it (release_readback.EVIDENCE_TABLES; a test keeps the lists equal), and the two
+# further sources serving reports for the ledger (release_readback.EVIDENCE_SOURCES).
+EVIDENCE_NAMES = {"outbound_message", "envelope_attempt", "countersign_claim", "provisioning_attempt", "credential_setup"}
+EVIDENCE_SOURCES = {"outbound_message", "envelope_attempt", "countersign_claim", "provisioning_attempt",
+                    "credential_setup", "ledger_in_flight", "ledger_running_live"}
 # Every place an attempt that may have left the process and is not yet known can be recorded (release_readback.py).
 UNCERTAIN_SOURCES = {"ledger", "envelope_attempt", "provisioning_attempt", "outbound_message", "credential_setup",
                      "journal"}
@@ -404,6 +413,48 @@ def baseline_empty_journal(baseline):
     return isinstance(anchor, dict) and anchor.get("seq") == 0 and anchor.get("hash") == GENESIS_HASH
 
 
+def judge_effect_evidence(ev, evidence):
+    """dy7.16.3: a guarded applicant-facing effect leaves evidence before and besides a finished ledger row: a message row
+    still `sending`, a Documenso or mailbox attempt, a countersignature claim, a credential series that moved past being
+    opened, a guarded row left running or retried, a send begun and a community grant in the journal. In the fail-closed
+    mode no guarded effect may have begun, so any such evidence after the fence is refused; in the signed mode the guard
+    decided on receipts, so it is reported only. The exempt classes and what the guard never holds are allowed. A row
+    running under a live lease is reported and never refused: the guard's own first pass is a running row."""
+    journal = evidence.get("journal") if isinstance(evidence, dict) else None
+    shaped = (
+        isinstance(evidence, dict) and set(evidence) == EVIDENCE_SOURCES | {"journal"}
+        and all(isinstance(evidence[name], dict) and set(evidence[name]) == set(BUCKETS) and all(
+            isinstance(kinds, dict) and all(LABEL.fullmatch(k) and number(n) for k, n in kinds.items())
+            for kinds in evidence[name].values()) for name in EVIDENCE_SOURCES)
+        and isinstance(journal, dict) and set(journal) == {"sends", "community_grants"}
+        and isinstance(journal["sends"], dict) and set(journal["sends"]) == {"exempt", "guarded"}
+        and all(number(n) for n in journal["sends"].values()) and number(journal["community_grants"])
+    )
+    if not shaped:
+        bad("effect_evidence_unreadable")
+        return
+    for name in sorted(EVIDENCE_SOURCES):
+        print(delta_line(f"observed {name} rows since the fence", evidence[name]))
+    print(f"observed journal sends begun since the fence: exempt={journal['sends']['exempt']} "
+          f"guarded={journal['sends']['guarded']}; community grants={journal['community_grants']}")
+    if ev.get("publication_mode") != "fail_closed":
+        return
+    for name, code in (
+        ("outbound_message", "guarded_outbound_message_since_the_fence"),
+        ("envelope_attempt", "guarded_envelope_attempt_since_the_fence"),
+        ("countersign_claim", "guarded_countersign_claim_since_the_fence"),
+        ("provisioning_attempt", "guarded_provisioning_attempt_since_the_fence"),
+        ("credential_setup", "guarded_credential_setup_since_the_fence"),
+        ("ledger_in_flight", "guarded_ledger_row_in_flight_since_the_fence"),
+    ):
+        if any(evidence[name]["guarded"].values()):
+            bad(code)
+    if journal["sends"]["guarded"]:
+        bad("guarded_send_begun_since_the_fence")
+    if journal["community_grants"]:
+        bad("community_grant_journalled_since_the_fence")
+
+
 def judge_since_fence(ev, effects, baseline):
     """The serving comparison (W1, W2, W3): what the fenced baseline says about the ledger, the journal and uncertainty."""
     since = effects.get("since") if isinstance(effects.get("since"), dict) else {}
@@ -423,6 +474,7 @@ def judge_since_fence(ev, effects, baseline):
                 bad("guarded_effect_completed_since_the_fence")
             if any(failed["guarded"].values()):
                 bad("guarded_effect_failed_since_the_fence")
+    judge_effect_evidence(ev, since.get("evidence"))
     journal = since.get("journal") if isinstance(since.get("journal"), dict) else {}
     if journal.get("ancestor") is not True or not isinstance(journal.get("new_kinds"), dict):
         bad("effect_journal_not_descended_from_the_fenced_head")
@@ -492,6 +544,15 @@ elif stage == "fenced":
         unc = ev.get("accepted_uncertain") if isinstance(ev.get("accepted_uncertain"), dict) else {}
         if sum(len(found) for found in sets.values()) != unc.get("count"):
             bad("uncertain_effects_differ_from_the_accepted_reconciliation")
+    evidence = effects.get("evidence") if isinstance(effects.get("evidence"), dict) else {}
+    max_ids, retries = evidence.get("max_ids"), evidence.get("retries")
+    if not (isinstance(max_ids, dict) and set(max_ids) == EVIDENCE_NAMES and all(number(n) for n in max_ids.values())
+            and isinstance(retries, dict) and isinstance(retries.get("too_many"), bool)
+            and isinstance(retries.get("digests"), list)
+            and all(isinstance(d, str) and DIGEST.fullmatch(d) for d in retries["digests"])):
+        bad("effect_evidence_baseline_unreadable")
+    elif retries["too_many"]:
+        bad("effect_evidence_baseline_too_large")
     # A journal that holds entries names itself; an empty one (nothing was ever journalled) is fenced at the genesis hash
     # with no identity, and gains its genesis entry on first use, which the serving stage then expects (M2).
     named = number(journal.get("seq")) and journal["seq"] >= 1 and isinstance(journal.get("id"), str) \
@@ -505,6 +566,7 @@ elif stage == "fenced":
         write_baseline({**{k: v for k, v in baseline.items() if k != "identity"},
                         "ledger": {"max_id": ledger["max_id"], "fenced_at": ledger["db_now"]},
                         "journal": {"identity": journal["id"], "seq": journal["seq"], "hash": journal["hash"]},
+                        "evidence": {"max_ids": max_ids, "retries": retries["digests"]},
                         "uncertain": sets})
 
 elif stage == "migrated":

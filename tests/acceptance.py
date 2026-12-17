@@ -3582,6 +3582,18 @@ P6_SUPPORTING = {
         "test_or04_rollout::test_the_drill_guards_are_the_staging_checks_production_guards",
         "test_or04_rollout::test_the_drill_rehearses_a_fault_and_the_control_on_a_clean_dev_box",
     ],
+    "dy7.16.3 in the fail-closed rollout the serving check refuses a leaked guarded applicant-facing effect from the effect evidence (an outbound message row in any state, a Documenso, countersignature or mailbox attempt, a credential series sent, a guarded ledger row left running or retried, a guarded send begun or a grant in the journal) and not only from done or failed ledger rows, allows the exempt confirmations and restrictive revocations, only reports in the signed mode, and the readback writes nothing and prints no identifier": [
+        "test_release_readback::test_dy7163_the_fence_records_the_highest_id_of_every_evidence_table_and_the_retried_guarded_rows",
+        "test_release_readback::test_dy7163_a_guarded_message_row_after_the_fence_is_evidence_whatever_its_status",
+        "test_release_readback::test_dy7163_a_documenso_or_mailbox_call_after_the_fence_is_evidence_and_a_cancel_or_read_is_not",
+        "test_release_readback::test_dy7163_a_credential_series_is_evidence_once_it_moves_past_being_opened",
+        "test_release_readback::test_dy7163_a_guarded_ledger_row_left_running_or_retried_is_evidence_and_a_live_lease_is_only_reported",
+        "test_release_readback::test_dy7163_the_journal_names_a_guarded_send_or_a_grant_and_allows_what_restricts",
+        "test_release_readback::test_dy7163_the_evidence_readback_writes_nothing_and_prints_no_identifier",
+        "test_release_readback::test_dy7163_a_table_this_release_does_not_have_holds_no_evidence",
+        "test_or04_rollout::test_dy7163_signed_mode_reports_guarded_effect_evidence_without_refusing_it",
+        "test_or04_rollout::test_dy7163_the_evidence_sources_and_tables_are_the_readbacks",
+    ],
     "bbl.21 (PR 323 review follow-ups) a refused resolution inside Bob's reply settlement rolls the whole fenced finish back and the row fails boundedly, and the agent rules on a reply review follow the actor reference, never the caller's type": [
         "test_agent_correspondence::test_bbl21_a_refused_resolution_in_bobs_settlement_rolls_the_whole_finish_back",
         "test_agent_correspondence::test_bbl21_no_staff_principal_can_carry_an_agent_reference",

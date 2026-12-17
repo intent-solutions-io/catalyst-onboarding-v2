@@ -83,10 +83,10 @@ transition.
 | Stage | Observed and judged |
 | --- | --- |
 | preflight | Image label and identity are the approved revision and target; the serving pointer and every running container are the baseline image and web and worker are up; free space and storage identity match the evidence; fresh backup and restore-drill receipts; the Compose definition's digest; the activation fences in the target's code equal the approved set; the publication mode (below); the maintenance window. |
-| fenced | No worker, fetcher or web process; nothing attached to the mail network and nothing but the egress proxy on the provider networks; the pending record is this release's; zero running ledger rows; the set of uncertain effects (every source below) is exactly the accepted number; the effect journal readable. The ledger's highest id and the database time of the fence, the journal's identity, position and head, and the identities of the uncertain effects are saved as the baseline. |
+| fenced | No worker, fetcher or web process; nothing attached to the mail network and nothing but the egress proxy on the provider networks; the pending record is this release's; zero running ledger rows; the set of uncertain effects (every source below) is exactly the accepted number; the effect journal readable. The ledger's highest id and the database time of the fence, the journal's identity, position and head, the identities of the uncertain effects, and the effect evidence (the highest id of each table that records a provider call, and the guarded ledger rows already retried, as digests) are saved as the baseline. |
 | migrated | Every Catalyst database role exists with no elevated attribute and no membership in another; the runtime and retention grants of the release contract; the read-only `catalyst_source` role holds no write privilege; custody and journal health codes are on the allow-list; the target's commit, no pending migration and no forward-only blocker; the pointer and Compose digest unchanged. |
 | before-start | Still fenced; the target's rendered configuration names the target image for web, worker and fetcher; the publication mode again; the activation fences again. |
-| serving | The pointer and every running container are the target; exactly one worker; the target's commit and no pending migration; a live worker heartbeat; every health anomaly code on the allow-list; what finished since the fence (below); the fenced journal head is still in the current chain and only expected entry kinds followed it; no uncertain effect that was not in the fenced set. |
+| serving | The pointer and every running container are the target; exactly one worker; the target's commit and no pending migration; a live worker heartbeat; every health anomaly code on the allow-list; what finished since the fence and the effect evidence since it (below); the fenced journal head is still in the current chain and only expected entry kinds followed it; no uncertain effect that was not in the fenced set. |
 
 **Uncertain effects.** The fenced stage counts, and the serving stage compares by
 identity, every place an attempt that may have left the process is recorded as not yet
@@ -131,6 +131,37 @@ a custody record, an erasure record and a restore or repair marker are refused).
 that was empty at the fence is fenced at the genesis hash with no identity and may gain
 its `genesis` entry; in any other journal a `genesis` entry is refused. A journal that is
 not the fenced one is refused; a journal that merely advanced is not.
+
+**Effect evidence since the fence (dy7.16.3).** A leaked send that is still `sending`,
+a retry queued after a provider refusal and a Documenso or mailbox call that has not
+finished leave no `done` or `failed` row, so the serving readback also reports what was
+created after the fenced ids, by class and label (never by row), and `check-rollout`
+prints one line per source (`observed <source> rows since the fence: guarded[...]
+exempt[...] allowed[...]`). The sources are:
+
+| Source | Counted | Guarded | Exempt or allowed |
+| --- | --- | --- | --- |
+| `outbound_message` | message rows created after the fenced highest id, in any status, by the kind of the ledger row that owns each | every message but an exempt one, including a row owned by a kind that never writes a message | an address-change confirmation (`send_message.identity_confirmation`) and `provision_withdraw_send` |
+| `envelope_attempt` | Documenso attempts created after the fenced id | `create` and `distribute` | `cancel` and a recorded `orphan_found` match |
+| `countersign_claim` | countersignature claims | every one (`claim`) | none |
+| `provisioning_attempt` | mailbox attempts | `create` | `read` |
+| `credential_setup` | series created after the fenced id, and older series that reached a sent state after the fence | a series created in any state but opened, expired, cancelled or superseded, and an older one that is now `invited`, `invitation_sending`, `invitation_uncertain`, `invitation_failed` or `set_uncertain` (`advanced`) | a series only opened (`opened`) |
+| `ledger_in_flight` | guarded ledger rows `running` under an expired lease, and `queued` with an attempt that stands and was not already retried at the fence | those rows | an exempt row in the same state |
+| `ledger_running_live` | guarded ledger rows `running` under a live lease | reported only, never refused: the guard's own first pass over a row is a running row, and any effect it then has writes the evidence rows above first | |
+| journal | `send_begun` and `community_effect` entries after the fenced head | a send begun for any message but an address-change confirmation (a key that names no message counts), and a community `grant` | a send begun for an address-change confirmation; a community revocation; the erasure, access-revocation and application-closed entries |
+
+In `fail_closed` mode serving refuses any guarded evidence, with one refusal code per
+source (`guarded_outbound_message_since_the_fence`, `guarded_envelope_attempt_since_the_fence`,
+`guarded_countersign_claim_since_the_fence`, `guarded_provisioning_attempt_since_the_fence`,
+`guarded_credential_setup_since_the_fence`, `guarded_ledger_row_in_flight_since_the_fence`,
+`guarded_send_begun_since_the_fence`, `community_grant_journalled_since_the_fence`), and
+`effect_evidence_unreadable` when the readback does not carry every source. In `signed`
+mode it is printed and not refused. The fenced stage refuses a readback that does not
+carry the evidence baseline (`effect_evidence_baseline_unreadable`) or has more than 500
+retried guarded rows (`effect_evidence_baseline_too_large`). A countersignature journal
+entry is refused in both modes as before (`unexpected_effect_journal_entry`). The
+readback reads inside the same read-only transaction and prints counts and fixed labels
+only.
 
 **Publication modes.** `fail_closed` (the first release) mounts no publication
 directory anywhere. The check refuses any mount, in any service of the Compose project,
