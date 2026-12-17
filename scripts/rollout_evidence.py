@@ -7,6 +7,7 @@
         (--compose-sha256 HEX | --compose-file FILE) --publication-mode fail_closed|signed [--owner-approval-ref R] \
         [--allow part.code ...] [--activation NAME=VALUE ...] [--accepted-uncertain-count N --accepted-uncertain-ref R] \
         [--base <out>/base] [--install-map <out>/install-map.json] [--acknowledge-first-release-unchecked]
+    python3 scripts/rollout_evidence.py --release <out>/release --verify [--install-map <out>/install-map.json]
 
 It writes `rollout-evidence.json` (schema catalyst-rollout-evidence.v1, exactly what deploy/production/check-rollout
 reads and judges) and then `MANIFEST.sha256` (`sha256sum` format) over exactly the names the installed guard verifies
@@ -20,8 +21,12 @@ names --commit and every file the builder made still hashes as built. The window
 anomaly allow-list holds at most 10 codes, each one a health code the commit's own sources can report (recorded in the
 map); an activation must be a fence name check-rollout judges, of the type it expects. A package built for a first release
 (no previous payload to check the host programs against) needs --acknowledge-first-release-unchecked, and an
-acknowledgement for any other package is refused. A review summary of what is being sealed goes to standard error before
-the digest. A refusal prints fixed codes only (the evidence codes are check-rollout's own where it has one) and exits 1.
+acknowledgement for any other package is refused. The install map is not itself a manifest name (that list is the guard's, and this
+change does not alter it); its SHA-256 is recorded in rollout-evidence.json as `install_map_sha256`, which the manifest
+covers, so a map altered after sealing no longer matches. `--verify` re-checks that, and the evidence file against the
+manifest, without writing anything: run it on the package, or on the map before installing from it. A review summary of
+what is being sealed goes to standard error before the digest: it carries the origin/main commit the builder saw (to be
+confirmed against GitHub before the digest is supplied), the storage id and reserve and the accepted-uncertain count. A refusal prints fixed codes only (the evidence codes are check-rollout's own where it has one) and exits 1.
 """
 
 import argparse
@@ -242,11 +247,12 @@ def package(release, base):
 
 def load_install_map(path):
     """The builder's map, which is required: it is how the commit, the first-release and unmerged flags, the health codes
-    and the hashes as built reach this step."""
+    and the hashes as built reach this step. Returns the map and the SHA-256 of the exact bytes it was parsed from."""
     if path is None or not Path(path).is_file():
         raise Refusal("install_map_missing")
     try:
-        install_map = json.loads(Path(path).read_text(encoding="utf-8"))
+        raw = Path(path).read_bytes()
+        install_map = json.loads(raw.decode("utf-8"))
     except READ_ERRORS:
         raise Refusal("install_map_unreadable") from None
     health = install_map.get("health") if isinstance(install_map, dict) else None
@@ -257,6 +263,14 @@ def load_install_map(path):
         or not isinstance(install_map.get("commit"), str)
         or type(install_map.get("first_release_unchecked")) is not bool
         or type(install_map.get("allow_unmerged")) is not bool
+        or "origin_main" not in install_map
+        or not (
+            install_map["origin_main"] is None
+            or (
+                isinstance(install_map["origin_main"], str)
+                and COMMIT.fullmatch(install_map["origin_main"])
+            )
+        )
         or not isinstance(health, dict)
         or not all(
             isinstance(health.get(key), list)
@@ -265,7 +279,7 @@ def load_install_map(path):
         )
     ):
         raise Refusal("install_map_unreadable")
-    return install_map
+    return install_map, sha256(raw)
 
 
 def check_install_map(install_map, commit, release, base):
@@ -298,16 +312,22 @@ def write_atomic(path, data):
 def review(evidence, install_map, release):
     """What is being sealed, for the person who is about to supply its digest (refs and names only)."""
     approved = evidence["activations_approved"]
+    storage, uncertain = evidence["storage"], evidence["accepted_uncertain"]
     lines = [
         "rollout_evidence: review before supplying the digest:",
         f"  deploy id        {evidence['deploy_id']}",
         f"  commit           {evidence['commit']}",
+        f"  origin/main seen {install_map['origin_main'] or '(no such ref at build time)'}",
+        "  CONFIRM the commit and that origin/main value against GitHub itself before you supply the digest:",
+        "  the value was read from a local remote-tracking ref, which is only as current as the last fetch",
         f"  target image     {evidence['target']}",
         f"  publication mode {evidence['publication_mode']}",
         f"  owner approval   {evidence.get('owner_approval_ref', '(none)')}",
         f"  anomaly allow    {', '.join(evidence['anomaly_allow_list']) or '(none)'}",
         f"  activations      {', '.join(f'{k}={v}' for k, v in sorted(approved.items())) or '(none: every automatic step off)'}",
         f"  window           {evidence['window']['start']} to {evidence['window']['end']}",
+        f"  storage id       {storage['source']} (path {storage['path']}, reserve: at least {storage['min_free_bytes']} bytes free)",
+        f"  accepted uncertain {uncertain['count']} ({uncertain['ref'] or 'no ref'})",
     ]
     if install_map["first_release_unchecked"]:
         lines.append(
@@ -331,7 +351,7 @@ def seal(
     """Validate, then write the evidence and the manifest; returns the manifest's SHA-256."""
     release = Path(release)
     base = Path(base)
-    loaded = load_install_map(install_map)
+    loaded, map_digest = load_install_map(install_map)
     if loaded["first_release_unchecked"] != acknowledge_first_release_unchecked:
         raise Refusal(
             "first_release_unchecked_not_acknowledged"
@@ -352,6 +372,7 @@ def seal(
         raise Refusal(", ".join(problems))
     sources = package(release, base)
     check_install_map(loaded, evidence["commit"], release, base)
+    evidence["install_map_sha256"] = map_digest
     review(evidence, loaded, release)
     write_atomic(release / EVIDENCE, json.dumps(evidence, sort_keys=True).encode())
     lines = "".join(
@@ -363,12 +384,42 @@ def seal(
     return sha256(manifest)
 
 
+def verify(release, install_map):
+    """Nothing is written. The sealed evidence records the SHA-256 of the install map it was sealed with, and the manifest
+    covers the evidence: both must still hold. Returns None, or raises a Refusal with a fixed code."""
+    release = Path(release)
+    _, map_digest = load_install_map(install_map)
+    evidence_path, manifest_path = release / EVIDENCE, release / MANIFEST
+    for path in (evidence_path, manifest_path):
+        if path.is_symlink() or not path.is_file():
+            raise Refusal("package_file_missing")
+    evidence_bytes = evidence_path.read_bytes()
+    try:
+        recorded = json.loads(evidence_bytes.decode("utf-8")).get("install_map_sha256")
+    except (AttributeError, *READ_ERRORS):
+        raise Refusal("evidence_unreadable") from None
+    if not (isinstance(recorded, str) and HEX64.fullmatch(recorded)):
+        raise Refusal("evidence_records_no_install_map_digest")
+    if recorded != map_digest:
+        raise Refusal("install_map_differs_from_the_evidence")
+    wanted = [
+        line.split()[0]
+        for line in manifest_path.read_text(
+            encoding="utf-8", errors="replace"
+        ).splitlines()
+        if line.split()[1:] == [EVIDENCE]
+    ]
+    if wanted != [sha256(evidence_bytes)]:
+        raise Refusal("evidence_differs_from_the_manifest")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--release", required=True)
     parser.add_argument("--base")
     parser.add_argument("--install-map")
     parser.add_argument("--acknowledge-first-release-unchecked", action="store_true")
+    parser.add_argument("--verify", action="store_true")
     for flag in (
         "deploy-id",
         "commit",
@@ -396,6 +447,17 @@ def main(argv=None):
     release = Path(options.release)
     base = Path(options.base) if options.base else release.parent / "base"
     install_map = options.install_map or release.parent / INSTALL_MAP
+    if options.verify:
+        try:
+            verify(release, install_map)
+        except Refusal as refusal:
+            print(f"rollout_evidence: refused: {refusal}", file=sys.stderr)
+            return 1
+        print(
+            "rollout_evidence: the install map matches the evidence and the manifest covers the evidence",
+            file=sys.stderr,
+        )
+        return 0
     problems = []
     activations = {}
     for item in options.activation:

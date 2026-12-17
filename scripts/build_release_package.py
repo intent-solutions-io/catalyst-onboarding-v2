@@ -23,8 +23,11 @@ serving release recorded them (--previous-payload, its payload-sha256.json). Tha
 refused, unless --first-release-unchecked says there is no serving release to check against. The flag is recorded in
 install-map.json, and scripts/rollout_evidence.py then demands a matching acknowledgement and warns loudly.
 The commit must be an ancestor of origin/main (a reviewed, merged commit); --allow-unmerged is for tests and rehearsals
-and is recorded in the map the same way. The output directory may not be inside the checkout, and the git commands run
-with no GIT_* variable from the caller's environment. The map also records the health codes the commit can report
+and is recorded in the map the same way. The origin/main commit this checkout saw at build time is printed to standard
+error and recorded in the map (`origin_main`), because a local remote-tracking ref is only as true as the last fetch: the
+approver confirms it, and the commit, against GitHub itself. The output directory may not be inside the checkout that
+--repo names, inside this script's own checkout, or inside the git work tree of either (each resolved through links),
+and the git commands run with no GIT_* variable from the caller's environment. The map also records the health codes the commit can report
 (read from its config/system_health.py and correspondence/health.py), which the evidence helper checks an anomaly
 allow-list against; reading them needs Python 3.14 (the repository's own syntax), so run
 `uv run --python 3.14 --no-project python scripts/build_release_package.py ...` where python3 is older.
@@ -150,6 +153,18 @@ def resolve(repo, revision, allow_unmerged=False):
         if answer.returncode:
             raise Refusal("origin_main_unavailable")
     return full
+
+
+def origin_main_commit(repo):
+    """The commit refs/remotes/origin/main names in this checkout right now, or None when there is no such ref."""
+    proc = run_git(repo, "rev-parse", "--verify", f"{ORIGIN_MAIN}^{{commit}}")
+    if proc.returncode:
+        return None
+    try:
+        seen = proc.stdout.decode("ascii").strip()
+    except UnicodeDecodeError:
+        return None
+    return seen if COMMIT.fullmatch(seen) else None
 
 
 def health_catalog(repo, commit):
@@ -296,18 +311,21 @@ def build(
         raise Refusal("previous_payload_and_first_release_unchecked_conflict")
     if previous_payload is None and not first_release_unchecked:
         raise Refusal("previous_payload_required")
-    if inside(out, repo):
-        raise Refusal("output_inside_the_checkout")
-    top = run_git(repo, "rev-parse", "--show-toplevel")
-    if (
-        top.returncode == 0
-        and top.stdout.strip()
-        and inside(out, top.stdout.decode().strip())
-    ):
-        raise Refusal("output_inside_the_checkout")
+    # The checkout --repo names, and this script's own checkout when that is another one (both resolved through links).
+    for checkout in (repo, REPO):
+        if inside(out, checkout):
+            raise Refusal("output_inside_the_checkout")
+        top = run_git(checkout, "rev-parse", "--show-toplevel")
+        if (
+            top.returncode == 0
+            and top.stdout.strip()
+            and inside(out, top.stdout.decode().strip())
+        ):
+            raise Refusal("output_inside_the_checkout")
     if out.exists() and (not out.is_dir() or any(out.iterdir())):
         raise Refusal("output_directory_not_empty")
     full = resolve(repo, commit, allow_unmerged)
+    origin_main = origin_main_commit(repo)
     lists = guard_lists(blob(repo, full, GUARD).decode("utf-8", "replace"))
     health = health_catalog(repo, full)
 
@@ -402,6 +420,7 @@ def build(
         "host_programs_checked": not first_release_unchecked,
         "first_release_unchecked": first_release_unchecked,
         "allow_unmerged": allow_unmerged,
+        "origin_main": origin_main,
         "health": health,
         "directories": directories,
         "files": files,
@@ -446,6 +465,11 @@ def main(argv=None):
             "build_release_package: WARNING: the commit was NOT required to be on origin/main (tests and rehearsals only)",
             file=sys.stderr,
         )
+    print(
+        f"build_release_package: origin/main in this checkout at build time: {install_map['origin_main'] or '(no such ref)'}"
+        "; it is only as current as the last fetch, so confirm it and the commit against GitHub before supplying the digest",
+        file=sys.stderr,
+    )
     built = [f for f in install_map["files"] if f["produced_by"] == "builder"]
     print(
         f"build_release_package: {install_map['commit']} {len(built)} files; next: scripts/rollout_evidence.py"
