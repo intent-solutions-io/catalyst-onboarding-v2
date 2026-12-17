@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# One scheduled receiver cycle (9kg.78.6), run by catalyst-journal-cycle.service as the receiver's service account.
+# It takes a lock so two cycles never overlap, runs journal-cipher-cycle.sh from the same directory, and only after the
+# whole export, store, verify and acknowledge sequence succeeded records the success marker the dead man reads. A cycle
+# that fails, is refused or is skipped never touches the marker. Exit 75 (EX_TEMPFAIL) when another cycle holds the lock.
+set -euo pipefail
+umask 077
+: "${CATALYST_JOURNAL_STATE:?the private state directory of the receiver}"
+here=$(dirname "$(realpath "${BASH_SOURCE[0]}")")
+[[ -d "$CATALYST_JOURNAL_STATE" && ! -L "$CATALYST_JOURNAL_STATE" ]] || { echo "journal cycle: no state directory" >&2; exit 2; }
+exec 8>>"$CATALYST_JOURNAL_STATE/run.lock"
+if ! flock -n 8; then
+  echo "journal cycle: another cycle holds the lock; skipped" >&2
+  exit 75
+fi
+"$here/journal-cipher-cycle.sh"
+tmp=$(mktemp "$CATALYST_JOURNAL_STATE/.last-success.XXXXXX")
+date +%s >"$tmp"
+mv -f -- "$tmp" "$CATALYST_JOURNAL_STATE/last-success"

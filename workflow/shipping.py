@@ -18,6 +18,12 @@ source), with `head.json` beside it (identity, seq, hash, time):
   destroy the only record of them. The operator stops, restores the journal from the copy, and ships again; after an
   owner-accepted loss (`catalyst_restore --accept-journal-behind-shipped`), `catalyst_journal_ship --rebaseline`
   moves the old copy aside under a dated name (it is kept) and the next run starts a new one;
+- in a live environment (production) the command refuses a destination that is not a mount of a network filesystem
+  (`require_off_host`, `OFF_HOST_FILESYSTEMS`, read from the process's own mount table): a directory on the host's local
+  disk is a copy that dies with the host and would still clear `effect_journal_never_shipped`
+  (`destination_not_off_host`; `destination_unverifiable` when the table cannot be read or names no mount). Only the
+  command's writing actions check this; reading a recovered copy (`copy_head`, a restore's `--shipped-from`) works from
+  any directory, because a restore reads the copy after it was carried to the recovery host;
 - it records what it shipped in `effects.shipped` beside the journal, which the health part reads (lag, and the age
   of the last run, so a dead timer pages even when no effect is written).
 
@@ -34,6 +40,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -45,6 +52,14 @@ SHIPPED = "effects.shipped"
 HEAD = "head.json"
 MARKER = ".catalyst-journal-copy"
 MARKER_TEXT = b"catalyst effect journal off-host copy v1\n"
+
+
+# The reviewed off-host filesystem types. A bind mount of a host directory reports the type of the filesystem under it,
+# so a local directory (ext4, xfs, btrfs, zfs, tmpfs, overlay) is never in this set.
+OFF_HOST_FILESYSTEMS = frozenset(
+    {"nfs", "nfs4", "cifs", "smb3", "ceph", "glusterfs", "fuse.glusterfs", "fuse.sshfs"}
+)
+MOUNTINFO = "/proc/self/mountinfo"
 
 
 class ShipError(Exception):
@@ -63,14 +78,69 @@ def _destination(text: str) -> Path:
         raise ShipError("destination_unavailable")
     resolved, source = path.resolve(), Path(journal.directory()).resolve()
     repository = Path(__file__).resolve().parent.parent
-    if _inside(resolved, source) or _inside(source, resolved) or _inside(resolved, repository):
+    if (
+        _inside(resolved, source)
+        or _inside(source, resolved)
+        or _inside(resolved, repository)
+    ):
         raise ShipError("destination_unsafe")
-    for name in ("CATALYST_AGREEMENT_STORAGE_DIR", "CATALYST_CUSTODY_KEY_DIR", "CATALYST_CUSTODY_KEY_MIRROR_DIR"):
+    for name in (
+        "CATALYST_AGREEMENT_STORAGE_DIR",
+        "CATALYST_CUSTODY_KEY_DIR",
+        "CATALYST_CUSTODY_KEY_MIRROR_DIR",
+    ):
         other = str(getattr(settings, name, "") or "")
-        if other and Path(other).is_absolute() and (_inside(resolved, Path(other).resolve())
-                                                     or _inside(Path(other).resolve(), resolved)):
+        if (
+            other
+            and Path(other).is_absolute()
+            and (
+                _inside(resolved, Path(other).resolve())
+                or _inside(Path(other).resolve(), resolved)
+            )
+        ):
             raise ShipError("destination_unsafe")
     return resolved
+
+
+def _unescape(field: str) -> str:
+    return re.sub(r"\\([0-7]{3})", lambda found: chr(int(found.group(1), 8)), field)
+
+
+def mount_filesystem(path: Path, mountinfo: str) -> str | None:
+    """The filesystem type of the mount that holds `path`, from the text of a mountinfo table: the longest mount point
+    that contains it (of two mounts at one point, the later line, which is the one in effect). None when no line names
+    one; a malformed line is skipped."""
+    best, kind = -1, None
+    for line in mountinfo.splitlines():
+        head, separator, tail = line.partition(" - ")
+        fields, rest = head.split(" "), tail.split(" ")
+        if not separator or len(fields) < 6 or not rest[0]:
+            continue
+        point = Path(_unescape(fields[4]))
+        if (path == point or point in path.parents) and len(point.parts) >= best:
+            best, kind = len(point.parts), rest[0]
+    return kind
+
+
+def require_off_host(destination: str, mountinfo: str | None = None) -> None:
+    """In a live environment, refuse a destination that is not on a network filesystem (see the module text). Elsewhere
+    (tests, the staging definition) any provisioned directory is accepted. `mountinfo` is the table's text; by default
+    this process's own."""
+    from config.guards import LIVE_ENVIRONMENTS
+
+    if getattr(settings, "CATALYST_ENV", "") not in LIVE_ENVIRONMENTS:
+        return
+    target = _destination(destination)
+    if mountinfo is None:
+        try:
+            mountinfo = Path(MOUNTINFO).read_text()
+        except OSError:
+            raise ShipError("destination_unverifiable") from None
+    kind = mount_filesystem(target, mountinfo)
+    if kind is None:
+        raise ShipError("destination_unverifiable")
+    if kind not in OFF_HOST_FILESYSTEMS:
+        raise ShipError("destination_not_off_host")
 
 
 def provision(destination: str) -> dict:
@@ -99,7 +169,9 @@ def _provisioned(target: Path) -> int:
 
 def _write_atomic(directory: Path, name: str, data: bytes) -> None:
     temporary = directory / f".{name}.shipping"
-    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    fd = os.open(
+        temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600
+    )
     try:
         view = memoryview(data)
         while view:
@@ -119,7 +191,11 @@ def _write_atomic(directory: Path, name: str, data: bytes) -> None:
 
 
 def _head(entries) -> dict:
-    return {"identity": str(entries[0].data.get("id", "")), "seq": entries[-1].seq, "hash": entries[-1].hash}
+    return {
+        "identity": str(entries[0].data.get("id", "")),
+        "seq": entries[-1].seq,
+        "hash": entries[-1].hash,
+    }
 
 
 def head_string(head: dict) -> str:
@@ -131,10 +207,14 @@ def _read_head(path: Path) -> dict | None:
         data = json.loads(path.read_text())
     except FileNotFoundError:
         return None
-    except (OSError, ValueError):
+    except OSError, ValueError:
         raise ShipError("head_unreadable") from None
-    if not (isinstance(data, dict) and isinstance(data.get("seq"), int) and isinstance(data.get("hash"), str)
-            and isinstance(data.get("identity"), str)):
+    if not (
+        isinstance(data, dict)
+        and isinstance(data.get("seq"), int)
+        and isinstance(data.get("hash"), str)
+        and isinstance(data.get("identity"), str)
+    ):
         raise ShipError("head_unreadable")
     return data
 
@@ -157,7 +237,9 @@ def copy_head(destination: str) -> dict | None:
     except journal.JournalError:
         raise ShipError("destination_unreadable") from None
     if copied and (shipped is None or copied[-1].seq > shipped["seq"]):
-        return _head(copied)  # the journal is renamed into place before its head: it is never behind it
+        return _head(
+            copied
+        )  # the journal is renamed into place before its head: it is never behind it
     return shipped
 
 
@@ -176,18 +258,32 @@ def ship(destination: str) -> dict:
         shipped = copy_head(destination)
         if shipped is not None:
             try:
-                journal.verify_anchor(entries, shipped["identity"], shipped["seq"], shipped["hash"])
+                journal.verify_anchor(
+                    entries, shipped["identity"], shipped["seq"], shipped["hash"]
+                )
             except journal.JournalError:
                 raise ShipError("destination_ahead_of_journal") from None
-        head = {**_head(entries), "shipped_at": datetime.now(UTC).isoformat(timespec="seconds")}
+        head = {
+            **_head(entries),
+            "shipped_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        }
         try:
             _write_atomic(target, journal.FILE, raw)
-            if hashlib.sha256((target / journal.FILE).read_bytes()).digest() != hashlib.sha256(raw).digest():
-                raise ShipError("destination_readback_mismatch")  # never recorded as shipped
+            if (
+                hashlib.sha256((target / journal.FILE).read_bytes()).digest()
+                != hashlib.sha256(raw).digest()
+            ):
+                raise ShipError(
+                    "destination_readback_mismatch"
+                )  # never recorded as shipped
             _write_atomic(target, HEAD, json.dumps(head, sort_keys=True).encode())
             if _read_head(target / HEAD) != head:
                 raise ShipError("destination_readback_mismatch")
-            _write_atomic(Path(journal.directory()), SHIPPED, json.dumps(head, sort_keys=True).encode())
+            _write_atomic(
+                Path(journal.directory()),
+                SHIPPED,
+                json.dumps(head, sort_keys=True).encode(),
+            )
         except OSError:
             raise ShipError("destination_unwritable") from None
         return {"shipped_seq": head["seq"], "head": head_string(head)}
@@ -209,7 +305,9 @@ def rebaseline(destination: str) -> dict:
                 moved += 1
         local = Path(journal.directory()) / SHIPPED
         if local.exists():
-            os.rename(local, Path(journal.directory()) / f"{SHIPPED}.superseded-{stamp}")
+            os.rename(
+                local, Path(journal.directory()) / f"{SHIPPED}.superseded-{stamp}"
+            )
         return {"rebaselined": moved, "kept_as": f"*.superseded-{stamp}"}
     finally:
         os.close(lock)

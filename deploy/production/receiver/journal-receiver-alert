@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Send one fixed, content-free alert to the estate alert floor through CATALYST_NOTIFY_CMD (9kg.78.6), called as
+# `$CATALYST_NOTIFY_CMD <level> <message>` exactly as the health adapters call it. The argument is an alert code from the
+# list below; the message is "catalyst production: journal.receiver_<code>" and carries no output, path or identifier.
+set -euo pipefail
+: "${CATALYST_NOTIFY_CMD:?the notify command of the estate alert floor}"
+code="${1:-}"
+case "$code" in
+  cycle_failed) level=high ;;
+  deadman_stale | deadman_failed) level=urgent ;;
+  *) echo "journal alert: unknown code" >&2; exit 2 ;;
+esac
+bash -c "$CATALYST_NOTIFY_CMD \"\$1\" \"\$2\"" _ "$level" "catalyst production: journal.receiver_${code}"

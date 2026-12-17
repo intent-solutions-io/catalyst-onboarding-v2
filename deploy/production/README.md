@@ -369,7 +369,9 @@ this lane after candidate acceptance, using the estate custody and access contro
    with a separately signed synthetic packet before enabling journal cycles.
 5. Schedule `journal-cipher-cycle.sh` on the receiver using the existing pull
    mechanism and pinned SSH aliases `journal-source` and `journal-verifier`
-   in `CATALYST_JOURNAL_SSH_CONFIG`. Verify the mount, refusal boundaries,
+   in `CATALYST_JOURNAL_SSH_CONFIG`. The reviewed timer, dead man and alert
+   definitions and their commissioning order are in "Receiver journal-cycle
+   timer" below. Verify the mount, refusal boundaries,
    initial and subsequent scheduled receipts, independent fetch and lag before
    admitting the channel. Only a signed verification following actual readback,
    decryption and both anchor checks can acknowledge the native export.
@@ -451,6 +453,91 @@ pull and key admission before changing any source binding. Retain the receiver
 objects, verifier checkpoint, proofs and source watermark. Reconcile any
 unacknowledged transfer through the verified channel before resumption. Never
 reinstate a receiver credential against a legacy clear-export gateway.
+
+### Receiver journal-cycle timer
+
+The receiver is the home backup receiver (design: this README and report 105; the acting-CTO decision of
+2026-12-17 keeps B2 deferred). `deploy/production/receiver/` holds the definitions that schedule step 5 above. They are
+installed by the receiver operator, who needs host authority on the receiver. Nothing in this repository installs,
+enables or starts them. The cycle is receiver-initiated, so the production host needs no timer for it, and the
+receiver runs the pull sequence alone: never the compose `journal-ship` service, which is the other, direct-mount
+method, never both for one source journal. Production `catalyst_journal_ship` also refuses a destination that is not a
+network-filesystem mount (`destination_not_off_host`), so a local directory can never stand in for off-host custody.
+
+| Reviewed file | Receiver destination | Owner and mode |
+|---|---|---|
+| `receiver/catalyst-journal-cycle.service`, `receiver/catalyst-journal-cycle.timer` | `/etc/systemd/system/` | root, 0644 |
+| `receiver/catalyst-journal-deadman.service`, `receiver/catalyst-journal-deadman.timer` | `/etc/systemd/system/` | root, 0644 |
+| `receiver/catalyst-journal-receiver-alert@.service` | `/etc/systemd/system/` | root, 0644 |
+| `receiver/journal-cycle-run`, `receiver/journal-receiver-deadman`, `receiver/journal-receiver-alert` | `/usr/local/libexec/catalyst-journal-receiver/` | root, 0755 |
+| `journal-cipher-cycle.sh`, `journal_ciphertext.py` | the same directory, beside the three scripts | root, 0755 |
+| `receiver/receiver.env.example` | `/etc/catalyst-journal-receiver/receiver.env`, edited | root, 0600 |
+
+What they do. `catalyst-journal-cycle.timer` starts the service two minutes after boot and every five minutes after
+each start. `journal-cycle-run` takes a lock (a second cycle exits 75 and is skipped, never counted), runs
+`journal-cipher-cycle.sh` and, only after export, store, verification and acknowledgment all succeeded, records
+`last-success` in the service's private state directory. Any failure fails the unit, and `OnFailure=` sends one fixed
+`high` alert, `catalyst production: journal.receiver_cycle_failed`, through `CATALYST_NOTIFY_CMD` (the estate alert
+floor's notify command, called as `<command> <level> <message>`). `catalyst-journal-deadman.timer` runs on its own
+every five minutes; `journal-receiver-deadman` sends one `urgent` alert, `journal.receiver_deadman_stale`, when
+`last-success` is missing, not a regular file, dated in the future or older than `CATALYST_JOURNAL_DEADMAN_SECONDS`
+(default 900, three missed cycles, inside the 15-minute lag page of 033 Q9). If the alert itself cannot be sent the dead
+man's unit fails and `OnFailure=` raises `journal.receiver_deadman_failed` by the same route. A host that is down
+sends nothing, so the production health report's `effect_journal_ship_lag`, `effect_journal_ship_stale` and
+`effect_journal_never_shipped` remain the independent, cross-host monitor; the dead man covers a stopped timer, a
+stalled cycle and a receiver whose every cycle fails.
+
+Commissioning, in this order. Each step is the receiver operator's, and none is evidence until read back on the host.
+
+1. Create the service account `catalyst-journal-receiver`: a system user with no login shell, no home, no supplementary
+   groups, no sudo, no Docker access and no other key. It owns the store, the state directory and its two private keys.
+2. Provision the independent volume as described in the custody section above: the private store directory
+   (default `/srv/catalyst-journal/store`, owned by the service account, mode 0700) carries `.ciphertext-store` and
+   `.cycle`; the bare mount point carries nothing, so an unmounted volume fails the cycle instead of filling the system
+   disk. A different path needs both `CATALYST_JOURNAL_STORE` and a systemd drop-in that replaces `ReadWritePaths=`.
+3. Create `/etc/catalyst-journal-receiver/` (root, group `catalyst-journal-receiver`, 0750) holding `ssh_config` with the
+   pinned aliases `journal-source` and `journal-verifier`, `allowed-signers` (both root, 0640), the receiver's
+   transport key and `receiver-signing-key` (owned by the service account, 0400), and `receiver.env` made from
+   `receiver.env.example` (paths and numbers only; no secret belongs in it). Set the reserve from the capacity estimate in
+   step 5 above.
+4. Install the scripts into `/usr/local/libexec/catalyst-journal-receiver/` and read their SHA-256 values back against
+   the integrated tree. Install the five unit files into `/etc/systemd/system/`.
+5. Run `systemd-analyze verify /etc/systemd/system/catalyst-journal-cycle.service /etc/systemd/system/catalyst-journal-cycle.timer /etc/systemd/system/catalyst-journal-deadman.service /etc/systemd/system/catalyst-journal-deadman.timer /etc/systemd/system/catalyst-journal-receiver-alert@.service`
+   and `systemd-analyze security catalyst-journal-cycle.service`, then `systemctl daemon-reload`. Do not enable anything.
+6. Prove the alert route first: `systemctl start catalyst-journal-receiver-alert@cycle_failed.service` delivers one real
+   `high` alert (announce it as a drill); read it back at the alert floor's destination.
+7. Only after the source binding is installed and the receiver and verifier are enrolled (gates 06 and 07 in the
+   commissioning record), run one cycle by hand: `systemctl start catalyst-journal-cycle.service`, then
+   `systemctl show catalyst-journal-cycle.service -p Result -p ExecMainStatus` and the modification time of
+   `/var/lib/catalyst-journal-receiver/last-success`. Before enrollment the cycle correctly fails closed and alerts.
+8. Drill the dead man: set `last-success` back by twenty minutes (`touch -d '20 minutes ago'`), run
+   `systemctl start catalyst-journal-deadman.service`, read back one `urgent` alert, then run another successful cycle.
+9. Enable both timers: `systemctl enable --now catalyst-journal-cycle.timer catalyst-journal-deadman.timer`. Verify with
+   `systemctl list-timers 'catalyst-journal-*'`. Observe a scheduled cycle and a second consecutive scheduled
+   acknowledgment (gate 08), then the source's own readback: `effect_journal_never_shipped` clears only on that
+   acknowledgment, and the lag stays under 15 minutes.
+10. During an approved window induce one failure (point the `journal-verifier` alias at a closed port), confirm the cycle
+    alert and that the source watermark does not advance, then restore the alias and confirm recovery.
+
+To suspend, `systemctl disable --now catalyst-journal-cycle.timer catalyst-journal-deadman.timer` together (a stopped cycle
+with a running dead man alerts by design). Retain the store, the verifier checkpoint, the proofs and the source
+watermark, and reconcile any unacknowledged transfer before resuming, as above.
+
+### Local restore rehearsal
+
+Run `CATALYST_STACK_ENV=production bash scripts/restore_drill.sh` on the development host to rehearse recovery against
+the production image and Compose definition. Omitting the variable retains the staging drill, which is unchanged. It
+applies the same daemon and ownership refusals as the alert rehearsal before it creates anything, uses synthetic
+inputs only, and gives the run its own Compose project and a separately named, ownership-labelled external journal
+volume. A synthetic backup and a synthetic copy of the journal, standing in for the receiver's recovered copy, are
+restored into a second isolated stack. The restore always names the copy (`--shipped-from`), is given the manifest digest
+(`--expect-manifest-sha256`) and never `--accept-journal-behind-shipped`. The erasure replay is given the out-of-band
+head (`--expect-head`), the post-restore step runs as a review only and the restore hold stays in force. The run prints
+counts and digests, never identifiers, and measures the backup, the recovery from an empty host and the two recovery
+point gaps (database and journal).
+
+This is local rehearsal evidence. It does not establish off-host custody, the receiver, a production backup or recovery
+of the real data; those remain open in `catalyst-v2-9kg.78.4` and `catalyst-v2-bgl.18.14`.
 
 ### Changes while the application-health check remains down
 
