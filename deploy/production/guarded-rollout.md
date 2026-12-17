@@ -93,11 +93,10 @@ deny-list boundary, and it runs the Catalyst image. Every release stops it with 
 fetcher and web, and the deploy adapter recreates it with them, so a change to its deny
 logic always ships running. Stopping it in the window is safe: no service depends on it
 in Compose, and its only user, the fetcher, is already stopped. The serving stage confirms
-exactly one egress on the target image whose Compose health is `healthy`. One-time
-step for the first release after this change: production's egress still runs an image older
-than the baseline, so preflight refuses it (`running_image_is_not_the_baseline`) until
-egress is recreated on the baseline image (`CATALYST_IMAGE=<baseline> compose up -d
---no-deps --force-recreate egress`, in an owner-run step outside the window's fence).
+exactly one egress on the target image whose Compose health is `healthy`. Production's egress
+already runs the serving image (read-only check 2026-12-17: `egress sha256:c53a405a… health=healthy`),
+so the first release after this change needs no extra step; if a host's egress ever runs another
+image, preflight refuses it (`running_image_is_not_the_baseline`) until it is recreated on the baseline.
 
 **Uncertain effects.** The fenced stage counts, and the serving stage compares by
 identity, every place an attempt that may have left the process is recorded as not yet
