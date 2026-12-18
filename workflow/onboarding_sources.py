@@ -149,6 +149,21 @@ EXEMPT = {
     ),
 }
 CATEGORIES = {"discovered": DISCOVERED, "held": HELD, "exempt": EXEMPT}
+# 9kg.111.1: the effects whose history requirement the temporary V2-records mode may stand in for, for a V2-native
+# case only: every discovered and held effect except those that exist only because a case carries first-generation
+# history, or that set a mailbox password on the web. Those keep the seven-source receipt in every mode.
+V2_RECORDS_REQUIRED = {
+    "historical_member_adoption": "reconciles first-generation history; a V2-native case has none",
+    "continue_imported_assessment": "imported cases carry first-generation history by definition",
+    "reprepare_legacy_review": "imported cases carry first-generation history by definition",
+    "provision_set_password": "a web redemption of a credential; its evidence decision is still open",
+}
+V2_RECORDS_ELIGIBLE = frozenset(
+    effect
+    for effects in (DISCOVERED, HELD)
+    for effect in effects
+    if effect not in V2_RECORDS_REQUIRED
+)
 # The effects the receipt's custodians attest as a reply or confirmation to a person already in
 # correspondence (membership and mailbox reconciled), not as a new journey's first effect.
 SERVICE = {SERVICE_REPLY, MEMBER_SERVICE_REPLY, *EXEMPT}

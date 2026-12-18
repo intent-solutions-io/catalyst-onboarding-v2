@@ -1106,6 +1106,15 @@ CATALYST_AGREEMENT_COUNTERSIGN_ATTEMPTS = (
 # CATALYST_RELEASE_RECHECK_SECONDS.
 CATALYST_RELEASE_MODE = "owner"
 CATALYST_RELEASE_RECHECK_SECONDS = 600
+# 9kg.111.1 (owner decision owner-2026-12-18-catalyst-temporary-v2-history-mode): the onboarding guard's history
+# requirement. "seven_sources" (the default and the full policy) needs the independent seven-source receipt. "v2_records"
+# is the temporary, owner-commissioned mode that lets a V2-native case pass on V2's own records, for as long as the
+# configured date (UTC, inclusive, never later than config.guards.V2_RECORDS_LATEST) and the approval reference say; after
+# it the guard reverts to seven sources by itself. Fixed in code or in the digest-bound parity profile, never from the
+# environment (config.guards.history_mode_problems).
+CATALYST_ONBOARDING_HISTORY_MODE = "seven_sources"
+CATALYST_ONBOARDING_HISTORY_MODE_UNTIL = ""
+CATALYST_ONBOARDING_HISTORY_MODE_REF = ""
 # dy7.10.1 (acting-CTO decision, 2026-12-10): an action that waits for source evidence it was not given (the
 # onboarding guard's `onboarding_history_unverified`) backs off in the one ledger: min(BASE * 2**waits, CAP) seconds
 # between looks, and once LIMIT seconds have passed since its first wait it is HELD as `onboarding_history_wait_exceeded`

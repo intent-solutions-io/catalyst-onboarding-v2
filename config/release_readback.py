@@ -61,6 +61,7 @@ from contextlib import contextmanager
 
 from django.conf import settings
 from django.db import connection, transaction
+from django.utils import timezone
 
 SECTIONS = ("fence", "effects", "roles", "custody", "publication", "serving")
 
@@ -83,6 +84,7 @@ FENCE_MODES = (
     ("CATALYST_AGREEMENT_COUNTERSIGN", ("manual", "automatic")),
     ("CATALYST_RELEASE_MODE", ("owner", "automatic")),
     ("CATALYST_INTAKE_MODE", ("invitation", "open")),
+    ("CATALYST_ONBOARDING_HISTORY_MODE", ("seven_sources", "v2_records")),
     (
         "CATALYST_PROVISIONING_CREDENTIAL_MODE",
         ("set_your_own", "one_time_password", "one_time_link"),
@@ -294,6 +296,13 @@ def read_only():
 
 def _mode(name, allowed):
     value = str(getattr(settings, name, ""))
+    if name == "CATALYST_ONBOARDING_HISTORY_MODE" and value == "v2_records":
+        # 9kg.111.1: the release evidence records the mode the guard will run in. A configured mode whose last day has
+        # passed (or whose date or reference is unusable) is the seven-source policy, so it reads as that, never as in force.
+        from config import guards
+
+        if not guards.v2_records_in_force(settings, timezone.now()):
+            return "seven_sources"
     return value if value in allowed else "other"
 
 

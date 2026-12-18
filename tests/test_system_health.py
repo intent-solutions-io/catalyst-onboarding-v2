@@ -98,6 +98,7 @@ def test_6b4_a_quiet_system_is_healthy(p2):
         "mail",
         "sessions",
         "intake",
+        "onboarding_mode",
     ):
         assert part in report and "anomalies" in report[part]
 

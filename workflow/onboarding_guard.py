@@ -5,6 +5,7 @@ the database and its backups. A missing source or receipt never establishes abse
 """
 
 import json
+import logging
 import os
 import stat
 from pathlib import Path
@@ -19,7 +20,8 @@ from django.db.models.functions import Lower
 from applications.identity import email_key, lock_recipient
 from applications.models import Application, Invitation, MemberAgreementOnFile, Stage
 from correspondence.models import AddressChange, ApprovedMessage
-from firstgen.models import ImportedRecord
+from config import guards
+from firstgen.models import ImportedCase, ImportedRecord
 from provisioning.models import CredentialSetup, ProvisioningRequest
 
 from . import ledger
@@ -28,10 +30,14 @@ from .onboarding_sources import (
     CHECKLIST_CREATE,
     CONTINUATION,
     MEMBER_SERVICE_REPLY,
+    NDA_STEPS,
     REVEAL,
     SERVICE_REPLY,
+    V2_RECORDS_ELIGIBLE,
     category,
 )
+
+logger = logging.getLogger(__name__)
 
 DIRECTORY = Path("/run/catalyst/onboarding-reconciliation")
 HISTORY = "onboarding_history_unverified"
@@ -46,6 +52,9 @@ REVEAL_UNSENT = "onboarding_reveal_welcome_missing"
 # dy7.11.2: a staff message to an existing member or a prior mailbox owner is the registry's
 # held effect. The refusal names it, so it reads as a suppression, not a wait for evidence.
 MEMBER_SERVICE_HELD = f"onboarding_held_{MEMBER_SERVICE_REPLY}"
+# 9kg.111.1: a case the applicant withdrew or the owner closed takes no onboarding effect on V2's own records. (A receipt
+# binds the case's stage, so a stage change after discovery already voided it; the V2-records mode has no receipt.)
+CASE_ENDED = "onboarding_case_ended"
 CREDENTIAL_EFFECTS = {
     "provision_invite",
     "provision_welcome_password",
@@ -405,6 +414,63 @@ def _isolated_recipient(aliases):
     )
 
 
+def v2_native(application):
+    """A case with no first-generation record and no adoption of an existing member. This says only that V2 itself
+    holds nothing from the first generation for the case; it never says the person never took part before."""
+    return not (
+        ImportedRecord.objects.filter(application=application).exists()
+        or ImportedCase.objects.filter(application=application).exists()
+        or application.events.filter(kind="adopted_existing_member").exists()
+    )
+
+
+def v2_records_in_force():
+    """9kg.111.1: the owner's temporary V2-records mode is configured completely and its last day has not passed."""
+    return guards.v2_records_in_force(settings, timezone.now())
+
+
+def _v2_records_disposition(application, effect, scope, aliases, *, service_reply):
+    """The V2-records mode's answer for one obligation, or None when the seven-source receipt must decide.
+
+    It runs after every local check of `problem` and its provider writer check, so it only ever replaces the receipt
+    lookup. A staff-approved, content-bound service reply is a human-approved message, not an onboarding action: in
+    the mode it passes for any case, imported or native, subject to the operator's hold. Every other effect passes only
+    for an eligible effect of a V2-native case with no held scope, no case end, no agreement on file for any of its
+    addresses and no operator hold. A scope that is held, blocked, or whose own history or provider binding could not
+    be resolved still waits (HISTORY), exactly as without the mode.
+    """
+    if not v2_records_in_force():
+        return None
+    if service_reply:
+        return INVALID if hold_active() else ""
+    if effect not in V2_RECORDS_ELIGIBLE or not v2_native(application):
+        return None
+    if (
+        scope.get("blocked")
+        or (
+            effect in CONTINUATION
+            and (scope.get("held") is not False or scope.get("history") is None)
+        )
+        or (effect in NDA_STEPS and "provider" not in scope)
+    ):
+        return HISTORY
+    if application.stage in (Stage.WITHDRAWN, Stage.CLOSED):
+        return CASE_ENDED
+    if MemberAgreementOnFile.objects.filter(
+        email_key__in=aliases, superseded_at__isnull=True
+    ).exists():
+        # A native application does not show the person never took part: an agreement on file for any address holds it.
+        return "onboarding_existing_member"
+    if hold_active():
+        return INVALID
+    logger.info(
+        "onboarding guard cleared on V2 records: effect=%s ref=%s",
+        effect,
+        getattr(settings, "CATALYST_ONBOARDING_HISTORY_MODE_REF", ""),
+    )
+    return ""
+
+
 def invitation_problem(key, mail):
     """An invitation can precede an application. Check before superseding or preparing mail."""
     lock_recipient(key)
@@ -421,6 +487,9 @@ def invitation_problem(key, mail):
         return "onboarding_prior_application"
     if _isolated_recipient([key]):
         return ""
+    if v2_records_in_force():
+        # An invitee has no first-generation case here: the local checks above are V2's own records.
+        return INVALID if hold_active() else ""
     return independent_disposition(
         {
             "version": 1,
@@ -594,7 +663,11 @@ def problem(
             return HISTORY
     if service_reply:
         scope["content"] = service_digest
-    disposition = independent_disposition(scope, service_reply=service_reply)
+    disposition = _v2_records_disposition(
+        application, effect, scope, aliases, service_reply=service_reply
+    )
+    if disposition is None:
+        disposition = independent_disposition(scope, service_reply=service_reply)
     if member_service and disposition == HISTORY:
         return MEMBER_SERVICE_HELD
     if staff_intent and disposition == HISTORY:

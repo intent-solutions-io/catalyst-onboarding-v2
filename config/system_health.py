@@ -6,7 +6,7 @@ until POL-16 (P6-D-9). No applicant name, address, token or message text is ever
 """
 
 from collections import Counter, defaultdict
-from datetime import timedelta
+from datetime import timedelta, timezone as utc_zone
 from itertools import groupby
 
 from django.conf import settings
@@ -1137,6 +1137,31 @@ def intake_health() -> dict:
     }
 
 
+def onboarding_mode_health(now=None) -> dict:
+    """9kg.111.1: the onboarding guard's history requirement. The temporary V2-records mode (owner decision
+    owner-2026-12-18-catalyst-temporary-v2-history-mode) is configured, in force, expiring or lapsed; the reversion to the
+    seven-source policy is never silent. Pages seven days before the last day and when a configured mode has lapsed (it
+    needs an owner decision to change; nothing extends it). The approval reference is reported only as present or not."""
+    now = now or timezone.now()
+    mode = settings.CATALYST_ONBOARDING_HISTORY_MODE
+    until = guards.history_mode_until(settings)
+    in_force = guards.v2_records_in_force(settings, now)
+    remaining = (until - now.astimezone(utc_zone.utc).date()).days if in_force else None
+    anomalies = []
+    if in_force and remaining <= 7:
+        anomalies.append("onboarding_history_mode_expiring")
+    elif mode == "v2_records" and not in_force:
+        anomalies.append("onboarding_history_mode_expired")
+    return {
+        "mode": mode if mode in guards.HISTORY_MODES else "other",
+        "until": until.isoformat() if until else "",
+        "in_force": in_force,
+        "days_remaining": remaining,
+        "ref_set": guards.history_mode_ref_valid(settings),
+        "anomalies": anomalies,
+    }
+
+
 def report() -> dict:
     from correspondence.health import (
         collector_health,
@@ -1164,6 +1189,7 @@ def report() -> dict:
         "aged_waits": aged_waits_health(),
         "decision": decision_health(),
         "intake": intake_health(),
+        "onboarding_mode": onboarding_mode_health(),
         "erasure": erasure_health(),
         "backup": backup_health(),
         "custody": custody_health(),

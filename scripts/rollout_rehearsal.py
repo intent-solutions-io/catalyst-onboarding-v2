@@ -424,6 +424,7 @@ fi
             "modes": {
                 "CATALYST_AGREEMENT_COUNTERSIGN": "manual", "CATALYST_RELEASE_MODE": "owner",
                 "CATALYST_INTAKE_MODE": "invitation", "CATALYST_PROVISIONING_CREDENTIAL_MODE": "set_your_own",
+                "CATALYST_ONBOARDING_HISTORY_MODE": "seven_sources",
             },
             "pauses": 0, "restore_hold": False,
         }  # fmt: skip
