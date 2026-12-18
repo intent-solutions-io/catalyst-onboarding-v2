@@ -283,16 +283,19 @@ system pause, and a restore replays it with the same attribution.
 - UIDs reused under an unchanged UIDVALIDITY (a mailbox restored from a backup) are not detected; the
   watermark could advance over them.
 - An `unreachable` outage opens no staff item; only a scheduled health check reveals it (bead `9kg.101`).
-- The one-time link welcome of section 9 has run only in synthetic tests. No gate in it has been passed: the wording is
-  not approved, and no rehearsal, release, canary or flip has happened. As last recorded on 2026-12-10 (not re-read for
-  this edit), production emails the password.
+- The one-time link welcome of section 9 has run only in synthetic tests. Gate a is complete. The owner approved the
+  content of the wording on 2026-12-17, but the exact version is not yet published or approved, and no rehearsal,
+  release, canary or flip has happened. A read-only receipt of 2026-12-18 shows production still emails the password
+  (`039` section 11).
 
 ## 9. The one-time link welcome: rollout gates, abort and rollback (bbl.14)
 
 Owner decision of 2026-12-11 (`011`, "Owner decision on credential delivery by one-time link"): the welcome carries a
 one-time expiring link instead of the mailbox password, and the link's page shows the password once. The code is in the
 repository and inert while `CATALYST_PROVISIONING_CREDENTIAL_MODE` is not `one_time_link` and the canary list is empty.
-Every gate after a is a separate act that needs the owner's go at that moment; none has been done.
+Every gate after a is a separate act that needs the owner's go at that moment. As of 2026-12-18 gate a is complete
+and gate b is half done: the owner approved the wording's content (bead `bbl.14`), and the exact version still has to
+be published and approved.
 
 **Gates a to g, in order** (the same letters as report 147).
 
