@@ -598,3 +598,109 @@ def test_dy7164_the_rehearsal_passes_from_a_checkout_with_group_writable_files(
         assert "release manifest: input_not_protected" in refused.stderr
     finally:
         shutil.rmtree(root, ignore_errors=True)
+
+
+# ---- the owner exception for a missing restore-drill receipt (owner-2026-12-18-catalyst-production-first) ----------------
+def test_owner_2026_12_18_a_missing_drill_receipt_is_accepted_under_a_valid_exception_with_one_plain_line(
+    world,
+):
+    problems, result = rehearsal.control(world, "restore_drill_exception_accepted")
+    assert problems == [], problems
+    lines = [
+        line
+        for line in result.stdout.splitlines()
+        if line.startswith("restore-drill receipt missing: accepted")
+    ]
+    assert len(lines) == 1
+    assert lines[0].startswith(
+        f"restore-drill receipt missing: accepted for deploy {rehearsal.DEPLOY_ID} "
+        "under owner exception drill:synthetic-0001 until "
+    )
+    assert lines[0].endswith(
+        "; the standard requirement still applies to every other release"
+    )
+
+
+def test_owner_2026_12_18_a_present_receipt_with_an_exception_passes_without_the_line(
+    world,
+):
+    problems, result = rehearsal.control(
+        world, "restore_drill_receipt_present_with_an_exception"
+    )
+    assert problems == [], problems
+    assert "restore-drill receipt missing" not in result.stdout
+
+
+def test_owner_2026_12_18_the_default_is_unchanged_without_an_exception(world):
+    result = world.run_fault("stale_drill_receipt")
+    assert result.returncode != 0
+    assert "restore_drill_receipt_stale_or_missing" in result.stderr
+    assert "restore-drill receipt missing: accepted" not in result.stdout
+
+
+def test_owner_2026_12_18_the_exception_does_not_excuse_the_backup_receipt(world):
+    result = world.run_fault("drill_exception_does_not_excuse_the_backup")
+    assert result.returncode != 0
+    assert "recovery_receipt_stale_or_missing" in result.stderr
+    assert "restore_drill_receipt_stale_or_missing" not in result.stderr
+    assert result.events == []  # preflight refused: nothing was stopped or migrated
+
+
+@pytest.mark.parametrize(
+    ("fault", "code"),
+    [
+        ("drill_exception_expired", "restore_drill_receipt_stale_or_missing"),
+        (
+            "drill_exception_outlives_the_window",
+            "restore_drill_receipt_stale_or_missing",
+        ),
+        ("drill_exception_for_another_reference", "evidence_restore_drill_exception"),
+        ("drill_exception_malformed", "evidence_restore_drill_exception"),
+    ],
+)
+def test_owner_2026_12_18_an_expired_overlong_or_malformed_exception_is_refused(
+    world, fault, code
+):
+    result = world.run_fault(fault)
+    assert result.returncode != 0 and result.events == []
+    assert code in result.stderr
+    assert "restore-drill receipt missing: accepted" not in result.stdout
+
+
+def test_owner_2026_12_18_an_accepted_exception_is_recorded_against_this_deploy(world):
+    problems, _ = rehearsal.control(world, "restore_drill_exception_accepted")
+    assert problems == [], problems
+    record = world.wrapper / "restore-drill-exception-uses.json"
+    assert json.loads(record.read_text()) == {
+        world.evidence["restore_drill_ref"]: rehearsal.DEPLOY_ID
+    }
+
+
+def test_owner_2026_12_18_a_rerun_by_the_same_deploy_is_accepted(world):
+    problems, result = rehearsal.control(
+        world, "restore_drill_exception_rerun_by_the_same_deploy"
+    )
+    assert problems == [], problems
+    assert "restore-drill receipt missing: accepted" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("fault", "code"),
+    [
+        (
+            "drill_exception_already_used_by_another_deploy",
+            "restore_drill_exception_already_used",
+        ),
+        (
+            "drill_exception_use_record_unreadable",
+            "restore_drill_exception_record_unreadable",
+        ),
+    ],
+)
+def test_owner_2026_12_18_an_exception_is_good_for_one_deployment_only(
+    world, fault, code
+):
+    result = world.run_fault(fault)
+    assert result.returncode != 0 and result.events == []
+    assert code in result.stderr
+    assert "restore-drill receipt missing: accepted" not in result.stdout

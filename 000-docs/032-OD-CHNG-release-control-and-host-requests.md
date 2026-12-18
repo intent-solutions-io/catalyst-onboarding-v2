@@ -622,3 +622,36 @@ Apply document 009 §§2.4 and 5.7 to exceptional live work and release verifica
 ## A12 release and restore prerequisites
 
 Verify the deployed and proposed revisions, migration plan, effective worker exclusion of permanent mail erasure, template permissions, advisory reply processing, model-use terms and operational cadence. A refresh of a historical rendered stack may restore older settings. Compare the effective configuration before refreshing or recreating services. Require paired database, custody, independent journal and key recovery evidence, reconcile prior suppressions and holds, and verify independent recovery before backup disposal. The maximum ninety-day operational target is internal. [A12 release disposition](000-aars/102-AA-AACR-remediation-a12-release-readiness-and-corporate-retention.md)
+
+## 4. Owner decision of December 18, 2026: deploy first, recovery work deferred
+
+> **Owner decision `owner-2026-12-18-catalyst-production-first` (2026-12-18).** It supersedes the sequencing in
+> `owner-2026-12-16-catalyst-release`. It changes the order of work and one release gate. It authorizes no
+> production action by itself: the deployment still needs its own owner go and the steps below.
+
+**The decision.** Deploy and operate the reviewed release first, with:
+
+- a fresh protected pre-deployment backup;
+- verified access to the recovery material;
+- the fenced guarded rollout and its authenticated manifest (`deploy/production/guarded-rollout.md`).
+
+**Deferred, not cancelled, and not represented as complete.** These items are still required work and none of
+them may be described as done until its own evidence exists:
+
+- independent recovery and custody verification;
+- commissioning of the journal receiver;
+- off-host journal shipping;
+- the full production restore drill.
+
+**Accepted risk.** The owner accepts the temporary residual risk that comes from deploying before those items are
+finished. The risk is not closed by this decision and stays open until the deferred items are complete.
+
+**The only release-gate change.** A production restore-drill receipt cannot honestly exist until the off-host journal
+copy does, because a production restore needs the shipped copy. The guarded rollout therefore accepts one deployment
+without that receipt when its sealed evidence carries `restore_drill_exception`, described in the
+[owner exception section of the guarded rollout runbook](../deploy/production/guarded-rollout.md#owner-exception-for-a-missing-or-stale-restore-drill-receipt).
+The exception covers the drill receipt only. It is bound to one deployment through the evidence and the manifest digest,
+the host records each accepted use and refuses the same reference for any other deploy, and it expires at or before the end of that deployment's window. The recovery (backup) receipt stays mandatory.
+
+**Every later release requires the drill receipt again.** The standard requirement is the default and is unchanged for
+every other release.

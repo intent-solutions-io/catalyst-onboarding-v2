@@ -294,6 +294,57 @@ def judge_evidence(ev):
         bad("evidence_window")
     elif stage != "serving" and not start <= datetime.now(timezone.utc) <= end:
         bad("outside_maintenance_window")
+    # The owner exception for a missing restore-drill receipt (2026-12-18) is optional; when present it must be exactly
+    # this shape and name the restore-drill reference. Whether it applies is judged where the receipt is (preflight).
+    if "restore_drill_exception" in ev:
+        exception = ev["restore_drill_exception"]
+        if not (isinstance(exception, dict) and set(exception) == {"owner_ref", "expires_at"}
+                and isinstance(exception["owner_ref"], str) and REF.fullmatch(exception["owner_ref"])
+                and exception["owner_ref"] == ev.get("restore_drill_ref")
+                and parse_time(exception["expires_at"])):
+            bad("evidence_restore_drill_exception")
+
+
+def restore_drill_exception_in_force(ev):
+    """The exception, when the evidence holds a valid one that has not expired and does not outlive the window."""
+    exception = ev.get("restore_drill_exception")
+    if "evidence_restore_drill_exception" in problems or not isinstance(exception, dict):
+        return None
+    window = ev.get("window") if isinstance(ev.get("window"), dict) else {}
+    expires, end = parse_time(exception.get("expires_at")), parse_time(window.get("end"))
+    if expires and end and datetime.now(timezone.utc) < expires <= end:
+        return exception
+    return None
+
+
+# Each owner exception is good for one deployment. The digest only proves the sealed file is unchanged, so every
+# accepted use is recorded here in the host state, which outlives a release, and a later deploy that names the same
+# reference is refused. Preflight may be re-run for the deploy that used it.
+def exception_uses_path():
+    return state / "restore-drill-exception-uses.json"
+
+
+def read_exception_uses():
+    path = exception_uses_path()
+    if not path.exists():
+        return {}
+    try:
+        value = json.loads(path.read_text())
+    except (OSError, ValueError):
+        value = None
+    if not (isinstance(value, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in value.items())):
+        bad("restore_drill_exception_record_unreadable")
+        return None
+    return value
+
+
+def record_exception_use(uses, owner_ref):
+    handle, name = tempfile.mkstemp(dir=state, prefix=".restore-drill-exception-uses.")
+    with os.fdopen(handle, "w") as out:
+        json.dump({**uses, owner_ref: identity[0]}, out, sort_keys=True)
+        out.flush()
+        os.fsync(out.fileno())
+    os.replace(name, exception_uses_path())
 
 
 # The long-running services this release stops, recreates from the target image and starts (guarded-rollout.sh's
@@ -550,13 +601,26 @@ if stage == "preflight":
             bad("storage_capacity_low")
     if text("backup_ok") != "1":
         bad("recovery_receipt_stale_or_missing")
+    exception_to_record = None
     if text("drill_ok") != "1":
-        bad("restore_drill_receipt_stale_or_missing")
+        exception = restore_drill_exception_in_force(ev)
+        uses = read_exception_uses() if exception else None
+        if exception and uses is not None and uses.get(exception["owner_ref"], identity[0]) != identity[0]:
+            bad("restore_drill_exception_already_used")
+        elif exception and uses is not None:
+            exception_to_record = (uses, exception["owner_ref"])
+            print(f"restore-drill receipt missing: accepted for deploy {identity[0]} under owner exception "
+                  f"{exception['owner_ref']} until {exception['expires_at']}; the standard requirement still applies "
+                  "to every other release")
+        elif not exception:
+            bad("restore_drill_receipt_stale_or_missing")
     if text("compose_sha") != ev.get("compose_sha256"):
         bad("compose_definition_differs")
     judge_fence(ev, load("readback-fence.json"))
     judge_publication(ev, load("config.json"), load("readback-publication.json"))
     if not problems:
+        if exception_to_record:
+            record_exception_use(*exception_to_record)
         write_baseline({"compose_sha256": text("compose_sha")})
 
 elif stage == "fenced":

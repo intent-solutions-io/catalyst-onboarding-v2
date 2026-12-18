@@ -6,7 +6,8 @@
         --rehearsal-ref R --storage-path /abs --storage-source DEVICE --storage-min-free-bytes N \
         (--compose-sha256 HEX | --compose-file FILE) --publication-mode fail_closed|signed [--owner-approval-ref R] \
         [--allow part.code ...] [--activation NAME=VALUE ...] [--accepted-uncertain-count N --accepted-uncertain-ref R] \
-        [--base <out>/base] [--install-map <out>/install-map.json] [--acknowledge-first-release-unchecked]
+        [--base <out>/base] [--install-map <out>/install-map.json] [--acknowledge-first-release-unchecked] \
+        [--restore-drill-exception-ref R --restore-drill-exception-expires T]
     python3 scripts/rollout_evidence.py --release <out>/release --verify [--install-map <out>/install-map.json]
 
 It writes `rollout-evidence.json` (schema catalyst-rollout-evidence.v1, exactly what deploy/production/check-rollout
@@ -27,6 +28,12 @@ covers, so a map altered after sealing no longer matches. `--verify` re-checks t
 manifest, without writing anything: run it on the package, or on the map before installing from it. A review summary of
 what is being sealed goes to standard error before the digest: it carries the origin/main commit the builder saw (to be
 confirmed against GitHub before the digest is supplied), the storage id and reserve and the accepted-uncertain count. A refusal prints fixed codes only (the evidence codes are check-rollout's own where it has one) and exits 1.
+
+An owner exception for one missing restore-drill receipt (owner decision of 2026-12-18) is recorded by giving both
+--restore-drill-exception-ref and --restore-drill-exception-expires: the reference must equal --restore-drill-ref and the
+expiry must fall after the window start and at or before the window end, so it cannot outlive this deployment's window.
+The evidence then carries `restore_drill_exception` (owner_ref and expires_at), covered by the manifest like every other
+field; without the options the key is absent. `--verify` applies the same rule to the sealed evidence.
 """
 
 import argparse
@@ -93,6 +100,35 @@ def parse_activation(text):
     if re.fullmatch(r"[a-z_]{1,64}", value):
         return name, value
     raise ValueError
+
+
+def restore_drill_exception_valid(
+    exception, drill_ref, window_start, window_end, now=None
+):
+    """An exception object (exactly owner_ref and expires_at) whose reference is the restore-drill reference and whose
+    expiry falls after the window start, after now (it has not already expired) and at or before the window end (the
+    times as text)."""
+    now = now or datetime.now(timezone.utc)
+    if not (
+        isinstance(exception, dict) and set(exception) == {"owner_ref", "expires_at"}
+    ):
+        return False
+    owner_ref = exception["owner_ref"]
+    expires, start, end = (
+        parse_time(exception["expires_at"]),
+        parse_time(window_start),
+        parse_time(window_end),
+    )
+    return bool(
+        isinstance(owner_ref, str)
+        and REF.fullmatch(owner_ref)
+        and owner_ref == drill_ref
+        and expires
+        and start
+        and end
+        and start < expires <= end
+        and now < expires
+    )
 
 
 def known_health_code(code, health):
@@ -194,6 +230,23 @@ def evidence_from(values, known, now=None):
         and isinstance(ref, str)
         and (count == 0 or bool(REF.fullmatch(ref))),
     )
+    given = (
+        values.get("restore_drill_exception_ref"),
+        values.get("restore_drill_exception_expires"),
+    )
+    exception = None
+    if any(item not in (None, "") for item in given):
+        exception = {"owner_ref": given[0], "expires_at": given[1]}
+        need(
+            "evidence_restore_drill_exception",
+            restore_drill_exception_valid(
+                exception,
+                values.get("restore_drill_ref"),
+                values.get("window_start"),
+                values.get("window_end"),
+                now,
+            ),
+        )
     if problems:
         return None, problems
     evidence = {
@@ -208,6 +261,8 @@ def evidence_from(values, known, now=None):
     }  # fmt: skip
     if approval:
         evidence["owner_approval_ref"] = approval
+    if exception:
+        evidence["restore_drill_exception"] = exception
     return evidence, []
 
 
@@ -329,6 +384,11 @@ def review(evidence, install_map, release):
         f"  storage id       {storage['source']} (path {storage['path']}, reserve: at least {storage['min_free_bytes']} bytes free)",
         f"  accepted uncertain {uncertain['count']} ({uncertain['ref'] or 'no ref'})",
     ]
+    exception = evidence.get("restore_drill_exception")
+    if exception:
+        lines.append(
+            f"  WARNING: restore-drill receipt NOT required for this deployment: owner exception {exception['owner_ref']} until {exception['expires_at']}"
+        )
     if install_map["first_release_unchecked"]:
         lines.append(
             "  WARNING: the host programs were NOT checked against a previous payload (first release, acknowledged)"
@@ -395,9 +455,20 @@ def verify(release, install_map):
             raise Refusal("package_file_missing")
     evidence_bytes = evidence_path.read_bytes()
     try:
-        recorded = json.loads(evidence_bytes.decode("utf-8")).get("install_map_sha256")
+        sealed = json.loads(evidence_bytes.decode("utf-8"))
+        recorded = sealed.get("install_map_sha256")
     except (AttributeError, *READ_ERRORS):
         raise Refusal("evidence_unreadable") from None
+    if "restore_drill_exception" in sealed:
+        window = sealed.get("window")
+        window = window if isinstance(window, dict) else {}
+        if not restore_drill_exception_valid(
+            sealed["restore_drill_exception"],
+            sealed.get("restore_drill_ref"),
+            window.get("start"),
+            window.get("end"),
+        ):
+            raise Refusal("evidence_restore_drill_exception")
     if not (isinstance(recorded, str) and HEX64.fullmatch(recorded)):
         raise Refusal("evidence_records_no_install_map_digest")
     if recorded != map_digest:
@@ -437,6 +508,8 @@ def main(argv=None):
         "publication-mode",
         "owner-approval-ref",
         "accepted-uncertain-ref",
+        "restore-drill-exception-ref",
+        "restore-drill-exception-expires",
     ):
         parser.add_argument(f"--{flag}")
     parser.add_argument("--storage-min-free-bytes", type=int)
@@ -486,6 +559,8 @@ def main(argv=None):
         "owner_approval_ref": options.owner_approval_ref, "anomaly_allow_list": list(options.allow),
         "activations_approved": activations, "accepted_uncertain_count": options.accepted_uncertain_count,
         "accepted_uncertain_ref": options.accepted_uncertain_ref or "",
+        "restore_drill_exception_ref": options.restore_drill_exception_ref,
+        "restore_drill_exception_expires": options.restore_drill_exception_expires,
     }  # fmt: skip
     try:
         if problems:

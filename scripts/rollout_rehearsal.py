@@ -608,6 +608,30 @@ def _stale_drill(w):
     w.drill_receipt(days=40)
 
 
+def _drill_exception(w, minutes=30, owner_ref=None, stale=True, **extra):
+    """The owner exception for a missing restore-drill receipt (2026-12-18): the receipt is made stale (the fact the
+    exception is for) unless `stale` is false, and the evidence carries an exception that expires `minutes` from now."""
+    if stale:
+        w.drill_receipt(days=40)
+    w.evidence["restore_drill_exception"] = {
+        "owner_ref": owner_ref or w.evidence["restore_drill_ref"],
+        "expires_at": _stamp(_now() + timedelta(minutes=minutes)),
+        **extra,
+    }
+
+
+def _drill_exception_with_a_stale_backup(w):
+    _drill_exception(w)
+    w.backup_receipt(hours=30)
+
+
+def _drill_exception_uses(w, record):
+    """The host's record of deploys that already used an owner exception (single use per reference)."""
+    _drill_exception(w)
+    path = w.wrapper / "restore-drill-exception-uses.json"
+    path.write_text(record if isinstance(record, str) else json.dumps(record))
+
+
 def _change_df(source=None, avail=None):
     return lambda w: w.host.joinpath("df").write_text(
         f"Filesystem 1B-blocks Avail\n{source or '/dev/fixture0'} {avail or 9999999999}\n"
@@ -935,6 +959,44 @@ FAULTS = {
     ),
     "evidence_recovery_point_ref": Fault(
         "preflight", "evidence_recovery_point_ref", _evidence(recovery_point_ref="")
+    ),
+    # The owner exception covers the missing restore-drill receipt only (2026-12-18).
+    "drill_exception_expired": Fault(
+        "preflight",
+        "restore_drill_receipt_stale_or_missing",
+        lambda w: _drill_exception(w, minutes=-5),
+    ),
+    "drill_exception_outlives_the_window": Fault(
+        "preflight",
+        "restore_drill_receipt_stale_or_missing",
+        lambda w: _drill_exception(w, minutes=120),
+    ),
+    "drill_exception_for_another_reference": Fault(
+        "preflight",
+        "evidence_restore_drill_exception",
+        lambda w: _drill_exception(w, owner_ref="owner:synthetic-other-0002"),
+    ),
+    "drill_exception_malformed": Fault(
+        "preflight",
+        "evidence_restore_drill_exception",
+        lambda w: _drill_exception(w, extra_key="x"),
+    ),
+    "drill_exception_does_not_excuse_the_backup": Fault(
+        "preflight",
+        "recovery_receipt_stale_or_missing",
+        _drill_exception_with_a_stale_backup,
+    ),
+    "drill_exception_already_used_by_another_deploy": Fault(
+        "preflight",
+        "restore_drill_exception_already_used",
+        lambda w: _drill_exception_uses(
+            w, {w.evidence["restore_drill_ref"]: "an-earlier-release"}
+        ),
+    ),
+    "drill_exception_use_record_unreadable": Fault(
+        "preflight",
+        "restore_drill_exception_record_unreadable",
+        lambda w: _drill_exception_uses(w, "{not json"),
     ),
     "signed_directory_held": Fault(
         "preflight",
@@ -1636,6 +1698,13 @@ def _swap_after_verification(w):
 CONTROLS = {
     "none": None,
     "signed_publication": _signed_publication,
+    "restore_drill_exception_accepted": _drill_exception,
+    "restore_drill_receipt_present_with_an_exception": lambda w: _drill_exception(
+        w, stale=False
+    ),
+    "restore_drill_exception_rerun_by_the_same_deploy": lambda w: _drill_exception_uses(
+        w, {w.evidence["restore_drill_ref"]: DEPLOY_ID}
+    ),
     "approved_activation": _approved_activation,
     "accepted_uncertain_reconciliation": _accepted_uncertain,
     "allow_listed_anomaly": _allowed_anomaly,

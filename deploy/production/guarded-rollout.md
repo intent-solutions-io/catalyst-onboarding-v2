@@ -216,6 +216,45 @@ across all sources and, above zero, the reconciliation `ref`); `anomaly_allow_li
 (health codes such as `part.code` the owner accepts for this deploy). The owner
 approves the allow-list at deploy time.
 
+## Owner exception for a missing or stale restore-drill receipt
+
+The preflight refuses with `restore_drill_receipt_stale_or_missing` unless the host holds a fresh restore-drill
+receipt. That stays the rule for every release. Owner decision `owner-2026-12-18-catalyst-production-first` allows one
+deployment to proceed without the receipt, under a recorded exception, because no production drill can be run until
+the off-host journal copy exists.
+
+**What it covers.** The drill receipt only. The recovery (backup) receipt, the window, the storage check, the fence,
+the publication mode and every other check are judged as before. An exception never changes `backup_ok`, so
+`recovery_receipt_stale_or_missing` stays mandatory.
+
+**How it is recorded.** `scripts/rollout_evidence.py` takes two optional options, and both or neither:
+`--restore-drill-exception-ref REF` and `--restore-drill-exception-expires T` (the same time format as
+`--window-end`). The reference must equal `--restore-drill-ref`. The expiry must fall after the window start and at
+or before the window end, so the exception cannot outlive this deployment's window. The evidence then carries
+`restore_drill_exception` with `owner_ref` and `expires_at`. Without the options the key is absent and the evidence
+is unchanged. `--verify` applies the same rules to the sealed evidence, and the review summary shows a warning line.
+
+**How it is bound.** The evidence is already bound to the deploy id, commit, target image and previous image, and the
+manifest digest the owner supplies out of band covers the evidence file. A changed or added exception changes the
+digest. At the preflight, `check-rollout` accepts a missing receipt only when the exception has exactly those two
+keys, names the restore-drill reference, has not yet expired and expires at or before the window end. It then prints
+one line, `restore-drill receipt missing: accepted for deploy <deploy id> under owner exception <ref> until <time>;
+the standard requirement still applies to every other release`. Any other shape is refused with
+`evidence_restore_drill_exception`, and an expired or overlong exception leaves the original refusal in place. When
+a fresh receipt exists the exception changes nothing.
+
+**Single use.** The digest only proves the sealed file is unchanged, so it cannot stop the same exception being
+sealed into a second release. When the preflight passes under an exception, `check-rollout` records the reference
+and the deploy id in `restore-drill-exception-uses.json` in the deploy wrapper's state directory, which outlives the
+release. A later deploy whose evidence names a recorded reference is refused with
+`restore_drill_exception_already_used`; re-running the preflight for the deploy that used it is accepted. An
+unreadable record is refused with `restore_drill_exception_record_unreadable`. A new exception needs a new owner
+reference.
+
+**What does not change.** The default is unchanged: a release without the exception needs the receipt. The health
+timer's `restore_drill.overdue` finding keeps reporting while the receipt is missing, so the gap stays visible. The
+exception does not close the deferred recovery work.
+
 ## Failure and recovery
 
 The transition records its ID, commit and target durably under the existing wrapper
