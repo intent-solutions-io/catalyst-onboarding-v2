@@ -1347,3 +1347,144 @@ def test_dy7166_verify_refuses_an_evidence_file_the_manifest_does_not_cover(buil
     (release / "rollout-evidence.json").write_text(json.dumps(without))
     with pytest.raises(builder.Refusal, match="evidence_records_no_install_map_digest"):
         helper.verify(release, map_path)
+
+
+# ---- the owner exception for a missing restore-drill receipt (owner-2026-12-18-catalyst-production-first) ---------------
+def exception_inputs(**changes):
+    values = inputs()
+    expires = datetime.strptime(values["window_end"], helper.TIME) - timedelta(
+        minutes=5
+    )
+    return {
+        "restore_drill_exception_ref": values["restore_drill_ref"],
+        "restore_drill_exception_expires": expires.strftime(helper.TIME),
+        **changes,
+    }
+
+
+def test_owner_2026_12_18_an_exception_is_recorded_in_the_sealed_evidence_and_shown_for_review(
+    built, capsys
+):
+    out, commit, _ = built
+    release, map_path = out / "release", out / "install-map.json"
+    given = exception_inputs()
+    capsys.readouterr()
+    seal(out, commit, **given)
+    written = json.loads((release / "rollout-evidence.json").read_text())
+    assert written["restore_drill_exception"] == {
+        "owner_ref": given["restore_drill_exception_ref"],
+        "expires_at": given["restore_drill_exception_expires"],
+    }
+    assert "restore-drill receipt NOT required" in capsys.readouterr().err
+    helper.verify(release, map_path)
+    # The evidence is covered by the manifest: an exception added or changed afterwards is not the sealed one.
+    manifest = (release / "MANIFEST.sha256").read_text()
+    evidence_hash = builder.sha256((release / "rollout-evidence.json").read_bytes())
+    assert f"{evidence_hash}  rollout-evidence.json" in manifest
+    # Without the options the key is absent.
+    seal(out, commit)
+    assert "restore_drill_exception" not in json.loads(
+        (release / "rollout-evidence.json").read_text()
+    )
+
+
+def test_owner_2026_12_18_the_exception_may_end_exactly_at_the_window_end(built):
+    out, commit, _ = built
+    values = inputs(commit=commit)
+    seal_values(
+        out,
+        {
+            **values,
+            **exception_inputs(restore_drill_exception_expires=values["window_end"]),
+        },
+    )
+    helper.verify(out / "release", out / "install-map.json")
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"restore_drill_exception_ref": None},  # the expiry alone
+        {"restore_drill_exception_expires": None},  # the reference alone
+        {
+            "restore_drill_exception_ref": "owner:synthetic-other-0002"
+        },  # not the drill ref
+        {"restore_drill_exception_ref": "x"},  # not a reference at all
+        {"restore_drill_exception_expires": "tomorrow"},
+        {
+            "restore_drill_exception_expires": "2020-01-01T00:00:00Z"
+        },  # before the window starts
+        {
+            "restore_drill_exception_expires": "2999-01-01T00:00:00Z"
+        },  # outlives the window
+    ],
+)
+def test_owner_2026_12_18_an_invalid_exception_is_refused_and_nothing_is_written(
+    built, change
+):
+    out, commit, _ = built
+    values = {**inputs(commit=commit), **exception_inputs(**change)}
+    with pytest.raises(builder.Refusal) as refused:
+        seal_values(out, values)
+    assert "evidence_restore_drill_exception" in str(refused.value)
+    assert not (out / "release" / "rollout-evidence.json").exists()
+    assert not (out / "release" / "MANIFEST.sha256").exists()
+
+
+def test_owner_2026_12_18_one_second_past_the_window_end_is_refused(built):
+    out, commit, _ = built
+    values = inputs(commit=commit)
+    end = datetime.strptime(values["window_end"], helper.TIME) + timedelta(seconds=1)
+    late = exception_inputs(restore_drill_exception_expires=end.strftime(helper.TIME))
+    with pytest.raises(builder.Refusal, match="evidence_restore_drill_exception"):
+        seal_values(out, {**values, **late})
+
+
+def test_owner_2026_12_18_verify_applies_the_same_rules_to_sealed_evidence(built):
+    out, commit, _ = built
+    release, map_path = out / "release", out / "install-map.json"
+    seal(out, commit, **exception_inputs())
+    sealed = json.loads((release / "rollout-evidence.json").read_text())
+    recorded = sealed["restore_drill_exception"]
+    for exception in (
+        {**recorded, "expires_at": "2999-01-01T00:00:00Z"},
+        {**recorded, "owner_ref": "owner:synthetic-other-0002"},
+        {"owner_ref": recorded["owner_ref"]},
+        "not an object",
+    ):
+        (release / "rollout-evidence.json").write_text(
+            json.dumps({**sealed, "restore_drill_exception": exception})
+        )
+        with pytest.raises(builder.Refusal, match="evidence_restore_drill_exception"):
+            helper.verify(release, map_path)
+
+
+def test_owner_2026_12_18_the_command_line_takes_both_options_or_neither(
+    built, tmp_path
+):
+    out, commit, _ = built
+    compose = tmp_path / "compose.yaml"
+    compose.write_text("name: synthetic\n")
+    values = inputs(commit=commit)
+    given = exception_inputs()
+    command = [
+        "--release", str(out / "release"), "--deploy-id", "release-0001", "--commit", commit,
+        "--target", TARGET, "--previous-image", PREVIOUS,
+        "--window-start", values["window_start"], "--window-end", values["window_end"],
+        "--recovery-point-ref", "recovery:synthetic-0001", "--restore-drill-ref", "drill:synthetic-0001",
+        "--rehearsal-ref", "rehearsal:synthetic-0001", "--storage-path", "/srv/synthetic",
+        "--storage-source", "/dev/fixture0", "--storage-min-free-bytes", "1000000",
+        "--compose-file", str(compose), "--publication-mode", "fail_closed",
+        "--owner-approval-ref", "approval:synthetic-0001",
+    ]  # fmt: skip
+    ref = ["--restore-drill-exception-ref", given["restore_drill_exception_ref"]]
+    expires = [
+        "--restore-drill-exception-expires",
+        given["restore_drill_exception_expires"],
+    ]
+    for one in (ref, expires):
+        assert helper.main([*command, *one]) == 1
+        assert not (out / "release" / "rollout-evidence.json").exists()
+    assert helper.main([*command, *ref, *expires]) == 0
+    written = json.loads((out / "release" / "rollout-evidence.json").read_text())
+    assert written["restore_drill_exception"]["owner_ref"] == "drill:synthetic-0001"
