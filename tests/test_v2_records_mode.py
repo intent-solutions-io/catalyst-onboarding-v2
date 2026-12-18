@@ -11,7 +11,7 @@ people and addresses only.
 
 import os
 import json
-from datetime import date, datetime, timezone as utc_zone
+from datetime import date, datetime, timedelta, timezone as utc_zone
 from types import SimpleNamespace
 
 import pytest
@@ -31,6 +31,7 @@ from tests.test_outbound import (  # noqa: F401
     run_worker,
     sends,
 )
+from workflow import ledger
 from workflow import onboarding_guard as guard
 from workflow import onboarding_sources as sources
 from tests.test_agreement_completion import h  # noqa: F401
@@ -140,6 +141,10 @@ def test_9kg1111_a_new_v2_native_applicant_clears_and_the_default_still_needs_th
 @pytest.mark.parametrize("effect", HELD_EFFECTS)
 def test_9kg1111_a_held_effect_of_a_native_case_clears_in_the_mode_only(mode, effect):
     app = native(stage="agreements")
+    if effect in guard.NOTICE_STAGE:
+        app.stage = guard.NOTICE_STAGE[
+            effect
+        ]  # a closing notice is dispatched in its own stage
     assert ask_guard(app, effect) == ""
     seven_sources(mode)
     assert ask_guard(app, effect) == guard.HISTORY
@@ -485,9 +490,57 @@ def test_9kg1111_a_declined_lapsed_or_held_case_takes_only_its_own_closing_notic
     notice = guard.CLOSING_NOTICE[Stage(stage)]
     assert ask_guard(app, notice) == ""
     for other in set(guard.CLOSING_NOTICE.values()) - {notice}:
-        assert ask_guard(app, other) == stopped, other
+        # Another stage's notice: moot where the case ended, never sent, and not a wait either.
+        assert ask_guard(app, other) == (
+            guard.CASE_ENDED if stage != "on_hold" else guard.NOTICE_STAGE_MOVED
+        ), other
     seven_sources(mode)
     assert ask_guard(app, notice) == guard.HISTORY
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "notice, own",
+    [("lapse_note", "lapsed"), ("decline", "declined"), ("hold_notice", "on_hold")],
+)
+def test_9kg1111_a_closing_notice_is_sent_only_while_its_own_stage_stands(
+    mode, notice, own
+):
+    app = native()
+    app.stage = own
+    assert ask_guard(app, notice) == ""
+    # The case was reopened or moved on after the notice was queued: it must not go out, and it is not a wait.
+    for moved in (
+        "awaiting_answers",
+        "agreements",
+        "admitted",
+        "provisioning",
+    ):
+        app.stage = moved
+        assert ask_guard(app, notice) == guard.NOTICE_STAGE_MOVED, moved
+    seven_sources(mode)
+    app.stage = "awaiting_answers"
+    assert ask_guard(app, notice) == guard.HISTORY  # the default is unchanged
+
+
+def test_9kg1111_an_address_change_to_an_invitees_address_is_prior_participation_in_any_state(
+    mode, uncommitted
+):
+    owner = native("owner.person@example.test")
+    assert guard.invitation_problem("fresh.invitee@example.test", None) == ""
+    AddressChange.objects.create(
+        application=owner,
+        held_message_id=DANGLING,
+        verified_request_id=DANGLING,
+        new_address_challenge_id=DANGLING,
+        new_address="Fresh.Invitee@example.test",
+        state="pending",
+        expires_at=django_timezone.now(),
+    )
+    assert (
+        guard.invitation_problem("fresh.invitee@example.test", None)
+        == "onboarding_prior_application"
+    )
 
 
 # --- invitations ---------------------------------------------------------------------------------------------------
@@ -976,7 +1029,12 @@ def test_9kg1111_without_the_mode_the_same_question_waits_and_sends_nothing(
     [action] = sends(message)
     run_worker()
     action.refresh_from_db()
-    assert (action.status, action.last_error) == ("queued", guard.HISTORY)
+    # No receipt directory exists in this estate (as in the first release), so nothing can publish one: held at the
+    # first look, not waited on (owner decision 2026-12-18).
+    assert (action.status, action.last_error) == (
+        "held",
+        ledger.SOURCE_UNAVAILABLE,
+    )
     assert ready.server.messages == []
 
 
@@ -1071,3 +1129,359 @@ def test_9kg1111_positive_control_a_valid_published_receipt_still_clears_with_th
     app = verified_application()
     monkeypatch.setattr(guard, "_isolated_recipient", lambda aliases: False)
     assert guard.problem(app, "question", input_ref="synthetic") == ""
+
+
+def test_9kg1111_an_invitee_with_a_superseded_agreement_is_prior_participation_and_the_restore_hold_waits(
+    ready, mode
+):
+    from tests.support import on_file
+    from tests.test_invitation import invite
+
+    key = "former.member@example.test"
+    # An address V2 knows only through an invitation, whose member record the owner later corrected away.
+    invite(ready.committed.connect("owner", autocommit=True), key)
+    on_file(key, "--nda", "Synthetic NDA label")
+    owner_insert(
+        ready,
+        "UPDATE applications_memberagreementonfile SET superseded_at = now() WHERE email_key = %s",
+        key,
+    )
+    assert guard.invitation_problem(key, None) == "onboarding_prior_application"
+    assert guard.invitation_problem("clean.invitee@example.test", None) == ""
+    owner_insert(ready, RESTORE_HOLD_ROW)
+    assert guard.invitation_problem("clean.invitee@example.test", None) == guard.HISTORY
+
+
+# --- rows held at the source-wait limit (workflow.release_held) --------------------------------------------------
+
+
+@pytest.fixture
+def release_env(p2, runtime_agent):
+    return p2
+
+
+def test_9kg1111_a_native_row_held_at_the_wait_limit_is_released_once_the_cause_clears(
+    release_env, mode
+):
+    from tests.test_held_release import case, held, run, state
+
+    app = case()
+    row = held(app)
+    args = ("--action-id", str(row.pk), "--apply", "--approval-ref", "9kg1111-go")
+    owner_insert(release_env, RESTORE_HOLD_ROW)  # the cause the row waited for
+    assert run(*args)["outcomes"] == {"receipt_still_absent": 1}
+    assert state(row) == ("held", ledger.SOURCE_WAIT_EXCEEDED)
+    owner_insert(
+        release_env,
+        "DELETE FROM workflow_automationpause WHERE reason = 'synthetic restore hold'",
+    )
+    # No receipt exists in the mode: the guard's own answer clears it, and the row is only made claimable again.
+    assert run(*args)["outcomes"] == {"released": 1}
+    assert state(row) == ("queued", "")
+
+
+def test_9kg1111_an_imported_row_and_an_ended_native_row_are_not_released_in_the_mode(
+    release_env, mode
+):
+    from tests.test_held_release import case, held, run, state
+
+    imported_app = case("imported.person@example.test")
+    imported(release_env, imported_app, "onboarding_case")
+    ended_app = case("lapsed.person@example.test")
+    withdrawn_app = case("withdrawn.person@example.test")
+    Application.objects.filter(pk=ended_app.pk).update(stage="lapsed")
+    Application.objects.filter(pk=withdrawn_app.pk).update(stage="withdrawn")
+    rows = {
+        name: held(app)
+        for name, app in (
+            ("imported", imported_app),
+            ("lapsed", ended_app),
+            ("withdrawn", withdrawn_app),
+        )
+    }
+    answers = {
+        name: run(
+            "--action-id", str(row.pk), "--apply", "--approval-ref", "9kg1111-go"
+        )["outcomes"]
+        for name, row in rows.items()
+    }
+    assert answers == {
+        "imported": {
+            "receipt_still_absent": 1
+        },  # the receipt is still what an imported case needs
+        "lapsed": {"guard_refused:onboarding_case_ended": 1},
+        "withdrawn": {"terminal_stage": 1},
+    }
+    assert all(
+        state(row) == ("held", ledger.SOURCE_WAIT_EXCEEDED) for row in rows.values()
+    )
+
+
+# --- the 72-hour history wait is no longer the gate to an exception (owner-2026-12-18-catalyst-remove-72h-history-wait)
+
+
+def wait_events(app):
+    return sorted(
+        ApplicationEvent.objects.filter(
+            application=app, kind__startswith="source_wait"
+        ).values_list("kind", flat=True)
+    )
+
+
+def wait_items(app):
+    from correspondence.models import StaffItem
+
+    return sorted(
+        StaffItem.objects.filter(
+            application=app, reason_code="agent_wait_exceeded", status="open"
+        ).values_list("dedupe_key", flat=True)
+    )
+
+
+def receipt_directory(monkeypatch, tmp_path):
+    """A receipt directory that exists, so an absent receipt is only late (the lookup itself is the test's to stub)."""
+    present = tmp_path / "present"
+    present.mkdir(exist_ok=True)
+    monkeypatch.setattr(guard, "DIRECTORY", present)
+
+
+def test_9kg1111_an_eligible_native_applicant_proceeds_at_once_with_no_wait_row(
+    ready, mode
+):
+    _, message = ask(ready)
+    [action] = sends(message)
+    run_worker()
+    action.refresh_from_db()
+    assert (action.status, action.last_error, action.source_waits) == ("done", "", 0)
+    assert action.source_wait_since is None
+    assert len(ready.server.messages) == 1
+    assert wait_events(ready.app) == []
+    assert not PendingAction.objects.filter(
+        status="held", last_error__in=ledger.SOURCE_WAIT_HELD
+    ).exists()
+
+
+def test_9kg1111_a_transient_absence_backs_off_and_recovers_when_the_receipt_appears(
+    ready, mode, clock, settings, monkeypatch, tmp_path
+):
+    from django.db.models.functions import Now
+
+    from tests.held_wait_support import publish
+
+    seven_sources(settings)
+    receipt_directory(monkeypatch, tmp_path)
+    monkeypatch.setattr(guard, "read_receipt", lambda key: None)
+    _, message = ask(ready)
+    [action] = sends(message)
+    run_worker()
+    action.refresh_from_db()
+    # The directory is there and the receipt is late: the bounded backoff, one wait, nothing sent, nothing held.
+    assert (action.status, action.last_error, action.source_waits) == (
+        "queued",
+        guard.HISTORY,
+        1,
+    )
+    assert ready.server.messages == []
+    assert wait_events(ready.app) == ["source_wait_started"]
+    clock.at = (
+        django_timezone.now()
+    )  # the receipt's own lifetime is judged on the real clock
+    publish(monkeypatch, action)
+    PendingAction.objects.filter(pk=action.pk).update(due_at=Now())
+    run_worker()
+    action.refresh_from_db()
+    assert (action.status, action.last_error, action.source_waits) == ("done", "", 0)
+    assert len(ready.server.messages) == 1
+    assert len(attempts(message)) == 1
+
+
+def test_9kg1111_an_unavailable_receipt_source_is_held_and_owned_at_the_first_look_and_resumes_once(
+    ready, runtime_agent, mode, clock, settings, monkeypatch
+):
+    from tests.held_wait_support import publish
+    from tests.test_held_release import sweep
+
+    seven_sources(
+        settings
+    )  # the mode directory is absent: nothing can publish a receipt
+    _, message = ask(ready)
+    [action] = sends(message)
+    run_worker()
+    action.refresh_from_db()
+    assert (action.status, action.last_error, action.attempts) == (
+        "held",
+        ledger.SOURCE_UNAVAILABLE,
+        0,
+    )
+    assert wait_events(ready.app) == ["source_wait_source_unavailable"]
+    assert ready.server.messages == []
+    # No clock moved: the case is already owned, by Bob's item and by the owner's, with the specific action to take.
+    sweep()
+    ref = ready.app.public_ref
+    assert wait_items(ready.app) == [f"held_wait:{ref}", f"held_wait_escalated:{ref}"]
+    event = ApplicationEvent.objects.get(
+        application=ready.app, kind="needs_staff_attention"
+    )
+    assert event.data["facts"]["classification"] == "ledger_source_unavailable"
+    assert event.data["facts"]["refusal"] == "history_source_unavailable"
+    assert "publish the history receipt" in event.data["recommendation"]
+    action.refresh_from_db()
+    assert (action.status, action.last_error) == ("held", ledger.SOURCE_UNAVAILABLE)
+    # Elapsed time and a missing record never release it: more sweeps and workers change nothing.
+    sweep()
+    run_worker()
+    action.refresh_from_db()
+    assert (action.status, ready.server.messages) == ("held", [])
+    # A receipt for this row's own scope releases it, and the resumed row sends exactly once.
+    clock.at = django_timezone.now()
+    publish(monkeypatch, action)
+    sweep()
+    action.refresh_from_db()
+    assert (action.status, action.last_error) == ("queued", "")
+    run_worker()
+    sweep()
+    run_worker()
+    action.refresh_from_db()
+    assert action.status == "done"
+    assert (
+        len(ready.server.messages) == 1
+    )  # one message across hold, release and resume
+    assert len(attempts(message)) == 1
+    assert (
+        wait_items(ready.app) == []
+    )  # the exception closes itself with the last held row
+
+
+def test_9kg1111_a_condition_wait_never_takes_the_limit_and_resumes_when_the_condition_clears(
+    ready, mode
+):
+    from correspondence.models import StaffItem
+    from django.db.models.functions import Now
+
+    _, message = ask(ready)
+    [action] = sends(message)
+    item = open_item("collector_stale", "synthetic-condition", application=ready.app)
+    run_worker()
+    action.refresh_from_db()
+    assert (action.status, action.last_error, action.source_waits) == (
+        "queued",
+        guard.HISTORY,
+        1,
+    )
+    # Far past the limit, still only waiting: the open item is the owner of this wait.
+    PendingAction.objects.filter(pk=action.pk).update(
+        source_wait_since=Now() - timedelta(hours=100), due_at=Now()
+    )
+    run_worker()
+    action.refresh_from_db()
+    assert (action.status, action.last_error, action.source_waits) == (
+        "queued",
+        guard.HISTORY,
+        2,
+    )
+    assert "source_wait_limit_reached" not in wait_events(ready.app)
+    assert ready.server.messages == []
+    StaffItem.objects.filter(pk=item.pk).update(status="resolved")
+    PendingAction.objects.filter(pk=action.pk).update(due_at=Now())
+    run_worker()
+    action.refresh_from_db()
+    assert (action.status, action.last_error, action.source_waits) == ("done", "", 0)
+    assert len(ready.server.messages) == 1
+    assert len(attempts(message)) == 1
+
+
+def test_9kg1111_a_previously_held_native_row_resumes_through_bobs_sweep_and_sends_once(
+    ready, runtime_agent, mode
+):
+    from django.db.models.functions import Now
+
+    from tests.test_held_release import sweep
+
+    _, message = ask(ready)
+    [action] = sends(message)
+    # As the ledger left it at the old limit, before this change.
+    PendingAction.objects.filter(pk=action.pk).update(
+        status="held",
+        last_error=ledger.SOURCE_WAIT_EXCEEDED,
+        source_waits=9,
+        source_wait_since=Now() - timedelta(hours=80),
+    )
+    sweep()
+    action.refresh_from_db()
+    assert (action.status, action.last_error, action.source_waits) == ("queued", "", 0)
+    run_worker()
+    sweep()
+    run_worker()
+    action.refresh_from_db()
+    assert action.status == "done"
+    assert len(ready.server.messages) == 1
+    assert len(attempts(message)) == 1
+
+
+def test_9kg1111_an_unresolved_identity_conflict_and_a_withdrawn_case_are_never_resumed(
+    ready, runtime_agent, mode
+):
+    from tests.test_held_release import sweep
+
+    _, message = ask(ready)
+    [action] = sends(message)
+    PendingAction.objects.filter(pk=action.pk).update(
+        status="held", last_error=ledger.SOURCE_WAIT_EXCEEDED, source_waits=9
+    )
+    # The same address already has a case that ended: an unresolved identity conflict for the guard.
+    other = native("conflict.person@example.test")
+    Application.objects.filter(pk=other.pk).update(stage="withdrawn")
+    owner_insert(
+        ready,
+        "UPDATE applications_application SET email_key = %s WHERE id = %s",
+        ready.app.email_key,
+        other.pk,
+    )
+    assert (
+        ask_guard(ready.app, "question", input_ref=message.send_ref) == guard.AMBIGUOUS
+    )
+    sweep()
+    run_worker()
+    action.refresh_from_db()
+    assert (action.status, action.last_error) == ("held", ledger.SOURCE_WAIT_EXCEEDED)
+    assert ready.server.messages == []
+    # And a case the applicant withdrew is not resumed whatever the guard would say.
+    Application.objects.filter(pk=ready.app.pk).update(stage="withdrawn")
+    sweep()
+    run_worker()
+    action.refresh_from_db()
+    assert action.status == "held"
+    assert ready.server.messages == []
+    assert not ApplicationEvent.objects.filter(
+        application=ready.app, kind="source_wait_released"
+    ).exists()
+
+
+@pytest.mark.django_db
+def test_9kg1111_a_wait_names_its_cause_from_the_record_that_holds_it(
+    mode, settings, monkeypatch, tmp_path
+):
+    paused, bare = (
+        native("cause.paused@example.test"),
+        native("cause.bare@example.test"),
+    )
+    # An owned condition (a pause, an open item, the restore hold, a held stage): CONDITION, never the limit.
+    assert (
+        guard.wait_cause(bare, "send_verification") == ledger.TRANSIENT
+    )  # nothing owns a wait here
+    AutomationPause.objects.create(
+        subject_type="application",
+        subject_id=paused.public_ref,
+        reason="synthetic",
+        actor_ref="synthetic",
+    )
+    assert guard.wait_cause(paused, "send_verification") == ledger.CONDITION
+    open_item("hard_bounce", "synthetic-cause", application=bare)
+    assert guard.wait_cause(bare, "send_verification") == ledger.CONDITION
+    # A receipt that is required (imported effect, or the default mode): UNAVAILABLE with no directory, else TRANSIENT.
+    assert guard.wait_cause(paused, "historical_member_adoption") == ledger.UNAVAILABLE
+    seven_sources(settings)
+    assert guard.wait_cause(paused, "send_verification") == ledger.UNAVAILABLE
+    receipt_directory(monkeypatch, tmp_path)
+    assert guard.wait_cause(paused, "send_verification") == ledger.TRANSIENT
+    assert guard.wait_cause(None, "send_verification") == ledger.TRANSIENT

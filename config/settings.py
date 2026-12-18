@@ -1117,12 +1117,13 @@ CATALYST_ONBOARDING_HISTORY_MODE_UNTIL = ""
 CATALYST_ONBOARDING_HISTORY_MODE_REF = ""
 # dy7.10.1 (acting-CTO decision, 2026-12-10): an action that waits for source evidence it was not given (the
 # onboarding guard's `onboarding_history_unverified`) backs off in the one ledger: min(BASE * 2**waits, CAP) seconds
-# between looks, and once LIMIT seconds have passed since its first wait it is HELD as `onboarding_history_wait_exceeded`
+# between looks, and once LIMIT seconds (six hours; owner decision 2026-12-18, it was 72 hours) have passed since its first
+# transient wait it is HELD as `onboarding_history_wait_exceeded`
 # (never failed, which redelivers, and never done, which would assert a prior-onboarding check that did not happen).
 CATALYST_SOURCE_WAIT_BASE_SECONDS = number("CATALYST_SOURCE_WAIT_BASE_SECONDS", "600")
 CATALYST_SOURCE_WAIT_CAP_SECONDS = number("CATALYST_SOURCE_WAIT_CAP_SECONDS", "3600")
 CATALYST_SOURCE_WAIT_LIMIT_SECONDS = number(
-    "CATALYST_SOURCE_WAIT_LIMIT_SECONDS", str(72 * 3600)
+    "CATALYST_SOURCE_WAIT_LIMIT_SECONDS", str(6 * 3600)
 )
 if not (
     CATALYST_SOURCE_WAIT_BASE_SECONDS

@@ -116,7 +116,7 @@ def _due(now):
     # bbl.12: a row the ledger held at the wait limit is also offered, so a receipt can be published for its own scope
     # and the release (workflow.release_held) can find it. Discovery only publishes the scope: it never requeues the row,
     # and any other hold (a member, a prior mailbox, an invalid receipt, `outside_authority`) is still never offered.
-    waiting = Q(status="held", last_error=ledger.SOURCE_WAIT_EXCEEDED)
+    waiting = Q(status="held", last_error__in=ledger.SOURCE_WAIT_HELD)
     return PendingAction.objects.filter(
         queued | waiting,
         kind__in=DUE_KINDS,

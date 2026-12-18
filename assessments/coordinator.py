@@ -333,7 +333,7 @@ def _conditions(
     ):
         if kind == KIND and reason.startswith("onboarding_"):
             yield Verdict(reason, TECHNICAL, detail={"kinds": [KIND]})
-        elif status == Status.HELD and reason == ledger.SOURCE_WAIT_EXCEEDED:
+        elif status == Status.HELD and reason in ledger.SOURCE_WAIT_HELD:
             waits.add(
                 kind
             )  # bbl.12: held at the history-wait limit; Bob owns the release
@@ -1119,14 +1119,21 @@ def _escalate_held_wait(application, rows, why: str):
             "item": str(item.public_id),
             "facts": {
                 "stage": application.stage,
-                "classification": "ledger_wait_exceeded",
+                "classification": "ledger_source_unavailable"
+                if why == "history_source_unavailable"
+                else "ledger_wait_exceeded",
                 "kinds": sorted({row.kind for row in rows}),
                 "refusal": why,
             },
             "policy": f"039 matrix v{authority.VERSION}, release_held_wait",
             "attempts": [],
-            "recommendation": "Check the independent history evidence for this case; release the held row with the "
-            "owner command release_wait_exceeded once a receipt exists, or close the request.",
+            "recommendation": (
+                "No receipt source exists for this case's history check: publish the history receipt through the "
+                "first-generation exporters, or decide the case. Bob releases the held row once a receipt exists."
+                if why == "history_source_unavailable"
+                else "Check the independent history evidence for this case; release the held row with the "
+                "owner command release_wait_exceeded once a receipt exists, or close the request."
+            ),
             "decision_required": "A held row could not be released by the coordinator. Review the recorded condition.",
         },
     )
@@ -1200,12 +1207,19 @@ def _case_held(application, counts) -> int:
         and held.held_rows(held.WAIT_EXCEEDED)
         .filter(
             pk__in=[row.pk for row in remaining],
+            last_error=ledger.SOURCE_WAIT_EXCEEDED,
             updated_at__lte=Now()
             - timedelta(seconds=settings.CATALYST_HELD_WAIT_ESCALATE_SECONDS),
         )
         .exists()
     ):
         why = "held_past_limit"
+    if not why and any(
+        row.last_error == ledger.SOURCE_UNAVAILABLE for row in remaining
+    ):
+        # Owner decision 2026-12-18: nothing can publish the receipt this row needs, so the case is the owner's at
+        # once; Bob still releases the row if a receipt later exists.
+        why = "history_source_unavailable"
     if why:
         _escalate_held_wait(application, remaining, why)
     return examined

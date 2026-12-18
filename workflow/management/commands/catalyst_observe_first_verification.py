@@ -37,7 +37,10 @@ def _observe(action_id, expected, *, refunded_lookahead=0):
     # bbl.12: a row held at the source-wait limit is the same unfulfilled obligation; the release decides, not this read.
     held = Q(
         status=PendingAction.Status.HELD,
-        last_error="onboarding_history_wait_exceeded",
+        last_error__in=(
+            "onboarding_history_wait_exceeded",
+            "onboarding_history_source_unavailable",
+        ),
     )
     action = PendingAction.objects.only(
         "kind",

@@ -28,6 +28,11 @@ P2 additions (016 A-7, owner decision D-28):
 - `fence(claim)` checks that the claim still holds its lease and extends it, inside the caller's
   transaction, without finishing the action; a lost lease raises `LeaseLost` so the caller rolls back.
 
+Owner decision 2026-12-18 (the 72-hour wait is no longer the gate to an exception): a wait carries a cause. A required
+receipt with no receipt source at all is held at its first look as `SOURCE_UNAVAILABLE`; a wait on an owned case-level
+condition never takes the limit; any other wait backs off to `CATALYST_SOURCE_WAIT_LIMIT_SECONDS` (six hours by default).
+Both holds are released by the one function in `workflow/release_held.py`, and Bob's sweep opens the owned exception.
+
 dy7.10.1 addition: `source_wait` is the one place an action that has not dispatched waits for source evidence it
 was not given. It backs off in the same row, counts the waits (`source_waits`, `source_wait_since`), records the first
 wait and the limit, and past the limit holds the row. It adds no kind, handler or queue. Every other outcome of `finish`
@@ -56,6 +61,17 @@ Status = PendingAction.Status
 
 # The reason a row that waited for source evidence past CATALYST_SOURCE_WAIT_LIMIT_SECONDS is held with (dy7.10.1).
 SOURCE_WAIT_EXCEEDED = "onboarding_history_wait_exceeded"
+# The reason a row is held with at its first look when its receipt is required and the receipt source does not exist at
+# all (no directory mounted), so no passage of time can make one appear (owner decision 2026-12-18).
+SOURCE_UNAVAILABLE = "onboarding_history_source_unavailable"
+# Both are held waits for source evidence: only an explicit owner or authorized release (workflow/release_held.py) moves them.
+SOURCE_WAIT_HELD = (SOURCE_WAIT_EXCEEDED, SOURCE_UNAVAILABLE)
+# Why a wait waits (owner decision 2026-12-18): a CONDITION is an owned case-level record that clears by itself (pause,
+# hold, open item, restore hold) and never takes the limit; UNAVAILABLE is a required receipt with no source to publish
+# one and is held at once; TRANSIENT is the rest, backed off to the limit.
+CONDITION = "condition"
+UNAVAILABLE = "unavailable"
+TRANSIENT = "transient"
 
 
 @dataclass(frozen=True)
@@ -91,6 +107,10 @@ class SubjectPaused(Exception):
 
 class AwaitingSourceEvidence(Exception):
     """This attempt has not dispatched and is waiting for an independently supplied receipt."""
+
+    def __init__(self, reason="", cause=None):
+        super().__init__(reason)
+        self.cause = cause or TRANSIENT
 
 
 class LeftForRecovery(Exception):
@@ -304,7 +324,9 @@ def source_wait_delay(waits: int) -> timedelta:
     )
 
 
-def source_wait(claim: Claim, handler, *, reason: str, write=None) -> bool:
+def source_wait(
+    claim: Claim, handler, *, reason: str, write=None, cause: str = TRANSIENT
+) -> bool:
     """An attempt that has not dispatched waits for independently supplied source evidence (dy7.10.1).
 
     The attempt is given back and the row is queued again after `source_wait_delay`, so the wait neither spends the
@@ -314,8 +336,10 @@ def source_wait(claim: Claim, handler, *, reason: str, write=None) -> bool:
     redelivered) and never DONE (that would claim a prior-onboarding check that never happened). A held row is never
     queued again by the ledger; an owner or an agent releases it. `reason` is the sanitized code the wait carries;
     `write(code)` runs in the same fenced transaction after the counters, given the code the row now carries (`reason`,
-    or `SOURCE_WAIT_EXCEEDED`). Returns False, having changed nothing, if the
-    lease was lost."""
+    or `SOURCE_WAIT_EXCEEDED`). `cause` (owner decision 2026-12-18) says why it waits: `UNAVAILABLE` holds the row at its
+    first look as `SOURCE_UNAVAILABLE` (nothing can publish the receipt it needs, so looking again is no work at all) and
+    `CONDITION` never takes the limit (an owned record clears it); only `TRANSIENT` runs to the limit. Returns False,
+    having changed nothing, if the lease was lost."""
     row = (
         PendingAction.objects.filter(
             pk=claim.id, status=Status.RUNNING, lease_token=claim.lease_token
@@ -339,22 +363,28 @@ def source_wait(claim: Claim, handler, *, reason: str, write=None) -> bool:
     waits = row["source_waits"]
     waited = row["waited"]
     limit = timedelta(seconds=settings.CATALYST_SOURCE_WAIT_LIMIT_SECONDS)
-    if row["source_wait_since"] is not None and waited >= limit:
+    unavailable = cause == UNAVAILABLE
+    if unavailable or (
+        cause != CONDITION and row["source_wait_since"] is not None and waited >= limit
+    ):
+        held_as = SOURCE_UNAVAILABLE if unavailable else SOURCE_WAIT_EXCEEDED
 
         def exceeded():
             handler.record(
                 claim,
-                "source_wait_limit_reached",
+                "source_wait_source_unavailable"
+                if unavailable
+                else "source_wait_limit_reached",
                 {"reason": reason, "waits": waits, "kind": claim.kind},
             )
             if write is not None:
-                write(SOURCE_WAIT_EXCEEDED)
+                write(held_as)
 
         return finish(
             claim,
             handler,
             status=Status.HELD,
-            error=SOURCE_WAIT_EXCEEDED,
+            error=held_as,
             refund_attempt=True,  # nothing was dispatched: a later release finds the attempts it had
             keep_source_waits=True,  # the count and the start stay as the record until a release resets them
             write=exceeded,
@@ -414,7 +444,7 @@ def run_one(registry=None) -> bool:
     except OperationalError, InterfaceError:
         raise  # the database is unavailable: the loop reconnects, and lease expiry recovers the claim
     except AwaitingSourceEvidence as waiting:
-        source_wait(claim, handler, reason=str(waiting))
+        source_wait(claim, handler, reason=str(waiting), cause=waiting.cause)
     except SubjectPaused:
         # The interrupted attempt may already have consumed provider capacity. Preserve
         # its number and reservations. The normal claim filter waits for authorized resume.

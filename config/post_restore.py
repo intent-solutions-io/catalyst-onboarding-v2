@@ -412,9 +412,9 @@ def uncertain_outward(report: dict, opener) -> None:
             )
     # dy7.10.1: the restore semantics are unchanged, but a row held for waiting past its source-evidence limit loses
     # that code to the one below, so the report counts them (the code only, never a person or a case).
-    from workflow.ledger import SOURCE_WAIT_EXCEEDED
+    from workflow.ledger import SOURCE_WAIT_HELD
 
-    exceeded = sum(a.last_error == SOURCE_WAIT_EXCEEDED for a in actions)
+    exceeded = sum(a.last_error in SOURCE_WAIT_HELD for a in actions)
     PendingAction.objects.filter(pk__in=[a.pk for a in actions]).update(
         status=PendingAction.Status.UNCERTAIN,
         last_error="restore_outward_uncertain",

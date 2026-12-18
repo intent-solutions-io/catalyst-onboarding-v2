@@ -873,6 +873,13 @@ FAULTS = {
             lambda f: f["activations"].update(CATALYST_ROUTINE_ADVANCE_ACTIVATION=1),
         ),
     ),
+    "history_mode_approved_but_not_running": Fault(
+        "preflight",
+        "activation_differs_from_the_approved_set",
+        _evidence(
+            activations_approved={"CATALYST_ONBOARDING_HISTORY_MODE": "v2_records"}
+        ),
+    ),
     "unknown_fence_name": Fault(
         "preflight",
         "fence_names_differ_from_this_review",

@@ -95,10 +95,13 @@ def _source_wait_rows() -> dict:
     from workflow import ledger
 
     exceeded = PendingAction.objects.filter(
-        status=PendingAction.Status.HELD, last_error=ledger.SOURCE_WAIT_EXCEEDED
-    )
+        status=PendingAction.Status.HELD, last_error__in=ledger.SOURCE_WAIT_HELD
+    )  # past the limit, or held at its first look with no receipt source (owner decision 2026-12-18)
     return {
         "held_source_wait_exceeded": exceeded.count(),
+        "held_source_unavailable": exceeded.filter(
+            last_error=ledger.SOURCE_UNAVAILABLE
+        ).count(),
         "held_source_wait_exceeded_by_kind": dict(
             sorted(Counter(exceeded.values_list("kind", flat=True)).items())
         ),

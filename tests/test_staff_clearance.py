@@ -47,6 +47,9 @@ def _released_for_approval(pv, monkeypatch, *, receipts_required):
     assert release()["released"] == 1
     if receipts_required:
         monkeypatch.setattr(guard, "_isolated_recipient", lambda aliases: False)
+        # A receipt directory exists and holds nothing for this scope yet: the absence is late, not permanent (with no
+        # directory at all the row is held at its first look as `source_unavailable`, the test below).
+        monkeypatch.setattr(guard, "receipt_source_present", lambda: True)
     return app, request_of(app)
 
 
@@ -732,3 +735,39 @@ def test_dy7118_another_cases_approval_event_never_satisfies_a_checklist_record(
         app, "provisioning_approved", {"request": ref}, "user:0", actor_type="staff"
     )
     assert guard.problem(app, "provision_checklist_create", input_ref=ref) == ""
+
+
+def test_dy7118_a_row_with_no_receipt_source_is_held_at_the_first_look_and_shown_as_held(
+    pv, monkeypatch
+):
+    """Owner decision 2026-12-18: with no receipt directory nothing can publish a receipt, so the create row is held at
+    its first look (never waited on for hours), the screen says it is held for an authorized release, and no mailbox
+    is created."""
+    from workflow import ledger
+    from workflow import onboarding_guard as guard
+
+    app, request = _released_for_approval(pv, monkeypatch, receipts_required=True)
+    monkeypatch.setattr(guard, "receipt_source_present", lambda: False)
+    client, act, screen = _staff_client(pv, app)
+    form = {
+        "action": "approve",
+        "request": str(request.public_id),
+        "digest": request.approval_digest,
+    }
+    assert client.post(act, form).status_code == 302
+    action = PendingAction.objects.get(
+        kind=core.CREATE, input_ref=str(request.public_id)
+    )
+    run_worker()
+    action.refresh_from_db()
+    assert (action.status, action.last_error, action.attempts) == (
+        "held",
+        ledger.SOURCE_UNAVAILABLE,
+        0,
+    )
+    assert _creates() == []
+    page = client.get(screen).content.decode()
+    assert "held until an authorized release by the owner" in page
+    assert "did not clear within the wait limit" in page
+    request.refresh_from_db()
+    assert request.status == "approved"

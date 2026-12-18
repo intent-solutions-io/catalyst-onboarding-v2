@@ -3784,7 +3784,7 @@ P6_SUPPORTING = {
         "test_parity_mxroute::test_a289_bob_resumes_only_in_link_mode_and_refuses_every_other_mode",
         "test_staff_roles::test_a289_the_decision_record_names_the_standing_backfill_and_slice_n",
     ],
-    "9kg.111.1 (owner-2026-12-18-catalyst-temporary-v2-history-mode) a time-limited V2-records mode lets a V2-native case pass the onboarding guard on V2's own records, while imported cases, adoption and imported-assessment effects, members (superseded records included), repeat submissions, identity conflicts, address changes, pauses and the restore hold, hard bounces, withdrawn, closed, declined, lapsed and held cases, the operator hold and the dispatch sites' duplicate checks keep their refusals or waits; staff-approved replies keep member service but not a withdrawn case or the restore hold; the mode reverts to the seven-source policy at its last day and is recorded by health and the release readback": [
+    "9kg.111.1 (owner-2026-12-18-catalyst-temporary-v2-history-mode) a time-limited V2-records mode lets a V2-native case pass the onboarding guard on V2's own records, while imported cases, adoption and imported-assessment effects, closing notices outside their own stage, invitations with a superseded agreement or any address change, rows held at the source-wait limit (released by the guard's own answer only for a native case), members (superseded records included), repeat submissions, identity conflicts, address changes, pauses and the restore hold, hard bounces, withdrawn, closed, declined, lapsed and held cases, the operator hold and the dispatch sites' duplicate checks keep their refusals or waits; staff-approved replies keep member service but not a withdrawn case or the restore hold; the mode reverts to the seven-source policy at its last day and is recorded by health and the release readback": [
         "test_v2_records_mode::test_9kg1111_a_new_v2_native_applicant_clears_and_the_default_still_needs_the_receipt",
         "test_or04_rollout::test_9kg1111_fail_closed_with_the_v2_records_mode_reports_guarded_completions_and_refuses_them_without_it",
         "test_v2_records_mode::test_9kg1111_a_held_effect_of_a_native_case_clears_in_the_mode_only",
@@ -3806,6 +3806,8 @@ P6_SUPPORTING = {
         "test_v2_records_mode::test_9kg1111_a_paused_case_and_a_hard_bounce_wait_in_the_mode",
         "test_v2_records_mode::test_9kg1111_an_open_staff_item_holds_the_first_question_only",
         "test_v2_records_mode::test_9kg1111_a_declined_lapsed_or_held_case_takes_only_its_own_closing_notice",
+        "test_v2_records_mode::test_9kg1111_a_closing_notice_is_sent_only_while_its_own_stage_stands",
+        "test_v2_records_mode::test_9kg1111_an_address_change_to_an_invitees_address_is_prior_participation_in_any_state",
         "test_v2_records_mode::test_9kg1111_an_invitee_passes_on_the_local_checks_in_the_mode_and_waits_without_it",
         "test_v2_records_mode::test_9kg1111_the_mode_ends_with_its_last_day_and_the_guard_reverts_to_seven_sources",
         "test_v2_records_mode::test_9kg1111_an_unusable_date_or_reference_is_not_the_mode",
@@ -3829,9 +3831,24 @@ P6_SUPPORTING = {
         "test_v2_records_mode::test_9kg1111_without_the_mode_the_same_question_waits_and_sends_nothing",
         "test_v2_records_mode::test_9kg1111_a_retried_provider_step_makes_no_second_envelope_in_the_mode",
         "test_v2_records_mode::test_9kg1111_positive_control_a_valid_published_receipt_still_clears_with_the_mode_off",
+        "test_v2_records_mode::test_9kg1111_an_invitee_with_a_superseded_agreement_is_prior_participation_and_the_restore_hold_waits",
+        "test_v2_records_mode::test_9kg1111_a_native_row_held_at_the_wait_limit_is_released_once_the_cause_clears",
+        "test_v2_records_mode::test_9kg1111_an_imported_row_and_an_ended_native_row_are_not_released_in_the_mode",
         "test_release_readback::test_9kg1111_fence_records_the_history_mode_the_guard_will_run_in",
         "test_release_package::test_dy7166_the_activation_option_reads_the_three_value_kinds",
         "test_release_package::test_dy7166_an_activation_must_be_a_fence_check_rollout_judges_with_its_type",
+    ],
+    "9kg.111.1 (owner-2026-12-18-catalyst-remove-72h-history-wait) the history evidence wait no longer gates an exception: an eligible native applicant proceeds at once; a transient absence backs off and recovers; a required receipt with no receipt source is held at its first look and owned at once; a wait on an owned condition never takes the limit; a previously held native row resumes through Bob's sweep; an identity conflict and a withdrawn case are never resumed; no duplicate effect across hold, release and resume": [
+        "test_v2_records_mode::test_9kg1111_an_eligible_native_applicant_proceeds_at_once_with_no_wait_row",
+        "test_v2_records_mode::test_9kg1111_a_transient_absence_backs_off_and_recovers_when_the_receipt_appears",
+        "test_v2_records_mode::test_9kg1111_an_unavailable_receipt_source_is_held_and_owned_at_the_first_look_and_resumes_once",
+        "test_v2_records_mode::test_9kg1111_a_condition_wait_never_takes_the_limit_and_resumes_when_the_condition_clears",
+        "test_v2_records_mode::test_9kg1111_a_previously_held_native_row_resumes_through_bobs_sweep_and_sends_once",
+        "test_v2_records_mode::test_9kg1111_an_unresolved_identity_conflict_and_a_withdrawn_case_are_never_resumed",
+        "test_v2_records_mode::test_9kg1111_a_wait_names_its_cause_from_the_record_that_holds_it",
+        "test_source_waits::test_a_wait_on_an_owned_condition_never_takes_the_limit_and_a_transient_one_does",
+        "test_source_waits::test_a_wait_with_no_receipt_source_is_held_at_the_first_look_and_never_done",
+        "test_staff_clearance::test_dy7118_a_row_with_no_receipt_source_is_held_at_the_first_look_and_shown_as_held",
     ],
 }
 

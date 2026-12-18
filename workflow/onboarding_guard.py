@@ -76,6 +76,9 @@ AFTER_CREATE = CREDENTIAL_EFFECTS | {"provision_activate", "initial_welcome"}
 # applicant (discovered) or to a member or later case (held). Both keep the same checks.
 ROUTED = {ApprovedMessage.Kind.STAFF_MESSAGE: (SERVICE_REPLY, MEMBER_SERVICE_REPLY)}
 
+NOTICE_STAGE = {notice: stage for stage, notice in CLOSING_NOTICE.items()}
+NOTICE_STAGE_MOVED = "onboarding_notice_stage_moved"
+
 
 def registered(effect):
     return effect in ROUTED or category(effect) is not None
@@ -484,6 +487,9 @@ def _v2_records_disposition(application, effect, scope, aliases, *, service_repl
         return CASE_ENDED
     if hold_active():
         return INVALID
+    if effect in NOTICE_STAGE and stage != NOTICE_STAGE[effect]:
+        # A closing notice belongs to its own stage: one queued before the case was reopened or moved is moot.
+        return NOTICE_STAGE_MOVED
     if (
         scope.get("blocked")
         or (
@@ -548,7 +554,16 @@ def invitation_problem(key, mail):
     if _isolated_recipient([key]):
         return ""
     if v2_records_in_force():
-        # An invitee has no first-generation case here: the local checks above are V2's own records.
+        # An invitee has no first-generation case here: V2's own records are the check. As for a case, an agreement on
+        # file (superseded included) or an address change of any state to this address is prior participation, and the
+        # restore hold waits.
+        if (
+            MemberAgreementOnFile.objects.filter(email_key=key).exists()
+            or AddressChange.objects.filter(new_address__iexact=key).exists()
+        ):
+            return "onboarding_prior_application"
+        if _restore_hold():
+            return HISTORY
         return INVALID if hold_active() else ""
     return independent_disposition(
         {
@@ -574,13 +589,69 @@ def before_dispatch(application, effect, *, input_ref, claim, service_digest="")
         claim=claim,
         service_digest=service_digest,
     )
-    return undispatched_disposition(reason)
+    return undispatched_disposition(reason, application, effect)
 
 
-def undispatched_disposition(reason):
+def undispatched_disposition(reason, application=None, effect=None):
     if reason == HISTORY:
-        raise ledger.AwaitingSourceEvidence(reason)
+        raise ledger.AwaitingSourceEvidence(reason, wait_cause(application, effect))
     return reason
+
+
+def mode_disposition(application, effect, *, input_ref, claim=None):
+    """The guard's own answer for a V2-native case's eligible effect under the owner's V2-records mode, asked read-only by
+    bbl.12's release (no dispatch follows from it: the released row is re-guarded by the worker under its own claim)."""
+    return problem(application, effect, input_ref=input_ref, claim=claim)
+
+
+def receipt_source_present() -> bool:
+    """Whether the receipt directory exists at all. Absent (the first release mounts none) means no publisher can ever
+    supply a receipt, so a wait for one is not a wait that time resolves. Anything that exists but cannot be read or
+    trusted is not absent: the lookup itself refuses it (INVALID)."""
+    try:
+        os.close(os.open(DIRECTORY, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW))
+    except FileNotFoundError, NotADirectoryError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def _owned_condition(application) -> bool:
+    """A case-level condition that has its own record and clears by itself: a held stage, the restore hold, an
+    automation pause, an open staff item (a hard bounce included) or the case's own pending address change. A blocked
+    or unresolved scope, a pending withdrawal and a settled address change have no record that clears them."""
+    from correspondence.staff_items import hard_bounce_open, holding_items
+
+    return bool(
+        application.stage == Stage.ON_HOLD
+        or _restore_hold()
+        or AutomationPause.objects.filter(
+            subject_type="application", subject_id=application.public_ref
+        ).exists()
+        or hard_bounce_open(application)
+        or holding_items(application).exists()
+        or AddressChange.objects.filter(
+            application=application, state=AddressChange.State.PENDING
+        ).exists()
+    )
+
+
+def wait_cause(application, effect) -> str:
+    """Why a wait for history evidence waits (owner decision 2026-12-18), asked after the guard answered HISTORY.
+
+    A V2-native case under the owner's V2-records mode needs no receipt: it waits on a case-level condition, which is a
+    CONDITION when that condition has its own record and TRANSIENT when it has none (it then ends at the limit with an
+    owned exception, never an unowned wait). A case that needs a receipt waits on one: UNAVAILABLE when there is no
+    receipt directory for anything to publish into, TRANSIENT when there is one and the receipt has not come yet."""
+    if (
+        application is not None
+        and v2_records_in_force()
+        and effect in V2_RECORDS_ELIGIBLE
+        and v2_native(application)
+    ):
+        return ledger.CONDITION if _owned_condition(application) else ledger.TRANSIENT
+    return ledger.TRANSIENT if receipt_source_present() else ledger.UNAVAILABLE
 
 
 def problem(
