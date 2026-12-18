@@ -1136,9 +1136,11 @@ if not (
     )
 # bbl.12 (owner decision 2026-12-10): a row held at the source-wait limit has Bob as its owner. Bob releases it when the guard's
 # read-only receipt lookup finds a receipt. The case is handed to the owner only when a release is refused for any other reason,
-# or when the row has stayed held this many seconds (counted from the hold, the database clock). Seven days by default.
+# or when the row has stayed held this many seconds (counted from the hold, the database clock). One hour by default
+# (owner-2026-12-18-catalyst-remove-72h-history-wait, was seven days): Bob gets his sweeps to reconcile the row, and one he
+# could not release is then handed to the owner as an actionable item instead of after a further week.
 CATALYST_HELD_WAIT_ESCALATE_SECONDS = number(
-    "CATALYST_HELD_WAIT_ESCALATE_SECONDS", str(7 * 86400)
+    "CATALYST_HELD_WAIT_ESCALATE_SECONDS", str(3600)
 )
 
 # bgl.14 (034 rows 42 and 43; owner answer of 2026-10-31, which reverses D-08 on activation): the Twenty projection. Off

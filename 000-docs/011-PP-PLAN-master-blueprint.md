@@ -548,6 +548,7 @@ operate. Document 009 §§2.1–2.2 controls proof and future decision recording
 | Dec 16–17 · `owner-2026-12-16-catalyst-release`, Beads 9kg.111, 9kg.112, bbl.14 | **Recorded in Beads, not independently verified in this review.** Conditional production go bound to the exact qualified revision through the release-approval mechanism; the Builder 8 model-purpose approval under an exact-diff condition; approval of the content of the link welcome wording. | The go is not a deployment. It lists mandatory prerequisites and is the `owner_approval_ref` of the rollout evidence. Builder 8 is recorded in the deploy window only if the terms differ by exactly the reviewed fields. The wording approval covers content; the exact version is still published as a draft and approved with `approve_template_version` (038 §9, gate b). |
 | Dec 18 · `owner-2026-12-18-catalyst-production-first`, 032 §4, PR #340 | **Recorded** owner decision: deploy and operate the reviewed release before independent recovery is proven. Recovery and custody verification, journal receiver commissioning, off-host journal shipping and the production restore drill are deferred to the 2027-01-15 milestone. The owner accepts the residual risk. One deployment may proceed without a restore-drill receipt. | Supersedes the recovery sequencing of the Dec 16 go and the journal-shipping and restore-drill criteria in §5. Authorizes no production action: the deploy needs its own go. The deferred items are not complete, the exception is single use and host-recorded, and every later release needs the drill receipt. |
 | Dec 18 · `owner-2026-12-18-catalyst-temporary-v2-history-mode`, Bead 9kg.111.1 | **Recorded** owner decision approving a temporary V2-records mode: V2-native applicants pass the onboarding guard on V2's own records; imported cases keep the seven-source requirement. It amends the Dec 6 duplicate-onboarding rule and the Dec 10 decision against interim deactivation within that scope. The owner accepts the residual risk of incomplete cross-generation coverage for V2-native applicants. | See "Owner decision on a temporary V2-records mode" below. Time-limited (outside expiry 2027-01-15), no automatic extension, seven-source policy the default. Authorizes no production action by itself. |
+| Dec 18 · `owner-2026-12-18-catalyst-remove-72h-history-wait`, Bead 9kg.111.1 | **Recorded** supplement: the 72-hour history-evidence wait no longer gates exception handling; waits are classified by cause (owned case condition, unavailable dependency, transient failure), and held eligible rows resume through the existing release sweep. | See the supplement under "Owner decision on a temporary V2-records mode" below. Applicant response, legal notice, agreement expiry and reminder periods unchanged. |
 
 **Evidence limits.** A dated entry can verify one permission and leave another missing. For the historical
 review, 042/084 used fifteen top-level project Claude sessions with October and December entries. A03
@@ -1090,3 +1091,24 @@ first guarded release runs with no receipt mount and so has nowhere to place the
 mode lapses by itself at the end of its date, and nothing extends it. `catalyst_health` pages seven days before the end
 and again if the mode has lapsed, so the reversion to the seven-source policy is never silent. Commissioning the sources
 (`141`) retires it earlier. It authorizes no production action: the deploy keeps its own owner go.
+
+**Supplement `owner-2026-12-18-catalyst-remove-72h-history-wait` (same day).** The 72-hour onboarding-history evidence
+wait is no longer the gate to exception handling. An eligible V2-native applicant proceeds as soon as the deterministic
+checks pass. Every remaining wait is classified by its cause:
+
+- **A case condition with an owner** (a pause, a hold stage, the restore hold, an open staff item, an open hard bounce,
+  a pending address change of the case or a held scope): the row looks again on the existing capped backoff and never
+  takes the time-limit hold. It resumes by itself when the condition clears.
+- **A dependency that cannot arrive by itself** (a receipt is required and no receipt directory exists, as in the first
+  fail-closed release): the row is held on its first look, and the owned exception opens at once, with the reason and
+  the action that resolves it (publishing the history receipt through the `dy7.9` exporters, or an owner decision on the
+  case).
+- **A transient failure** (the directory exists but the receipt is absent or unreadable): bounded retries on the
+  existing backoff. The default limit drops from 72 hours to 6 hours. At the limit the row is held and Bob owns it at
+  once; one he cannot release within an hour goes to the owner as an actionable item (was seven days).
+
+Bob's existing release sweep re-evaluates held rows and resumes them through the existing ledger once the cause
+resolves. For a V2-native row under the mode, that is the guard's own answer. The owner's release command stays
+dry-run first and idempotent. Elapsed time or a missing record never releases an imported case, an identity conflict
+or a withdrawn case. The supplement does not change applicant response periods, legal notice periods, agreement
+expiry or reminder schedules.
