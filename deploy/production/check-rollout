@@ -493,6 +493,17 @@ def baseline_empty_journal(baseline):
     return isinstance(anchor, dict) and anchor.get("seq") == 0 and anchor.get("hash") == GENESIS_HASH
 
 
+def holds_every_guarded_effect(ev):
+    """9kg.111.1: whether the guard holds every guarded effect in this release. Fail-closed mounts no receipt, so the
+    guard clears nothing on receipts; unless the evidence approves the owner's temporary V2-records mode
+    (CATALYST_ONBOARDING_HISTORY_MODE "v2_records", which judge_fence has already compared with the running value), in
+    which case the guard clears an eligible V2-native case on V2's own records and its guarded effects are reported,
+    as in the signed mode, not refused."""
+    approved = ev.get("activations_approved") if isinstance(ev.get("activations_approved"), dict) else {}
+    return (ev.get("publication_mode") == "fail_closed"
+            and approved.get("CATALYST_ONBOARDING_HISTORY_MODE") != "v2_records")
+
+
 def judge_effect_evidence(ev, evidence):
     """dy7.16.3: a guarded applicant-facing effect leaves evidence before and besides a finished ledger row: a message row
     still `sending`, a Documenso or mailbox attempt, a countersignature claim, a credential series that moved past being
@@ -523,7 +534,7 @@ def judge_effect_evidence(ev, evidence):
     approved = ev.get("activations_approved") if isinstance(ev.get("activations_approved"), dict) else {}
     if journal["community_grants"] and approved.get("CATALYST_COMMUNITY_GRANTS_ENABLED") is not True:
         bad("community_grant_journalled_since_the_fence")
-    if ev.get("publication_mode") != "fail_closed":
+    if not holds_every_guarded_effect(ev):
         return
     for name, code in (
         ("outbound_message", "guarded_outbound_message_since_the_fence"),
@@ -552,7 +563,7 @@ def judge_since_fence(ev, effects, baseline):
     else:
         print(delta_line("observed completed since the fence", done))
         print(delta_line("observed failed since the fence", failed))
-        if ev.get("publication_mode") == "fail_closed":
+        if holds_every_guarded_effect(ev):
             # No receipt exists in this mode: a guarded effect that finished at all got past a guard that must hold it.
             if any(done["guarded"].values()):
                 bad("guarded_effect_completed_since_the_fence")

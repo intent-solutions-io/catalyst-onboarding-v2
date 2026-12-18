@@ -3786,6 +3786,7 @@ P6_SUPPORTING = {
     ],
     "9kg.111.1 (owner-2026-12-18-catalyst-temporary-v2-history-mode) a time-limited V2-records mode lets a V2-native case pass the onboarding guard on V2's own records, while imported cases, adoption and imported-assessment effects, members (superseded records included), repeat submissions, identity conflicts, address changes, pauses and the restore hold, hard bounces, withdrawn, closed, declined, lapsed and held cases, the operator hold and the dispatch sites' duplicate checks keep their refusals or waits; staff-approved replies keep member service but not a withdrawn case or the restore hold; the mode reverts to the seven-source policy at its last day and is recorded by health and the release readback": [
         "test_v2_records_mode::test_9kg1111_a_new_v2_native_applicant_clears_and_the_default_still_needs_the_receipt",
+        "test_or04_rollout::test_9kg1111_fail_closed_with_the_v2_records_mode_reports_guarded_completions_and_refuses_them_without_it",
         "test_v2_records_mode::test_9kg1111_a_held_effect_of_a_native_case_clears_in_the_mode_only",
         "test_v2_records_mode::test_9kg1111_adoption_and_imported_assessment_effects_keep_the_receipt_in_the_mode",
         "test_v2_records_mode::test_9kg1111_the_eligible_effects_are_every_discovered_and_held_effect_but_four",

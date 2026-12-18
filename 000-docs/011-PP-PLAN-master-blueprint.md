@@ -1071,11 +1071,12 @@ temporary residual risk of incomplete cross-generation coverage for otherwise el
 
 **What stays.** Every deterministic protection in the guard runs before the mode is consulted: identity and alias
 checks, another application or confirmed address change on the same address, membership and agreements on file, prior
-mailbox ownership and provisioning evidence, the new-mailbox and agreement-writer checks, held and blocked scopes, the
-operator's immediate hold, and duplicate suppression at each dispatch site. A V2-native application alone does not
+mailbox ownership and provisioning evidence, the new-mailbox and agreement-writer checks, held and blocked scopes, case pauses and the restore hold, and
+duplicate suppression at each dispatch site. A V2-native application alone does not
 establish that the person never took part before: any agreement on file for the address holds the case, and a
 withdrawn or closed case takes no onboarding effect (`onboarding_case_ended`). Staff-approved, content-bound service
-replies and invitations pass on their existing local checks, so member service is not interrupted. Imported cases,
+replies and invitations pass on their existing local checks, so member service is not interrupted; a service reply to a
+withdrawn case is still refused and the restore hold still stops it. Imported cases,
 historical member adoption, imported-assessment effects and web password redemption keep the seven-source requirement.
 
 **Residual gap the owner accepted.** First-generation rows that were never attached to a case were imported without
@@ -1084,7 +1085,8 @@ their identity columns, so V2 cannot match an applicant against them. Only the e
 **Bounds.** The mode is explicit (`CATALYST_ONBOARDING_HISTORY_MODE=v2_records` in the digest-bound parity profile, with
 an end date and the decision reference), observable (`catalyst_health` reports it, the release readback records the effective mode, and a lapsed mode reads
 `seven_sources`),
-reversible (remove it and recreate web and worker) and time-limited: the code refuses an end date after 2027-01-15, the
+reversible (remove it and recreate web and worker; that is also the stop for every V2-native clearance, because the
+first guarded release runs with no receipt mount and so has nowhere to place the operator's immediate hold) and time-limited: the code refuses an end date after 2027-01-15, the
 mode lapses by itself at the end of its date, and nothing extends it. `catalyst_health` pages seven days before the end
 and again if the mode has lapsed, so the reversion to the seven-source policy is never silent. Commissioning the sources
 (`141`) retires it earlier. It authorizes no production action: the deploy keeps its own owner go.

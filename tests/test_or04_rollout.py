@@ -175,6 +175,23 @@ def test_dy7163_signed_mode_reports_guarded_effect_evidence_without_refusing_it(
         assert line in result.stdout, line
 
 
+def test_9kg1111_fail_closed_with_the_v2_records_mode_reports_guarded_completions_and_refuses_them_without_it(
+    world,
+):
+    """Fail-closed mounts no receipt. With the owner's V2-records mode approved in the evidence and running, the guard
+    clears V2-native cases on V2's own records, so their guarded effects are reported; the same facts without the
+    approval are a guarded effect that got past a guard that must hold it (fault `guarded_effect_completed`)."""
+    problems, result = rehearsal.control(
+        world, "v2_records_guarded_completion_in_fail_closed"
+    )
+    assert problems == [], problems
+    assert (
+        "observed journal sends begun since the fence: exempt=0 guarded=2"
+        in result.stdout
+    )
+    # The same completion without the approval is the fault `guarded_effect_completed` (refused above).
+
+
 @pytest.mark.parametrize(
     "variation", ["approved_community_grant", "approved_community_grant_signed"]
 )
