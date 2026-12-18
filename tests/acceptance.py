@@ -3681,6 +3681,7 @@ P6_SUPPORTING = {
         "test_release_package::test_owner_2026_12_18_the_exception_may_end_exactly_at_the_window_end",
         "test_release_package::test_owner_2026_12_18_an_invalid_exception_is_refused_and_nothing_is_written",
         "test_release_package::test_owner_2026_12_18_one_second_past_the_window_end_is_refused",
+        "test_release_package::test_owner_2026_12_18_an_exception_already_expired_inside_the_window_is_refused",
         "test_release_package::test_owner_2026_12_18_verify_applies_the_same_rules_to_sealed_evidence",
         "test_release_package::test_owner_2026_12_18_the_command_line_takes_both_options_or_neither",
         "test_or04_rollout::test_owner_2026_12_18_a_missing_drill_receipt_is_accepted_under_a_valid_exception_with_one_plain_line",

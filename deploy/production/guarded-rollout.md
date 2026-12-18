@@ -216,7 +216,7 @@ across all sources and, above zero, the reconciliation `ref`); `anomaly_allow_li
 (health codes such as `part.code` the owner accepts for this deploy). The owner
 approves the allow-list at deploy time.
 
-## Owner exception for a missing restore-drill receipt
+## Owner exception for a missing or stale restore-drill receipt
 
 The preflight refuses with `restore_drill_receipt_stale_or_missing` unless the host holds a fresh restore-drill
 receipt. That stays the rule for every release. Owner decision `owner-2026-12-18-catalyst-production-first` allows one

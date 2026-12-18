@@ -102,9 +102,13 @@ def parse_activation(text):
     raise ValueError
 
 
-def restore_drill_exception_valid(exception, drill_ref, window_start, window_end):
+def restore_drill_exception_valid(
+    exception, drill_ref, window_start, window_end, now=None
+):
     """An exception object (exactly owner_ref and expires_at) whose reference is the restore-drill reference and whose
-    expiry falls after the window start and at or before the window end (the times as text)."""
+    expiry falls after the window start, after now (it has not already expired) and at or before the window end (the
+    times as text)."""
+    now = now or datetime.now(timezone.utc)
     if not (
         isinstance(exception, dict) and set(exception) == {"owner_ref", "expires_at"}
     ):
@@ -123,6 +127,7 @@ def restore_drill_exception_valid(exception, drill_ref, window_start, window_end
         and start
         and end
         and start < expires <= end
+        and now < expires
     )
 
 
@@ -239,6 +244,7 @@ def evidence_from(values, known, now=None):
                 values.get("restore_drill_ref"),
                 values.get("window_start"),
                 values.get("window_end"),
+                now,
             ),
         )
     if problems:

@@ -1431,6 +1431,22 @@ def test_owner_2026_12_18_an_invalid_exception_is_refused_and_nothing_is_written
     assert not (out / "release" / "MANIFEST.sha256").exists()
 
 
+def test_owner_2026_12_18_an_exception_already_expired_inside_the_window_is_refused(
+    built,
+):
+    out, commit, _ = built
+    values = inputs(commit=commit)
+    start = datetime.strptime(values["window_start"], helper.TIME)
+    expired = exception_inputs(
+        restore_drill_exception_expires=(start + timedelta(minutes=30)).strftime(
+            helper.TIME
+        )
+    )
+    with pytest.raises(builder.Refusal, match="evidence_restore_drill_exception"):
+        seal_values(out, {**values, **expired})
+    assert not (out / "release" / "rollout-evidence.json").exists()
+
+
 def test_owner_2026_12_18_one_second_past_the_window_end_is_refused(built):
     out, commit, _ = built
     values = inputs(commit=commit)
