@@ -625,6 +625,13 @@ def _drill_exception_with_a_stale_backup(w):
     w.backup_receipt(hours=30)
 
 
+def _drill_exception_uses(w, record):
+    """The host's record of deploys that already used an owner exception (single use per reference)."""
+    _drill_exception(w)
+    path = w.wrapper / "restore-drill-exception-uses.json"
+    path.write_text(record if isinstance(record, str) else json.dumps(record))
+
+
 def _change_df(source=None, avail=None):
     return lambda w: w.host.joinpath("df").write_text(
         f"Filesystem 1B-blocks Avail\n{source or '/dev/fixture0'} {avail or 9999999999}\n"
@@ -978,6 +985,18 @@ FAULTS = {
         "preflight",
         "recovery_receipt_stale_or_missing",
         _drill_exception_with_a_stale_backup,
+    ),
+    "drill_exception_already_used_by_another_deploy": Fault(
+        "preflight",
+        "restore_drill_exception_already_used",
+        lambda w: _drill_exception_uses(
+            w, {w.evidence["restore_drill_ref"]: "an-earlier-release"}
+        ),
+    ),
+    "drill_exception_use_record_unreadable": Fault(
+        "preflight",
+        "restore_drill_exception_record_unreadable",
+        lambda w: _drill_exception_uses(w, "{not json"),
     ),
     "signed_directory_held": Fault(
         "preflight",
@@ -1682,6 +1701,9 @@ CONTROLS = {
     "restore_drill_exception_accepted": _drill_exception,
     "restore_drill_receipt_present_with_an_exception": lambda w: _drill_exception(
         w, stale=False
+    ),
+    "restore_drill_exception_rerun_by_the_same_deploy": lambda w: _drill_exception_uses(
+        w, {w.evidence["restore_drill_ref"]: DEPLOY_ID}
     ),
     "approved_activation": _approved_activation,
     "accepted_uncertain_reconciliation": _accepted_uncertain,

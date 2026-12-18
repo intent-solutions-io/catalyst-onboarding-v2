@@ -3676,7 +3676,7 @@ P6_SUPPORTING = {
         "test_or04_rollout::test_production_rollout_holds_at_each_failure",
         "test_or04_rollout::test_production_rollout_completes_under_each_approved_variation",
     ],
-    "owner-2026-12-18-catalyst-production-first one deployment may proceed past a missing restore-drill receipt only under a recorded exception that is bound to the deployment through the sealed evidence and the manifest digest, names the restore-drill reference, expires at or before the window end and covers nothing else (the recovery receipt and every other check still refuse, and a release without the exception needs the receipt as before)": [
+    "owner-2026-12-18-catalyst-production-first one deployment may proceed past a missing restore-drill receipt only under a recorded exception that is bound to the deployment through the sealed evidence and the manifest digest, names the restore-drill reference, expires at or before the window end and is refused for any later deploy that names the same reference (a host record of uses), covers nothing else (the recovery receipt and every other check still refuse, and a release without the exception needs the receipt as before)": [
         "test_release_package::test_owner_2026_12_18_an_exception_is_recorded_in_the_sealed_evidence_and_shown_for_review",
         "test_release_package::test_owner_2026_12_18_the_exception_may_end_exactly_at_the_window_end",
         "test_release_package::test_owner_2026_12_18_an_invalid_exception_is_refused_and_nothing_is_written",
@@ -3689,6 +3689,9 @@ P6_SUPPORTING = {
         "test_or04_rollout::test_owner_2026_12_18_the_default_is_unchanged_without_an_exception",
         "test_or04_rollout::test_owner_2026_12_18_the_exception_does_not_excuse_the_backup_receipt",
         "test_or04_rollout::test_owner_2026_12_18_an_expired_overlong_or_malformed_exception_is_refused",
+        "test_or04_rollout::test_owner_2026_12_18_an_accepted_exception_is_recorded_against_this_deploy",
+        "test_or04_rollout::test_owner_2026_12_18_a_rerun_by_the_same_deploy_is_accepted",
+        "test_or04_rollout::test_owner_2026_12_18_an_exception_is_good_for_one_deployment_only",
         "test_or04_rollout::test_production_rollout_holds_at_each_failure",
         "test_or04_rollout::test_production_rollout_completes_under_each_approved_variation",
     ],

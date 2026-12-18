@@ -243,6 +243,14 @@ the standard requirement still applies to every other release`. Any other shape 
 `evidence_restore_drill_exception`, and an expired or overlong exception leaves the original refusal in place. When
 a fresh receipt exists the exception changes nothing.
 
+**Single use.** The digest only proves the sealed file is unchanged, so it cannot stop the same exception being
+sealed into a second release. When the preflight passes under an exception, `check-rollout` records the reference
+and the deploy id in `restore-drill-exception-uses.json` in the deploy wrapper's state directory, which outlives the
+release. A later deploy whose evidence names a recorded reference is refused with
+`restore_drill_exception_already_used`; re-running the preflight for the deploy that used it is accepted. An
+unreadable record is refused with `restore_drill_exception_record_unreadable`. A new exception needs a new owner
+reference.
+
 **What does not change.** The default is unchanged: a release without the exception needs the receipt. The health
 timer's `restore_drill.overdue` finding keeps reporting while the receipt is missing, so the gap stays visible. The
 exception does not close the deferred recovery work.

@@ -649,9 +649,9 @@ finished. The risk is not closed by this decision and stays open until the defer
 **The only release-gate change.** A production restore-drill receipt cannot honestly exist until the off-host journal
 copy does, because a production restore needs the shipped copy. The guarded rollout therefore accepts one deployment
 without that receipt when its sealed evidence carries `restore_drill_exception`, described in the
-[owner exception section of the guarded rollout runbook](../deploy/production/guarded-rollout.md#owner-exception-for-a-missing-restore-drill-receipt).
+[owner exception section of the guarded rollout runbook](../deploy/production/guarded-rollout.md#owner-exception-for-a-missing-or-stale-restore-drill-receipt).
 The exception covers the drill receipt only. It is bound to one deployment through the evidence and the manifest digest,
-and it expires at or before the end of that deployment's window. The recovery (backup) receipt stays mandatory.
+the host records each accepted use and refuses the same reference for any other deploy, and it expires at or before the end of that deployment's window. The recovery (backup) receipt stays mandatory.
 
 **Every later release requires the drill receipt again.** The standard requirement is the default and is unchanged for
 every other release.

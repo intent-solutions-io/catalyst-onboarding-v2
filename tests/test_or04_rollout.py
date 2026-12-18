@@ -665,3 +665,42 @@ def test_owner_2026_12_18_an_expired_overlong_or_malformed_exception_is_refused(
     assert result.returncode != 0 and result.events == []
     assert code in result.stderr
     assert "restore-drill receipt missing: accepted" not in result.stdout
+
+
+def test_owner_2026_12_18_an_accepted_exception_is_recorded_against_this_deploy(world):
+    problems, _ = rehearsal.control(world, "restore_drill_exception_accepted")
+    assert problems == [], problems
+    record = world.wrapper / "restore-drill-exception-uses.json"
+    assert json.loads(record.read_text()) == {
+        world.evidence["restore_drill_ref"]: rehearsal.DEPLOY_ID
+    }
+
+
+def test_owner_2026_12_18_a_rerun_by_the_same_deploy_is_accepted(world):
+    problems, result = rehearsal.control(
+        world, "restore_drill_exception_rerun_by_the_same_deploy"
+    )
+    assert problems == [], problems
+    assert "restore-drill receipt missing: accepted" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("fault", "code"),
+    [
+        (
+            "drill_exception_already_used_by_another_deploy",
+            "restore_drill_exception_already_used",
+        ),
+        (
+            "drill_exception_use_record_unreadable",
+            "restore_drill_exception_record_unreadable",
+        ),
+    ],
+)
+def test_owner_2026_12_18_an_exception_is_good_for_one_deployment_only(
+    world, fault, code
+):
+    result = world.run_fault(fault)
+    assert result.returncode != 0 and result.events == []
+    assert code in result.stderr
+    assert "restore-drill receipt missing: accepted" not in result.stdout
