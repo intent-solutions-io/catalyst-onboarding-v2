@@ -103,7 +103,7 @@ nine days of applying.
 
 The value waiting on main is concrete:
 
-- an end to emailing plaintext passwords (bbl.14);
+- an end to emailing plaintext passwords (bbl.14), after a 48-hour soak, a canary and a separate mode flip;
 - the fixes that stop onboarding mail reaching applicants who withdrew outside the mailbox (#312, #313);
 - Bob clearing moot staff items and running owner-approved repairs without the owner (039 slices K–N);
 - a duplicate-onboarding guard;
@@ -308,9 +308,11 @@ evidence is synthetic only (report 132 gates 13–17 were blocked as of 2026-12-
 
 Read-only code assessment of `579255f`. The full table is in the bead `catalyst-v2-dy7.15.2`. Summary:
 
-- **Clock.** Almost every timestamp is `db_default=Now()`, which is the PostgreSQL transaction start time, not the
-  event time. Rows written in one transaction share a time, so ordering needs the row id. The worker commits after the
-  provider call, so recorded times trail the real effect by an unmeasured gap.
+- **Clock.** Almost every timestamp defaults to the database's `statement_timestamp()` (pinned by
+  `tests/test_data_model.py::test_timestamps_default_to_the_database_clock`). That is the start time of the SQL
+  statement that wrote the row, not the event time. Rows written by one statement share a time, so ordering keeps the
+  row id as the tie-breaker. The worker commits after the provider call, so recorded times trail the real effect by an
+  unmeasured gap.
 - **Reliable, append-only histories:** submission versions; contact adoption; stage transitions (`ApplicationEvent`
   with from, to, actor type and reference); qualification decisions; document custody and access; staff-item
   resolutions; staff role grants; pause and resume events; one-time reveal; activation.
@@ -540,8 +542,9 @@ so after it an image-only rollback will not be possible.
 **Recommended next three objectives:**
 
 1. **Decide the guard gap, then ship one guarded release of main** (owner decision, then bead `catalyst-v2-9kg.111`).
-   This ends the plaintext-password practice, deploys the withdrawal fixes and Bob's resolver and backfills, and
-   replaces a 106-commit gap with a working release path. My recommendation is option (a): a time-limited v2-records
+   This deploys the withdrawal fixes, Bob's resolver and backfills and the link-mode code, and replaces a 106-commit
+   gap with a working release path. Deploying does not by itself end plaintext-password emails: per report 147,
+   production keeps `one_time_password` through a 48-hour soak, then needs a canary and a separate credential-mode flip. My recommendation is option (a): a time-limited v2-records
    mode. v2-native cases pass on v2's own history, imported cases stay held, and the mode expires when the exporters
    are commissioned. It is the smallest step that avoids freezing applicants without removing protection for the cases
    most at risk of duplicate onboarding. It is the owner's decision because it amends the 2026-12-06 directive and the
