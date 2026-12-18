@@ -227,9 +227,9 @@ when this version was written; the beads are the state.
 
 ## 11. Effective production profile
 
-> **Dated snapshot, 2026-12-10, for the release serving image `cedaaf7`.** A read-only receipt of named,
-> non-secret settings, recorded on the bead for this version. It is not live state and is not evidence of any later
-> release. **Refresh this section at each release** by repeating the named-setting receipt (never a dump of settings
+> **Dated snapshot, 2026-12-18T19:16Z, for the release serving image `cedaaf7`** (first taken 2026-12-10; the 12-18
+> receipt repeated every named setting below and found no change). A read-only receipt of named, non-secret settings,
+> recorded on the bead for this version. It is not live state and is not evidence of any later release. **Refresh this section at each release** by repeating the named-setting receipt (never a dump of settings
 > by prefix) and replacing the values with their date and release.
 
 | Setting | Value | Reading |
@@ -241,7 +241,7 @@ when this version was written; the beads are the state.
 | `CATALYST_ROUTINE_ADVANCE_ACTIVATION` | 2 | Act: a routine admit and a checked clarification run. A decline is never automatic at any level. |
 | `CATALYST_AGREEMENT_COUNTERSIGN` | `automatic` | The company countersignature on approved agreements runs as slice K. |
 | `CATALYST_RELEASE_MODE` | `automatic` | Mailbox release and approval run as slice K. |
-| `CATALYST_PROVISIONING_CREDENTIAL_MODE` | `one_time_password` (recorded in the bbl.14 security review of 2026-12-10; **not** part of the `cedaaf7` receipt above) | The v1-parity welcome: the worker-set mailbox password is emailed. The planned replacement is `one_time_link` (a one-time expiring link whose page shows the password once; `011` section 4.6); the flip is a reserved release step and has not been made. `CATALYST_PROVISIONING_LINK_MODE_RECIPIENTS` (the canary, at most three recipients) is empty in the code and its production value is Unknown until a receipt names it. |
+| `CATALYST_PROVISIONING_CREDENTIAL_MODE` | `one_time_password` (part of the 2026-12-18 receipt) | The v1-parity welcome: the worker-set mailbox password is emailed. The planned replacement is `one_time_link` (a one-time expiring link whose page shows the password once; `011` section 4.6); the flip is a reserved release step and has not been made. `CATALYST_PROVISIONING_LINK_MODE_RECIPIENTS` (the canary, at most three recipients) does not exist in the `cedaaf7` code: the 2026-12-18 receipt found the setting absent. It arrives with the next release, empty by default. |
 
 What the snapshot shows for the classes of section 3: class 1 and 2 actions run in the live slices; class 3 runs at
 two acting levels (agent correspondence and routine advance) and two advisory ones (assessment and reply
