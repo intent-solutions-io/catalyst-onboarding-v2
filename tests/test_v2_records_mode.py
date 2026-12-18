@@ -19,12 +19,24 @@ from django.db import transaction
 from django.utils import timezone as django_timezone
 
 from applications.identity import email_key
-from applications.models import Application, ApplicationEvent
+from applications.models import Application, ApplicationEvent, Stage
 from config import guards, system_health
 from correspondence.models import AddressChange
-from tests.test_outbound import ask, p2, ready, run_worker, sends  # noqa: F401
+from correspondence.staff_items import open_item
+from tests.test_outbound import (  # noqa: F401
+    ask,
+    attempts,
+    p2,
+    ready,
+    run_worker,
+    sends,
+)
 from workflow import onboarding_guard as guard
 from workflow import onboarding_sources as sources
+from tests.test_agreement_completion import h  # noqa: F401
+from tests.test_agreement_custody import k  # noqa: F401
+from tests.test_agreements import a, c, d, ev, g, tls  # noqa: F401
+from tests.test_parity_mxroute import mx, otp  # noqa: F401
 from workflow.models import AutomationPause, PendingAction
 
 DANGLING = 2_000_000_000  # an id no row has: foreign keys are deferred, and these rows are never committed
@@ -84,6 +96,13 @@ def mode(settings, clock, monkeypatch, tmp_path):
     monkeypatch.setattr(guard, "_isolated_recipient", lambda aliases: False)
     monkeypatch.setattr(guard, "DIRECTORY", tmp_path / "absent")
     return settings
+
+
+@pytest.fixture
+def uncommitted(db):
+    """Rows with parents that do not exist (foreign keys are deferred): the transaction is rolled back, never committed."""
+    yield
+    transaction.set_rollback(True)
 
 
 def native(email="native.person@example.test", stage="contact_verified"):
@@ -192,13 +211,6 @@ def test_9kg1111_a_previous_application_for_the_same_address_is_an_identity_conf
     assert ask_guard(second, "reminder") == guard.AMBIGUOUS
     seven_sources(mode)
     assert ask_guard(second, "send_verification") == guard.AMBIGUOUS
-
-
-@pytest.fixture
-def uncommitted(db):
-    """Rows with parents that do not exist (foreign keys are deferred): the transaction is rolled back, never committed."""
-    yield
-    transaction.set_rollback(True)
 
 
 def test_9kg1111_a_known_alternate_address_is_an_identity_conflict(mode, uncommitted):
@@ -312,6 +324,37 @@ def test_9kg1111_the_operators_immediate_hold_fences_the_mode_and_an_untrusted_d
 
 
 @pytest.mark.django_db
+def test_9kg1111_the_operator_hold_and_a_case_end_beat_a_wait_a_staff_intent_would_tolerate(
+    mode, monkeypatch, tmp_path
+):
+    """`staff_intent` turns a wait (HISTORY) into success, so a refusal must come before any wait."""
+    app = native(stage="agreements")
+    AutomationPause.objects.create(
+        subject_type="application",
+        subject_id=app.public_ref,
+        reason="synthetic",
+        actor_ref="synthetic",
+    )
+    # The held scope waits, and the staff intent is recorded as before.
+    assert ask_guard(app, "countersign_agreement") == guard.HISTORY
+    assert ask_guard(app, "countersign_agreement", staff_intent=True) == ""
+    directory = tmp_path / "receipts"
+    directory.mkdir(mode=0o700)
+    monkeypatch.setattr(guard, "DIRECTORY", directory)
+    monkeypatch.setattr(guard, "TRUSTED_UID", os.getuid())
+    (directory / "IMMEDIATE_HOLD").write_text("")
+    assert ask_guard(app, "countersign_agreement") == guard.INVALID
+    assert ask_guard(app, "countersign_agreement", staff_intent=True) == guard.INVALID
+    # A withdrawn case is refused, not made to wait, hold or no hold.
+    Application.objects.filter(pk=app.pk).update(stage="withdrawn")
+    app.refresh_from_db()
+    assert ask_guard(app, "countersign_agreement") == guard.CASE_ENDED
+    assert (
+        ask_guard(app, "countersign_agreement", staff_intent=True) == guard.CASE_ENDED
+    )
+
+
+@pytest.mark.django_db
 def test_9kg1111_a_prior_mailbox_of_the_case_itself_still_refuses_in_the_mode(mode):
     from provisioning.models import AddressReservation, ProvisioningRequest
 
@@ -336,6 +379,115 @@ def test_9kg1111_a_prior_mailbox_of_the_case_itself_still_refuses_in_the_mode(mo
     assert request.pk
     assert ask_guard(app, "send_verification") == "onboarding_prior_mailbox"
     assert ask_guard(app, "reminder") == "onboarding_prior_mailbox"
+
+
+# --- the case-level facts the seven-source observer also enforces ---------------------------------------------------
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("effect", ["send_verification", "question", "reminder"])
+def test_9kg1111_a_repeat_submission_is_prior_participation(mode, effect):
+    app = native()
+    assert ask_guard(app, effect) == ""
+    ApplicationEvent.objects.create(
+        application=app,
+        kind="repeat_submission",
+        actor_type="system",
+        actor_ref="synthetic",
+        data={},
+    )
+    assert ask_guard(app, effect) == guard.PRIOR_PARTICIPATION
+    seven_sources(mode)
+    assert ask_guard(app, effect) == guard.HISTORY
+
+
+@pytest.mark.parametrize("state", ["pending", "conflict"])
+def test_9kg1111_another_cases_address_change_on_this_address_is_an_identity_conflict_in_any_state(
+    mode, uncommitted, state
+):
+    mine = native("native.person@example.test")
+    other = native("other.person@example.test")
+    assert ask_guard(mine, "send_verification") == ""
+    AddressChange.objects.create(
+        application=other,
+        held_message_id=DANGLING,
+        verified_request_id=DANGLING,
+        new_address_challenge_id=DANGLING,
+        new_address=mine.email.upper(),  # compared without case
+        state=state,
+        expires_at=django_timezone.now(),
+    )
+    assert ask_guard(mine, "send_verification") == guard.AMBIGUOUS
+    assert ask_guard(mine, "reminder") == guard.AMBIGUOUS
+
+
+def test_9kg1111_the_cases_own_pending_address_change_waits_in_the_mode(
+    mode, uncommitted
+):
+    app = native()
+    assert ask_guard(app, "send_verification") == ""
+    AddressChange.objects.create(
+        application=app,
+        held_message_id=DANGLING,
+        verified_request_id=DANGLING,
+        new_address_challenge_id=DANGLING,
+        new_address="elsewhere.person@example.test",
+        state="pending",
+        expires_at=django_timezone.now(),
+    )
+    assert ask_guard(app, "send_verification") == guard.HISTORY
+    assert ask_guard(app, "reminder") == guard.HISTORY
+
+
+@pytest.mark.django_db
+def test_9kg1111_a_paused_case_and_a_hard_bounce_wait_in_the_mode(mode):
+    paused, bounced = (
+        native("paused.person@example.test"),
+        native("bounced.person@example.test"),
+    )
+    for app in (paused, bounced):
+        assert ask_guard(app, "send_verification") == ""
+    AutomationPause.objects.create(
+        subject_type="application",
+        subject_id=paused.public_ref,
+        reason="synthetic",
+        actor_ref="synthetic",
+    )
+    open_item("hard_bounce", "synthetic-bounce", application=bounced)
+    for app in (paused, bounced):
+        assert ask_guard(app, "send_verification") == guard.HISTORY
+        assert ask_guard(app, "reminder") == guard.HISTORY
+    seven_sources(mode)
+    assert ask_guard(paused, "send_verification") == guard.HISTORY
+
+
+@pytest.mark.django_db
+def test_9kg1111_an_open_staff_item_holds_the_first_question_only(mode):
+    app = native()
+    assert ask_guard(app, "question") == ""
+    open_item("identity_conflict", "synthetic-conflict", application=app)
+    # As onboarding_question's evidence does: any open item but Bob's own wait item holds the first question.
+    assert ask_guard(app, "question") == guard.HISTORY
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("stage", ["declined", "lapsed", "on_hold"])
+def test_9kg1111_a_declined_lapsed_or_held_case_takes_only_its_own_closing_notice(
+    mode, stage
+):
+    # A decided or lapsed stage cannot be written without its record, so the stage is handed to the guard as the
+    # dispatch sites hand it, on a stored case.
+    app = native()
+    app.stage = stage
+    stopped = guard.CASE_ENDED if stage != "on_hold" else guard.HISTORY
+    for effect in ("question", "run_assessment", "reminder", "countersign_agreement"):
+        assert ask_guard(app, effect) == stopped, effect
+    notice = guard.CLOSING_NOTICE[Stage(stage)]
+    assert ask_guard(app, notice) == ""
+    for other in set(guard.CLOSING_NOTICE.values()) - {notice}:
+        assert ask_guard(app, other) == stopped, other
+    seven_sources(mode)
+    assert ask_guard(app, notice) == guard.HISTORY
 
 
 # --- invitations ---------------------------------------------------------------------------------------------------
@@ -548,15 +700,46 @@ def test_9kg1111_health_is_loud_when_the_mode_has_lapsed_or_cannot_be_in_force(
     )
 
 
+class FrozenZone:
+    """Django's `timezone` with the clock held still, for a module that reads it for much else."""
+
+    def __init__(self, at):
+        self.at = at
+
+    def now(self):
+        return self.at
+
+    def __getattr__(self, name):
+        return getattr(django_timezone, name)
+
+
 @pytest.mark.django_db
-def test_9kg1111_the_report_carries_the_part_and_the_cli_aggregates_its_anomaly(
-    settings,
+def test_9kg1111_the_catalyst_health_command_exits_one_with_the_expiring_and_the_lapsed_anomaly(
+    settings, monkeypatch
 ):
+    from io import StringIO
+
+    from django.core.management import call_command
+
+    monkeypatch.setattr(system_health, "timezone", FrozenZone(NOON))
+    assert system_health.report()["onboarding_mode"]["anomalies"] == []
+
+    def run():
+        out = StringIO()
+        with pytest.raises(SystemExit) as exit:
+            call_command("catalyst_health", stdout=out)
+        return exit.value.code, json.loads(out.getvalue())
+
     settings.CATALYST_ONBOARDING_HISTORY_MODE = "v2_records"
-    settings.CATALYST_ONBOARDING_HISTORY_MODE_UNTIL = "2020-01-01"
     settings.CATALYST_ONBOARDING_HISTORY_MODE_REF = REF
-    report = system_health.report()
-    assert report["onboarding_mode"]["anomalies"] == ["onboarding_history_mode_expired"]
+    settings.CATALYST_ONBOARDING_HISTORY_MODE_UNTIL = "2026-12-23"
+    code, report = run()
+    assert code == 1
+    assert "onboarding_mode.onboarding_history_mode_expiring" in report["anomalies"]
+    settings.CATALYST_ONBOARDING_HISTORY_MODE_UNTIL = "2026-12-19"
+    code, report = run()
+    assert code == 1
+    assert "onboarding_mode.onboarding_history_mode_expired" in report["anomalies"]
 
 
 # --- the people the mode must not clear: members, imported cases, prior mailboxes (committed, owner records) ----------
@@ -640,6 +823,43 @@ def test_9kg1111_a_first_generation_case_row_alone_also_makes_a_case_imported(
     assert ask_guard(app, "question") == guard.HISTORY
 
 
+RESTORE_HOLD_ROW = (
+    "INSERT INTO workflow_automationpause (subject_type, subject_id, reason, actor_ref, created_at)"
+    " VALUES ('system', '00000000-0000-0000-0000-00000000aaaa', 'synthetic restore hold', 'synthetic', now())"
+)
+
+
+def test_9kg1111_a_superseded_agreement_record_is_still_prior_participation(
+    ready, mode
+):
+    from tests.support import on_file
+
+    app = ready.app
+    assert ask_guard(app, "question") == ""
+    on_file(app.email, "--nda", "Synthetic NDA label")
+    # The owner's correction supersedes the live row; with no live row left the older one is still on file.
+    owner_insert(
+        ready,
+        "UPDATE applications_memberagreementonfile SET superseded_at = now() WHERE email_key = %s",
+        app.email_key,
+    )
+    assert ask_guard(app, "question") == "onboarding_existing_member"
+    assert ask_guard(app, "reminder") == "onboarding_existing_member"
+
+
+def test_9kg1111_the_restore_hold_stops_every_native_effect_in_the_mode(ready, mode):
+    app = ready.app
+    assert ask_guard(app, "question") == ""
+    owner_insert(ready, RESTORE_HOLD_ROW)
+    for effect in (
+        "question",
+        "reminder",
+        "send_verification",
+        "countersign_agreement",
+    ):
+        assert ask_guard(app, effect) == guard.HISTORY, effect
+
+
 # --- staff-approved service replies --------------------------------------------------------------------------------
 
 
@@ -698,22 +918,54 @@ def test_9kg1111_the_immediate_hold_still_fences_a_service_reply_in_the_mode(
     assert guard.problem(ready.app, "staff_message", **ask) == guard.INVALID
 
 
+def test_9kg1111_a_staff_reply_does_not_reach_a_withdrawn_case_or_pass_the_restore_hold_but_a_pause_does_not_hold_it(
+    ready, mode
+):
+    message, ask_ = service_reply(ready)
+    app = ready.app
+    assert guard.problem(app, "staff_message", **ask_) == ""
+    # An application pause holds automated work, not a human-approved send (correspondence.outbound).
+    owner_insert(
+        ready,
+        "INSERT INTO workflow_automationpause (subject_type, subject_id, reason, actor_ref, created_at)"
+        " VALUES ('application', %s, 'synthetic', 'synthetic', now())",
+        app.public_ref,
+    )
+    assert guard.problem(app, "staff_message", **ask_) == ""
+    assert ask_guard(app, "reminder") == guard.HISTORY
+    owner_insert(ready, RESTORE_HOLD_ROW)
+    assert guard.problem(app, "staff_message", **ask_) == guard.HISTORY
+    owner_insert(
+        ready,
+        "DELETE FROM workflow_automationpause WHERE reason = 'synthetic restore hold'",
+    )
+    # The applicant withdrew: the reply is not sent, member or not.
+    Application.objects.filter(pk=app.pk).update(stage="withdrawn")
+    app.refresh_from_db()
+    assert guard.problem(app, "staff_message", **ask_) == guard.CASE_ENDED
+
+
 # --- the worker: a real dispatch, a retry, and the default ---------------------------------------------------------
 
 
-def test_9kg1111_a_native_applicants_first_question_is_sent_once_in_the_mode_and_a_retry_sends_nothing_more(
+def test_9kg1111_a_retried_question_is_suppressed_by_the_dispatch_site_not_by_the_guard(
     ready, mode
 ):
     question, message = ask(ready)
     [action] = sends(message)
     run_worker()
     action.refresh_from_db()
-    assert action.status == "done"
+    assert (action.status, action.last_error) == ("done", "")
     assert len(ready.server.messages) == 1
-    # A queued retry of the same, already delivered obligation: the dispatch site's own checks suppress it.
-    PendingAction.objects.filter(pk=action.pk).update(status="queued")
+    # The guard knows nothing of a duplicate: asked again for the same obligation it clears ...
+    assert ask_guard(ready.app, "question", input_ref=message.send_ref) == ""
+    # ... so a queued retry of the delivered row is stopped by the send's own checks, and nothing more goes out.
+    PendingAction.objects.filter(pk=action.pk).update(status="queued", last_error="")
     run_worker()
+    action.refresh_from_db()
+    assert (action.status, action.last_error) == ("cancelled", "message_not_active")
     assert len(ready.server.messages) == 1
+    assert len(attempts(message)) == 1
 
 
 def test_9kg1111_without_the_mode_the_same_question_waits_and_sends_nothing(
@@ -726,3 +978,96 @@ def test_9kg1111_without_the_mode_the_same_question_waits_and_sends_nothing(
     action.refresh_from_db()
     assert (action.status, action.last_error) == ("queued", guard.HISTORY)
     assert ready.server.messages == []
+
+
+def test_9kg1111_a_retried_provider_step_makes_no_second_envelope_in_the_mode(
+    otp, mode, settings, monkeypatch
+):
+    """The first NDA's provider steps run on V2's records alone; a done row requeued, and a second row for the same
+    obligation, are stopped by the dispatch sites (the envelope custodian), not by the guard, which clears them."""
+    from agreements import signing_mail
+    from correspondence.models import MessageTemplate, MessageTemplateVersion
+    from tests.test_agreements import activate as activate_nda, admitted, nda
+    from tests.test_countersign_release import COMPANY, PDF, company_templates
+    from tests.test_intake_notice import real_version
+    from tests.test_onboarding_sources import TENANT
+    from workflow import ledger, onboarding_nda
+
+    settings.CATALYST_AGREEMENT_DISTRIBUTION = "service"
+    settings.CATALYST_AGREEMENT_SIGNING_BASE_URL = "https://sign.example.test"
+    settings.CATALYST_AGREEMENT_COMPANY_EMAIL = COMPANY
+    settings.CATALYST_AGREEMENT_COMPANY_NAME = "Synthetic Company"
+    settings.CATALYST_AGREEMENT_COMPANY_ROLE = "SIGNER"
+    settings.CATALYST_AGREEMENT_TENANT_SHA256 = TENANT
+    settings.CATALYST_AGREEMENT_WRITER_SHA256 = onboarding_nda.writer_tag(TENANT)
+    company_templates(otp, "SIGNER")
+    otp.fake.download = (200, "application/pdf", PDF)
+    signing_mail.SEED.create_templates(MessageTemplate, MessageTemplateVersion)
+    real_version(
+        otp.committed,
+        "agreement_link_nda",
+        2,
+        "Hello $display_name, please sign at $link.",
+    )
+    app = admitted(otp, monkeypatch)
+    activate_nda()
+    steps = (
+        "issue_nda",
+        "create_agreement",
+        "distribute_agreement",
+        "send_signing_link",
+    )
+    handlers = {kind: ledger.handlers()[kind] for kind in steps}
+    for kind in steps:
+        row = PendingAction.objects.get(kind=kind, subject_id=app.public_ref)
+        assert guard.problem(app, kind, input_ref=row.input_ref, claim=row) == "", (
+            kind
+        )  # V2's records, no receipt
+        assert ledger.run_one({kind: handlers[kind]})
+        row.refresh_from_db()
+        assert (row.status, row.attempts) == ("done", 1), row.last_error
+    assert len(otp.fake.calls("POST", "/envelope/use")) == 1
+    assert len(otp.fake.calls("POST", "/envelope/distribute")) == 1
+    envelope = nda(app).envelope_id
+    # A retry of every done row, and a second row for the same obligation: no second envelope, no second distribution.
+    for kind in steps:
+        row = PendingAction.objects.get(kind=kind, subject_id=app.public_ref)
+        PendingAction.objects.filter(pk=row.pk).update(status="queued", attempts=0)
+        twin = PendingAction.objects.get(pk=row.pk)
+        twin.pk, twin.id = None, None
+        twin.idempotency_key = f"{row.idempotency_key}:twin"
+        twin.save()
+    for _ in range(8):
+        if not ledger.run_one(handlers):
+            break
+    settled = list(
+        PendingAction.objects.filter(kind__in=steps, subject_id=app.public_ref)
+        .order_by("id")
+        .values_list("kind", "status", "last_error")
+    )
+    # Each is ended by its own dispatch site (not the guard, which cleared it above): never a second provider call.
+    assert settled == [
+        ("issue_nda", "held", "stage_not_admitted"),
+        ("create_agreement", "done", "not_pending"),
+        ("distribute_agreement", "done", "not_pending"),
+        ("send_signing_link", "done", "signing_link_already_accepted"),
+        ("issue_nda", "held", "stage_not_admitted"),
+        ("create_agreement", "done", "not_pending"),
+        ("distribute_agreement", "done", "not_pending"),
+        ("send_signing_link", "failed", "idempotency_key_does_not_match_the_instance"),
+    ]
+    assert len(otp.fake.calls("POST", "/envelope/use")) == 1
+    assert len(otp.fake.calls("POST", "/envelope/distribute")) == 1
+    assert nda(app).envelope_id == envelope
+
+
+def test_9kg1111_positive_control_a_valid_published_receipt_still_clears_with_the_mode_off(
+    p2, reconciled_synthetic_sources, monkeypatch
+):
+    """The seven-source path is intact: with the mode off a case clears on a receipt published through the real
+    reader, and without one it waits (the default test above)."""
+    from tests.test_outbound import verified_application
+
+    app = verified_application()
+    monkeypatch.setattr(guard, "_isolated_recipient", lambda aliases: False)
+    assert guard.problem(app, "question", input_ref="synthetic") == ""

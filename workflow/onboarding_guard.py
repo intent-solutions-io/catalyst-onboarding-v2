@@ -26,11 +26,13 @@ from provisioning.models import CredentialSetup, ProvisioningRequest
 
 from . import ledger
 from . import onboarding_receipts as receipts
+from .models import AutomationPause
 from .onboarding_sources import (
     CHECKLIST_CREATE,
     CONTINUATION,
     MEMBER_SERVICE_REPLY,
     NDA_STEPS,
+    QUESTION,
     REVEAL,
     SERVICE_REPLY,
     V2_RECORDS_ELIGIBLE,
@@ -55,6 +57,15 @@ MEMBER_SERVICE_HELD = f"onboarding_held_{MEMBER_SERVICE_REPLY}"
 # 9kg.111.1: a case the applicant withdrew or the owner closed takes no onboarding effect on V2's own records. (A receipt
 # binds the case's stage, so a stage change after discovery already voided it; the V2-records mode has no receipt.)
 CASE_ENDED = "onboarding_case_ended"
+# 9kg.111.1: V2's own records show the person took part before (a repeat submission after verification).
+PRIOR_PARTICIPATION = "onboarding_prior_participation"
+# The one effect each stage's closing notice is dispatched in: a declined case still gets its decline notice, a lapsed
+# one its lapse note, a held one its hold notice. Every other effect stops there.
+CLOSING_NOTICE = {
+    Stage.DECLINED: "decline",
+    Stage.LAPSED: "lapse_note",
+    Stage.ON_HOLD: "hold_notice",
+}
 CREDENTIAL_EFFECTS = {
     "provision_invite",
     "provision_welcome_password",
@@ -429,22 +440,50 @@ def v2_records_in_force():
     return guards.v2_records_in_force(settings, timezone.now())
 
 
+def _restore_hold():
+    from config.backup import RESTORE_HOLD
+
+    return AutomationPause.objects.filter(
+        subject_type=RESTORE_HOLD[0], subject_id=RESTORE_HOLD[1]
+    ).exists()
+
+
 def _v2_records_disposition(application, effect, scope, aliases, *, service_reply):
     """The V2-records mode's answer for one obligation, or None when the seven-source receipt must decide.
 
     It runs after every local check of `problem` and its provider writer check, so it only ever replaces the receipt
-    lookup. A staff-approved, content-bound service reply is a human-approved message, not an onboarding action: in
-    the mode it passes for any case, imported or native, subject to the operator's hold. Every other effect passes only
-    for an eligible effect of a V2-native case with no held scope, no case end, no agreement on file for any of its
-    addresses and no operator hold. A scope that is held, blocked, or whose own history or provider binding could not
-    be resolved still waits (HISTORY), exactly as without the mode.
+    lookup, and it re-asks for the case-level facts the seven-source observer attests (onboarding_journey.native_journey,
+    onboarding_continuation): a V2-native case still waits or is refused for them.
+
+    A staff-approved, content-bound service reply is a human-approved message, not an onboarding action: in the mode it
+    passes for any case, imported or native, member or not. It does not pass a withdrawn case or the restore hold; an
+    application pause does not hold it (correspondence.outbound, as the observer's `staff` rule).
+
+    Every other effect passes only for an eligible effect of a V2-native case, and not while: its scope is held, blocked
+    or unresolved, or the case is at a stage the effect does not belong to, or has repeated its submission, has an
+    agreement on file for any of its addresses (superseded included), has another case's address change on its
+    address or one of its own still pending, is paused (or the restore hold is on), has a hard bounce open (or, for the
+    first question, any open staff item), or the operator's hold is present.
     """
     if not v2_records_in_force():
         return None
     if service_reply:
+        if application.stage == Stage.WITHDRAWN:
+            return CASE_ENDED
+        if _restore_hold():
+            return HISTORY
         return INVALID if hold_active() else ""
     if effect not in V2_RECORDS_ELIGIBLE or not v2_native(application):
         return None
+    # The case's end and the operator's hold decide before anything may wait: a caller that tolerates a wait
+    # (`staff_intent`) must not turn either into success.
+    stage = application.stage
+    if stage in (Stage.WITHDRAWN, Stage.CLOSED) or (
+        stage in (Stage.DECLINED, Stage.LAPSED) and effect != CLOSING_NOTICE[stage]
+    ):
+        return CASE_ENDED
+    if hold_active():
+        return INVALID
     if (
         scope.get("blocked")
         or (
@@ -454,15 +493,36 @@ def _v2_records_disposition(application, effect, scope, aliases, *, service_repl
         or (effect in NDA_STEPS and "provider" not in scope)
     ):
         return HISTORY
-    if application.stage in (Stage.WITHDRAWN, Stage.CLOSED):
-        return CASE_ENDED
-    if MemberAgreementOnFile.objects.filter(
-        email_key__in=aliases, superseded_at__isnull=True
-    ).exists():
-        # A native application does not show the person never took part: an agreement on file for any address holds it.
+    if stage == Stage.ON_HOLD and effect != CLOSING_NOTICE[stage]:
+        return HISTORY
+    if application.events.filter(kind="repeat_submission").exists():
+        return PRIOR_PARTICIPATION
+    if MemberAgreementOnFile.objects.filter(email_key__in=aliases).exists():
+        # A native application does not show the person never took part: an agreement on file for any address holds
+        # it, a corrected (superseded) record as well.
         return "onboarding_existing_member"
-    if hold_active():
-        return INVALID
+    if (
+        AddressChange.objects.exclude(application=application)
+        .annotate(normalized=Lower("new_address"))
+        .filter(normalized__in=aliases)
+        .exists()
+    ):
+        return AMBIGUOUS
+    if AddressChange.objects.filter(
+        application=application, state=AddressChange.State.PENDING
+    ).exists():
+        return HISTORY  # the case's own identity is still changing
+    from correspondence.staff_items import hard_bounce_open, holding_items
+
+    if (
+        _restore_hold()
+        or AutomationPause.objects.filter(
+            subject_type="application", subject_id=application.public_ref
+        ).exists()
+        or hard_bounce_open(application)
+        or (effect == QUESTION and holding_items(application).exists())
+    ):
+        return HISTORY
     logger.info(
         "onboarding guard cleared on V2 records: effect=%s ref=%s",
         effect,
