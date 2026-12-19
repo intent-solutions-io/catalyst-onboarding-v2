@@ -231,7 +231,8 @@ when this version was written; the beads are the state.
 > promoted 2026-12-19T21:28Z; the earlier snapshots for `cedaaf7` and `78b3cf5` are in this file's history).
 > A read-only receipt of named, non-secret settings: the release readback in the running worker, and the same
 > readback made with the new image before the release (bead `catalyst-v2-9kg.123`). The release changed no
-> setting, so the rows below are those read at 16:59Z in the worker and web service of `78b3cf5`. It is not live state and is not evidence of
+> setting, so the rows below are those read at 16:59Z in the worker and web service of `78b3cf5`; that earlier
+> readback is recorded only in this table. It is not live state and is not evidence of
 > any later release. **Refresh this section at each release** by repeating the named-setting receipt (never a
 > dump of settings by prefix) and replacing the values with their date and release.
 
