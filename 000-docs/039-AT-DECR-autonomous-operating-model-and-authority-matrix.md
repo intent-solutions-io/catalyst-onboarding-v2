@@ -227,21 +227,31 @@ when this version was written; the beads are the state.
 
 ## 11. Effective production profile
 
-> **Dated snapshot, 2026-12-18T19:16Z, for the release serving image `cedaaf7`** (first taken 2026-12-10; the 12-18
-> receipt repeated every named setting below and found no change). A read-only receipt of named, non-secret settings,
-> recorded on the bead for this version. It is not live state and is not evidence of any later release. **Refresh this section at each release** by repeating the named-setting receipt (never a dump of settings
-> by prefix) and replacing the values with their date and release.
+> **Dated snapshot, 2026-12-19T21:23Z and 22:04Z, for the release serving `0fd358d`** (image `sha256:cece04d7…`,
+> serving since 2026-12-19T21:28Z; the earlier snapshots for `cedaaf7` and `78b3cf5` are in this file's history).
+> A read-only receipt of named, non-secret settings: the release readback in the running worker, and the same
+> readback made with the new image before the release. The release changed no setting, so every value equals the
+> 16:59Z receipt for `78b3cf5` recorded on bead `catalyst-v2-9kg.121`. It is not live state and is not evidence of
+> any later release. **Refresh this section at each release** by repeating the named-setting receipt (never a
+> dump of settings by prefix) and replacing the values with their date and release.
 
 | Setting | Value | Reading |
 |---|---|---|
 | `CATALYST_ASSESSMENT_LIVE_ACTIVATION` | 1 | The live model branch is enabled. Assessment output is advisory and never an authorization (D-04). |
 | `CATALYST_ASSESSMENT_MODEL` | `minimax:MiniMax-M3` | The model the live branch calls, under the model-use approvals of the December 9 decision. |
 | `CATALYST_REPLY_INTERPRETATION_ACTIVATION` | 1 | Advisory: readings are stored for staff and no reading is applied by this policy. |
-| `CATALYST_AGENT_CORRESPONDENCE_ACTIVATION` | 2 | Act: Bob sends checked answers from the approved knowledge base. |
+| `CATALYST_AGENT_CORRESPONDENCE_ACTIVATION` | 2 | Act: Bob sends checked answers from the approved knowledge base. In fact nothing can be sent while the model-use approval for drafting an answer is revoked; see the conformance record in section 12.1. |
 | `CATALYST_ROUTINE_ADVANCE_ACTIVATION` | 2 | Act: a routine admit and a checked clarification run. A decline is never automatic at any level. |
 | `CATALYST_AGREEMENT_COUNTERSIGN` | `automatic` | The company countersignature on approved agreements runs as slice K. |
 | `CATALYST_RELEASE_MODE` | `automatic` | Mailbox release and approval run as slice K. |
-| `CATALYST_PROVISIONING_CREDENTIAL_MODE` | `one_time_password` (part of the 2026-12-18 receipt) | The v1-parity welcome: the worker-set mailbox password is emailed. The planned replacement is `one_time_link` (a one-time expiring link whose page shows the password once; `011` section 4.6); the flip is a reserved release step and has not been made. `CATALYST_PROVISIONING_LINK_MODE_RECIPIENTS` (the canary, at most three recipients) does not exist in the `cedaaf7` code: the 2026-12-18 receipt found the setting absent. It arrives with the next release, empty by default. |
+| `CATALYST_PROVISIONING_CREDENTIAL_MODE` | `one_time_link` | A new member's first mailbox password is shown once on a page behind a one-time expiring link (`011` section 4.6); no password is emailed. The link welcome template (version 73) was approved by the owner on 2026-12-19T21:44Z; the first three link welcomes were sent that evening. |
+| `CATALYST_PROVISIONING_LINK_MODE_RECIPIENTS` | empty (0 entries) | The canary list is not in use: the mode applies to every new round. |
+| `CATALYST_ITEM_RESOLVER_ENABLED` | on | Bob settles staff items that the case's own later record has made moot. |
+| `CATALYST_STANDING_BACKFILL_COMMANDS` | all five (`correspondence_retrust`, `settle_reviewed_replies`, `provisioning_setup_resume`, `correspondence_offer_address_change`, `provisioning_link_reissue`) | Bob runs each bounded recovery in his sweep, with the same checks as the owner command. |
+| `CATALYST_AGENT_DISABLED_ACTIONS` | empty (0 entries) | No matrix action is denied by setting. |
+| `CATALYST_INTAKE_MODE` | `open` | The public application form accepts applications. |
+| `CATALYST_HOLD_NOTICE_ENABLED` | off | The hold notice is not sent: its wording is not approved. |
+| `CATALYST_ONBOARDING_HISTORY_MODE` | `v2_records`, until 2027-01-15 | The owner's dated decision: duplicate-onboarding checks rely on V2's own records until the first-generation exporters are commissioned. No automatic extension. |
 
 What the snapshot shows for the classes of section 3: class 1 and 2 actions run in the live slices; class 3 runs at
 two acting levels (agent correspondence and routine advance) and two advisory ones (assessment and reply
@@ -307,6 +317,33 @@ itself follows the deploy condition in `011` section 5 and is never made where i
 existed (section 11). At the next profile refresh the acting CTO records a conformance check against criteria 1 to
 4 for each. A shortfall found there follows the shortfall rule above: demotion within one release, unless the owner
 records otherwise.
+
+### 12.1 Conformance record, 2026-12-19 (sampled on release `78b3cf5`; amended after release `0fd358d`)
+
+The check the last paragraph requires, made by the acting CTO from production records read with a read-only
+transaction: counts and codes only, no case data. The full receipt is on bead `catalyst-v2-9kg.121`. It was not
+read by an independent reviewer before filing, so it is a record of a check and not a promotion record.
+
+| Level | Sample | Criterion 1 | Criterion 2 | Criterion 3 | Criterion 4 | Finding |
+|---|---|---|---|---|---|---|
+| Routine advance, level 2 | 169 evaluations on 37 calendar days, 2026-11-03 to 2026-12-19: 100 admits to the agreement stage, 60 ask-a-question outcomes (35 clarification rounds sent, 71 questions), 5 handed to a person, 3 held | Met: at least 10 of each acting kind over more than seven days | Met on actual outcomes: 0 of 100 admits reversed by staff for cause (the 6 later closures were 2 synthetic test cases, 1 written withdrawal by the applicant and 3 agreement declines by applicants); staff withdrew 2 of 71 questions (97.2 percent kept). No blind human sample was taken | Met: no case where the policy acted and a person then held, declined or escalated for cause | Met: 0 of 135 acts happened while the case was paused or after a terminal stage | **Conforms** |
+| Agent correspondence, level 2 | 29 readings of 22 messages on 10 calendar days, 2026-12-03 to 2026-12-18: 13 recorded for staff, 3 escalated, 13 unavailable, **0 answers sent** | **Not met**: fewer than 50 decisions and no decision of the acting kind (answer sent) | Not measurable: nothing was sent to compare | Not measurable | Met: nothing acted | **Shortfall for insufficient evidence** |
+
+The agent-correspondence shortfall is a lack of evidence, not an unsafe act: at level 2 the policy has sent
+nothing. Three things explain that. Of its 12 invalid model outputs, 9 were refused by the quote-location check
+that bead `catalyst-v2-9kg.120` corrected (released 2026-12-19). The policy answers only a reply that is exactly
+one known question with at most a greeting and a closing (`correspondence/knowledge`), which few real replies
+are. And the model-use approval for drafting an answer (`knowledge_answer_draft`) has been revoked since
+2026-12-05 as a quality containment and was never recorded for the current answer pack, so no answer can be sent
+whatever the reading. Under the shortfall rule above the acting CTO demotes within one release unless the owner
+records otherwise. The owner's direction of 2026-12-19 continues the level 2 qualification, so the level was not
+demoted with release `0fd358d`. It cannot gather the acting-kind sample until the owner decides the two
+knowledge-answer approvals (bead `catalyst-v2-9kg.124`).
+
+Routine advance conforms on the record above, with one amendment found on 2026-12-19: since the release of
+`78b3cf5` the recorded approvals for `clarification_draft` and `clarification_check` no longer match the terms
+the code computes (two rubric identifiers were added to the fields sent), so every "ask a question" outcome is
+held. Admits and hand-offs to a person are unaffected. This also waits on the owner (same bead).
 
 ## Historical operator scope and current controls
 

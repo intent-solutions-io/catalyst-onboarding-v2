@@ -7,53 +7,57 @@ tables) is in git history at `579255f`.
 | Field | Value |
 |---|---|
 | Document | `006-LS-STAT-status` |
-| Last verified | 2026-12-19T07:30Z (named-setting readback in running web and worker, `catalyst_health`, repository state) |
+| Last verified | 2026-12-19T22:04Z (release readback and `catalyst_health` in the running worker, read-only counts, repository state) |
 | Classification | Public; aggregate counts only |
-| Latest milestone AAR | [149](000-aars/149-AA-AACR-december-19-production-release-and-bob-activation.md) |
+| Latest milestone AAR | [150](000-aars/150-AA-AACR-december-19-second-release-containment-recoveries-and-link-welcome.md) (the morning release: [149](000-aars/149-AA-AACR-december-19-production-release-and-bob-activation.md)) |
 
 ## Revisions
 
 | Item | Value |
 |---|---|
-| Main | `78b3cf5` (PR #345, 2026-12-19) |
-| Production | `78b3cf5`, image `sha256:779b386514e9…920ea6`, serving since 2026-12-19T06:46:42Z by the guarded rollout (deploy `20261219T064108Z-78b3cf5-v2rec3`); 0 pending migrations |
-| Gap | none: production serves main |
+| Main | `0fd358d` (PR #350, 2026-12-19) |
+| Production | `0fd358d`, image `sha256:cece04d70a43…f9ba`, serving since 2026-12-19T21:28:43Z by the guarded rollout (deploy `20261219T212305Z-0fd358d-r1`; one forward recovery at 21:32Z, AAR 150 section 6); 0 pending migrations; glibc 2.44-r38 |
+| Gap | none: production serves main's code (documentation-only commits may follow) |
 | Released tag | `v0.2.0` (`21c29a5`) |
 
 ## Automation profile in production (named-setting readback)
 
 Intake `open`; assessment level 1 (advisory; Builder 8 approved, record 35); reply interpretation level 1 (advisory;
-level 2 not ready, bead `9kg.120`); routine advance level 2; agent correspondence level 2; countersign `automatic`;
-mailbox release `automatic`; onboarding history mode `v2_records` until 2027-01-15 (owner decision, no automatic
-extension); credential mode `one_time_link` (the link welcome is a draft awaiting owner approval, so new credential
-rounds stop before any provider call and no password is emailed); Bob's moot-item resolver on; all five standing
-backfills on; community grants off (not configured); hold notice off (wording not approved).
+the quote-location fix is live, bead `9kg.120`); routine advance level 2 (conforms on its record, 039 section 12.1,
+but **cannot ask a clarification question** until the owner approves the changed model-use terms, bead `9kg.124`);
+agent correspondence level 2 (reads and records; **cannot send an answer** while the answer-draft purpose is
+revoked); countersign `automatic`; mailbox release `automatic`; onboarding history mode `v2_records` until
+2027-01-15 (owner decision, no automatic extension); credential mode `one_time_link` with the link welcome approved
+(template version 73, 2026-12-19T21:44Z); Bob's moot-item resolver on; all five standing backfills on; community
+grants off (not configured); hold notice off (wording not approved).
 
 ## Operational health
 
 | Area | State at last verification |
 |---|---|
 | Services | web, worker, fetcher, egress, proxy and database running on the serving image; worker heartbeat current; collector clean |
-| Applicant flow | 197 applications, 107 active members; 0 live ledger rows on the 28 withdrawn or closed cases |
-| Health anomalies | aged issued agreements, replies awaiting processing (25), unowned human replies (6), owed erasure handoff (1), effect journal never shipped, provisioning problems |
-| Staff queue | 72 open items after Bob's first sweep (48 resolved by Bob) |
-| Backups | pre-deploy backup taken by the guarded rollout 2026-12-19; recovery material verified the same day |
+| Applicant flow | 199 applications, 107 active members, 22 at agreements, 19 awaiting answers, 6 awaiting a decision (2 held by the stale model-use approval, 4 for a person), 3 in provisioning (each holding a live one-time link sent 2026-12-19), 1 with agreements complete, 0 in assessment |
+| Health anomalies | aged issued agreements, replies awaiting processing (25), unowned human replies (6), owed erasure handoffs (3), effect journal never shipped. The provisioning problem cleared with the three reissues |
+| Staff queue | 70 open items |
+| Stored credentials | contained: the 6 quoted initial passwords were all already dead (login-only check), and the purge removed them from the database on 2026-12-19 (bead `9kg.119`) |
+| Backups | pre-deploy backup taken inside the release window 2026-12-19T21:27Z and bound to the operation |
 | Recovery | not proven: journal never shipped off-host; no production restore drill; owner accepted this risk until 2027-01-15 |
 
 ## Active initiative and blockers
 
-- **Active initiative:** stabilize the 2026-12-19 release (bead `catalyst-v2-9kg.111`) and Bob's activation
-  (`catalyst-v2-9kg.115`).
-- **Owner actions waiting:** approve the link welcome (template version 73) and send new links for the 3 rounds
-  cancelled before it; approve the hold-notice wording; one member's admin approval in the external organization.
-  Details: AAR 149 section 8.
+- **Active initiative:** stabilize production on `0fd358d`: watch the first link welcomes (gate g), measure reply
+  readings on the corrected check, and clear the stale model-use approvals (bead `catalyst-v2-9kg.124`).
+- **Owner actions waiting** (one request, AAR 150 section 8): approve the changed model-use terms for
+  `clarification_draft` and `clarification_check` (two applicants wait on it); decide on `knowledge_answer_draft`
+  and `knowledge_answer_check`; and, from AAR 149, the hold-notice wording, one member's admin approval in the
+  external organization, 4 qualification decisions and 1 Tier 3 item.
 - **Deadline:** the V2-records mode expires on 2027-01-15; the six exporters (dy7.9.1–7) and commissioning (dy7.21)
   are needed before then.
 
 ## Next recommended milestone
 
-The controlled production link check and gate g after the template approval, then the exporters and recovery
-commissioning by 2027-01-15, then the release-path audit (epic `catalyst-v2-0es`).
+The owner's model-use decisions, then the two held question rounds; gate g on the link welcome; seven days of reply
+readings on the corrected check; then the exporters and recovery commissioning by 2027-01-15.
 
 ## Authoritative evidence
 
@@ -64,6 +68,6 @@ commissioning by 2027-01-15, then the release-path audit (epic `catalyst-v2-0es`
 | Release control and exceptions | [032](032-OD-CHNG-release-control-and-host-requests.md), [`deploy/production/guarded-rollout.md`](../deploy/production/guarded-rollout.md) |
 | Engineering reports | [000-INDEX](000-INDEX.md), register [090](090-RA-REFF-remediation-register.md) |
 | Live production state | `catalyst_health`, `catalyst_owner_digest`, `catalyst_case_status` on the production host (read-only) |
-| Work state | Beads (`bd ready`, `bd show catalyst-v2-9kg.111`) |
+| Work state | Beads (`bd ready`, `bd show catalyst-v2-9kg.124`) |
 
 Refresh this page at each material milestone. Do not add history here; history belongs in AARs.
