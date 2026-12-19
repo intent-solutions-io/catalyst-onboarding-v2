@@ -390,6 +390,12 @@ def related(mount_target):
     return path == PUBLICATION or PUBLICATION.startswith(path.rstrip("/") + "/") or path.startswith(PUBLICATION + "/")
 
 
+def above(mount_target):
+    """A mount strictly above the publication directory (a parent of it), never at it or below it."""
+    path = normpath(mount_target)
+    return path != PUBLICATION and PUBLICATION.startswith(path.rstrip("/") + "/")
+
+
 def judge_publication(ev, config, publication):
     mode = ev.get("publication_mode")
     judge_images(config)
@@ -397,7 +403,12 @@ def judge_publication(ev, config, publication):
     mounted = {name: [m for m in service.get("mounts", []) if related(m["target"])]
                for name, service in config.items() if isinstance(service, dict)}
     if mode == "fail_closed":
-        if any(mounted.values()) or publication.get("directory_present") is not False:
+        # 9kg.116: a named volume above the directory (production's /run/catalyst socket volume, shared by web and the
+        # proxy) carries no receipt by itself; the readback, run in web with that volume mounted, proves the directory
+        # absent. A bind mount above it, and any mount at or below it, is still refused.
+        blocking = {name: [m for m in found if not (m.get("type") == "volume" and above(m["target"]))]
+                    for name, found in mounted.items()}
+        if any(blocking.values()) or publication.get("directory_present") is not False:
             bad("publication_present_in_fail_closed_mode")
     elif mode == "signed":
         exact = {name: [m for m in found if normpath(m["target"]) == PUBLICATION and m["read_only"]

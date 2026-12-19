@@ -1032,6 +1032,23 @@ FAULTS = {
         "publication_present_in_fail_closed_mode",
         _add_mount("fetcher", PUBLICATION + "/inner"),
     ),
+    "publication_parent_volume_with_the_directory_present": Fault(
+        "preflight",
+        "publication_present_in_fail_closed_mode",
+        _both(
+            _add_mount("web", "/run/catalyst", type="volume", source="socket"),
+            lambda w: w.write_json(
+                "readback-publication.json",
+                {
+                    "directory_present": True,
+                    "trusted": False,
+                    "hold_marker": False,
+                    "receipts": 0,
+                    "guard_hold": False,
+                },
+            ),  # fmt: skip
+        ),
+    ),
     "publication_mounted_in_another_service": Fault(
         "preflight",
         "publication_present_in_fail_closed_mode",
@@ -1616,6 +1633,15 @@ def _v2_records_guarded_completion(w):
     w.change("readback-effects.serving.json", cleared)
 
 
+def _socket_volume_above_publication(w):
+    """9kg.116: production mounts a named volume at /run/catalyst (the web socket) in web and the proxy, a parent of the
+    publication directory. Fail-closed accepts it while the readback in web finds no publication directory."""
+    for service in ("web", "proxy"):
+        _add_mount(
+            service, "/run/catalyst", type="volume", source="socket", read_only=False
+        )(w)
+
+
 def _signed_guarded_evidence(w):
     """In signed mode every kind of guarded evidence is the guard's own work after a receipt: reported, not refused."""
     _signed_publication(w)
@@ -1736,6 +1762,7 @@ CONTROLS = {
     "accepted_uncertain_reconciliation": _accepted_uncertain,
     "allow_listed_anomaly": _allowed_anomaly,
     "signed_guarded_completion": _signed_guarded_completion,
+    "socket_volume_above_publication_in_fail_closed": _socket_volume_above_publication,
     "v2_records_guarded_completion_in_fail_closed": _v2_records_guarded_completion,
     "signed_guarded_effect_evidence": _signed_guarded_evidence,
     "fail_closed_evidence_that_is_allowed": _evidence_that_is_allowed,
