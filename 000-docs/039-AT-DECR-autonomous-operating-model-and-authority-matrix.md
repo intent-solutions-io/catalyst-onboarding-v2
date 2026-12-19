@@ -227,11 +227,11 @@ when this version was written; the beads are the state.
 
 ## 11. Effective production profile
 
-> **Dated snapshot, 2026-12-19T21:23Z and 22:04Z, for the release serving `0fd358d`** (image `sha256:cece04d7…`,
-> serving since 2026-12-19T21:28Z; the earlier snapshots for `cedaaf7` and `78b3cf5` are in this file's history).
+> **Dated snapshot, 2026-12-19T21:17Z and 22:04Z, for the release serving `0fd358d`** (image `sha256:cece04d7…`,
+> promoted 2026-12-19T21:28Z; the earlier snapshots for `cedaaf7` and `78b3cf5` are in this file's history).
 > A read-only receipt of named, non-secret settings: the release readback in the running worker, and the same
-> readback made with the new image before the release. The release changed no setting, so every value equals the
-> 16:59Z receipt for `78b3cf5` recorded on bead `catalyst-v2-9kg.121`. It is not live state and is not evidence of
+> readback made with the new image before the release (bead `catalyst-v2-9kg.123`). The release changed no
+> setting, so the rows below are those read at 16:59Z in the worker and web service of `78b3cf5`. It is not live state and is not evidence of
 > any later release. **Refresh this section at each release** by repeating the named-setting receipt (never a
 > dump of settings by prefix) and replacing the values with their date and release.
 
@@ -244,7 +244,7 @@ when this version was written; the beads are the state.
 | `CATALYST_ROUTINE_ADVANCE_ACTIVATION` | 2 | Act: a routine admit and a checked clarification run. A decline is never automatic at any level. |
 | `CATALYST_AGREEMENT_COUNTERSIGN` | `automatic` | The company countersignature on approved agreements runs as slice K. |
 | `CATALYST_RELEASE_MODE` | `automatic` | Mailbox release and approval run as slice K. |
-| `CATALYST_PROVISIONING_CREDENTIAL_MODE` | `one_time_link` | A new member's first mailbox password is shown once on a page behind a one-time expiring link (`011` section 4.6); no password is emailed. The link welcome template (version 73) was approved by the owner on 2026-12-19T21:44Z; the first three link welcomes were sent that evening. |
+| `CATALYST_PROVISIONING_CREDENTIAL_MODE` | `one_time_link` | A new member's first mailbox password is shown once on a page behind a one-time expiring link (`011` section 4.6); no password is emailed. The owner approved the link welcome template (version 73) on 2026-12-19; the approval was recorded at 21:44Z by the engineering agent at his word (bead `catalyst-v2-bbl.14`), and the first three link welcomes were sent that evening. |
 | `CATALYST_PROVISIONING_LINK_MODE_RECIPIENTS` | empty (0 entries) | The canary list is not in use: the mode applies to every new round. |
 | `CATALYST_ITEM_RESOLVER_ENABLED` | on | Bob settles staff items that the case's own later record has made moot. |
 | `CATALYST_STANDING_BACKFILL_COMMANDS` | all five (`correspondence_retrust`, `settle_reviewed_replies`, `provisioning_setup_resume`, `correspondence_offer_address_change`, `provisioning_link_reissue`) | Bob runs each bounded recovery in his sweep, with the same checks as the owner command. |
@@ -336,8 +336,9 @@ one known question with at most a greeting and a closing (`correspondence/knowle
 are. And the model-use approval for drafting an answer (`knowledge_answer_draft`) has been revoked since
 2026-12-05 as a quality containment and was never recorded for the current answer pack, so no answer can be sent
 whatever the reading. Under the shortfall rule above the acting CTO demotes within one release unless the owner
-records otherwise. The owner's direction of 2026-12-19 continues the level 2 qualification, so the level was not
-demoted with release `0fd358d`. It cannot gather the acting-kind sample until the owner decides the two
+records otherwise. The acting CTO read the owner's direction of 2026-12-19 (the level 2 qualification
+"resumes and completes when the legitimate evidence requirements are satisfied") as that record and did not
+demote with release `0fd358d`; the owner is asked to confirm the reading (report 150 section 8). It cannot gather the acting-kind sample until the owner decides the two
 knowledge-answer approvals (bead `catalyst-v2-9kg.124`).
 
 Routine advance conforms on the record above, with one amendment found on 2026-12-19: since the release of

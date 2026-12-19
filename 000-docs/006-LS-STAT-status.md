@@ -16,7 +16,7 @@ tables) is in git history at `579255f`.
 | Item | Value |
 |---|---|
 | Main | `0fd358d` (PR #350, 2026-12-19) |
-| Production | `0fd358d`, image `sha256:cece04d70a43…f9ba`, serving since 2026-12-19T21:28:43Z by the guarded rollout (deploy `20261219T212305Z-0fd358d-r1`; one forward recovery at 21:32Z, AAR 150 section 6); 0 pending migrations; glibc 2.44-r38 |
+| Production | `0fd358d`, image `sha256:cece04d70a43…f9ba`, promoted 2026-12-19T21:28:43Z by the guarded rollout (deploy `20261219T212305Z-0fd358d-r1`), stopped by the guard at 21:29Z and serving since the forward recovery at 21:32:46Z (AAR 150 section 6); 0 pending migrations; glibc 2.44-r38 |
 | Gap | none: production serves main's code (documentation-only commits may follow) |
 | Released tag | `v0.2.0` (`21c29a5`) |
 
@@ -49,8 +49,9 @@ grants off (not configured); hold notice off (wording not approved).
   readings on the corrected check, and clear the stale model-use approvals (bead `catalyst-v2-9kg.124`).
 - **Owner actions waiting** (one request, AAR 150 section 8): approve the changed model-use terms for
   `clarification_draft` and `clarification_check` (two applicants wait on it); decide on `knowledge_answer_draft`
-  and `knowledge_answer_check`; and, from AAR 149, the hold-notice wording, one member's admin approval in the
-  external organization, 4 qualification decisions and 1 Tier 3 item.
+  and `knowledge_answer_check` and confirm agent correspondence stays at level 2; and, from AAR 149, the
+  hold-notice wording, one member's admin approval in the external organization, 4 qualification decisions and
+  1 Tier 3 item.
 - **Deadline:** the V2-records mode expires on 2027-01-15; the six exporters (dy7.9.1–7) and commissioning (dy7.21)
   are needed before then.
 
