@@ -11,6 +11,17 @@ message whose text does not change only has its `redaction_version` stamped (no 
 text changes gets the new text, its digest, the redaction counts and the `inbound_rederived` event (old and new
 digests, never text). The one output line holds counts only, never text, addresses or values. Synthetic only.
 
+A derivation bump (for example 2, one alternative of a `multipart/alternative`, 9kg.120) makes the full mode select
+every message stored under an older version: it re-reads each from the mailbox and changes digests that recorded
+readings and decided outcomes pin, so read `with_proof_pins` in the dry run first and apply only on the owner's decision.
+
+On the full mode's from-derivative path (the source can no longer be read at its location) the stored text is only
+redacted again, not re-derived, so the row keeps its derivation version and only `redaction_version` advances (the
+event records the versions actually stored). Such a row is selected again by every later full run; the summary counts
+those rows as `source_unavailable` (full mode only). The path is idempotent: the flag is added once, no zero-valued
+redaction key is added, and a row whose text, counts, omitted parts and redaction version are already as the run
+would leave them is written no more and records no event (counted as `unchanged`, neither changed nor stamped).
+
 `residual_suspects` counts examined messages whose text, after the rules, still has a password or passcode label
 within about 200 characters before a mixed-case alphanumeric token of 12 to 72 characters: a pointer for the operator
 to look, never a reason to hold the stamp. An apply writes a message only if its stored digest is still the one read
@@ -66,6 +77,8 @@ class Command(BaseCommand):
             "changed": 0,
             "stamped": 0,
             "from_source": 0,
+            "source_unavailable": 0,
+            "unchanged": 0,
             "with_proof_pins": 0,
             "residual_suspects": 0,
             "skipped_changed_meanwhile": 0,
@@ -91,8 +104,15 @@ class Command(BaseCommand):
                 if result["skipped"]:
                     tally["skipped_changed_meanwhile"] += 1
                     continue
-                tally["changed" if result["changed"] else "stamped"] += 1
+                if result.get("unchanged"):
+                    tally["unchanged"] += (
+                        1  # nothing to write and no event: neither changed nor stamped
+                    )
+                else:
+                    tally["changed" if result["changed"] else "stamped"] += 1
                 tally["from_source"] += result["from_source"]
+                if not redaction_only and not result["from_source"]:
+                    tally["source_unavailable"] += 1
                 tally["with_proof_pins"] += result["changed"] and _has_proof_pins(
                     message
                 )
@@ -109,6 +129,9 @@ class Command(BaseCommand):
         out["changed" if apply else "would_change"] = tally["changed"]
         out["stamped" if apply else "would_stamp"] = tally["stamped"]
         out["from_source"] = tally["from_source"]
+        if not redaction_only:
+            out["source_unavailable"] = tally["source_unavailable"]
+            out["unchanged"] = tally["unchanged"]
         out["with_proof_pins"] = tally["with_proof_pins"]
         out["residual_suspects"] = tally["residual_suspects"]
         out["skipped_changed_meanwhile"] = tally["skipped_changed_meanwhile"]
@@ -175,35 +198,49 @@ class Command(BaseCommand):
             truncated, truncated_at = derived.truncated, derived.truncated_at_chars
             found = dict(redactions)
         else:
-            text, counts = mime.redact_counts(message.derived_text)
-            omitted = [*message.omitted_parts, DERIVATIVE_FLAG]
-            redactions = {
-                **message.redactions,
-                "confirmation_link": message.redactions.get("confirmation_link", 0)
-                + counts.get("confirmation_link", 0),
-            }
-            if counts.get("credential"):
-                redactions["credential"] = (
-                    message.redactions.get("credential", 0) + counts["credential"]
-                )
+            # the first pass decodes as before; a row already through this path holds decoded text, which a second
+            # decoding would change (and with it the digest), so a later pass redacts it as it is
+            text, counts = mime.redact_counts(
+                message.derived_text,
+                normalize=DERIVATIVE_FLAG not in message.omitted_parts,
+            )
+            omitted = list(message.omitted_parts)
+            if DERIVATIVE_FLAG not in omitted:
+                omitted.append(DERIVATIVE_FLAG)  # once: a later run finds it there
+            redactions = dict(message.redactions)
+            for kind in ("confirmation_link", "credential"):
+                if counts.get(
+                    kind
+                ):  # never a zero-valued key that was not there before
+                    redactions[kind] = redactions.get(kind, 0) + counts[kind]
             truncated, truncated_at = message.truncated, message.truncated_at_chars
             found = counts
         skipped = False
-        if apply:
+        # nothing to write: the text, the counts, the omitted parts and the redaction version are all as stored (a
+        # source-unavailable row that an earlier run already handled), so no write and no event
+        unchanged = (
+            raw is None
+            and text == message.derived_text
+            and redactions == message.redactions
+            and omitted == message.omitted_parts
+            and message.redaction_version == mime.REDACTION_VERSION
+        )
+        fields = {
+            "derived_text": text,
+            "derived_text_sha256": mime.digest(text.encode()),
+            "omitted_parts": omitted,
+            "redactions": redactions,
+            "truncated": truncated,
+            "truncated_at_chars": truncated_at,
+            "redaction_version": mime.REDACTION_VERSION,
+        }
+        if raw is not None:
+            # only text derived again from the source carries the new derivation version: the stored derivative
+            # was not re-derived (it still holds both copies of an alternative), so it keeps the version it has
+            fields["derivation_version"] = mime.DERIVATION_VERSION
+        if apply and not unchanged:
             with transaction.atomic():
-                if _compare_and_set(
-                    message,
-                    {
-                        "derived_text": text,
-                        "derived_text_sha256": mime.digest(text.encode()),
-                        "omitted_parts": omitted,
-                        "redactions": redactions,
-                        "truncated": truncated,
-                        "truncated_at_chars": truncated_at,
-                        "derivation_version": mime.DERIVATION_VERSION,
-                        "redaction_version": mime.REDACTION_VERSION,
-                    },
-                ):
+                if _compare_and_set(message, fields):
                     _record(
                         message, text, from_source=raw is not None, redaction_only=False
                     )
@@ -215,6 +252,7 @@ class Command(BaseCommand):
             "redactions": found,
             "residual": mime.residual_suspect(text),
             "skipped": skipped,
+            "unchanged": unchanged,
         }
 
 
@@ -233,7 +271,10 @@ def _record(message, text, *, from_source, redaction_only):
         "message": str(message.public_id),
         "from_source": from_source,
         "old_versions": [message.derivation_version, message.redaction_version],
-        "new_versions": [mime.DERIVATION_VERSION, mime.REDACTION_VERSION],
+        "new_versions": [
+            mime.DERIVATION_VERSION if from_source else message.derivation_version,
+            mime.REDACTION_VERSION,
+        ],
         "old_text_sha256": mime.digest(message.derived_text.encode()),
         "new_text_sha256": mime.digest(text.encode()),
     }

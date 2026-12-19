@@ -1094,3 +1094,21 @@ def test_one_question_about_fees_and_stolen_identity_requires_personal_review(
     run_worker()
     assert seen["calls"] == 1 and len(b.server.messages) == before
     handed_off(b.app, received, "outside_authority")
+
+
+def test_9kg120_a_question_quoted_across_a_line_break_is_accepted_at_the_first_reading(
+    b, monkeypatch
+):
+    seen = script(monkeypatch, reading(), drafted(), checked())
+    message = email(
+        b.app,
+        "Hello team.\nAre there any fees to join the\nprogramme   at all? Thanks.",
+    )
+    run_worker()
+    run_worker()
+    # Before 9kg.120 the quote (one space between words) was not found in the stored text, so the reading was
+    # repaired and then abandoned as invalid. Now it is accepted at the first call; the stored message is not the
+    # whole standalone question once it is wrapped, so a person answers it (the check that follows is unchanged).
+    assert seen["calls"] == 1
+    row = AgentReply.objects.get(message=message)
+    assert row.intent == "question" and not row.code.startswith("invalid_output")
