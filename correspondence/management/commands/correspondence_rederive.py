@@ -11,6 +11,10 @@ message whose text does not change only has its `redaction_version` stamped (no 
 text changes gets the new text, its digest, the redaction counts and the `inbound_rederived` event (old and new
 digests, never text). The one output line holds counts only, never text, addresses or values. Synthetic only.
 
+A derivation bump (for example 2, one alternative of a `multipart/alternative`, 9kg.120) makes the full mode select
+every message stored under an older version: it re-reads each from the mailbox and changes digests that recorded
+readings and decided outcomes pin, so read `with_proof_pins` in the dry run first and apply only on the owner's decision.
+
 `residual_suspects` counts examined messages whose text, after the rules, still has a password or passcode label
 within about 200 characters before a mixed-case alphanumeric token of 12 to 72 characters: a pointer for the operator
 to look, never a reason to hold the stamp. An apply writes a message only if its stored digest is still the one read

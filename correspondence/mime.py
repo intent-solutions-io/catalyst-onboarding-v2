@@ -20,7 +20,8 @@ from urllib.parse import unquote
 
 from applications.links import CONFIRM_PATH, SETUP_PATH, WITHDRAW_PATH
 
-DERIVATION_VERSION = 1
+# 2: one alternative of a multipart/alternative is kept, the plain text unless it is empty (9kg.120)
+DERIVATION_VERSION = 2
 # 2: P5 set-your-own-password links (5B.2); 3: withdrawal confirmation links (5B.3);
 # 4: a plaintext welcome password quoted back in a reply (9kg.119)
 REDACTION_VERSION = 4
@@ -223,6 +224,21 @@ def _decoded_text(part) -> str:
     return content[:MAX_DECODED_BYTES]
 
 
+def _has_html(part) -> bool:
+    return any(sub.get_content_type() == "text/html" for sub in part.walk())
+
+
+def _one_alternative(branches: list) -> list:
+    """9kg.120 (DERIVATION_VERSION 2): the alternatives of a `multipart/alternative` carry one message, so the text
+    of one is kept: the branches without HTML (the plain text) when they have any content, otherwise the HTML
+    branches' text. Every branch was still walked, so attachments, omitted parts and bounce markers are recorded
+    as before; only the second copy of the words is dropped (it would make every sentence occur twice)."""
+    plain = [c for sub, own in branches if not _has_html(sub) for c in own]
+    if any(c.strip() for c in plain):
+        return plain
+    return [c for sub, own in branches if _has_html(sub) for c in own]
+
+
 def _walk(part, derived: Derived, chunks: list, depth: int, counter: list) -> None:
     counter[0] += 1
     if counter[0] > MAX_PARTS:
@@ -257,6 +273,14 @@ def _walk(part, derived: Derived, chunks: list, depth: int, counter: list) -> No
             _walk(inner, derived, chunks, depth + 1, counter)
         return
     if part.is_multipart():
+        if ctype == "multipart/alternative":
+            branches = []
+            for sub in part.get_payload():
+                own: list = []
+                _walk(sub, derived, own, depth + 1, counter)
+                branches.append((sub, own))
+            chunks.extend(_one_alternative(branches))
+            return
         for sub in part.get_payload():
             _walk(sub, derived, chunks, depth + 1, counter)
         return

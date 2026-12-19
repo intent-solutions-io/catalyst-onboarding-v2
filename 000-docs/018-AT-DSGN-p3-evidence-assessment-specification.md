@@ -910,7 +910,10 @@ Released by the owner ("release 3B.3"). Test models only; no live model call, no
     work.
   - The implementation is `assessments.interpret.Interpreter` (P2's protocol, no second interface), with prompt
     pack `interpret_v1`. Each quote must occur exactly once in the stored derivative outside quoted text (one
-    repair otherwise).
+    repair otherwise). White space is not part of the match (9kg.120): a run of white space in the quote stands
+    for any run of one or more white space characters in the stored text (the model is shown the cleaned
+    text), so a quote may cross a line break or a double space, and the recorded span is the real range in the
+    stored text.
   - Assessments and interpretations share the daily request budget.
 - **Reply screen:** shows the model's reading as advice; no outcome is pre-selected.
 

@@ -4,9 +4,9 @@
 What leaves Catalyst (018 5.2): the exact question texts as aliases (Q1..), and the reply's own text with quoted
 material and our sent text removed, cleaned, scrubbed (contacts, links, names) and fenced. The model returns,
 per question, an outcome and up to 10 verbatim quotes. Each quote must occur **exactly once** in the stored
-derivative outside quoted ranges; the adapter turns it into a `Span`, and `validate_proposals` re-checks every
-span. A quote that cannot be located (for example one that includes a redaction placeholder) is refused, with
-one repair. The result is advice on a `ReplyInterpretation`; only staff confirm an outcome.
+derivative outside quoted ranges (white space in the quote matches any white space run there, 9kg.120); the adapter
+turns it into a `Span`, and `validate_proposals` re-checks every span. A quote that cannot be located (for example
+one that includes a redaction placeholder) is refused, with one repair. The result is advice on a `ReplyInterpretation`; only staff confirm an outcome.
 
 `admit` runs inside the handler's pre-call transaction: the model must be available and the shared daily
 request budget (assessments and interpretations together) must allow one attempt. oc4.9: a live value also needs the
@@ -14,6 +14,7 @@ owner's recorded approval of the interpreter's use (`approval.require`, purpose 
 before anything is reserved and again in the checked run; the handler runs the call under a `LeaseKeeper`.
 """
 
+import re
 import secrets
 from typing import Annotated, Literal
 
@@ -125,17 +126,28 @@ def _visible(request) -> str:
 
 
 def _locate(quote: str, request) -> Span | None:
-    """The one occurrence of `quote` in the stored derivative that lies outside quoted material."""
-    if not quote.strip():
+    """The one occurrence of `quote` in the stored derivative that lies outside quoted material.
+
+    9kg.120: the model is shown the cleaned text (runs of white space collapsed), so a quote matches where every
+    run of white space in it stands for any run of one or more white space characters in the stored text (a line
+    break, a double space, a tab, a no-break space); the quote's own leading and trailing white space is ignored.
+    The `Span` is the real range in the stored text, so it need not equal the quote byte for byte. The pattern is
+    literal tokens joined by `\\s+`: a token holds no white space, so nothing can backtrack."""
+    tokens = quote.split()
+    if not tokens:
         return None
+    pattern = re.compile("(?=(" + r"\s+".join(re.escape(t) for t in tokens) + "))")
     excluded = _excluded(request)
-    found, start = [], request.text.find(quote)
-    while start != -1:
-        span = Span(start, start + len(quote))
+    found = []
+    for match in pattern.finditer(
+        request.text
+    ):  # the look-ahead also finds overlapping occurrences
+        span = Span(match.start(1), match.end(1))
         if not any(q.start < span.end and span.start < q.end for q in excluded):
             found.append(span)
-        start = request.text.find(quote, start + 1)
-    return found[0] if len(found) == 1 else None
+            if len(found) > 1:
+                return None
+    return found[0] if found else None
 
 
 def _substance(text: str) -> int:

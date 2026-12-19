@@ -1977,3 +1977,128 @@ def test_dy7123_pass3_the_reply_gate_classifies_a_zero_width_flood_in_linear_tim
         text,
         clear=(fetch.marker_views.cache_clear, fetch._obfuscated.cache_clear),
     )
+
+
+# === 9kg.120: a quote is found across line breaks and double spaces ================================================
+
+
+def located(text, sent_body="", questions=("Which part did you write?",)):
+    """The `InterpretRequest` the reading builds for a stored reply, and `_locate` run against it."""
+    return processing.InterpretRequest(
+        message_id="m",
+        text=text,
+        text_sha256=processing.text_sha256(text),
+        derivation_version=2,
+        redaction_version=4,
+        truncated=False,
+        omitted_parts=(),
+        attachments=(),
+        questions=tuple(
+            processing.QuestionRef(f"q{n}", t) for n, t in enumerate(questions)
+        ),
+        quoted=tuple(processing.quoted_ranges(text)),
+        sent_body=sent_body,
+    )
+
+
+def where(quote, text, **kwargs):
+    from assessments import interpret
+
+    span = interpret._locate(quote, located(text, **kwargs))
+    return None if span is None else text[span.start : span.end]
+
+
+@pytest.mark.parametrize(
+    ("text", "quote", "raw"),
+    [
+        (  # a quote that crosses a line break
+            "Thanks.\nI wrote the tokenizer of\nthe synthetic parser and its tests.",
+            "I wrote the tokenizer of the synthetic parser",
+            "I wrote the tokenizer of\nthe synthetic parser",
+        ),
+        (  # the model saw collapsed double spaces
+            "The parser  was   mine, and I wrote it.",
+            "The parser was mine, and I wrote it.",
+            "The parser  was   mine, and I wrote it.",
+        ),
+        (  # a no-break space and a run of tabs in the stored text
+            "Yes: the\u00a0tokenizer\t\tis mine, written alone.",
+            "the tokenizer is mine, written alone",
+            "the\u00a0tokenizer\t\tis mine, written alone",
+        ),
+        (  # white space around the quote itself is not part of it
+            "Intro line.\nI wrote the whole lexer myself.\nBye.",
+            "  I wrote the whole lexer myself. \n",
+            "I wrote the whole lexer myself.",
+        ),
+    ],
+)
+def test_9kg120_a_quote_is_located_across_white_space_and_the_span_is_the_raw_range(
+    text, quote, raw
+):
+    assert where(quote, text) == raw
+
+
+def test_9kg120_a_quote_that_matches_twice_or_only_inside_excluded_text_is_still_refused():
+    twice = "I wrote the lexer.\nLater I wrote\nthe  lexer.\n"
+    assert where("I wrote the lexer", twice) is None
+    assert where("Later I wrote the lexer", twice) == "Later I wrote\nthe  lexer"
+    # the only tolerant match lies in quoted material
+    quoted = "Thanks.\n> I wrote the\u00a0lexer fully\n"
+    assert where("I wrote the lexer fully", quoted) is None
+    # the only match is our own sent text, re-wrapped
+    ours = "Which part did you write yourself?\nThe lexer, and its tests."
+    sent = "Which part did you write yourself?"
+    assert where("Which part did you  write yourself?", ours, sent_body=sent) is None
+    assert where("The lexer, and its tests.", ours, sent_body=sent) == (
+        "The lexer, and its tests."
+    )
+    # a match that merely touches an excluded range is refused as before
+    overlap = "> prior text\nI wrote the lexer"
+    assert where("prior text I wrote the lexer", overlap) is None
+
+
+@pytest.mark.parametrize("quote", ["", " ", " \n\t\u00a0 ", "\n\n"])
+def test_9kg120_an_all_white_space_quote_is_refused(quote):
+    assert where(quote, "I wrote the lexer.\n\nAnd   more.   ") is None
+
+
+def test_9kg120_a_hostile_quote_and_a_long_reply_are_located_in_bounded_time():
+    import time
+
+    from assessments import interpret
+
+    text = "a " * 3_500 + "b" + " " * 600  # 8,000 characters, no second token to find
+    quote = "a " * 149 + "c"  # 299 characters: every start fails only at the end
+    flood = located("a" + " " * 7_000 + "c")
+    request = located(text)
+    started = time.perf_counter()
+    assert interpret._locate(quote, request) is None
+    assert (
+        interpret._locate("a b", request) is not None
+    )  # one match, found after the many "a"
+    assert (
+        interpret._locate("a " * 150, request) is None
+    )  # many matches: refused as soon as two are seen
+    assert interpret._locate("a  c", flood) is not None  # one long run of white space
+    assert interpret._locate("a " + "x" * 290, flood) is None
+    assert interpret._locate(" " * 299, flood) is None
+    elapsed = time.perf_counter() - started
+    assert elapsed < 2, elapsed
+
+
+def test_9kg120_a_quote_across_a_line_break_is_recorded_as_a_reading(m, monkeypatch):
+    seen = script(
+        monkeypatch,
+        interpretation(answer(quotes=("My synthetic answer about the parser",))),
+    )
+    body = "My synthetic answer\nabout the parser, and   its tests."
+    _, received = delivered(m, body=body)
+    [(status, code, _)] = readings(received)
+    assert (status, code) == ("completed", "")
+    assert seen["calls"] == 1  # accepted at the first answer, no repair
+    done = ReplyInterpretation.objects.get(message=received)
+    [proposal_] = done.proposals
+    [(start, end)] = proposal_["spans"]
+    stored = received.derived_text
+    assert stored[start:end] == "My synthetic answer\nabout the parser"

@@ -320,7 +320,11 @@ collector opens it read-only and never deletes or moves it.
 - Times: `received_at` by the database clock. The `Date` header is kept as untrusted text and never used
   for ordering.
 - Content: `size`, `original_sha256`, and `derived_text` with its provenance fields:
-  - `derivation_version` and `redaction_version`;
+  - `derivation_version` and `redaction_version`. Derivation version 2 (9kg.120) keeps one alternative of a
+    `multipart/alternative`: the `text/plain` part when its text has content, otherwise the HTML part's text,
+    so the applicant's sentences are stored once. Attachments and omitted parts are recorded as before. Messages
+    stored under version 1 are not re-derived by that change: their digests are pinned by recorded readings, so
+    a re-read is an owner decision made from the dry run's `with_proof_pins` count;
   - `truncated`, plus `truncated_at_bytes` when truncated;
   - `omitted_parts` (a list of part types and reasons);
   - `redactions` (counts by kind);
