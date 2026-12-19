@@ -21,12 +21,15 @@ from urllib.parse import unquote
 from applications.links import CONFIRM_PATH, SETUP_PATH, WITHDRAW_PATH
 
 DERIVATION_VERSION = 1
-REDACTION_VERSION = 3  # 2: P5 set-your-own-password links (5B.2); 3: withdrawal confirmation links (5B.3)
+# 2: P5 set-your-own-password links (5B.2); 3: withdrawal confirmation links (5B.3);
+# 4: a plaintext welcome password quoted back in a reply (9kg.119)
+REDACTION_VERSION = 4
 MAX_DEPTH = 5
 MAX_PARTS = 50
 MAX_HEADERS = 200
 MAX_DECODED_BYTES = 2_000_000
 REDACTED = "[confirmation link removed]"
+CREDENTIAL_REDACTED = "[credential removed]"
 FILED_COPY_HEADER = "X-Catalyst-Filed-Copy"
 # The confirmation path is CONFIRM_PATH and the P5 setup path SETUP_PATH, shared with config/redaction.py. A token may be wrapped across lines,
 # including quoted continuations ("\n> "), so line breaks inside the token are part of the match.
@@ -37,6 +40,59 @@ _CONFIRM = re.compile(
     + r"(?:[^\s\"'<>)\]]|\r?\n[> \t]*(?=[A-Za-z0-9_\-:.=%/]+[ \t]*(?:\r?\n|$)))+"
 )
 _MSGID = re.compile(r"<[^<>\s]+>")
+# 9kg.119: a plaintext welcome password quoted back in a reply. Only the value is replaced; the label stays. The label
+# is `initial|temporary [mailbox|email] password`, or a bare `Password` followed by a colon. The value is the single
+# token after it: on the same line, glued to the label (a table cell leaves no separator), or after up to four line
+# breaks with quote markers (the HTML part of the welcome puts the value alone on the next line), optionally inside
+# markdown emphasis and behind one opening wrapper character (a quote, `<`, `(` or `[`). A no-break space counts as a
+# space. A value is credential-shaped: 8 to 72 characters without white space, containing a letter and a digit (a bare
+# label also needs a lower-case letter and an upper-case one, the classes `generate_password` guarantees), so prose
+# such as "my password is not working" or "Change this password the first time you sign in" is never touched. Every
+# repeat is bounded, so a long run of white space cannot make the match slow.
+_SP = r"[ \t\xa0]"  # a space, a tab or a no-break space
+_EMPH = r"[*_`]{0,4}"
+_BREAKS = (
+    r"(?:[ \t\xa0>]{0,20}\r?\n){0,4}[ \t\xa0>]{0,20}"  # up to four quoted line breaks
+)
+_WRAP = r"[\"'<(\[]?"  # one opening wrapper before the value
+_TOKEN = r"[^\s*<>\"'`]"
+_GAP = f"{_EMPH}{_SP}{{0,3}}:?{_SP}{{0,3}}{_EMPH}{_BREAKS}{_EMPH}{_WRAP}"
+_VALUE = f"{_TOKEN}{{8,72}}(?!{_TOKEN})"
+
+
+def _has(chars: str) -> str:
+    return f"(?={_TOKEN}{{0,72}}{chars})"
+
+
+_CREDENTIAL_LABELLED = re.compile(
+    r"(?P<label>\b(?i:(?:initial|temporary)"
+    + _SP
+    + r"+(?:(?:mailbox|e-?mail)"
+    + _SP
+    + r"+)?password)"
+    + _GAP
+    + ")"
+    + _has("[0-9]")
+    + _has("[A-Za-z]")
+    + _VALUE
+)
+_CREDENTIAL_BARE = re.compile(
+    r"(?<![A-Za-z0-9])(?P<label>(?i:password)"
+    + _EMPH
+    + _SP
+    + r"{0,3}:"
+    + _SP
+    + r"{0,3}"
+    + _EMPH
+    + _BREAKS
+    + _EMPH
+    + _WRAP
+    + ")"
+    + _has("[0-9]")
+    + _has("[a-z]")
+    + _has("[A-Z]")
+    + _VALUE
+)
 
 
 @dataclass
@@ -99,17 +155,47 @@ def html_to_text(html: str) -> str:
     return "".join(parser.out)
 
 
-def redact(text: str) -> tuple[str, int]:
+def redact_counts(text: str, *, normalize: bool = True) -> tuple[str, dict]:
     """Replace every confirmation-path URL (D-24) with a fixed marker: after decoding percent-encoding (also
     partial, such as %63onfirm) and HTML character references, and joining quoted-printable soft breaks, so
     encoded or wrapped forms are caught. The stored text is a derivative, so the normalized form is what is
-    kept. Returns the text and the number of replacements. Not a universal secret detector."""
-    text = re.sub(
-        r"=\r?\n", "", text
-    )  # a stray quoted-printable soft break left in decoded text
-    text = html.unescape(unquote(text))
-    text, count = _CONFIRM.subn(REDACTED, text)
-    return clean(text), count
+    kept. Also replaces a plaintext welcome password quoted back in a reply (REDACTION_VERSION 4, 9kg.119): the
+    value only, never the label. Returns the text and the replacements by kind. `normalize=False` skips the
+    decoding steps, for text that is already a decoded derivative: decoding it a second time would change text
+    that holds no secret, and with it the digest that pins the stored text. Not a universal secret detector."""
+    if normalize:
+        text = re.sub(
+            r"=\r?\n", "", text
+        )  # a stray quoted-printable soft break left in decoded text
+        text = html.unescape(unquote(text))
+    text, links = _CONFIRM.subn(REDACTED, text)
+    text, labelled = _CREDENTIAL_LABELLED.subn(
+        lambda match: match["label"] + CREDENTIAL_REDACTED, text
+    )
+    text, bare = _CREDENTIAL_BARE.subn(
+        lambda match: match["label"] + CREDENTIAL_REDACTED, text
+    )
+    counts = {"confirmation_link": links, "credential": labelled + bare}
+    return clean(text), {kind: n for kind, n in counts.items() if n}
+
+
+_RESIDUAL = re.compile(
+    r"(?i:pass(?:word|code))(?=[\s\S]{0,200}?(?<![A-Za-z0-9])(?=[A-Za-z0-9]*[0-9])(?=[A-Za-z0-9]*[a-z])"
+    r"(?=[A-Za-z0-9]*[A-Z])[A-Za-z0-9]{12,72}(?![A-Za-z0-9]))"
+)
+
+
+def residual_suspect(text: str) -> bool:
+    """9kg.119: text that, after the rules, still has a password or passcode label within about 200 characters
+    before a mixed-case alphanumeric token of 12 to 72 characters. A pointer for the operator, never a rule."""
+    return _RESIDUAL.search(text) is not None
+
+
+def redact(text: str) -> tuple[str, int]:
+    """The text with every secret replaced, and the number of confirmation links replaced (the count callers
+    such as the outbound screen test). `redact_counts` gives every kind."""
+    text, counts = redact_counts(text)
+    return text, counts.get("confirmation_link", 0)
 
 
 def clean(value: str) -> str:
@@ -270,9 +356,8 @@ def derive(
         _walk(message, derived, chunks, 0, [0])
     except IndexError, TypeError, ValueError, LookupError:
         derived.omitted_parts.append({"part": "body", "reason": "unparseable"})
-    text, count = redact("\n".join(chunks))
-    if count:
-        derived.redactions["confirmation_link"] = count
+    text, counts = redact_counts("\n".join(chunks))
+    derived.redactions.update(counts)
     if len(text) > max_text_chars:
         text, derived.truncated, derived.truncated_at_chars = (
             text[:max_text_chars],

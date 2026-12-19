@@ -480,7 +480,7 @@ def test_p2_47_a_redaction_version_bump_rederives_from_the_mailbox_and_keeps_no_
     from django.core.management import call_command
     from io import StringIO
 
-    call_command("correspondence_rederive", stdout=StringIO())
+    call_command("correspondence_rederive", apply=True, stdout=StringIO())
     received = InboundMessage.objects.get()
     assert (
         received.redaction_version == mime.REDACTION_VERSION
@@ -1347,13 +1347,516 @@ def test_p2_47_rederivation_without_the_source_rederives_the_stored_derivative(
     mailbox.imap.folders["INBOX"].messages.clear()  # the source is gone
     monkeypatch.setattr(mime, "REDACTION_VERSION", mime.REDACTION_VERSION + 1)
     monkeypatch.setattr(mime, "_CONFIRM", __import__("re").compile(r"LEAKME\d+"))
-    call_command("correspondence_rederive", stdout=StringIO())
+    call_command("correspondence_rederive", apply=True, stdout=StringIO())
     received = InboundMessage.objects.get()
     assert "LEAKME456" not in received.derived_text
     assert {
         "part": "derivative",
         "reason": "rederived_from_derivative",
     } in received.omitted_parts
+
+
+# --- 9kg.119: a plaintext welcome password quoted back in a reply is never stored ----------------------------------
+
+
+def synthetic_password():
+    """The shape the welcome carries (letters and digits, one of each class, as `provisioning.password_welcome.
+    generate_password` makes them), generated here so no credential literal is committed. Not imported from
+    `provisioning`: 45 test modules import this one, and an import here would make every one of them reach the
+    provisioning package in the test selector's map."""
+    import secrets
+    import string
+
+    alphabet = string.ascii_letters + string.digits
+    while True:
+        value = "".join(secrets.choice(alphabet) for _ in range(20))
+        if (
+            any(c.islower() for c in value)
+            and any(c.isupper() for c in value)
+            and any(c.isdigit() for c in value)
+        ):
+            return value
+
+
+def quoted_forms(value):
+    """(name, text, the label words that must survive) for every way a reply carries the welcome's password."""
+    initial = "Initial password"
+    return [
+        ("same line", f"Initial password: {value}\n", initial),
+        ("quoted same line", f"> Initial password: {value}\n", initial),
+        ("next line", f"Initial password\n{value}\n", initial),
+        ("quoted next line", f"> Initial password\n> {value}\n", initial),
+        ("nested quote", f"> > Initial password\n> > {value}\n", initial),
+        ("blank quoted line between", f"> Initial password\n>\n> {value}\n", initial),
+        ("emphasised label", f"> *Initial password*\n> {value}\n", initial),
+        ("emphasised value", f"> Initial password: *{value}*\n", initial),
+        ("bold label and value", f"> **Initial password:** **{value}**\n", initial),
+        ("crlf", f"> Initial password\r\n> {value}\r\n", initial),
+        (
+            "soft break in the value",
+            f"Initial password: {value[:9]}=\r\n{value[9:]}\n",
+            initial,
+        ),
+        ("soft break in the label", f"Initial pass=\r\nword: {value}\n", initial),
+        ("temporary wording", f"Temporary password: {value}\n", "Temporary password"),
+        (
+            "mailbox wording",
+            f"Initial mailbox password: {value}\n",
+            "Initial mailbox password",
+        ),
+        ("lower case label", f"initial PASSWORD: {value}\n", "initial PASSWORD"),
+        ("bare label", f"Password: {value}\n", "Password:"),
+        ("bare label quoted", f"> **Password:** {value}\n", "Password:"),
+    ]
+
+
+def test_9kg_119_the_credential_rule_replaces_the_value_and_keeps_the_label():
+    value = synthetic_password()
+    for name, text, label in quoted_forms(value):
+        redacted, counts = mime.redact_counts(
+            f"Thanks, it did not work.\n{text}Regards\n"
+        )
+        assert (
+            value not in redacted
+            and value[:9] not in redacted
+            and value[9:] not in redacted
+        ), name
+        assert mime.CREDENTIAL_REDACTED in redacted and counts == {"credential": 1}, (
+            name
+        )
+        assert label in redacted, name
+        assert "Thanks, it did not work." in redacted and redacted.rstrip().endswith(
+            "Regards"
+        ), name
+        assert mime.redact_counts(redacted) == (redacted, {}), (
+            name
+        )  # a second pass finds nothing and changes nothing
+
+
+@pytest.mark.parametrize(
+    "prose",
+    [
+        "my password is not working",
+        "Change this password the first time you sign in",
+        "I could not sign in with the initial password you sent, please help",
+        "Initial password was sent on 2026-12-01",
+        "The temporary password expired yesterday.",
+        "Password: Thanks",
+        "Password: abcdefgh1",  # a bare label also needs both letter cases
+        "Initial password:\n\nShort1",
+        "Password reset requested for the new mailbox",
+        "Initial password\n> Thanks for the quick help with this one",
+    ],
+)
+def test_9kg_119_ordinary_prose_about_a_password_is_not_redacted(prose):
+    assert mime.redact_counts(prose) == (prose, {})
+    assert mime.redact(prose) == (prose, 0)
+
+
+def test_9kg_119_redact_keeps_its_confirmation_link_count_for_existing_callers():
+    text, count = mime.redact(
+        "see http://catalyst.example.test/confirm/Zm9vYmFy:SIG/ and "
+        + "Initial password: "
+        + synthetic_password()
+    )
+    assert count == 1 and "Zm9vYmFy" not in text and mime.CREDENTIAL_REDACTED in text
+    assert mime.redact_counts(text, normalize=False) == (text, {})
+
+
+def test_9kg_119_a_welcome_quoted_in_both_mime_parts_leaves_no_value_in_the_derivative():
+    value = synthetic_password()
+    soft = f"{value[:7]}=\r\n{value[7:]}"
+    raw = (
+        b"From: ada@example.test\r\nSubject: Re: welcome\r\nMIME-Version: 1.0\r\n"
+        b'Content-Type: multipart/alternative; boundary="b"\r\n\r\n'
+        b"--b\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n"
+        + f"It still fails.\r\n> Initial password: {soft}\r\n".encode()
+        + b"\r\n--b\r\nContent-Type: text/html; charset=utf-8\r\n\r\n"
+        + f"<p>It still fails.</p><blockquote><p>Initial password</p><p>{value}</p></blockquote>".encode()
+        + b"\r\n--b--\r\n"
+    )
+    derived = mime.derive(raw, max_text_chars=10_000)
+    assert (
+        value not in derived.text
+        and value[:7] not in derived.text
+        and value[7:] not in derived.text
+    )
+    assert derived.text.count(mime.CREDENTIAL_REDACTED) == 2 and derived.redactions == {
+        "credential": 2
+    }
+    assert (
+        derived.text.count("Initial password") == 2
+        and "It still fails." in derived.text
+    )
+
+
+def test_9kg_119_ingest_stores_no_value_in_any_column_or_event(mailbox):
+    value = synthetic_password()
+    _, message = sent_question(mailbox)
+    mailbox.imap.deliver(
+        reply(
+            message,
+            body=f"It does not work.\n\n> Initial password\n> {value}\n> Change it at first sign in.",
+        )
+    )
+    collect()
+    received = InboundMessage.objects.get()
+    assert received.redactions == {"credential": 1}
+    assert received.redaction_version == mime.REDACTION_VERSION == 4
+    assert received.derived_text_sha256 == mime.digest(received.derived_text.encode())
+    assert "> Initial password\n> [credential removed]" in received.derived_text
+    assert "Change it at first sign in." in received.derived_text
+    stored = json.dumps(
+        {
+            f.name: str(getattr(received, f.attname))
+            for f in InboundMessage._meta.concrete_fields
+        }
+    ) + json.dumps(
+        list(ApplicationEvent.objects.values_list("data", flat=True)), default=str
+    )
+    assert value not in stored
+
+
+def test_9kg_119_the_gap_between_label_and_value_survives_what_real_html_text_puts_there():
+    value = synthetic_password()
+    nbsp = "\u00a0"
+    forms = {
+        "three line breaks": f"> Initial password\n>\n> \n> {value}\n",
+        "four line breaks": f"Initial password\n\n\n\n{value}\n",
+        "no-break space before the value": f"Initial password:{nbsp}{value}\n",
+        "no-break space in the label": f"Initial{nbsp}password: {value}\n",
+        "no-break spaces everywhere": f"Initial{nbsp}mailbox{nbsp}password{nbsp}:{nbsp}{value}\n",
+        "no-break space in a bare label": f"Password:{nbsp}{value}\n",
+        "double quoted": f'Initial password: "{value}"\n',
+        "single quoted": f"Initial password: '{value}'\n",
+        "angle bracketed": f"> Initial password: <{value}>\n",
+        "in brackets": f"Password: [{value}]\n",
+        "in parentheses": f"Initial password ({value})\n",
+        "glued to the label": f"Initial password{value}\n",
+    }
+    for name, text in forms.items():
+        redacted, counts = mime.redact_counts(text)
+        assert value not in redacted and counts == {"credential": 1}, name
+        assert mime.CREDENTIAL_REDACTED in redacted, name
+    # five line breaks are beyond the gap: the rule stays bounded (the residual check is what points at such text)
+    far = f"Initial password\n\n\n\n\n{value}\n"
+    assert mime.redact_counts(far) == (far, {})
+
+
+def test_9kg_119_a_table_cell_value_glued_to_its_label_is_redacted_in_the_derivative():
+    value = synthetic_password()
+    html = (
+        f"<table><tr><td>Initial password</td><td>{value}</td></tr>"
+        f"<tr><th>Initial password</th><th>{value}</th></tr></table>"
+    )
+    assert f"Initial password{value}" in mime.html_to_text(
+        html
+    )  # the glued text is what is stored today
+    raw = (
+        b"From: ada@example.test\r\nSubject: Re: welcome\r\nMIME-Version: 1.0\r\n"
+        b"Content-Type: text/html; charset=utf-8\r\n\r\n" + html.encode() + b"\r\n"
+    )
+    derived = mime.derive(raw, max_text_chars=10_000)
+    assert value not in derived.text and derived.redactions == {"credential": 2}
+    assert derived.text.count("Initial password") == 2
+
+
+def test_9kg_119_a_hostile_body_of_repeated_labels_is_redacted_in_bounded_time():
+    import time
+
+    line = (
+        "password: " + "aB" * 36 + "\n"
+    )  # a label and 72 letters, no digit: the work the lookaheads do and refuse
+    body = line * (200_000 // len(line))
+    spaced = "Initial password" + " " * 100_000 + ">" * 100_000
+    started = time.perf_counter()
+    text, counts = mime.redact_counts(body)
+    mime.redact_counts(spaced)
+    assert mime.residual_suspect(body) is False
+    elapsed = time.perf_counter() - started
+    assert text == body and counts == {}
+    assert elapsed < 2, elapsed
+
+
+def test_9kg_119_the_residual_check_flags_a_label_far_from_a_mixed_case_token_and_nothing_else():
+    value = synthetic_password()
+    far = f"The old password was reset on request, so please use this one instead: {value}"
+    assert mime.redact_counts(far) == (far, {})  # no rule reaches it
+    assert mime.residual_suspect(far)
+    assert mime.residual_suspect(f"my passcode is {value}")
+    after, _ = mime.redact_counts(f"Initial password: {value}")
+    assert not mime.residual_suspect(after)
+    assert not mime.residual_suspect(
+        "my password is not working, I cannot sign in to the new mailbox"
+    )
+    assert not mime.residual_suspect(f"A reference {value} with no label near it")
+    assert not mime.residual_suspect(
+        "password " + "x" * 250 + " " + value
+    )  # beyond about 200 characters
+
+
+def seed_history(env, *texts):
+    """Collected replies made to look like history: each row holds the given derived text under redaction version 3."""
+    _, message = sent_question(env)
+    for text in texts:
+        env.imap.deliver(reply(message, body="plain synthetic answer"))
+    collect()
+    rows = list(InboundMessage.objects.order_by("id"))
+    assert len(rows) == len(texts)
+    for row, text in zip(rows, texts):
+        InboundMessage.objects.filter(pk=row.pk).update(
+            derived_text=text,
+            derived_text_sha256=mime.digest(text.encode()),
+            redaction_version=3,
+            redactions={},
+            omitted_parts=[],
+        )
+    return [InboundMessage.objects.get(pk=row.pk) for row in rows]
+
+
+def rederive(*flags, **options):
+    from io import StringIO
+
+    from django.core.management import call_command
+
+    out = StringIO()
+    call_command("correspondence_rederive", *flags, stdout=out, **options)
+    lines = out.getvalue().strip().splitlines()
+    assert len(lines) == 1
+    return json.loads(lines[0]), lines[0]
+
+
+def never_opens_the_mailbox(monkeypatch):
+    from correspondence.management.commands import correspondence_rederive as command
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("the mailbox was opened")
+
+    monkeypatch.setattr(command, "MailboxClient", refuse)
+
+
+HISTORY_NOTE = (
+    "Plain text with an ampersand &amp; a percent %41 and a literal &lt;tag&gt;."
+)
+
+
+def test_9kg_119_a_rederive_dry_run_writes_nothing_and_prints_counts_only(
+    mailbox, monkeypatch
+):
+    value = synthetic_password()
+    leaking, clean_one = seed_history(
+        mailbox, f"> Initial password: {value}\nplease help", HISTORY_NOTE
+    )
+    never_opens_the_mailbox(monkeypatch)
+    before = list(InboundMessage.objects.order_by("id").values())
+    events = ApplicationEvent.objects.count()
+    summary, line = rederive("--redaction-only")
+    assert summary == {
+        "mode": "dry_run",
+        "redaction_only": True,
+        "examined": 2,
+        "would_change": 1,
+        "would_stamp": 1,
+        "from_source": 0,
+        "with_proof_pins": 0,
+        "residual_suspects": 0,
+        "skipped_changed_meanwhile": 0,
+        "redactions": {"credential": 1},
+    }
+    assert list(InboundMessage.objects.order_by("id").values()) == before
+    assert ApplicationEvent.objects.count() == events
+    assert (
+        value not in line and "example.test" not in line and "please help" not in line
+    )
+    monkeypatch.undo()  # the from-source mode does open the mailbox, and is a dry run by default as well
+    full, _ = rederive()
+    assert full["mode"] == "dry_run" and full["examined"] == 2
+    assert list(InboundMessage.objects.order_by("id").values()) == before
+
+
+def test_9kg_119_apply_redaction_only_rewrites_only_changed_messages_and_keeps_no_old_text(
+    mailbox, monkeypatch
+):
+    value = synthetic_password()
+    leaking, clean_one = seed_history(
+        mailbox, f"> Initial password\n> {value}\nplease help", HISTORY_NOTE
+    )
+    old_digest = leaking.derived_text_sha256
+    InboundMessage.objects.filter(pk=leaking.pk).update(
+        redactions={"confirmation_link": 1}
+    )
+    never_opens_the_mailbox(monkeypatch)
+    summary, line = rederive("--redaction-only", "--apply")
+    assert summary == {
+        "mode": "apply",
+        "redaction_only": True,
+        "examined": 2,
+        "changed": 1,
+        "stamped": 1,
+        "from_source": 0,
+        "with_proof_pins": 0,
+        "residual_suspects": 0,
+        "skipped_changed_meanwhile": 0,
+        "redactions": {"credential": 1},
+    }
+    assert value not in line
+    changed = InboundMessage.objects.get(pk=leaking.pk)
+    assert (
+        changed.derived_text
+        == "> Initial password\n> [credential removed]\nplease help"
+    )
+    assert (
+        changed.derived_text_sha256
+        == mime.digest(changed.derived_text.encode())
+        != old_digest
+    )
+    assert changed.redactions == {"confirmation_link": 1, "credential": 1}
+    assert changed.redaction_version == mime.REDACTION_VERSION
+    assert {
+        "part": "derivative",
+        "reason": "rederived_from_derivative",
+    } in changed.omitted_parts
+    untouched = InboundMessage.objects.get(pk=clean_one.pk)
+    assert untouched.derived_text == HISTORY_NOTE  # not decoded a second time
+    assert untouched.derived_text_sha256 == clean_one.derived_text_sha256
+    assert untouched.redactions == {} and untouched.omitted_parts == []
+    assert untouched.redaction_version == mime.REDACTION_VERSION
+    events = list(ApplicationEvent.objects.filter(kind="inbound_rederived"))
+    assert len(events) == 1 and events[0].data["message"] == str(changed.public_id)
+    assert events[0].data["old_text_sha256"] == old_digest
+    assert events[0].data["new_text_sha256"] == changed.derived_text_sha256
+    assert (
+        events[0].data["redaction_only"] is True
+        and events[0].data["from_source"] is False
+    )
+    assert value not in json.dumps(events[0].data) + json.dumps(
+        {
+            f.name: str(getattr(changed, f.attname))
+            for f in InboundMessage._meta.concrete_fields
+        }
+    )
+
+
+def test_9kg_119_the_report_counts_residual_suspects_without_blocking_the_stamp(
+    mailbox, monkeypatch
+):
+    value = synthetic_password()
+    far = f"The old password was reset on request, so please use this one instead: {synthetic_password()}"
+    seed_history(mailbox, f"Initial password: {value}", far, HISTORY_NOTE)
+    never_opens_the_mailbox(monkeypatch)
+    dry, line = rederive("--redaction-only")
+    assert dry["examined"] == 3 and dry["would_change"] == 1 and dry["would_stamp"] == 2
+    assert dry["residual_suspects"] == 1 and value not in line
+    applied, line = rederive("--redaction-only", "--apply")
+    assert applied["residual_suspects"] == 1 and applied["stamped"] == 2
+    assert {row.redaction_version for row in InboundMessage.objects.all()} == {
+        mime.REDACTION_VERSION
+    }
+    assert (
+        "password" not in line.replace("residual_suspects", "")
+        and far.split()[-1] not in line
+    )
+    clean, _ = rederive("--redaction-only")
+    assert clean["residual_suspects"] == 0 and clean["examined"] == 0
+
+
+def test_9kg_119_a_message_changed_meanwhile_is_skipped_and_leaves_no_event(
+    mailbox, monkeypatch
+):
+    value = synthetic_password()
+    leaking, clean_one = seed_history(
+        mailbox, f"Initial password: {value}", HISTORY_NOTE
+    )
+    never_opens_the_mailbox(monkeypatch)
+    real = mime.redact_counts
+
+    def racing(text, **kwargs):
+        if (
+            "Initial password" in text
+        ):  # a concurrent writer replaces the pin after this run read the row
+            InboundMessage.objects.filter(pk=leaking.pk).update(
+                derived_text_sha256="f" * 64
+            )
+        return real(text, **kwargs)
+
+    monkeypatch.setattr(mime, "redact_counts", racing)
+    summary, line = rederive("--redaction-only", "--apply")
+    assert (
+        summary["examined"] == 2 and summary["changed"] == 0 and summary["stamped"] == 1
+    )
+    assert summary["skipped_changed_meanwhile"] == 1 and summary["redactions"] == {}
+    skipped = InboundMessage.objects.get(pk=leaking.pk)
+    assert (
+        skipped.derived_text == f"Initial password: {value}"
+        and skipped.redaction_version == 3
+    )
+    assert skipped.derived_text_sha256 == "f" * 64
+    assert ApplicationEvent.objects.filter(kind="inbound_rederived").count() == 0
+    assert (
+        InboundMessage.objects.get(pk=clean_one.pk).redaction_version
+        == mime.REDACTION_VERSION
+    )
+    assert value not in line
+
+
+def test_9kg_119_a_second_apply_is_a_no_op(mailbox, monkeypatch):
+    value = synthetic_password()
+    seed_history(mailbox, f"> Initial password: {value}", HISTORY_NOTE)
+    never_opens_the_mailbox(monkeypatch)
+    rederive("--redaction-only", "--apply")
+    state = list(InboundMessage.objects.order_by("id").values())
+    events = ApplicationEvent.objects.count()
+    summary, _ = rederive("--redaction-only", "--apply")
+    assert (
+        summary["examined"] == 0 and summary["changed"] == 0 and summary["stamped"] == 0
+    )
+    assert list(InboundMessage.objects.order_by("id").values()) == state
+    assert ApplicationEvent.objects.count() == events
+
+
+def test_9kg_119_the_report_counts_changed_messages_that_a_reading_or_decision_pins(
+    mailbox, monkeypatch
+):
+    from correspondence.models import ReplyInterpretation
+
+    value = synthetic_password()
+    leaking, clean_one = seed_history(
+        mailbox,
+        f"Initial password: {value}",
+        f"Initial password: {synthetic_password()}",
+    )
+    ReplyInterpretation.objects.create(
+        message=leaking,
+        application=leaking.application,
+        attempt=1,
+        text_sha256=leaking.derived_text_sha256,
+    )
+    never_opens_the_mailbox(monkeypatch)
+    summary, _ = rederive("--redaction-only")
+    assert summary["would_change"] == 2 and summary["with_proof_pins"] == 1
+
+
+def test_9kg_119_the_from_source_mode_redacts_a_credential_the_source_still_holds(
+    mailbox,
+):
+    value = synthetic_password()
+    _, message = sent_question(mailbox)
+    mailbox.imap.deliver(reply(message, body=f"> Initial password: {value}"))
+    collect()
+    received = InboundMessage.objects.get()
+    InboundMessage.objects.filter(pk=received.pk).update(
+        derived_text=f"> Initial password: {value}",
+        derived_text_sha256=mime.digest(f"> Initial password: {value}".encode()),
+        redaction_version=3,
+        redactions={},
+    )
+    summary, line = rederive("--apply")
+    assert summary["from_source"] == 1 and summary["changed"] == 1 and value not in line
+    received.refresh_from_db()
+    assert value not in received.derived_text and received.redactions == {
+        "credential": 1
+    }
+    assert received.redaction_version == mime.REDACTION_VERSION
 
 
 def test_p2_23_collected_content_never_reaches_logs_items_events_or_actions(

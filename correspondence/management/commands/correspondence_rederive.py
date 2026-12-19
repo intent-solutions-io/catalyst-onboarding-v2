@@ -3,70 +3,248 @@
 For each message derived under an older version: re-read the source from its mailbox location (read-only)
 and replace the derivative. When the source is no longer at that location (another UIDVALIDITY, or gone), the
 new redaction is applied to the stored derivative itself and that is recorded in `omitted_parts`. The old
-text is never kept: it may hold the very secret the bump exists to remove. Synthetic only."""
+text is never kept: it may hold the very secret the bump exists to remove.
 
+Dry run by default: `--apply` writes. `--redaction-only` never opens the mailbox: it applies the current
+redaction rules to the stored derivative of every message below the current redaction version (9kg.119). A
+message whose text does not change only has its `redaction_version` stamped (no event, digest unchanged); one whose
+text changes gets the new text, its digest, the redaction counts and the `inbound_rederived` event (old and new
+digests, never text). The one output line holds counts only, never text, addresses or values. Synthetic only.
+
+`residual_suspects` counts examined messages whose text, after the rules, still has a password or passcode label
+within about 200 characters before a mixed-case alphanumeric token of 12 to 72 characters: a pointer for the operator
+to look, never a reason to hold the stamp. An apply writes a message only if its stored digest is still the one read
+(compare and set); a message changed meanwhile is counted in `skipped_changed_meanwhile` and gets no event."""
+
+import json
+
+from django.conf import settings
 from django.core.management.base import BaseCommand
 from django.db import transaction
 from django.db.models import Q
-from django.conf import settings
 
 from correspondence import mime
 from correspondence.imap import MailboxClient, MailboxError
 from correspondence.models import InboundMessage
 from correspondence.staff_items import event
 
+DERIVATIVE_FLAG = {"part": "derivative", "reason": "rederived_from_derivative"}
+
 
 class Command(BaseCommand):
-    help = "Re-derive inbound message text after a derivation or redaction version bump (016 3.5)."
+    help = (
+        "Re-derive inbound message text after a derivation or redaction version bump (016 3.5). "
+        "Dry run unless --apply; --redaction-only rewrites only the stored derivative and never opens the mailbox."
+    )
+
+    def add_arguments(self, parser):
+        parser.add_argument(
+            "--apply",
+            action="store_true",
+            help="write the result (the default only counts)",
+        )
+        parser.add_argument(
+            "--redaction-only",
+            action="store_true",
+            help="apply the current redaction rules to the stored derivative; never open the mailbox",
+        )
 
     def handle(self, *args, **options):
-        stale = InboundMessage.objects.filter(
-            Q(redaction_version__lt=mime.REDACTION_VERSION) | Q(derivation_version__lt=mime.DERIVATION_VERSION)
-        ).select_related("application").order_by("id")
-        done = from_source = 0
+        apply, redaction_only = options["apply"], options["redaction_only"]
+        if redaction_only:
+            stale = InboundMessage.objects.filter(
+                redaction_version__lt=mime.REDACTION_VERSION
+            )
+        else:
+            stale = InboundMessage.objects.filter(
+                Q(redaction_version__lt=mime.REDACTION_VERSION)
+                | Q(derivation_version__lt=mime.DERIVATION_VERSION)
+            )
+        stale = stale.select_related("application").order_by("id")
+        tally = {
+            "examined": 0,
+            "changed": 0,
+            "stamped": 0,
+            "from_source": 0,
+            "with_proof_pins": 0,
+            "residual_suspects": 0,
+            "skipped_changed_meanwhile": 0,
+        }
+        by_kind: dict = {}
         client = None
         try:
-            try:
-                client = MailboxClient(timeout=settings.CATALYST_MAIL_SEND_DEADLINE_SECONDS)
-            except MailboxError:
-                client = None
+            if not redaction_only:
+                try:
+                    client = MailboxClient(
+                        timeout=settings.CATALYST_MAIL_SEND_DEADLINE_SECONDS
+                    )
+                except MailboxError:
+                    client = None
             validities = {}
             for message in stale:
-                location = message.locations.order_by("-id").first()
-                raw = None
-                if client is not None and location is not None and message.original_sha256:
-                    try:
-                        if location.folder not in validities:
-                            validities[location.folder] = client.examine(location.folder)[0]
-                        if validities[location.folder] == location.uidvalidity:
-                            data = client.fetch(location.uid)
-                            raw = data if mime.digest(data) == message.original_sha256 else None
-                    except (MailboxError, OSError):
-                        raw = None
-                with transaction.atomic():
-                    if raw is not None:
-                        derived = mime.derive(raw, max_text_chars=settings.CATALYST_MAIL_MAX_TEXT_CHARS)
-                        text, omitted, redactions = derived.text, derived.omitted_parts, derived.redactions
-                        truncated, truncated_at = derived.truncated, derived.truncated_at_chars
-                        from_source += 1
-                    else:
-                        text, count = mime.redact(message.derived_text)
-                        omitted = [*message.omitted_parts, {"part": "derivative", "reason": "rederived_from_derivative"}]
-                        redactions = {**message.redactions, "confirmation_link": message.redactions.get("confirmation_link", 0) + count}
-                        truncated, truncated_at = message.truncated, message.truncated_at_chars
-                    InboundMessage.objects.filter(pk=message.pk).update(
-                        derived_text=text, derived_text_sha256=mime.digest(text.encode()), omitted_parts=omitted,
-                        redactions=redactions, truncated=truncated,
-                        truncated_at_chars=truncated_at,
-                        derivation_version=mime.DERIVATION_VERSION, redaction_version=mime.REDACTION_VERSION)
-                    event(message.application, "inbound_rederived", {
-                        "message": str(message.public_id), "from_source": raw is not None,
-                        "old_versions": [message.derivation_version, message.redaction_version],
-                        "new_versions": [mime.DERIVATION_VERSION, mime.REDACTION_VERSION],
-                        "old_text_sha256": mime.digest(message.derived_text.encode()),
-                        "new_text_sha256": mime.digest(text.encode())})
-                done += 1
+                if redaction_only:
+                    result = self._redact_stored(message, apply)
+                else:
+                    result = self._rederive(message, client, validities, apply)
+                tally["examined"] += 1
+                tally["residual_suspects"] += result["residual"]
+                if result["skipped"]:
+                    tally["skipped_changed_meanwhile"] += 1
+                    continue
+                tally["changed" if result["changed"] else "stamped"] += 1
+                tally["from_source"] += result["from_source"]
+                tally["with_proof_pins"] += result["changed"] and _has_proof_pins(
+                    message
+                )
+                for kind, count in result["redactions"].items():
+                    by_kind[kind] = by_kind.get(kind, 0) + count
         finally:
             if client is not None:
                 client.close()
-        self.stdout.write(f"re-derived {done} messages ({from_source} from the mailbox)")
+        out = {
+            "mode": "apply" if apply else "dry_run",
+            "redaction_only": redaction_only,
+            "examined": tally["examined"],
+        }
+        out["changed" if apply else "would_change"] = tally["changed"]
+        out["stamped" if apply else "would_stamp"] = tally["stamped"]
+        out["from_source"] = tally["from_source"]
+        out["with_proof_pins"] = tally["with_proof_pins"]
+        out["residual_suspects"] = tally["residual_suspects"]
+        out["skipped_changed_meanwhile"] = tally["skipped_changed_meanwhile"]
+        out["redactions"] = dict(sorted(by_kind.items()))
+        self.stdout.write(json.dumps(out))
+
+    def _redact_stored(self, message, apply):
+        """9kg.119: the current rules on the stored derivative, without decoding it a second time (that would change
+        text holding no secret, and with it the digest that pins the text)."""
+        text, counts = mime.redact_counts(message.derived_text, normalize=False)
+        changed = text != message.derived_text
+        skipped = False
+        if apply:
+            with transaction.atomic():
+                if not changed:
+                    fields = {"redaction_version": mime.REDACTION_VERSION}
+                else:
+                    omitted = message.omitted_parts
+                    if DERIVATIVE_FLAG not in omitted:
+                        omitted = [*omitted, DERIVATIVE_FLAG]
+                    redactions = dict(message.redactions)
+                    for kind, count in counts.items():
+                        redactions[kind] = redactions.get(kind, 0) + count
+                    fields = {
+                        "derived_text": text,
+                        "derived_text_sha256": mime.digest(text.encode()),
+                        "omitted_parts": omitted,
+                        "redactions": redactions,
+                        "redaction_version": mime.REDACTION_VERSION,
+                    }
+                if not _compare_and_set(message, fields):
+                    skipped = True
+                elif changed:
+                    _record(message, text, from_source=False, redaction_only=True)
+        return {
+            "changed": changed,
+            "from_source": 0,
+            "redactions": counts if changed else {},
+            "residual": mime.residual_suspect(text),
+            "skipped": skipped,
+        }
+
+    def _rederive(self, message, client, validities, apply):
+        location = message.locations.order_by("-id").first()
+        raw = None
+        if client is not None and location is not None and message.original_sha256:
+            try:
+                if location.folder not in validities:
+                    validities[location.folder] = client.examine(location.folder)[0]
+                if validities[location.folder] == location.uidvalidity:
+                    data = client.fetch(location.uid)
+                    raw = data if mime.digest(data) == message.original_sha256 else None
+            except MailboxError, OSError:
+                raw = None
+        if raw is not None:
+            derived = mime.derive(
+                raw, max_text_chars=settings.CATALYST_MAIL_MAX_TEXT_CHARS
+            )
+            text, omitted, redactions = (
+                derived.text,
+                derived.omitted_parts,
+                derived.redactions,
+            )
+            truncated, truncated_at = derived.truncated, derived.truncated_at_chars
+            found = dict(redactions)
+        else:
+            text, counts = mime.redact_counts(message.derived_text)
+            omitted = [*message.omitted_parts, DERIVATIVE_FLAG]
+            redactions = {
+                **message.redactions,
+                "confirmation_link": message.redactions.get("confirmation_link", 0)
+                + counts.get("confirmation_link", 0),
+            }
+            if counts.get("credential"):
+                redactions["credential"] = (
+                    message.redactions.get("credential", 0) + counts["credential"]
+                )
+            truncated, truncated_at = message.truncated, message.truncated_at_chars
+            found = counts
+        skipped = False
+        if apply:
+            with transaction.atomic():
+                if _compare_and_set(
+                    message,
+                    {
+                        "derived_text": text,
+                        "derived_text_sha256": mime.digest(text.encode()),
+                        "omitted_parts": omitted,
+                        "redactions": redactions,
+                        "truncated": truncated,
+                        "truncated_at_chars": truncated_at,
+                        "derivation_version": mime.DERIVATION_VERSION,
+                        "redaction_version": mime.REDACTION_VERSION,
+                    },
+                ):
+                    _record(
+                        message, text, from_source=raw is not None, redaction_only=False
+                    )
+                else:
+                    skipped = True
+        return {
+            "changed": text != message.derived_text,
+            "from_source": raw is not None,
+            "redactions": found,
+            "residual": mime.residual_suspect(text),
+            "skipped": skipped,
+        }
+
+
+def _compare_and_set(message, fields) -> bool:
+    """Write only if the stored digest is still the one this run read: a concurrent writer wins, and nothing is
+    recorded for the message."""
+    return bool(
+        InboundMessage.objects.filter(
+            pk=message.pk, derived_text_sha256=message.derived_text_sha256
+        ).update(**fields)
+    )
+
+
+def _record(message, text, *, from_source, redaction_only):
+    data = {
+        "message": str(message.public_id),
+        "from_source": from_source,
+        "old_versions": [message.derivation_version, message.redaction_version],
+        "new_versions": [mime.DERIVATION_VERSION, mime.REDACTION_VERSION],
+        "old_text_sha256": mime.digest(message.derived_text.encode()),
+        "new_text_sha256": mime.digest(text.encode()),
+    }
+    if redaction_only:
+        data["redaction_only"] = True
+    event(message.application, "inbound_rederived", data)
+
+
+def _has_proof_pins(message) -> bool:
+    """A reading or a decided outcome pins the digest this run changes: reported so the owner sees it before applying."""
+    return (
+        message.interpretations.exists()
+        or message.question_links.exclude(state="pending").exists()
+    )
