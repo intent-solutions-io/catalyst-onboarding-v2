@@ -204,6 +204,13 @@ that approves the mode names `CATALYST_ONBOARDING_HISTORY_MODE: "v2_records"` in
 `activation_differs_from_the_approved_set`. `catalyst_health` reports `onboarding_mode`
 (mode, last day, days remaining) and pages seven days before the last day and after a lapse.
 
+**Model-use approvals.** `catalyst_health` reports `model_use`: each purpose's recorded approval as `approved`,
+`stale`, `revoked` or `never` against the terms the target image computes. The pre-fence health read with the target
+image therefore names `model_use.model_use_approval_stale` or `model_use.model_use_not_approved` when an activation in
+force calls a purpose whose approval no longer matches (a changed field list, pack or budget, or a revocation). Recording
+an approval is the owner's act (`approve_model_use`); either fix it before the fence or allow-list the code by name in
+the evidence's `anomaly_allow_list`.
+
 The activation fences are named in `config/release_readback.py` and judged against
 `activations_approved` (default: every automatic step off). A name the readback
 reports that this release does not know is a refusal. The ledger classification is

@@ -3938,6 +3938,18 @@ P6_SUPPORTING = {
         "test_assessment_rerun::test_a286_the_rerun_that_enqueue_refuses_is_the_outcome_and_nothing_is_settled",
         "test_assessment_rerun::test_a286_the_dispatch_guards_discovery_accepts_the_rerun_under_the_read_only_source_role",
     ],
+    "9kg.124 (health part) catalyst_health reports each model-use purpose as approved, stale, revoked or never against the terms the running image computes, and names model_use_approval_stale or model_use_not_approved only for a purpose an activation currently puts in use, so a release that changes a field list is seen before it holds applicants": [
+        "test_live_safety::test_9kg124_every_purpose_names_the_activation_that_puts_it_in_use",
+        "test_live_safety::test_9kg124_current_approvals_are_reported_approved_with_no_anomaly",
+        "test_live_safety::test_9kg124_a_changed_field_list_makes_exactly_that_purpose_stale",
+        "test_live_safety::test_9kg124_a_revoked_purpose_in_use_is_not_approved",
+        "test_live_safety::test_9kg124_a_purpose_with_no_record_reads_never_and_is_an_anomaly_in_use",
+        "test_live_safety::test_9kg124_stale_and_not_approved_together_name_both_codes",
+        "test_live_safety::test_9kg124_a_purpose_below_its_activation_is_reported_but_is_no_anomaly",
+        "test_live_safety::test_9kg124_no_named_model_means_nothing_to_compare",
+        "test_live_safety::test_9kg124_the_report_carries_purposes_and_states_only",
+        "test_live_safety::test_9kg124_the_health_report_and_the_release_readback_carry_the_part",
+    ],
 }
 
 # Cases with no pytest evidence of their own: shown only by a live script (026 section 16).

@@ -1319,3 +1319,191 @@ def test_explicit_provider_content_filter_stops_without_schema_repair_or_decline
     assert (len(calls), run.status, run.requests_used) == (1, "refused", 1)
     assert run.error_code == "model_content_filtered"
     assert app.stage == Stage.ASSESSING and run.output is None
+
+
+# --- 9kg.124: the health read of every purpose's approval ---------------------------------------------------------
+
+LEVELS = {  # the activation setting each purpose is in use under, at the level that calls the model
+    "CATALYST_ASSESSMENT_LIVE_ACTIVATION": 1,
+    "CATALYST_REPLY_INTERPRETATION_ACTIVATION": 1,
+    "CATALYST_ROUTINE_ADVANCE_ACTIVATION": 2,
+    "CATALYST_AGENT_CORRESPONDENCE_ACTIVATION": 2,
+}
+
+
+def revoke_row(privileged_reset, purpose):
+    owner = privileged_reset.connect("owner", autocommit=True)
+    terms = approval.terms(approval.Use.current(purpose), "minimax", "MiniMax-M3")
+    owner.execute(
+        INSERT_APPROVAL,
+        [
+            purpose,
+            "revoke",
+            "minimax",
+            "MiniMax-M3",
+            json.dumps(terms),
+            approval.digest(terms),
+        ],
+    )
+
+
+def model_use_report(settings, **levels):
+    from config import system_health
+
+    settings.CATALYST_ASSESSMENT_MODEL = LIVE
+    for name, level in {**LEVELS, **levels}.items():
+        setattr(settings, name, level)
+    return system_health.model_use_health()
+
+
+def approve_every_purpose(privileged_reset, settings):
+    settings.CATALYST_ASSESSMENT_MODEL = LIVE
+    for purpose in approval.PURPOSES:
+        record_approval(privileged_reset, purpose=purpose)
+
+
+def test_9kg124_every_purpose_names_the_activation_that_puts_it_in_use(settings):
+    assert set(approval.IN_USE_AT) == set(approval.PURPOSES)
+    for purpose, (name, level) in approval.IN_USE_AT.items():
+        setattr(settings, name, level - 1)
+        assert approval.in_use(purpose) is False
+        setattr(settings, name, level)
+        assert approval.in_use(purpose) is True
+
+
+def test_9kg124_current_approvals_are_reported_approved_with_no_anomaly(
+    privileged_reset, settings
+):
+    approve_every_purpose(privileged_reset, settings)
+    report = model_use_report(settings)
+    assert report["configured"] is True and report["anomalies"] == []
+    assert {name: v["state"] for name, v in report["purposes"].items()} == {
+        purpose: "approved" for purpose in approval.PURPOSES
+    }
+    assert all(v["in_use"] for v in report["purposes"].values())
+
+
+def test_9kg124_a_changed_field_list_makes_exactly_that_purpose_stale(
+    privileged_reset, settings, monkeypatch
+):
+    approve_every_purpose(privileged_reset, settings)
+    monkeypatch.setitem(
+        approval.FIELDS,
+        "clarification_draft",
+        (*approval.FIELDS["clarification_draft"], "questions[].synthetic_extra"),
+    )
+    report = model_use_report(settings)
+    states = {name: v["state"] for name, v in report["purposes"].items()}
+    assert [name for name, state in states.items() if state != "approved"] == [
+        "clarification_draft"
+    ]
+    assert states["clarification_draft"] == "stale"
+    assert report["anomalies"] == ["model_use_approval_stale"]
+
+
+def test_9kg124_a_revoked_purpose_in_use_is_not_approved(privileged_reset, settings):
+    approve_every_purpose(privileged_reset, settings)
+    revoke_row(privileged_reset, "knowledge_answer_draft")
+    report = model_use_report(settings)
+    assert report["purposes"]["knowledge_answer_draft"]["state"] == "revoked"
+    assert report["anomalies"] == ["model_use_not_approved"]
+
+
+def test_9kg124_a_purpose_with_no_record_reads_never_and_is_an_anomaly_in_use(
+    privileged_reset, settings
+):
+    settings.CATALYST_ASSESSMENT_MODEL = LIVE
+    for purpose in approval.PURPOSES:
+        if purpose != "agent_interpretation":
+            record_approval(privileged_reset, purpose=purpose)
+    report = model_use_report(settings)
+    assert report["purposes"]["agent_interpretation"]["state"] == "never"
+    assert report["anomalies"] == ["model_use_not_approved"]
+
+
+def test_9kg124_stale_and_not_approved_together_name_both_codes(
+    privileged_reset, settings, monkeypatch
+):
+    approve_every_purpose(privileged_reset, settings)
+    revoke_row(privileged_reset, "assessment")
+    monkeypatch.setitem(
+        approval.FIELDS,
+        "knowledge_answer_check",
+        (*approval.FIELDS["knowledge_answer_check"], "knowledge[].synthetic_extra"),
+    )
+    report = model_use_report(settings)
+    assert report["anomalies"] == [
+        "model_use_approval_stale",
+        "model_use_not_approved",
+    ]
+
+
+def test_9kg124_a_purpose_below_its_activation_is_reported_but_is_no_anomaly(
+    privileged_reset, settings, monkeypatch
+):
+    approve_every_purpose(privileged_reset, settings)
+    revoke_row(privileged_reset, "knowledge_answer_draft")
+    revoke_row(privileged_reset, "assessment")
+    monkeypatch.setitem(
+        approval.FIELDS,
+        "clarification_check",
+        (*approval.FIELDS["clarification_check"], "draft.synthetic_extra"),
+    )
+    report = model_use_report(
+        settings,
+        CATALYST_ROUTINE_ADVANCE_ACTIVATION=1,
+        CATALYST_AGENT_CORRESPONDENCE_ACTIVATION=1,
+        CATALYST_ASSESSMENT_LIVE_ACTIVATION=0,
+    )
+    purposes = report["purposes"]
+    assert purposes["clarification_check"] == {"state": "stale", "in_use": False}
+    assert purposes["knowledge_answer_draft"] == {"state": "revoked", "in_use": False}
+    assert purposes["assessment"] == {"state": "revoked", "in_use": False}
+    assert purposes["agent_interpretation"] == {"state": "approved", "in_use": True}
+    assert report["anomalies"] == []
+
+
+def test_9kg124_no_named_model_means_nothing_to_compare(settings):
+    from config import system_health
+
+    settings.CATALYST_ASSESSMENT_MODEL = "none"
+    assert system_health.model_use_health() == {
+        "configured": False,
+        "purposes": {},
+        "anomalies": [],
+    }
+
+
+def test_9kg124_the_report_carries_purposes_and_states_only(privileged_reset, settings):
+    approve_every_purpose(privileged_reset, settings)
+    report = model_use_report(settings)
+    text = json.dumps(report)
+    for row in ModelUseApproval.objects.all():
+        assert row.terms_sha256 not in text
+    assert set(report) == {"configured", "purposes", "anomalies"}
+    assert all(set(v) == {"state", "in_use"} for v in report["purposes"].values())
+    assert "minimax" not in text and "digest" not in text
+
+
+def test_9kg124_the_health_report_and_the_release_readback_carry_the_part(
+    privileged_reset, settings, monkeypatch
+):
+    from config import release_readback, system_health
+
+    approve_every_purpose(privileged_reset, settings)
+    monkeypatch.setitem(
+        approval.FIELDS,
+        "clarification_draft",
+        (*approval.FIELDS["clarification_draft"], "questions[].synthetic_extra"),
+    )
+    for name, level in LEVELS.items():
+        setattr(settings, name, level)
+    assert system_health.report()["model_use"]["anomalies"] == [
+        "model_use_approval_stale"
+    ]
+    monkeypatch.setattr(
+        "config.management.commands.catalyst_release.receipt", lambda: {}
+    )
+    assert (
+        "model_use.model_use_approval_stale" in release_readback.serving()["anomalies"]
+    )
