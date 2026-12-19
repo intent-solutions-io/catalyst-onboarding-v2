@@ -7,53 +7,53 @@ tables) is in git history at `579255f`.
 | Field | Value |
 |---|---|
 | Document | `006-LS-STAT-status` |
-| Last verified | 2026-12-18T17:45Z (read-only production readback and repository state) |
+| Last verified | 2026-12-19T07:30Z (named-setting readback in running web and worker, `catalyst_health`, repository state) |
 | Classification | Public; aggregate counts only |
-| Latest milestone AAR | [148](000-aars/148-AA-AACR-december-milestone-checkpoint-and-independent-review-handoff.md) |
+| Latest milestone AAR | [149](000-aars/149-AA-AACR-december-19-production-release-and-bob-activation.md) |
 
 ## Revisions
 
 | Item | Value |
 |---|---|
-| Main | `579255f` (PR #340, 2026-12-18) |
-| Production | `cedaaf7` (PR #236), image `sha256:c53a405a68ee…5459e7`, deployed 2026-12-04T06:12:40Z by the plain rollout; 0 pending migrations |
-| Gap | 106 commits and 10 migrations on main are not in production; oldest undeployed merge 13.8 days |
-| Released tag | `v0.2.0` (`21c29a5`), not deployed |
+| Main | `78b3cf5` (PR #345, 2026-12-19) |
+| Production | `78b3cf5`, image `sha256:779b386514e9…920ea6`, serving since 2026-12-19T06:46:42Z by the guarded rollout (deploy `20261219T064108Z-78b3cf5-v2rec3`); 0 pending migrations |
+| Gap | none: production serves main |
+| Released tag | `v0.2.0` (`21c29a5`) |
 
 ## Automation profile in production (named-setting readback)
 
-Intake `open`; assessment level 1 (advisory); reply interpretation level 1 (advisory); routine advance level 2; agent
-correspondence level 2; countersign `automatic`; mailbox release `automatic`; credential mode `one_time_password`
-(plaintext password by email); reply trust `sender_and_thread`; community grants off; hold notice off. Bob's item
-resolver, standing backfills and the one-time link mode are on main only. Comparison with the recommended profile:
-AAR 148 section 7.
+Intake `open`; assessment level 1 (advisory; Builder 8 approved, record 35); reply interpretation level 1 (advisory;
+level 2 not ready, bead `9kg.120`); routine advance level 2; agent correspondence level 2; countersign `automatic`;
+mailbox release `automatic`; onboarding history mode `v2_records` until 2027-01-15 (owner decision, no automatic
+extension); credential mode `one_time_link` (the link welcome is a draft awaiting owner approval, so new credential
+rounds stop before any provider call and no password is emailed); Bob's moot-item resolver on; all five standing
+backfills on; community grants off (not configured); hold notice off (wording not approved).
 
 ## Operational health
 
 | Area | State at last verification |
 |---|---|
-| Services | web, worker, fetcher, egress, proxy and database running; health timer every 15 minutes |
-| Applicant flow | 193 applications, 106 active members; 23 activations in 2026-12-09 → 12-18 |
-| Health anomalies | aged issued agreements (29), replies awaiting processing (25, oldest 2026-11-12), owed erasure handoff (1), effect journal never shipped, provisioning problems (2) |
-| Staff queue | 103 open items (48 probably moot after a 2026-12-10 collector outage) |
-| Backups | nightly logical backup and off-host ciphertext staging succeeded 2026-12-18 |
+| Services | web, worker, fetcher, egress, proxy and database running on the serving image; worker heartbeat current; collector clean |
+| Applicant flow | 197 applications, 107 active members; 0 live ledger rows on the 28 withdrawn or closed cases |
+| Health anomalies | aged issued agreements, replies awaiting processing (25), unowned human replies (6), owed erasure handoff (1), effect journal never shipped, provisioning problems |
+| Staff queue | 72 open items after Bob's first sweep (48 resolved by Bob) |
+| Backups | pre-deploy backup taken by the guarded rollout 2026-12-19; recovery material verified the same day |
 | Recovery | not proven: journal never shipped off-host; no production restore drill; owner accepted this risk until 2027-01-15 |
 
 ## Active initiative and blockers
 
-- **Active initiative:** the next production release of main (bead `catalyst-v2-9kg.111`) under owner decision
-  `owner-2026-12-18-catalyst-production-first` (032 §4), using the single-use restore-drill exception (PR #340).
-- **Blocker:** main's always-on seven-source onboarding-history guard needs six exporters that are not built
-  (dy7.9.1–7). Deploying as-is would hold first-time applicant effects. The owner must choose: time-limited
-  v2-records mode, build the exporters first, or deploy and accept the pause.
-- **Outstanding owner decisions:** the guard gap; the deploy go; 4 qualification decisions; 2 Tier 3 items; paused
-  applicants and counsel items from incident bbl.18; link-mode rollout gates; activation promotions; custodian key
-  enrolment. Full list: AAR 148 section 10.
+- **Active initiative:** stabilize the 2026-12-19 release (bead `catalyst-v2-9kg.111`) and Bob's activation
+  (`catalyst-v2-9kg.115`).
+- **Owner actions waiting:** approve the link welcome (template version 73) and send new links for the 3 rounds
+  cancelled before it; approve the hold-notice wording; one member's admin approval in the external organization.
+  Details: AAR 149 section 8.
+- **Deadline:** the V2-records mode expires on 2027-01-15; the six exporters (dy7.9.1–7) and commissioning (dy7.21)
+  are needed before then.
 
 ## Next recommended milestone
 
-One guarded production release of main, then enabling Bob's resolver after its census, then recovery commissioning by
-2027-01-15 (9kg.78.4, 9kg.78.6, bgl.18.14, dy7.17).
+The controlled production link check and gate g after the template approval, then the exporters and recovery
+commissioning by 2027-01-15, then the release-path audit (epic `catalyst-v2-0es`).
 
 ## Authoritative evidence
 
