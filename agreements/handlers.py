@@ -300,7 +300,13 @@ def onboarding_problem(
     ):
         return "onboarding_agreement_history_unresolved"
     if undispatched:
-        return onboarding_guard.undispatched_disposition(reason, application, effect)
+        return onboarding_guard.undispatched_disposition(
+            reason,
+            application,
+            effect,
+            input_ref=input_ref,
+            action_id=claim.id if claim else None,
+        )
     return reason
 
 
@@ -1256,7 +1262,12 @@ class DistributeAgreement(_ProviderStep):
                         reason,
                         refund=retry,
                         source_wait=retry,
-                        wait_cause=onboarding_guard.wait_cause(application, self.kind)
+                        wait_cause=onboarding_guard.wait_cause(
+                            application,
+                            self.kind,
+                            input_ref=str(instance.public_id),
+                            action_id=claim.id,
+                        )
                         if retry
                         else ledger.TRANSIENT,
                     )

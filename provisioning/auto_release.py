@@ -150,6 +150,7 @@ class AutoRelease:
                 self,
                 reason=reason,
                 write=lambda code: _refuse(application, code, claim.id),
+                cause=onboarding_guard.claim_wait_cause(claim, self.kind),
             )
             return
         if reason in TERMINAL:

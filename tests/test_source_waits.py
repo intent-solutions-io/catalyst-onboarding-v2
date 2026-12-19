@@ -646,9 +646,37 @@ def test_no_history_branch_keeps_a_fixed_recheck(path):
 def test_the_ledger_has_no_fixed_recheck_left():
     source = (ROOT / "workflow/ledger.py").read_text()
     assert "CATALYST_RELEASE_RECHECK_SECONDS" not in source
+
+
+def test_every_source_wait_call_site_passes_a_cause():
+    """Owner decision 2026-12-18: a wait names why it waits. A call that leaves it out would be classed transient and
+    wait for hours on a receipt nothing can publish (or take the limit on an owned condition)."""
+    skip = {".git", ".claude", ".venv", "venv", "tests", "migrations", "node_modules"}
+    calls = []
+    for path in sorted(ROOT.rglob("*.py")):
+        if skip & set(path.relative_to(ROOT).parts):
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute | ast.Name)
+                and getattr(node.func, "attr", getattr(node.func, "id", ""))
+                == "source_wait"
+                and path.name != "ledger.py"
+            ):
+                calls.append((str(path.relative_to(ROOT)), node.lineno, node))
     assert (
-        "source_wait(claim, handler, reason=str(waiting), cause=waiting.cause)"
-        in source
+        len(calls) >= 5
+    )  # the main site's own file is checked below, so a scan that finds nothing fails
+    for name, line, node in calls:
+        assert "cause" in {kw.arg for kw in node.keywords}, (name, line)
+    ledger_calls = [
+        node
+        for node in ast.walk(ast.parse((ROOT / "workflow/ledger.py").read_text()))
+        if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "source_wait"
+    ]
+    assert ledger_calls and all(
+        "cause" in {kw.arg for kw in node.keywords} for node in ledger_calls
     )
 
 

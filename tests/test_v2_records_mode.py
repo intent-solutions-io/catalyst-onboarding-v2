@@ -1360,7 +1360,7 @@ def test_9kg1111_a_condition_wait_never_takes_the_limit_and_resumes_when_the_con
 
     _, message = ask(ready)
     [action] = sends(message)
-    item = open_item("collector_stale", "synthetic-condition", application=ready.app)
+    item = open_item("synthetic_review", "synthetic-condition", application=ready.app)
     run_worker()
     action.refresh_from_db()
     assert (action.status, action.last_error, action.source_waits) == (
@@ -1418,17 +1418,22 @@ def test_9kg1111_a_previously_held_native_row_resumes_through_bobs_sweep_and_sen
     assert len(attempts(message)) == 1
 
 
-def test_9kg1111_an_unresolved_identity_conflict_and_a_withdrawn_case_are_never_resumed(
-    ready, runtime_agent, mode
-):
-    from tests.test_held_release import sweep
-
+def held_question(ready):
     _, message = ask(ready)
     [action] = sends(message)
     PendingAction.objects.filter(pk=action.pk).update(
         status="held", last_error=ledger.SOURCE_WAIT_EXCEEDED, source_waits=9
     )
-    # The same address already has a case that ended: an unresolved identity conflict for the guard.
+    return message, action
+
+
+def test_9kg1111_an_unresolved_identity_conflict_is_never_resumed(
+    ready, runtime_agent, mode
+):
+    from tests.test_held_release import sweep
+
+    message, action = held_question(ready)
+    # The same address already has a case that ended: an unresolved identity conflict for the guard, and nothing else.
     other = native("conflict.person@example.test")
     Application.objects.filter(pk=other.pk).update(stage="withdrawn")
     owner_insert(
@@ -1445,15 +1450,75 @@ def test_9kg1111_an_unresolved_identity_conflict_and_a_withdrawn_case_are_never_
     action.refresh_from_db()
     assert (action.status, action.last_error) == ("held", ledger.SOURCE_WAIT_EXCEEDED)
     assert ready.server.messages == []
-    # And a case the applicant withdrew is not resumed whatever the guard would say.
+    assert not ApplicationEvent.objects.filter(
+        application=ready.app, kind="source_wait_released"
+    ).exists()
+
+
+def test_9kg1111_a_withdrawn_case_is_never_resumed(ready, runtime_agent, mode):
+    from tests.test_held_release import sweep
+
+    _, action = held_question(ready)
     Application.objects.filter(pk=ready.app.pk).update(stage="withdrawn")
     sweep()
     run_worker()
     action.refresh_from_db()
-    assert action.status == "held"
+    assert (action.status, action.last_error) == ("held", ledger.SOURCE_WAIT_EXCEEDED)
     assert ready.server.messages == []
     assert not ApplicationEvent.objects.filter(
         application=ready.app, kind="source_wait_released"
+    ).exists()
+
+
+def test_9kg1111_the_sweep_leaves_an_uncertain_row_and_a_running_row_untouched(
+    ready, runtime_agent, mode
+):
+    import uuid
+
+    from django.db.models.functions import Now
+
+    from tests.test_held_release import sweep
+
+    one, other = (
+        native("first.person@example.test"),
+        native("second.person@example.test"),
+    )
+    rows = {}
+    for app, status in ((one, "uncertain"), (other, "running")):
+        rows[status] = PendingAction.objects.create(
+            kind="send_verification",
+            subject_type="application",
+            subject_id=app.public_ref,
+            input_ref=f"synthetic-{status}",
+            idempotency_key=f"9kg1111:{status}:{uuid.uuid4()}",
+        )
+    PendingAction.objects.filter(pk=rows["uncertain"].pk).update(
+        status="uncertain", last_error="restore_outward_uncertain", completed_at=Now()
+    )
+    PendingAction.objects.filter(pk=rows["running"].pk).update(
+        status="running",
+        attempts=1,
+        lease_token=uuid.uuid4(),
+        lease_expires_at=Now() + timedelta(hours=1),
+    )
+    before = {
+        name: PendingAction.objects.filter(pk=row.pk).values().get()
+        for name, row in rows.items()
+    }
+    sweep()
+    after = {
+        name: PendingAction.objects.filter(pk=row.pk).values().get()
+        for name, row in rows.items()
+    }
+    for name in rows:
+        assert (after[name]["status"], after[name]["last_error"]) == (
+            before[name]["status"],
+            before[name]["last_error"],
+        ), name
+        assert after[name]["attempts"] == before[name]["attempts"]
+        assert after[name]["updated_at"] == before[name]["updated_at"]
+    assert not ApplicationEvent.objects.filter(
+        application__in=[one, other], kind__startswith="source_wait"
     ).exists()
 
 
@@ -1485,3 +1550,142 @@ def test_9kg1111_a_wait_names_its_cause_from_the_record_that_holds_it(
     receipt_directory(monkeypatch, tmp_path)
     assert guard.wait_cause(paused, "send_verification") == ledger.TRANSIENT
     assert guard.wait_cause(None, "send_verification") == ledger.TRANSIENT
+
+
+@pytest.mark.django_db
+def test_9kg1111_an_unowned_cause_makes_the_wait_transient_even_beside_an_owned_one(
+    mode, monkeypatch
+):
+    paused = native("both.causes@example.test", stage="provisioning")
+    AutomationPause.objects.create(
+        subject_type="application",
+        subject_id=paused.public_ref,
+        reason="synthetic",
+        actor_ref="synthetic",
+    )
+    open_item("collector_stale", "synthetic-internal", application=paused)
+    # A request the case does not have binds no history at all: nothing owns that wait, and the pause beside it does not
+    # make it a condition.
+    assert (
+        guard.wait_cause(paused, "provision_create", input_ref="no-such-request")
+        == ledger.TRANSIENT
+    )
+    # The pause alone, for an effect whose scope resolves, is an owned condition.
+    assert guard.wait_cause(paused, "send_verification") == ledger.CONDITION
+    # A blocked scope is unowned too, whatever else holds the case.
+    monkeypatch.setattr(guard, "obligation_scope", lambda *a, **k: {"blocked": True})
+    assert guard.wait_cause(paused, "send_verification") == ledger.TRANSIENT
+
+
+@pytest.mark.django_db
+def test_9kg1111_internal_bookkeeping_alone_is_never_an_owned_condition(mode):
+    app = native("internal.only@example.test")
+    open_item("collector_stale", "synthetic-internal", application=app)
+    assert guard.owned_conditions(app) == []
+    assert guard.wait_cause(app, "question") == ledger.TRANSIENT
+    open_item("synthetic_review", "synthetic-review", application=app)
+    assert guard.owned_conditions(app) == ["open_staff_item"]
+    assert guard.wait_cause(app, "question") == ledger.CONDITION
+
+
+def test_9kg1111_a_staff_reply_waiting_under_the_restore_hold_is_a_condition(
+    ready, mode
+):
+    assert guard.wait_cause(ready.app, "staff_message") == ledger.UNAVAILABLE
+    owner_insert(ready, RESTORE_HOLD_ROW)
+    assert guard.wait_cause(ready.app, "staff_message") == ledger.CONDITION
+    assert guard.wait_cause(ready.app, guard.SERVICE_REPLY) == ledger.CONDITION
+
+
+def test_9kg1111_a_receipt_mount_fault_is_a_wait_never_a_clearance_or_a_permanent_hold(
+    mode, monkeypatch, tmp_path
+):
+    import errno
+
+    real_open = os.open
+
+    def faulty(code):
+        def opener(path, *args, **kwargs):
+            if str(path) == str(guard.DIRECTORY):
+                raise OSError(code, "synthetic fault")
+            return real_open(path, *args, **kwargs)
+
+        return opener
+
+    for code in (errno.EIO, errno.EACCES, errno.ESTALE):
+        monkeypatch.setattr(os, "open", faulty(code))
+        assert guard.read_receipt("scope") == guard.UNREADABLE
+        assert guard.receipt_disposition("scope", "send_verification") == guard.HISTORY
+        # The directory exists but cannot be read: a late receipt, so a bounded transient wait.
+        assert guard.receipt_source_present()
+        assert guard.wait_cause(None, "send_verification") == ledger.TRANSIENT
+    # A link or a non-directory where the custodian's directory belongs is forged, not a fault.
+    for code in (errno.ELOOP, errno.ENOTDIR):
+        monkeypatch.setattr(os, "open", faulty(code))
+        assert guard.read_receipt("scope") == guard.INVALID
+        assert guard.receipt_disposition("scope", "send_verification") == guard.INVALID
+    monkeypatch.undo()
+    # Nothing at all (the first release): still absent, still unavailable.
+    assert guard.read_receipt("scope") is None
+    assert guard.wait_cause(None, "send_verification") == ledger.UNAVAILABLE
+
+
+def test_9kg1111_an_unowned_cause_runs_to_the_six_hour_limit_then_bobs_item_then_the_owner_after_an_hour(
+    ready, runtime_agent, mode, monkeypatch
+):
+    from correspondence.models import StaffItem
+    from django.db.models.functions import Now
+
+    from tests.test_held_release import sweep
+
+    _, message = ask(ready)
+    [action] = sends(message)
+    item = open_item("synthetic_review", "synthetic-owned", application=ready.app)
+    # An unowned cause beside the owned item (the classifier is tested on real scopes above).
+    monkeypatch.setattr(guard, "_unowned_cause", lambda *a, **k: True)
+    run_worker()
+    action.refresh_from_db()
+    assert (action.status, action.last_error, action.source_waits) == (
+        "queued",
+        guard.HISTORY,
+        1,
+    )
+    assert settings_limit() == 6 * 3600
+    PendingAction.objects.filter(pk=action.pk).update(
+        source_wait_since=Now() - timedelta(hours=6, seconds=1), due_at=Now()
+    )
+    run_worker()
+    action.refresh_from_db()
+    assert (action.status, action.last_error) == ("held", ledger.SOURCE_WAIT_EXCEEDED)
+    assert "source_wait_limit_reached" in wait_events(ready.app)
+    assert ready.server.messages == []
+    ref = ready.app.public_ref
+    sweep()
+    assert wait_items(ready.app) == [
+        f"held_wait:{ref}"
+    ]  # Bob owns it at once; the owner not yet
+    PendingAction.objects.filter(pk=action.pk).update(
+        updated_at=Now() - timedelta(seconds=3601)
+    )
+    sweep()
+    assert wait_items(ready.app) == [f"held_wait:{ref}", f"held_wait_escalated:{ref}"]
+    event = ApplicationEvent.objects.get(
+        application=ready.app, kind="needs_staff_attention"
+    )
+    assert event.data["facts"]["conditions"] == ["open_staff_item"]
+    assert "receipt exists" not in event.data["recommendation"]
+    assert "open_staff_item" in event.data["recommendation"]
+    # The condition clears: Bob releases the row, and it sends once.
+    StaffItem.objects.filter(pk=item.pk).update(status="resolved")
+    sweep()
+    run_worker()
+    action.refresh_from_db()
+    assert action.status == "done"
+    assert len(ready.server.messages) == 1
+    assert len(attempts(message)) == 1
+
+
+def settings_limit():
+    from django.conf import settings
+
+    return settings.CATALYST_SOURCE_WAIT_LIMIT_SECONDS

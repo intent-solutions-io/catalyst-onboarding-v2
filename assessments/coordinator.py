@@ -1098,6 +1098,7 @@ class CoordinateCase:
 
 def _escalate_held_wait(application, rows, why: str):
     """The owner's item for a case whose held row Bob could not release: opened once, with the facts a person needs."""
+    from workflow import onboarding_guard
     from workflow import release_held as held
 
     key = f"{held.ESCALATED_KEY}{application.public_ref}"
@@ -1109,6 +1110,33 @@ def _escalate_held_wait(application, rows, why: str):
     )
     if existing:
         return item
+    conditions = []
+    if onboarding_guard.v2_records_in_force() and onboarding_guard.v2_native(
+        application
+    ):
+        # Under the owner's V2-records mode a native case has no receipt to wait for: what holds it is a condition on
+        # the case itself, and Bob releases the row when that condition clears.
+        conditions = onboarding_guard.owned_conditions(application)
+        recommendation = (
+            "This case is held by "
+            + (
+                ", ".join(conditions)
+                if conditions
+                else "an unresolved case-level scope"
+            )
+            + " (the temporary V2-records mode needs no receipt for a V2-native case). Resolve that; Bob releases "
+            "the held row when it clears."
+        )
+    elif why == "history_source_unavailable":
+        recommendation = (
+            "No receipt source exists for this case's history check: publish the history receipt through the "
+            "first-generation exporters, or decide the case. Bob releases the held row once a receipt exists."
+        )
+    else:
+        recommendation = (
+            "Check the independent history evidence for this case; release the held row with the "
+            "owner command release_wait_exceeded once a receipt exists, or close the request."
+        )
     ApplicationEvent.objects.create(
         application=application,
         kind="needs_staff_attention",
@@ -1124,16 +1152,11 @@ def _escalate_held_wait(application, rows, why: str):
                 else "ledger_wait_exceeded",
                 "kinds": sorted({row.kind for row in rows}),
                 "refusal": why,
+                **({"conditions": conditions} if conditions else {}),
             },
             "policy": f"039 matrix v{authority.VERSION}, release_held_wait",
             "attempts": [],
-            "recommendation": (
-                "No receipt source exists for this case's history check: publish the history receipt through the "
-                "first-generation exporters, or decide the case. Bob releases the held row once a receipt exists."
-                if why == "history_source_unavailable"
-                else "Check the independent history evidence for this case; release the held row with the "
-                "owner command release_wait_exceeded once a receipt exists, or close the request."
-            ),
+            "recommendation": recommendation,
             "decision_required": "A held row could not be released by the coordinator. Review the recorded condition.",
         },
     )

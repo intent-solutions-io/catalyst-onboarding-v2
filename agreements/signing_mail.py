@@ -61,7 +61,7 @@ from correspondence.staff_items import (
     open_item,
     person_owes_applicant,
 )
-from workflow import ledger
+from workflow import ledger, onboarding_guard
 from workflow.models import AutomationPause, PendingAction
 
 from . import provider
@@ -259,7 +259,12 @@ class SendSigningLink:
             if exc.code == "onboarding_signer_history_unresolved":
                 # dy7.10.1: the signer's history is not resolved yet; the wait backs off in the one ledger and
                 # ends HELD, never failed or done.
-                ledger.source_wait(claim, self, reason=exc.code)
+                ledger.source_wait(
+                    claim,
+                    self,
+                    reason=exc.code,
+                    cause=onboarding_guard.claim_wait_cause(claim, self.kind),
+                )
                 return
             if claim.final:
                 self._stop(claim, Stop(Status.FAILED, exc.code))

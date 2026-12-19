@@ -4,6 +4,7 @@ The deployment's independently maintained, read-only reconciliation receipts are
 the database and its backups. A missing source or receipt never establishes absence.
 """
 
+import errno
 import json
 import logging
 import os
@@ -12,6 +13,7 @@ from pathlib import Path
 from uuid import UUID
 
 from django.conf import settings
+from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from django.utils import timezone
 from django.db import connection
 from django.db.models import Q
@@ -44,6 +46,10 @@ logger = logging.getLogger(__name__)
 DIRECTORY = Path("/run/catalyst/onboarding-reconciliation")
 HISTORY = "onboarding_history_unverified"
 INVALID = "onboarding_source_evidence_invalid"
+# The receipt mount could not be read (an I/O, permission or similar fault, not a missing or forged receipt). It is a
+# wait, never a clearance and never a permanent hold: the lookup answers HISTORY, which backs off to the limit and then
+# has Bob's and the owner's item (owner decision 2026-12-18).
+UNREADABLE = "onboarding_source_unreadable"
 # dy7.11.2: an effect in no registry category (onboarding_sources) is refused outright.
 UNCLASSIFIED = "onboarding_effect_unclassified"
 AMBIGUOUS = "onboarding_identity_ambiguous"
@@ -130,7 +136,14 @@ def read_receipt(key):
             os.close(directory)
     except FileNotFoundError:
         return None
-    except OSError, ValueError, RecursionError:
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            return INVALID  # a link or a non-directory where the custodian's file belongs: forged, not a fault
+        logger.warning(
+            "receipt source unreadable: %s", errno.errorcode.get(exc.errno, "unknown")
+        )
+        return UNREADABLE
+    except ValueError, RecursionError:
         return INVALID
     return data if data is not None else INVALID
 
@@ -173,7 +186,7 @@ def receipt_disposition(key, effect):
     """The read-only receipt lookup for one scope digest: "" when a current receipt clears it, `HISTORY` when none
     does (missing or aged out) and `INVALID` otherwise. Nothing is written. bbl.12 asks it of a held row's own scope."""
     data = read_receipt(key)
-    if data is None:
+    if data is None or data == UNREADABLE:
         return HISTORY
     state = receipts.assess(data, key, effect, timezone.now().timestamp())
     if state == receipts.EXPIRED:
@@ -589,13 +602,32 @@ def before_dispatch(application, effect, *, input_ref, claim, service_digest="")
         claim=claim,
         service_digest=service_digest,
     )
-    return undispatched_disposition(reason, application, effect)
+    return undispatched_disposition(
+        reason,
+        application,
+        effect,
+        input_ref=input_ref,
+        action_id=claim.id if claim else None,
+    )
 
 
-def undispatched_disposition(reason, application=None, effect=None):
+def undispatched_disposition(
+    reason, application=None, effect=None, *, input_ref="", action_id=None
+):
     if reason == HISTORY:
-        raise ledger.AwaitingSourceEvidence(reason, wait_cause(application, effect))
+        raise ledger.AwaitingSourceEvidence(
+            reason,
+            wait_cause(application, effect, input_ref=input_ref, action_id=action_id),
+        )
     return reason
+
+
+def claim_wait_cause(claim, effect) -> str:
+    """`wait_cause` for a handler that holds only its claim (the sites that call `ledger.source_wait` themselves)."""
+    application = Application.objects.filter(public_ref=claim.subject_id).first()
+    return wait_cause(
+        application, effect, input_ref=claim.input_ref, action_id=claim.id
+    )
 
 
 def mode_disposition(application, effect, *, input_ref, claim=None):
@@ -617,40 +649,105 @@ def receipt_source_present() -> bool:
     return True
 
 
-def _owned_condition(application) -> bool:
-    """A case-level condition that has its own record and clears by itself: a held stage, the restore hold, an
-    automation pause, an open staff item (a hard bounce included) or the case's own pending address change. A blocked
-    or unresolved scope, a pending withdrawal and a settled address change have no record that clears them."""
-    from correspondence.staff_items import hard_bounce_open, holding_items
+def owned_conditions(application) -> list:
+    """The case-level conditions that have their own record and clear by themselves, as codes: a held stage, the
+    restore hold, an automation pause or a stop, an open staff item that is about the case (a hard bounce included;
+    internal bookkeeping items never count, owner rule 2026-12-04) and the case's own pending address change."""
+    from agreements.completion import stopped
+    from correspondence.staff_items import (
+        INTERNAL_ONLY,
+        hard_bounce_open,
+        holding_items,
+    )
 
+    found = []
+    if application.stage == Stage.ON_HOLD:
+        found.append("stage_on_hold")
+    if _restore_hold():
+        found.append("restore_hold")
+    if AutomationPause.objects.filter(
+        subject_type="application", subject_id=application.public_ref
+    ).exists():
+        found.append("automation_pause")
+    if stopped(application):
+        found.append("case_stopped")
+    if hard_bounce_open(application):
+        found.append("hard_bounce")
+    if holding_items(application).exclude(reason_code__in=INTERNAL_ONLY).exists():
+        found.append("open_staff_item")
+    if AddressChange.objects.filter(
+        application=application, state=AddressChange.State.PENDING
+    ).exists():
+        found.append("pending_address_change")
+    return found
+
+
+def _owned_condition(application) -> bool:
+    return bool(owned_conditions(application))
+
+
+def _unowned_cause(application, effect, scope) -> bool:
+    """A cause of a wait that no record clears by itself: a blocked or unresolved scope, a provider binding that is not
+    there, and, for a continuation, an unprocessed inbound message, a pending withdrawal link or a settled address
+    change (the causes of its `held` flag that are not an owned condition)."""
+    from correspondence.models import InboundMessage
+
+    if scope.get("blocked") or (effect in NDA_STEPS and "provider" not in scope):
+        return True
+    if effect not in CONTINUATION:
+        return False
+    if scope.get("history") is None:
+        return True
+    if scope.get("held") is False:
+        return False
     return bool(
-        application.stage == Stage.ON_HOLD
-        or _restore_hold()
-        or AutomationPause.objects.filter(
-            subject_type="application", subject_id=application.public_ref
+        InboundMessage.objects.filter(
+            Q(application=application)
+            | Q(approved_message__application=application)
+            | Q(from_normalized=application.email_key),
+            status__in=("received", "awaiting_processing", "exception"),
+        )
+        .exclude(classification__in=("own_copy", "automatic"))
+        .exists()
+        or application.withdrawals.filter(
+            state__in=("pending", "sent", "used", "uncertain")
         ).exists()
-        or hard_bounce_open(application)
-        or holding_items(application).exists()
         or AddressChange.objects.filter(
-            application=application, state=AddressChange.State.PENDING
-        ).exists()
+            Q(application=application) | Q(new_address__iexact=application.email_key)
+        )
+        .exclude(state=AddressChange.State.PENDING)
+        .exists()
     )
 
 
-def wait_cause(application, effect) -> str:
+def wait_cause(application, effect, *, input_ref="", action_id=None) -> str:
     """Why a wait for history evidence waits (owner decision 2026-12-18), asked after the guard answered HISTORY.
 
-    A V2-native case under the owner's V2-records mode needs no receipt: it waits on a case-level condition, which is a
-    CONDITION when that condition has its own record and TRANSIENT when it has none (it then ends at the limit with an
-    owned exception, never an unowned wait). A case that needs a receipt waits on one: UNAVAILABLE when there is no
-    receipt directory for anything to publish into, TRANSIENT when there is one and the receipt has not come yet."""
-    if (
-        application is not None
-        and v2_records_in_force()
-        and effect in V2_RECORDS_ELIGIBLE
-        and v2_native(application)
-    ):
-        return ledger.CONDITION if _owned_condition(application) else ledger.TRANSIENT
+    A V2-native case under the owner's V2-records mode needs no receipt: it waits on a case-level condition. That is a
+    CONDITION only when every cause present has its own record that clears it (an unowned cause anywhere makes it
+    TRANSIENT even beside an owned one), and TRANSIENT otherwise: it then ends at the limit with an owned exception,
+    never in an unowned wait. A staff reply held by the restore hold is a CONDITION too. A case that needs a receipt
+    waits on one: UNAVAILABLE when there is no receipt directory for anything to publish into, TRANSIENT when there is
+    one (or it cannot be read) and the receipt has not come yet."""
+    if application is not None and v2_records_in_force():
+        if effect in ROUTED and _restore_hold():
+            return ledger.CONDITION
+        if effect in V2_RECORDS_ELIGIBLE and v2_native(application):
+            try:
+                scope = obligation_scope(
+                    application,
+                    effect,
+                    input_ref=input_ref,
+                    aliases={application.email_key},
+                    action_id=action_id,
+                )
+            except ObjectDoesNotExist, ValidationError, ValueError:
+                return ledger.TRANSIENT
+            if _unowned_cause(application, effect, scope):
+                return ledger.TRANSIENT
+            return (
+                ledger.CONDITION if _owned_condition(application) else ledger.TRANSIENT
+            )
     return ledger.TRANSIENT if receipt_source_present() else ledger.UNAVAILABLE
 
 
