@@ -201,7 +201,7 @@ if [[ "$1" == apply ]]; then
   issued=$(cat <&8) || fail "no verified transition supplied the apply hook"
   exec 8<&-
   [[ "$issued" == "$identity" ]] || fail "apply does not match the verified transition"
-  "$release/check-rollout" before-start "$target"
+  bash "$release/check-rollout" before-start "$target"
   # Not exec: the private copies are removed when the apply returns.
   rc=0
   bash "$release/apply.sh" "$target" || rc=$?
@@ -239,13 +239,13 @@ trap finish EXIT
 trap 'exit 1' HUP INT TERM
 label=$(image_label "$target") || fail "could not verify target image"
 [[ "$label" == "$CATALYST_EXPECTED_COMMIT" ]] || fail "wrong image revision"
-"$release/check-rollout" preflight "$target"
+bash "$release/check-rollout" preflight "$target"
 phase=fence
 quiesced=1
 compose stop -t 180 worker fetcher web egress
 running=$(compose ps --status running --services worker fetcher web egress)
 [[ -z "$running" ]] || fail "serving processes still active"
-"$release/check-rollout" fenced "$target"
+bash "$release/check-rollout" fenced "$target"
 
 phase=backup-and-migrate
 bash "$adapters/predeploy.sh" "$target"
@@ -284,7 +284,7 @@ with transaction.atomic(), connection.cursor() as cur:
         raise SystemExit("runtime or retention grants differ from the release contract")
 PYTHON
 [[ "$(<"$POINTER")" == "$CATALYST_PREVIOUS_IMAGE" ]] || fail "image pointer changed during migration"
-"$release/check-rollout" migrated "$target"
+bash "$release/check-rollout" migrated "$target"
 
 phase=apply-and-smoke
 # Native estate capture, audit, alert and HOLD logic remains in force. The apply
@@ -298,7 +298,7 @@ exec 8< <(printf '%s\n' "$identity")
 bash "$release/deploy-wrapper.sh" "$target"
 exec 8<&-
 phase=receipt
-"$release/check-rollout" serving "$target"
+bash "$release/check-rollout" serving "$target"
 bash "$adapters/receipt.sh"
 [[ ! -e "$hold" && "$(<"$POINTER")" == "$target" ]] || fail "release state disagrees after receipt"
 rm -- "$pending"
