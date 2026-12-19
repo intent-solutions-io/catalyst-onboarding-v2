@@ -1127,3 +1127,168 @@ def test_9kg118_the_holds_the_series_bound_and_the_delivery_history_still_apply(
         actor_ref="t",
     )
     refused("held_paused")
+
+
+# --- 9kg.118, the reviews' negative cases ------------------------------------------------------------------------------
+
+
+def test_9kg118_a_new_round_cancelled_again_for_another_reason_is_not_reissued_again(
+    link, runtime_agent, monkeypatch, settings
+):
+    app, request = cancelled_for_no_template(link, monkeypatch)
+    link_template(link)
+    assert (
+        link_reissue.reissue_link(request.pk, apply=True, approval_ref=REF)
+        == "reissued"
+    )
+    # before the worker runs the new round, the approved welcome becomes one that cannot carry the link
+    link_template(link, variables=("display_name", "mailbox_address"))
+    run_worker()
+    assert setups(request) == [
+        ("one_time_link", "cancelled"),
+        ("one_time_link", "cancelled"),
+    ]
+    assert app.events.filter(
+        kind="provisioning_welcome_password_refused",
+        data__series=1,
+        data__reason="welcome_template_lacks_link",
+    ).exists()
+    assert open_items(app).count() == 1  # the worker opened the staff item again
+    # series 1 is not series 0's recovery: its own refusal is for another reason, so there is no loop
+    assert link_reissue.stale_kind(request) == ""
+    assert link_reissue.candidate_ids([str(request.public_id)]) == []
+    link_template(link)
+    assert (
+        link_reissue.reissue_link(request.pk, apply=True, approval_ref=REF)
+        == "no_stale_link"
+    )
+    bob_settings(settings, ("provisioning_link_reissue",))
+    assert not any(
+        key.startswith("provisioning_link_reissue:")
+        for key in standing_backfill.sweep()
+    )
+    assert len(setups(request)) == 2
+
+
+def test_9kg118_another_requests_or_another_series_refusal_and_a_token_make_no_candidate(
+    link, monkeypatch
+):
+    link_template(link, variables=("display_name", "mailbox_address"))
+    app, request = approved(link, monkeypatch)
+    run_worker()
+    assert setups(request) == [
+        ("one_time_link", "cancelled")
+    ]  # cancelled for another reason
+    link_template(link)
+    row = newest(request)
+    reason = "no_approved_link_welcome_template"
+    mine = {"request": str(request.public_id), "series": row.series, "reason": reason}
+    for facts in (
+        {**mine, "request": "00000000-0000-0000-0000-000000000118"},  # another request
+        {**mine, "series": row.series + 5},  # another series of this request
+    ):
+        core.record(app, "provisioning_welcome_password_refused", facts, "t")
+        assert link_reissue.stale_kind(request) == ""
+        assert link_reissue.candidate_ids([str(request.public_id)]) == []
+    # control: the refusal that is this series' own makes it a candidate ...
+    core.record(app, "provisioning_welcome_password_refused", mine, "t")
+    assert link_reissue.stale_kind(request) == "template_missing"
+    # ... unless the series carries a token: that round reached the sealing step
+    CredentialSetup.objects.filter(pk=row.pk).update(token_sha256="ab" * 32)
+    assert link_reissue.stale_kind(request) == ""
+    assert link_reissue.candidate_ids([str(request.public_id)]) == []
+    assert (
+        link_reissue.reissue_link(request.pk, apply=True, approval_ref=REF)
+        == "no_stale_link"
+    )
+    assert len(setups(request)) == 1
+
+
+def newer_template_missing_series(app, request):
+    """A newest series (1) cancelled for want of a template, with its own refusal event: what series 0 left is older."""
+    first = newest(request)
+    second = CredentialSetup.objects.create(
+        request=request, series=1, recipient=first.recipient, mode="one_time_link"
+    )
+    CredentialSetup.objects.filter(pk=second.pk).update(state="cancelled")
+    core.record(
+        app,
+        "provisioning_welcome_password_refused",
+        {
+            "request": str(request.public_id),
+            "series": 1,
+            "reason": "no_approved_link_welcome_template",
+        },
+        "t",
+    )
+    return first, second
+
+
+def test_9kg118_an_older_series_that_carries_a_token_still_blocks_a_newer_template_missing_one(
+    link, monkeypatch
+):
+    app, request = cancelled_for_no_template(link, monkeypatch)
+    first, _ = newer_template_missing_series(app, request)
+    CredentialSetup.objects.filter(pk=first.pk).update(token_sha256="cd" * 32)
+    link_template(link)
+    assert link_reissue.stale_kind(request) == "template_missing"
+    for apply in (False, True):
+        assert (
+            link_reissue.reissue_link(request.pk, apply=apply, approval_ref=REF)
+            == "onboarding_delivery_unresolved"
+        )
+    assert (
+        len(setups(request)) == 2
+        and not app.events.filter(kind="provisioning_link_reissued").exists()
+    )
+
+
+def test_9kg118_an_older_series_that_was_delivered_still_blocks_a_newer_template_missing_one(
+    link, monkeypatch
+):
+    app, request, token, password = armed(
+        link, monkeypatch
+    )  # series 0: link mailed, token minted
+    assert app.events.filter(
+        kind="provisioning_welcome_password_sent", data__series=0
+    ).exists()
+    CredentialSetup.objects.filter(pk=newest(request).pk).update(state="superseded")
+    core.set_status(request, "setup_pending")
+    core.item(credentials.ITEM_SETUP, request)
+    newer_template_missing_series(app, request)
+    link_template(link)
+    assert link_reissue.stale_kind(request) == "template_missing"
+    assert (
+        link_reissue.reissue_link(request.pk, apply=True, approval_ref=REF)
+        == "onboarding_credential_already_delivered"
+    )
+    assert (
+        len(setups(request)) == 2
+        and not app.events.filter(kind="provisioning_link_reissued").exists()
+    )
+
+
+def test_9kg118_a_request_not_awaiting_setup_and_an_active_member_are_refused(
+    link, monkeypatch
+):
+    app, request = cancelled_for_no_template(link, monkeypatch)
+    link_template(link)
+    core.set_status(request, "setup_complete")
+    assert (
+        link_reissue.reissue_link(request.pk, apply=True, approval_ref=REF)
+        == "not_awaiting_setup"
+    )
+    core.set_status(request, "setup_pending")
+    Application.objects.filter(pk=app.pk).update(stage="active")
+    assert (
+        link_reissue.reissue_link(request.pk, apply=True, approval_ref=REF)
+        == "not_in_provisioning"
+    )
+    Application.objects.filter(pk=app.pk).update(stage="provisioning")
+    assert setups(request) == [("one_time_link", "cancelled")]
+    assert not app.events.filter(kind="provisioning_link_reissued").exists()
+    # control: with the case back as it was, the same call reissues
+    assert (
+        link_reissue.reissue_link(request.pk, apply=True, approval_ref=REF)
+        == "reissued"
+    )

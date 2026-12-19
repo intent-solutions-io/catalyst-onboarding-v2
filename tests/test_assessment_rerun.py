@@ -1,15 +1,18 @@
 """a28.6 (assessment-rerun slice): Bob requeues an assessment that ended for a technical cause, and only that.
 
-A case in `assessing` whose latest run ended `invalid_output_after_repair` (or failed with a provider code) and whose only
-open item is that run's `assessment_failed` was left to a person although the cause is a routine model-output failure.
-The coordinator now reruns it through `enqueue_assessment(application, "coordinator")` (its existing action
-`requeue_missing_assessment`, so no new authority row), settles the item as the agent, and stops after
-`RERUN_LIMIT` coordinator runs per snapshot. Synthetic only: the scripted test model, `.test` addresses and the real
+A case in `assessing` whose latest run ended `invalid_output_after_repair` and whose only open item is that run's
+`assessment_failed` was left to a person although the cause is a routine model-output failure. The coordinator now
+reruns it through `enqueue_assessment(application, "coordinator")` (its existing action `requeue_missing_assessment`,
+so no new authority row), settles the item as the agent, and stops after `RERUN_LIMIT` coordinator runs per snapshot
+and `RERUN_CASE_LIMIT` per application. A provider failure, `unexpected_model_behavior` and `handler_error` stay with
+staff. Synthetic only: the scripted test model, `.test` addresses and the real
 worker, coordinator and dispatch-guard discovery (under the read-only source role) run together; nothing under test is
 mocked.
 """
 
+import pytest
 from django.db import transaction
+from django.db.models.functions import Now
 
 from assessments import coordinator, runs
 from assessments.models import AssessmentRun
@@ -101,7 +104,7 @@ def test_a286_bob_requeues_an_invalid_output_run_settles_its_item_as_the_agent_a
     assert app.stage == "awaiting_decision" and latest(app).status == "succeeded"
 
 
-def test_a286_a_provider_failure_is_a_technical_cause_too(
+def test_a286_a_provider_failure_stays_with_staff(
     a, runtime_agent, monkeypatch, settings
 ):
     app, run, _ = assessed(a, monkeypatch, ConnectionError("synthetic reset"))
@@ -110,11 +113,148 @@ def test_a286_a_provider_failure_is_a_technical_cause_too(
     run.refresh_from_db()
     assert (run.status, run.error_code) == ("failed", "provider_ConnectionError")
     assert open_items(app, "assessment_failed") == 1
-    assert coordinator.classify(app).code == "assessment_rerun_1"
-    scripted(monkeypatch, valid())
+    assert coordinator.technical_rerun(app) == 0
+    assert coordinator.classify(app).kind == coordinator.STAFF
     coordinate(app)
-    assert open_items(app, "assessment_failed") == 0
-    assert (latest(app).status, latest(app).trigger) == ("queued", "coordinator")
+    assert AssessmentRun.objects.filter(application=app).count() == 1
+    assert open_items(app, "assessment_failed") == 1
+
+
+def ends_with(app, failed, status, code, ledger_status="done", queued_event=True):
+    """Replace the case's latest run by one that ended `status` with `code` (the endings that are hard to provoke
+    through the scripted model), with the rows the worker leaves: the run, its ledger row, its queued event and the
+    run's own `assessment_failed` item. The earlier run's item is closed, so only this run speaks for the case."""
+    StaffItem.objects.filter(application=app, reason_code="assessment_failed").update(
+        status="resolved"
+    )
+    run = AssessmentRun.objects.create(
+        application=app,
+        adopted_version_id=failed.adopted_version_id,
+        trigger="evidence_complete",
+        round=failed.round,
+        snapshot=failed.snapshot,
+        snapshot_sha256=failed.snapshot_sha256,
+        prompt_pack=failed.prompt_pack,
+        prompt_pack_sha256=failed.prompt_pack_sha256,
+        rubric_version=failed.rubric_version,
+        schema_version=failed.schema_version,
+        marker_version=failed.marker_version,
+        status=status,
+        error_code=code,
+        finished_at=Now(),
+    )
+    PendingAction.objects.create(
+        kind="run_assessment",
+        subject_type="application",
+        subject_id=app.public_ref,
+        input_ref=str(run.public_id),
+        idempotency_key=f"run_assessment:{run.public_id}",
+        status=ledger_status,
+        last_error=code,
+    )
+    if queued_event:
+        runs.event(
+            app,
+            "assessment_queued",
+            {
+                "run": str(run.public_id),
+                "snapshot": failed.snapshot_sha256[:16],
+                "trigger": "evidence_complete",
+                "pending_action_id": 0,
+            },
+        )
+    open_item("assessment_failed", f"run:{run.public_id}", application=app)
+    return run
+
+
+def test_a286_the_helper_builds_a_case_the_rerun_reads_as_due(
+    a, runtime_agent, monkeypatch, settings
+):
+    """Positive control for the synthetic endings below: the same rows, with the one technical cause, are due."""
+    app, failed = fails_invalid(a, monkeypatch, settings)
+    ends_with(app, failed, "invalid_output", "invalid_output_after_repair")
+    assert coordinator.technical_rerun(app) == 1
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "ledger_status"),
+    [
+        ("failed", "provider_ModelHTTPError", "failed"),
+        ("failed", "provider_rate_limited", "failed"),
+        ("invalid_output", "unexpected_model_behavior", "done"),
+        ("abandoned", "handler_error", "failed"),
+    ],
+)
+def test_a286_every_other_ending_stays_with_staff(
+    a, runtime_agent, monkeypatch, settings, status, code, ledger_status
+):
+    app, failed = fails_invalid(a, monkeypatch, settings)
+    ends_with(app, failed, status, code, ledger_status)
+    assert coordinator.technical_rerun(app) == 0
+    assert coordinator.classify(app).kind == coordinator.STAFF
+    before = AssessmentRun.objects.filter(application=app).count()
+    coordinate(app)
+    assert AssessmentRun.objects.filter(application=app).count() == before
+    assert open_items(app, "assessment_failed") == 1
+
+
+def test_a286_a_run_with_no_queued_event_is_not_due(
+    a, runtime_agent, monkeypatch, settings
+):
+    app, failed = fails_invalid(a, monkeypatch, settings)
+    ends_with(
+        app, failed, "invalid_output", "invalid_output_after_repair", queued_event=False
+    )
+    assert coordinator.technical_rerun(app) == 0  # absence never establishes a count
+    assert coordinator.classify(app).kind == coordinator.STAFF
+
+
+def test_a286_a_held_run_assessment_row_blocks_the_rerun(
+    a, runtime_agent, monkeypatch, settings
+):
+    app, failed = fails_invalid(a, monkeypatch, settings)
+    assert coordinator.technical_rerun(app) == 1
+    PendingAction.objects.create(
+        kind="run_assessment",
+        subject_type="application",
+        subject_id=app.public_ref,
+        input_ref="00000000-0000-0000-0000-000000000118",
+        idempotency_key="a286-held-run-row",
+        status="held",
+    )
+    assert coordinator.technical_rerun(app) == 0
+    assert coordinator.classify(app).code == "held_for_activation"
+
+
+def test_a286_the_per_application_bound_holds_when_the_snapshot_changes(
+    a, runtime_agent, monkeypatch, settings
+):
+    """The per-snapshot count starts again for a changed snapshot (here: a case with no coordinator run for this one), so
+    the coordinator's own earlier reruns of the case are what stop the fifth."""
+    from applications.models import ApplicationEvent
+
+    app, failed = fails_invalid(a, monkeypatch, settings)
+
+    def asked(actor_ref, actor_type):
+        ApplicationEvent.objects.create(
+            application=app,
+            kind="assessment_rerun_requested",
+            actor_type=actor_type,
+            actor_ref=actor_ref,
+            data={"run": "00000000-0000-0000-0000-000000000118", "rerun": 1},
+        )
+
+    for _ in range(coordinator.RERUN_CASE_LIMIT):
+        asked("user:1", "staff")  # a person's reruns are not the coordinator's
+    assert coordinator.technical_rerun(app) == 1
+    for _ in range(coordinator.RERUN_CASE_LIMIT - 1):
+        asked(coordinator.ACTOR, "agent")
+    assert coordinator.technical_rerun(app) == 1  # one short of the bound
+    asked(coordinator.ACTOR, "agent")
+    assert coordinator.technical_rerun(app) == 0
+    assert coordinator.classify(app).kind == coordinator.STAFF
+    coordinate(app)
+    assert AssessmentRun.objects.filter(application=app).count() == 1
 
 
 def test_a286_the_bound_holds_and_the_third_failure_stays_with_staff(
