@@ -3879,6 +3879,14 @@ P6_SUPPORTING = {
         "test_inbound::test_9kg_119_the_report_counts_residual_suspects_without_blocking_the_stamp",
         "test_inbound::test_9kg_119_a_message_changed_meanwhile_is_skipped_and_leaves_no_event",
     ],
+    "9kg.118 a link round cancelled before any provider call only because no link welcome template was approved is reopened, by Bob's standing backfill or the owner command, once the approved link welcome passes the round's own check; until then it stays held and nothing is written, and the holds, the series bound and the duplicate-onboarding history still apply": [
+        "test_link_reissue::test_9kg118_bob_reopens_a_round_cancelled_for_want_of_a_link_welcome_once_it_is_approved_and_only_once",
+        "test_link_reissue::test_9kg118_the_owner_command_reports_it_held_then_dry_runs_then_reissues_and_a_second_apply_does_nothing",
+        "test_link_reissue::test_9kg118_a_series_cancelled_for_any_other_reason_or_after_a_set_attempt_is_not_a_candidate",
+        "test_link_reissue::test_9kg118_a_cancelled_series_that_reached_the_mail_host_is_not_a_candidate",
+        "test_link_reissue::test_9kg118_the_delivery_history_clause_needs_no_exemption_for_a_series_that_never_left",
+        "test_link_reissue::test_9kg118_the_holds_the_series_bound_and_the_delivery_history_still_apply",
+    ],
 }
 
 # Cases with no pytest evidence of their own: shown only by a live script (026 section 16).
