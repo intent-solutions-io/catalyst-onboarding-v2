@@ -1337,6 +1337,12 @@ def production_history(app, request, odd=None):
             kwargs["events"] = outage_events() + [
                 ("provisioning_welcome_password_sent", {})
             ]
+        if series == 2 and odd in ("invited", "completed_event"):
+            kind = {
+                "invited": "provisioning_setup_invited",
+                "completed_event": "provisioning_setup_completed",
+            }[odd]
+            kwargs["events"] = outage_events() + [(kind, {})]
         if series == 2 and odd == "token":
             kwargs["token"] = "ab" * 32
         if series == 2 and odd == "decrypt":
@@ -1418,6 +1424,8 @@ def test_9kg125_outage_rounds_and_a_template_cancellation_do_not_use_the_bound_f
     [
         "no_event",
         "sent",
+        "invited",
+        "completed_event",
         "token",
         "decrypt",
         "operator",

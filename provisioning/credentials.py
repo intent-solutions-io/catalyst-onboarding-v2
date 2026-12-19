@@ -220,13 +220,17 @@ def cancelled_for_missing_template(request, setup) -> bool:
 
 def _ended_only_by_login_outage(request, setup) -> bool:
     """True when this series was superseded only because the login host did not answer, and nothing was sent: state
-    `superseded`, no reveal, no token (no link was minted), every `provisioning_setup_superseded` event of its own
-    carries the outage code (and there is one), and it has no `provisioning_welcome_password_sent` event."""
+    `superseded`, no reveal, no completion, no token (no link was minted), every `provisioning_setup_superseded` event
+    of its own carries the outage code (and there is one), and it has none of the events `delivery_history_problem`
+    reads as a delivery (`provisioning_welcome_password_sent`, `provisioning_setup_invited`,
+    `provisioning_setup_completed`). The database already forbids a reveal or completion time on a superseded row
+    (`setup_revealed_consistent`, `setup_completed_consistent`); the two checks here only restate that."""
     from .password_welcome import OUTAGE
 
     if (
         setup.state != "superseded"
         or setup.revealed_at is not None
+        or setup.completed_at is not None
         or setup.token_sha256 != ""
     ):
         return False
@@ -240,7 +244,13 @@ def _ended_only_by_login_outage(request, setup) -> bool:
     )
     return (
         codes == {OUTAGE}
-        and not own.filter(kind="provisioning_welcome_password_sent").exists()
+        and not own.filter(
+            kind__in=(
+                "provisioning_welcome_password_sent",
+                "provisioning_setup_invited",
+                "provisioning_setup_completed",
+            )
+        ).exists()
     )
 
 
