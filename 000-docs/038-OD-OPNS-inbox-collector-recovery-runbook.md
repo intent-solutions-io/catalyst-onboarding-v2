@@ -359,4 +359,7 @@ the sealed passwords. Do not rotate the custody key while a link series is outst
 
 Recoveries during the rollout need no gate of their own beyond the owner's go for each write: an unopened link opens a
 staff item, and `provisioning_link_reissue` (dry run by default; `--apply --approval-ref LABEL`; `--case` for a lost reveal
-the member reported) sends a fresh link with a fresh password.
+the member reported) sends a fresh link with a fresh password. A fourth recovery (bead 9kg.118) covers a link round that
+was cancelled before any provider call only because no link welcome template was approved yet
+(`no_approved_link_welcome_template`): once the owner approves the link welcome, the same command, and Bob when he runs it,
+open one new series for that request; until then the outcome is `link_template_not_approved` and nothing is written.

@@ -285,7 +285,17 @@ def coordinator_evidence(action, application, effect):
     _verified(application)
     items = set(blocking_items(application).values_list("reason_code", flat=True))
     if effect == "requeue_missing_assessment":
-        require(application.stage == Stage.ASSESSING and not items)
+        # a28.6: the one open item a technical rerun may stand beside is the failed run's own `assessment_failed`.
+        require(
+            application.stage == Stage.ASSESSING
+            and (
+                not items
+                or (
+                    items == {"assessment_failed"}
+                    and coordinator.technical_rerun(application)
+                )
+            )
+        )
         require(
             not AssessmentRun.objects.filter(
                 application=application, status__in=("queued", "reserved")

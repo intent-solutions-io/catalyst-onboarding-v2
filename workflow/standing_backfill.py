@@ -59,9 +59,12 @@ Bounds (the owner commands are unchanged and have none of these):
   welcome round it opens must never email a password), and opens a round beyond `CATALYST_SETUP_INVITE_MAX_SERIES`, which
   the owner does once per run, at most once per request (`already_resumed_once`);
 - `provisioning_link_reissue` runs only for a request waiting at an open `provisioning_setup_needs_staff` item whose newest
-  series is a link that expired unopened or cannot be opened (`link_reissue.candidate_ids`), never for a lost reveal (that
+  series is a link that expired unopened, cannot be opened, or was cancelled before any provider call only because no
+  link welcome template was approved (`link_reissue.candidate_ids`, bead 9kg.118), never for a lost reveal (that
   needs the member's request: `lost_reveal_needs_owner`), only in `one_time_link` mode (`credential_mode_not_link`), and
-  never beyond `CATALYST_SETUP_INVITE_MAX_SERIES` series for the request (`series_limit_reached`).
+  never beyond `CATALYST_SETUP_INVITE_MAX_SERIES` series for the request (`series_limit_reached`). While the link welcome is
+  still not approved the answer for that last kind is `link_template_not_approved`: held, nothing written, and (being
+  `TRANSIENT`) not remembered, so the next sweep after the owner approves the template opens the round.
 
 Each item is one savepoint, so a failure is counted as `check_failed:<type>` and the rest go on. Outputs carry command names,
 outcome codes and counts only: never an address, a subject, a name or message text.
@@ -141,9 +144,12 @@ UNAUTHENTICATED = "unauthenticated_evidence"
 CREDENTIAL_MODE = "credential_mode_under_review"
 LOCK_SKIPPED = "lock_skipped"
 LOCK_UNAVAILABLE = "lock_unavailable"
+LINK_TEMPLATE_NOT_APPROVED = (
+    "link_template_not_approved"  # `link_reissue.TEMPLATE_NOT_APPROVED` (9kg.118)
+)
 TRANSIENT = frozenset(
-    {LOCK_SKIPPED, LOCK_UNAVAILABLE}
-)  # never remembered: the next sweep may find the case free
+    {LOCK_SKIPPED, LOCK_UNAVAILABLE, LINK_TEMPLATE_NOT_APPROVED}
+)  # never remembered: the next sweep may find the case free, or the link welcome approved
 
 _refused: dict[
     tuple, object
@@ -216,7 +222,8 @@ def resume_candidates(public_ids: list[str]) -> list[int]:
 
 def link_reissue_candidates() -> list[int]:
     """The requests waiting at the `provisioning_setup_needs_staff` item whose newest series is a stale link (an unopened
-    expiry, or a series whose sealed password cannot be opened): ids only."""
+    expiry, a series whose sealed password cannot be opened, or a round cancelled for want of an approved link welcome):
+    ids only."""
     from provisioning import link_reissue
 
     return link_reissue.candidate_ids(resume_public_ids())

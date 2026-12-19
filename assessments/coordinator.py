@@ -25,6 +25,19 @@ only) once the case would be owned without it, as the agent, with `case_owned_ag
 classification is touched. An expired verification link is already an applicant wait (`verification_expired`), so the
 hand-off is not opened for it; a person owns it once the resend limit is used up (`verification_expired` staff item).
 
+a28.6 (assessment-rerun slice): a case in `assessing` whose only open item is `assessment_failed`, with no run queued or
+reserved and no live `run_assessment` row, and whose latest run ended `invalid_output_after_repair` (the model's answer
+was still refused after its one repair: `technical_rerun`), is Bob's, not a person's: the existing
+`requeue_missing_assessment` action runs `enqueue_assessment(application, "coordinator")` and settles the item as the
+agent, like a staff rerun. At most `RERUN_LIMIT` coordinator runs per snapshot and `RERUN_CASE_LIMIT` coordinator reruns
+per application (the per-application run budget is unlimited in production, and a changed snapshot resets the first
+count). A pause never reaches the action: `classify` yields `paused` first and `coordinate` returns on it, since
+`enqueue_assessment` itself has no pause check; a geographic hold is stopped inside `enqueue_assessment` (`ensure_hold`),
+as are the request budget, a succeeded snapshot and a run in flight, and that refusal is the outcome. A provider failure
+is not a cause: it has had its own 24-hour retry window (`workflow.provider_retry`) and its code does not say whether the
+failure was an outage or a refused key, so it stays with staff, as do a refusal, a cap, an unapproved model use, an
+unexpected model behaviour and a handler defect.
+
 Actions owned by sibling slices are reached through `CAPABILITIES`: a missing module is recorded as
 `capability_not_deployed` and changes nothing, so this loop works before those slices ship and uses them once they do.
 """
@@ -76,6 +89,10 @@ TIER3_PREFIX = "agent_"
 HUMAN_DECISION = "awaiting_qualification_decision"
 CHECK_FAILED = "check_failed"
 TECHNICAL = "technical_recovery"
+RERUN_LIMIT = 2  # a28.6: coordinator runs per snapshot, counting the first requeue; the third stays with staff
+RERUN_CASE_LIMIT = 4  # a28.6: coordinator reruns per application, whatever the snapshot; the fifth stays with staff
+RERUN_CAUSE = "invalid_output_after_repair"  # the one technical cause (a run's `invalid_output` ending)
+RERUN_PREFIX = "assessment_rerun_"  # + the number of this rerun, so each rerun is its own verdict for the daily attempt
 # Verdict kinds: the first five mean the case has an owner; "none" means it has none.
 NEXT, QUEUED, WAITING, STAFF, TIER3, NONE = (
     "next_action",
@@ -267,6 +284,73 @@ def _recovered_assessment(application):
     ).exists():
         return None
     return item
+
+
+def technical_rerun(application) -> int:
+    """a28.6: the number (1 to `RERUN_LIMIT`) of the coordinator rerun this case is due, or 0 when none is. Due only when
+    the case is `assessing` with no run queued or reserved and no live `run_assessment` row; the one open item that counts
+    is `assessment_failed`, and it is the latest run's own; that run ended `invalid_output` with the code
+    `RERUN_CAUSE` (only a final attempt ends `invalid_output`, and only a provider error ends `failed`, so `failed` is
+    never a rerun cause); the coordinator has run fewer than `RERUN_LIMIT` runs for its snapshot; and it has requested
+    fewer than `RERUN_CASE_LIMIT` reruns for the application (its own `assessment_rerun_requested` events). A provider
+    failure, a refusal, a cap, an unapproved model use, `unexpected_model_behavior` and `handler_error` are not causes:
+    they stay with staff. Reads only; the caller holds the application lock when it acts.
+
+    The source-evidence observers ask this under the read-only `catalyst_source` role (the dispatch guard's discovery
+    recomputes the verdict), which may read a run's id, public id and status but not its `error_code`, `trigger` or
+    snapshot digest. So the cause is read from the run's own ledger row (`last_error` is the run's `error_code`, written in
+    the same finish) and the bound from the `assessment_queued` events (`trigger` and a snapshot prefix), never from
+    columns that role does not hold. A run whose queued event is missing is not due: absence never establishes a count."""
+    from .models import AssessmentRun
+
+    if application.stage != Stage.ASSESSING:
+        return 0
+    runs = AssessmentRun.objects.filter(application=application)
+    ledger_rows = PendingAction.objects.filter(
+        kind="run_assessment",
+        subject_type="application",
+        subject_id=application.public_ref,
+    )
+    if (
+        runs.filter(
+            status__in=(AssessmentRun.Status.QUEUED, AssessmentRun.Status.RESERVED)
+        ).exists()
+        or ledger_rows.filter(
+            status__in=(Status.QUEUED, Status.RUNNING, Status.HELD)
+        ).exists()
+    ):
+        return 0
+    latest = runs.order_by("-id").values_list("public_id", "status").first()
+    if latest is None or latest[1] != AssessmentRun.Status.INVALID_OUTPUT:
+        return 0
+    cause = (
+        ledger_rows.filter(input_ref=str(latest[0]))
+        .order_by("-id")
+        .values_list("last_error", flat=True)
+        .first()
+    )
+    if cause != RERUN_CAUSE:
+        return 0
+    items = list(_open_items(application).values_list("reason_code", "dedupe_key"))
+    if not items or any(
+        item != ("assessment_failed", f"run:{latest[0]}") for item in items
+    ):
+        return 0
+    queued = (
+        application.events.filter(kind="assessment_queued", data__run=str(latest[0]))
+        .values_list("data", flat=True)
+        .first()
+    )
+    snapshot = (queued or {}).get("snapshot")
+    if not snapshot:
+        return 0
+    used = application.events.filter(
+        kind="assessment_queued", data__trigger="coordinator", data__snapshot=snapshot
+    ).count()
+    asked = application.events.filter(
+        kind="assessment_rerun_requested", actor_ref=ACTOR
+    ).count()
+    return used + 1 if used < RERUN_LIMIT and asked < RERUN_CASE_LIMIT else 0
 
 
 def _conditions(
@@ -467,6 +551,15 @@ def _conditions(
     if stage == Stage.CONTACT_VERIFIED and items == {"claims_missing"}:
         yield Verdict("claims_missing", NEXT, action="proceed_without_claims")
         return
+    if stage == Stage.ASSESSING and items == {"assessment_failed"} and not run_refs:
+        rerun = technical_rerun(application)
+        if rerun:
+            yield Verdict(
+                f"{RERUN_PREFIX}{rerun}",
+                NEXT,
+                action="requeue_missing_assessment",
+                detail={"items": ["assessment_failed"], "rerun": rerun},
+            )
     if remaining:
         yield Verdict(remaining[0], STAFF, detail={"items": remaining})
     if items and verification:
@@ -525,11 +618,29 @@ def _legacy_stale(application) -> str:
 
 
 def _requeue_assessment(application) -> str:
-    from .runs import enqueue_assessment
+    from .runs import enqueue_assessment, settle_items
 
+    rerun = technical_rerun(
+        application
+    )  # a28.6: read before the enqueue, which changes what it reads
     why = []
     run = enqueue_assessment(application, "coordinator", why=why)
-    return "queued" if run is not None else (why[0] if why else "nothing_to_queue")
+    if run is None:
+        return why[0] if why else "nothing_to_queue"
+    if rerun:
+        # The staff rerun's own steps (`services.rerun_assessment`), as the coordinator's agent: the failed item is
+        # overtaken by the new run, and the rerun is on the case's record.
+        settle_items(
+            application, "rerun_requested", ACTOR, ApplicationEvent.ActorType.AGENT
+        )
+        ApplicationEvent.objects.create(
+            application=application,
+            kind="assessment_rerun_requested",
+            actor_type=ApplicationEvent.ActorType.AGENT,
+            actor_ref=ACTOR,
+            data={"run": str(run.public_id), "rerun": rerun},
+        )
+    return "queued"
 
 
 def _proceed_without_claims(application) -> str:

@@ -9,8 +9,8 @@ at the mail host, proves it by an IMAP login and mails a new link. Nothing is se
 The old password is known to nobody (the database destroyed its sealed copy when the old series left `invited` and
 `presented`), and the next round replaces it at the mailbox.
 
-Three recoveries, and no other (`credentials.reissuable_link_series` is the delivery-history clause that lets each one
-through; every other part of the duplicate-onboarding rule is unchanged):
+Four recoveries, and no other (`credentials.reissuable_link_series` is the delivery-history clause that lets the first
+three through; the fourth needs none, see below; every other part of the duplicate-onboarding rule is unchanged):
 
 - `expired_unopened`: the newest series expired with no reveal and opened one staff item (the expiry sweep). Bob and the
   owner command.
@@ -22,6 +22,16 @@ through; every other part of the duplicate-onboarding rule is unchanged):
   member's request is what the approval reference records, so it is the owner command only (never Bob), one case at a
   time (`--case`), and only while the case is still in provisioning: once the member is active the lost password is the
   separate reset flow (`dy7.11.3`), not this command.
+- `template_missing` (bead 9kg.118): the newest series was cancelled by the welcome round because no link welcome
+  template was approved yet (`provisioning_welcome_password_refused`, reason `no_approved_link_welcome_template`),
+  before any provider call: no attempt was counted (`set_attempts` 0, no `set_started_at`), no token was minted and
+  nothing was sealed or mailed, so no credential exists anywhere. Bob and the owner command, with the same item and the
+  same bounds as `expired_unopened`. Nothing opens until the approved link welcome passes
+  `password_welcome.template_problem`; until then the outcome is `link_template_not_approved`, nothing is written, and
+  Bob's sweep looks again at the next pass (the code is `TRANSIENT` there), so a round that would only cancel again is
+  never opened. Only that one reason qualifies: a series cancelled for any other reason, or one whose round reached
+  the host, is not a candidate. `delivery_history_problem` does not count such a series (no token, no set attempt, not
+  in a counted state), so `reissuable_link_series` needs no clause for it.
 
 Refusals, all counted by code and never by name or address: a terminal case, a stopped request, an automation pause, an
 identity hold or a mailbox hold (`core.database_problem`), a round in progress, a request that is not waiting for its
@@ -52,8 +62,9 @@ from applications.models import ApplicationEvent, Stage
 from config import authority
 
 from correspondence.messages import verified_address
+from correspondence.outbound import current_template_version
 
-from . import core
+from . import core, password_welcome
 from .credentials import (
     ACTIVATE,
     DECRYPT_FAILED,
@@ -78,6 +89,10 @@ APPROVAL_REF = re.compile(
     r"[A-Za-z0-9][A-Za-z0-9._:#/-]{0,63}"
 )  # a plain label for the owner's go (the same shape `provisioning_setup_resume` accepts)
 KEY_UNAVAILABLE = "reveal_key_unavailable"
+TEMPLATE_MISSING = "template_missing"
+TEMPLATE_NOT_APPROVED = "link_template_not_approved"  # held: nothing is written until the link welcome is approved
+REFUSED_EVENT = "provisioning_welcome_password_refused"
+NO_LINK_TEMPLATE = "no_approved_link_welcome_template"
 
 
 class _Refused(Exception):
@@ -90,7 +105,7 @@ def _newest(request):
 
 def stale_kind(request) -> str:
     """What the request's newest series is, as one of `expired_unopened`, `reveal_decrypt_failed`, `lost_reveal`,
-    `reveal_key_unavailable`, or "" when it is none of them. Read from the application's own history; nothing is
+    `template_missing`, `reveal_key_unavailable`, or "" when it is none of them. Read from the application's own history; nothing is
     written. The caller holds the locks when it acts on the answer."""
     last = _newest(request)
     if last is None or last.mode != ONE_TIME_LINK:
@@ -115,12 +130,26 @@ def stale_kind(request) -> str:
         return KEY_UNAVAILABLE if KEY_UNAVAILABLE in failures else ""
     if last.state == "completed" and last.revealed_at is not None:
         return LOST_REVEAL
+    if last.state == "cancelled":
+        # Cancelled before the host was touched (no counted round, no token) for this one reason, by this series' own
+        # refusal event. Any other reason, or a round that reached the host, is not this recovery.
+        return (
+            TEMPLATE_MISSING
+            if last.set_attempts == 0
+            and last.set_started_at is None
+            and last.revealed_at is None
+            and last.token_sha256 == ""
+            and events.filter(
+                kind=REFUSED_EVENT, data__reason=NO_LINK_TEMPLATE, **ref
+            ).exists()
+            else ""
+        )
     return ""
 
 
 def candidate_ids(public_ids: list[str]) -> list[int]:
-    """The requests among `public_ids` whose newest series is an unopened expiry or a series that cannot be opened: the
-    ones a stale-link staff item can be about. Ids only. `lost_reveal` has no item and is never a candidate; the owner
+    """The requests among `public_ids` whose newest series is an unopened expiry, a series that cannot be opened or a
+    round cancelled for want of an approved link welcome: the ones a stale-link staff item can be about. Ids only. `lost_reveal` has no item and is never a candidate; the owner
     names that case."""
     found = []
     for request in (
@@ -128,7 +157,7 @@ def candidate_ids(public_ids: list[str]) -> list[int]:
         .select_related("application")
         .order_by("pk")
     ):
-        if stale_kind(request) in (EXPIRED_UNOPENED, DECRYPT_FAILED):
+        if stale_kind(request) in (EXPIRED_UNOPENED, DECRYPT_FAILED, TEMPLATE_MISSING):
             found.append(request.pk)
     return found
 
@@ -210,6 +239,15 @@ def reissue_link(
                 return "no_open_item"
             if request.setups.count() >= settings.CATALYST_SETUP_INVITE_MAX_SERIES:
                 return "series_limit_reached"
+            if kind == TEMPLATE_MISSING and password_welcome.template_problem(
+                current_template_version(
+                    password_welcome.welcome_template_key(ONE_TIME_LINK)
+                ),
+                ONE_TIME_LINK,
+            ):
+                # Held, not refused for good: a round opened now would be cancelled by the same check. Nothing has been
+                # written, so the next look (after the owner approves the link welcome) starts clean.
+                return TEMPLATE_NOT_APPROVED
             old = _newest(request)
             if kind == DECRYPT_FAILED:
                 # The database destroys the unreadable ciphertext with the state change (migration 0011).

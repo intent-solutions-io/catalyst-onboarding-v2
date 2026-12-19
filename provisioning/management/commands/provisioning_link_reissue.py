@@ -2,8 +2,10 @@
 (bead catalyst-v2-bbl.14.5; owner decision 2026-12-11).
 
 Without `--case` it looks at every request waiting at an open `provisioning_setup_needs_staff` item whose newest link
-series expired unopened or cannot be opened, and opens one new link series for each. With `--case <reference>` it acts on
-that one case: the same two recoveries, and the one the sweep cannot find, a reveal that committed while the response was
+series expired unopened, cannot be opened, or was cancelled before any provider call because no link welcome template was
+approved yet (9kg.118), and opens one new link series for each. For that last kind nothing opens, and the outcome is
+`link_template_not_approved`, until the approved link welcome passes the same check the welcome round makes. With
+`--case <reference>` it acts on that one case: the same three recoveries, and the one the sweep cannot find, a reveal that committed while the response was
 lost (`lost_reveal`), which needs the member's own request and so is only ever done here, never by Bob. The worker then
 sets a new password, proves it by an IMAP login and mails a new link: this command mails nothing itself.
 
@@ -25,7 +27,7 @@ from workflow import standing_backfill
 
 
 class Command(BaseCommand):
-    help = "Open one new one-time-link series for a member whose link expired unopened or whose password was lost (dry run unless --apply)."
+    help = "Open one new one-time-link series for a member whose link expired unopened, whose password was lost or whose round was cancelled for want of an approved link welcome (dry run unless --apply)."
 
     def add_arguments(self, parser):
         parser.add_argument("--apply", action="store_true")
