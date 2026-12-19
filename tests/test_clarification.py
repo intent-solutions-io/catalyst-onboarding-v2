@@ -2080,7 +2080,9 @@ def test_9kg120_a_hostile_quote_and_a_long_reply_are_located_in_bounded_time():
     assert (
         interpret._locate("a " * 150, request) is None
     )  # many matches: refused as soon as two are seen
-    assert interpret._locate("a  c", flood) is not None  # one long run of white space
+    assert (
+        interpret._locate("a  c", flood) is None
+    )  # one 7,000-character run: a span over the limit, refused
     assert interpret._locate("a " + "x" * 290, flood) is None
     assert interpret._locate(" " * 299, flood) is None
     elapsed = time.perf_counter() - started
@@ -2102,3 +2104,30 @@ def test_9kg120_a_quote_across_a_line_break_is_recorded_as_a_reading(m, monkeypa
     [(start, end)] = proposal_["spans"]
     stored = received.derived_text
     assert stored[start:end] == "My synthetic answer\nabout the parser"
+
+
+def test_9kg120_a_located_span_longer_than_validation_allows_is_refused_so_the_repair_runs():
+    from correspondence.processing import MAX_SPAN_CHARS
+
+    inside = "I wrote" + " " * 1_900 + "the lexer"
+    assert where("I wrote the lexer", inside) == inside  # near the limit and under it
+    stretched = "I wrote" + " " * (MAX_SPAN_CHARS + 100) + "the lexer"
+    assert where("I wrote the lexer", stretched) is None
+
+
+def test_9kg120_a_one_letter_quote_against_many_quoted_lines_is_located_quickly():
+    import time
+
+    from assessments import interpret
+
+    text = (
+        "> a\n" * 1_900 + "I wrote a lexer"
+    )  # 7,600 quoted characters, one match outside them
+    request = located(text)
+    started = time.perf_counter()
+    span = interpret._locate("a", request)
+    assert interpret._locate("q", request) is None
+    elapsed = time.perf_counter() - started
+    assert span is not None and text[span.start : span.end] == "a"
+    assert span.start > len("> a\n" * 1_900)  # the one outside the quoted lines
+    assert elapsed < 2, elapsed

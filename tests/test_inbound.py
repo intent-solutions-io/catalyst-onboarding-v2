@@ -2479,3 +2479,185 @@ def test_9kg_120_ingest_stores_derivation_version_2_and_one_copy(mailbox):
     received = InboundMessage.objects.get()
     assert received.derivation_version == 2
     assert received.derived_text.count("I wrote the parser.") == 1
+
+
+def nested_alternative():
+    return (
+        "From: ada@example.test\r\nSubject: Re: x\r\nMIME-Version: 1.0\r\n"
+        'Content-Type: multipart/alternative; boundary="o"\r\n\r\n'
+        '--o\r\nContent-Type: multipart/alternative; boundary="n"\r\n\r\n'
+        "--n\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nThe words once.\r\n"
+        "--n\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>The words once.</p>\r\n--n--\r\n"
+        "--o\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>The words once.</p>\r\n--o--\r\n"
+    ).encode()
+
+
+def test_9kg_120_a_calendar_branch_is_neither_plain_nor_html_and_is_not_stored():
+    raw = alternative(
+        ("text/plain", "I wrote the tokenizer myself."),
+        ("text/html", "<p>I wrote the tokenizer myself.</p>"),
+        ("text/calendar", "BEGIN:VCALENDAR\r\nSUMMARY:Synthetic call\r\nEND:VCALENDAR"),
+    )
+    text = mime.derive(raw, max_text_chars=10_000).text
+    assert text.count("tokenizer") == 1 and "VCALENDAR" not in text
+
+
+def test_9kg_120_a_blank_plain_part_with_a_calendar_falls_back_to_the_html_not_the_calendar():
+    raw = alternative(
+        ("text/plain", "  \r\n"),
+        ("text/html", "<p>The real answer is here.</p>"),
+        ("text/calendar", "BEGIN:VCALENDAR\r\nSUMMARY:Synthetic call\r\nEND:VCALENDAR"),
+    )
+    text = mime.derive(raw, max_text_chars=10_000).text
+    assert text.strip() == "The real answer is here." and "VCALENDAR" not in text
+
+
+def test_9kg_120_a_calendar_is_kept_only_when_no_plain_or_html_branch_has_content():
+    raw = alternative(
+        ("text/plain", " "),
+        ("text/calendar", "BEGIN:VCALENDAR\r\nSUMMARY:Synthetic call\r\nEND:VCALENDAR"),
+    )
+    assert "SUMMARY:Synthetic call" in mime.derive(raw, max_text_chars=10_000).text
+
+
+def test_9kg_120_a_stub_plain_part_beside_a_long_html_body_keeps_the_html():
+    long_body = " ".join(
+        f"Sentence number {n} of a long synthetic answer." for n in range(1, 40)
+    )
+    raw = alternative(
+        ("text/plain", "Please view this message in HTML."),
+        ("text/html", f"<p>{long_body}</p>"),
+    )
+    text = mime.derive(raw, max_text_chars=10_000).text
+    assert "Sentence number 39 of a long synthetic answer." in text
+    assert "view this message in HTML" not in text
+    assert mime._alnum([long_body]) > mime.STUB_HTML_MIN_ALNUM
+
+
+def test_9kg_120_a_short_reply_with_similar_plain_and_html_keeps_the_plain_text():
+    raw = alternative(
+        ("text/plain", "I wrote the tokenizer myself."),
+        ("text/html", "<p>I wrote the <b>tokenizer</b> myself.</p>"),
+    )
+    assert mime.derive(raw, max_text_chars=10_000).text.strip() == (
+        "I wrote the tokenizer myself."
+    )
+    long_body = " ".join(
+        f"Sentence number {n} of a long synthetic answer." for n in range(1, 40)
+    )
+    similar = alternative(
+        ("text/plain", long_body), ("text/html", f"<p>{long_body}</p>")
+    )
+    assert mime.derive(similar, max_text_chars=10_000).text.strip() == long_body
+
+
+def test_9kg_120_an_alternative_nested_in_an_alternative_yields_the_words_once():
+    text = mime.derive(nested_alternative(), max_text_chars=10_000).text
+    assert text.count("The words once.") == 1
+
+
+def test_9kg_120_a_bounce_whose_human_part_is_an_alternative_is_still_a_bounce_and_stores_the_text_once():
+    raw = (
+        "From: mailer@example.test\r\nSubject: Undelivered\r\nMIME-Version: 1.0\r\n"
+        'Content-Type: multipart/report; report-type=delivery-status; boundary="r"\r\n\r\n'
+        '--r\r\nContent-Type: multipart/alternative; boundary="a"\r\n\r\n'
+        "--a\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nThe message could not be delivered.\r\n"
+        "--a\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>The message could not be delivered.</p>\r\n--a--\r\n"
+        "--r\r\nContent-Type: message/delivery-status\r\n\r\n"
+        "Final-Recipient: rfc822; bob@example.test\r\nAction: failed\r\nStatus: 5.1.1\r\n\r\n--r--\r\n"
+    ).encode()
+    derived = mime.derive(raw, max_text_chars=10_000)
+    assert derived.is_bounce and derived.dsn_status == "5.1.1"
+    assert derived.text.count("could not be delivered") == 1
+
+
+def test_9kg_120_a_forwarded_message_that_is_an_alternative_stores_its_text_once_and_its_message_id():
+    raw = (
+        "From: ada@example.test\r\nSubject: Fwd: x\r\nMIME-Version: 1.0\r\n"
+        'Content-Type: multipart/mixed; boundary="m"\r\n\r\n'
+        "--m\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nSee below.\r\n"
+        "--m\r\nContent-Type: message/rfc822\r\n\r\n"
+        "From: bob@example.test\r\nMessage-ID: <inner1@example.test>\r\nMIME-Version: 1.0\r\n"
+        'Content-Type: multipart/alternative; boundary="a"\r\n\r\n'
+        "--a\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nForwarded words.\r\n"
+        "--a\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>Forwarded words.</p>\r\n--a--\r\n"
+        "\r\n--m--\r\n"
+    ).encode()
+    derived = mime.derive(raw, max_text_chars=10_000)
+    assert derived.embedded_message_ids == ["<inner1@example.test>"]
+    assert derived.text.count("Forwarded words.") == 1 and "See below." in derived.text
+
+
+def test_9kg_120_a_plain_text_attachment_inside_a_branch_is_metadata_not_body():
+    raw = (
+        "From: ada@example.test\r\nSubject: Re: x\r\nMIME-Version: 1.0\r\n"
+        'Content-Type: multipart/alternative; boundary="a"\r\n\r\n'
+        '--a\r\nContent-Type: multipart/mixed; boundary="m"\r\n\r\n'
+        "--m\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nThe body words.\r\n"
+        "--m\r\nContent-Type: text/plain; name=notes.txt\r\n"
+        "Content-Disposition: attachment; filename=notes.txt\r\n\r\nATTACHED-TEXT\r\n--m--\r\n"
+        "--a\r\nContent-Type: text/html; charset=utf-8\r\n\r\n<p>The body words.</p>\r\n--a--\r\n"
+    ).encode()
+    derived = mime.derive(raw, max_text_chars=10_000)
+    assert (
+        derived.text.count("The body words.") == 1
+        and "ATTACHED-TEXT" not in derived.text
+    )
+    assert [a["name"] for a in derived.attachments] == ["notes.txt"]
+
+
+def test_9kg_120_a_broken_later_part_does_not_lose_the_text_already_collected(
+    monkeypatch,
+):
+    real = mime._decoded_text
+
+    def broken(part):
+        if part.get_content_type() == "text/html":
+            raise ValueError("synthetic failure")
+        return real(part)
+
+    monkeypatch.setattr(mime, "_decoded_text", broken)
+    raw = alternative(
+        ("text/plain", "The collected words."), ("text/html", "<p>Never read.</p>")
+    )
+    derived = mime.derive(raw, max_text_chars=10_000)
+    assert "The collected words." in derived.text
+    assert {"part": "body", "reason": "unparseable"} in derived.omitted_parts
+
+
+def test_9kg_120_a_message_whose_source_is_gone_keeps_its_derivation_version(mailbox):
+    _, message = sent_question(mailbox)
+    mailbox.imap.deliver(
+        reply(message, body="Synthetic words, stored under the old derivation.")
+    )
+    collect()
+    received = InboundMessage.objects.get()
+    InboundMessage.objects.filter(pk=received.pk).update(
+        derivation_version=1, redaction_version=3
+    )
+    mailbox.imap.folders["INBOX"].messages.clear()  # the source is gone
+    dry, _ = rederive()
+    assert (
+        dry["examined"] == 1
+        and dry["source_unavailable"] == 1
+        and dry["from_source"] == 0
+    )
+    applied, _ = rederive("--apply")
+    assert applied["source_unavailable"] == 1 and applied["from_source"] == 0
+    received.refresh_from_db()
+    assert (received.derivation_version, received.redaction_version) == (
+        1,
+        mime.REDACTION_VERSION,
+    )
+    assert {
+        "part": "derivative",
+        "reason": "rederived_from_derivative",
+    } in received.omitted_parts
+    event = ApplicationEvent.objects.get(kind="inbound_rederived")
+    assert event.data["old_versions"] == [1, 3] and event.data["new_versions"] == [
+        1,
+        mime.REDACTION_VERSION,
+    ]
+    # the row is selected again by a later full run (its derivation is still below the current one)
+    again, _ = rederive()
+    assert again["examined"] == 1 and again["source_unavailable"] == 1

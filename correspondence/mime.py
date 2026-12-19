@@ -224,19 +224,61 @@ def _decoded_text(part) -> str:
     return content[:MAX_DECODED_BYTES]
 
 
-def _has_html(part) -> bool:
-    return any(sub.get_content_type() == "text/html" for sub in part.walk())
+# 9kg.120: a plain part that only says "view this message in HTML" must not win over a long HTML body. The HTML text
+# needs more than this many letters and digits, and the plain text fewer than one fifth of the HTML's, to be a stub.
+STUB_HTML_MIN_ALNUM = 200
+STUB_PLAIN_FRACTION = 5
+
+
+def _body_types(part) -> set:
+    """The content types of the text leaves of `part` that `_walk` would store as body text (an attachment is not
+    body), including those of a forwarded message."""
+    return {
+        sub.get_content_type()
+        for sub in part.walk()
+        if not sub.is_multipart()
+        and sub.get_content_type().startswith("text/")
+        and sub.get_content_type() != "text/rfc822-headers"
+        and (sub.get_content_disposition() or "").lower() != "attachment"
+    }
+
+
+def _alnum(chunks: list) -> int:
+    return sum(ch.isalnum() for chunk in chunks for ch in chunk)
 
 
 def _one_alternative(branches: list) -> list:
     """9kg.120 (DERIVATION_VERSION 2): the alternatives of a `multipart/alternative` carry one message, so the text
-    of one is kept: the branches without HTML (the plain text) when they have any content, otherwise the HTML
-    branches' text. Every branch was still walked, so attachments, omitted parts and bounce markers are recorded
-    as before; only the second copy of the words is dropped (it would make every sentence occur twice)."""
-    plain = [c for sub, own in branches if not _has_html(sub) for c in own]
-    if any(c.strip() for c in plain):
-        return plain
-    return [c for sub, own in branches if _has_html(sub) for c in own]
+    of one is kept. A branch is plain when it holds `text/plain` and no `text/html`, HTML when it holds `text/html`,
+    and otherwise other (`text/calendar`, `text/enriched`, ...). The plain branches' text is kept when it has
+    content, unless it is a stub beside a long HTML body (see STUB_HTML_MIN_ALNUM); then the first HTML branch
+    with text. With no plain content the first HTML branch with text; with neither, the other branches' text.
+    Every branch was still walked, so attachments, omitted parts and bounce markers are recorded as before; only
+    the second copy of the words is dropped (it would make every sentence occur twice)."""
+    plain, html, other = [], [], []
+    for sub, own in branches:
+        types = _body_types(sub)
+        if "text/html" in types:
+            html.append(own)
+        elif "text/plain" in types:
+            plain.append(own)
+        else:
+            other.append(own)
+
+    def has_content(chunks):
+        return any(c.strip() for c in chunks)
+
+    plain_pick = [c for own in plain for c in own]
+    html_pick = next((own for own in html if has_content(own)), [])
+    if has_content(plain_pick):
+        if _alnum(html_pick) > STUB_HTML_MIN_ALNUM and _alnum(
+            plain_pick
+        ) * STUB_PLAIN_FRACTION < _alnum(html_pick):
+            return html_pick
+        return plain_pick
+    if has_content(html_pick):
+        return html_pick
+    return [c for own in other for c in own]
 
 
 def _walk(part, derived: Derived, chunks: list, depth: int, counter: list) -> None:
@@ -274,12 +316,16 @@ def _walk(part, derived: Derived, chunks: list, depth: int, counter: list) -> No
         return
     if part.is_multipart():
         if ctype == "multipart/alternative":
-            branches = []
-            for sub in part.get_payload():
-                own: list = []
-                _walk(sub, derived, own, depth + 1, counter)
-                branches.append((sub, own))
-            chunks.extend(_one_alternative(branches))
+            branches: list = []
+            try:
+                for sub in part.get_payload():
+                    own: list = []
+                    branches.append(
+                        (sub, own)
+                    )  # before the walk: what a failing branch collected still counts
+                    _walk(sub, derived, own, depth + 1, counter)
+            finally:  # a broken later part must not lose the text already collected (as before this change)
+                chunks.extend(_one_alternative(branches))
             return
         for sub in part.get_payload():
             _walk(sub, derived, chunks, depth + 1, counter)

@@ -321,10 +321,13 @@ collector opens it read-only and never deletes or moves it.
   for ordering.
 - Content: `size`, `original_sha256`, and `derived_text` with its provenance fields:
   - `derivation_version` and `redaction_version`. Derivation version 2 (9kg.120) keeps one alternative of a
-    `multipart/alternative`: the `text/plain` part when its text has content, otherwise the HTML part's text,
-    so the applicant's sentences are stored once. Attachments and omitted parts are recorded as before. Messages
+    `multipart/alternative`: the `text/plain` part when its text has content (unless it is a stub beside a long HTML body),
+    otherwise the HTML part's text, so the applicant's sentences are stored once. Other text types in an
+    alternative (a calendar, for example) are kept only when neither has content. Attachments and omitted parts are recorded as before. Messages
     stored under version 1 are not re-derived by that change: their digests are pinned by recorded readings, so
-    a re-read is an owner decision made from the dry run's `with_proof_pins` count;
+    a re-read is an owner decision made from the dry run's `with_proof_pins` count. A row whose source can no
+    longer be read keeps its derivation version (only its redaction version advances), and is counted as
+    `source_unavailable`;
   - `truncated`, plus `truncated_at_bytes` when truncated;
   - `omitted_parts` (a list of part types and reasons);
   - `redactions` (counts by kind);
