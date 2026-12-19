@@ -3887,6 +3887,7 @@ P6_SUPPORTING = {
         "test_inbound::test_9kg_120_a_plain_text_attachment_inside_a_branch_is_metadata_not_body",
         "test_inbound::test_9kg_120_a_broken_later_part_does_not_lose_the_text_already_collected",
         "test_inbound::test_9kg_120_a_message_whose_source_is_gone_keeps_its_derivation_version",
+        "test_inbound::test_9kg_120_a_second_full_apply_on_an_unreadable_source_changes_nothing",
         "test_clarification::test_9kg120_a_located_span_longer_than_validation_allows_is_refused_so_the_repair_runs",
         "test_clarification::test_9kg120_a_one_letter_quote_against_many_quoted_lines_is_located_quickly",
     ],

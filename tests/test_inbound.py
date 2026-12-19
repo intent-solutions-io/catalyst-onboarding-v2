@@ -2661,3 +2661,41 @@ def test_9kg_120_a_message_whose_source_is_gone_keeps_its_derivation_version(mai
     # the row is selected again by a later full run (its derivation is still below the current one)
     again, _ = rederive()
     assert again["examined"] == 1 and again["source_unavailable"] == 1
+
+
+def test_9kg_120_a_second_full_apply_on_an_unreadable_source_changes_nothing(mailbox):
+    _, message = sent_question(mailbox)
+    mailbox.imap.deliver(
+        reply(message, body="Synthetic words & more, stored under the old derivation.")
+    )
+    collect()
+    received = InboundMessage.objects.get()
+    held = "Words &amp;amp; more, held under the old derivation."  # a second decoding would change it again
+    InboundMessage.objects.filter(pk=received.pk).update(
+        derivation_version=1,
+        redaction_version=3,
+        redactions={},
+        derived_text=held,
+        derived_text_sha256=mime.digest(held.encode()),
+    )
+    mailbox.imap.folders["INBOX"].messages.clear()  # the source is gone
+    first, _ = rederive("--apply")
+    assert first["examined"] == 1 and first["source_unavailable"] == 1
+    received.refresh_from_db()
+    flag = {"part": "derivative", "reason": "rederived_from_derivative"}
+    assert received.omitted_parts.count(flag) == 1
+    assert (
+        "confirmation_link" not in received.redactions
+    )  # no zero-valued key that was not there
+    stored = list(InboundMessage.objects.filter(pk=received.pk).values())
+    events = ApplicationEvent.objects.filter(kind="inbound_rederived").count()
+    assert events == 1
+    second, _ = rederive("--apply")
+    assert second["examined"] == 1 and second["source_unavailable"] == 1
+    assert (
+        second["changed"] == 0 and second["stamped"] == 0 and second["unchanged"] == 1
+    )
+    assert list(InboundMessage.objects.filter(pk=received.pk).values()) == stored
+    assert ApplicationEvent.objects.filter(kind="inbound_rederived").count() == events
+    received.refresh_from_db()
+    assert received.omitted_parts.count(flag) == 1 and received.derivation_version == 1
