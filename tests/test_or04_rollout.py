@@ -319,10 +319,25 @@ def test_every_stage_and_every_refusal_code_has_a_rehearsed_fault():
 def test_the_guarded_rollout_has_no_old_restart_path_and_runs_the_readback_at_all_five_stages():
     script = (ROOT / "deploy" / "production" / "guarded-rollout.sh").read_text()
     for stage in ("preflight", "fenced", "migrated", "before-start", "serving"):
-        assert f'"$release/check-rollout" {stage} "$target"' in script
+        assert f'bash "$release/check-rollout" {stage} "$target"' in script
     assert "rollout.sh" not in script.replace("guarded-rollout.sh", "").replace(
         "check-rollout", ""
     )
+
+
+def test_9kg114_nothing_in_the_private_copy_is_executed_directly():
+    """The private copy lives under /run, which production mounts noexec (the first guarded release stopped at preflight
+    with "Permission denied", 2026-12-19). Every program the guard runs from the copy goes through its interpreter, so
+    the mount's exec bit never matters; a direct `"$release/..."`, `"$private/..."` or `"$adapters/..."` command fails."""
+    import re
+
+    script = (ROOT / "deploy" / "production" / "guarded-rollout.sh").read_text()
+    direct = [
+        line.strip()
+        for line in script.splitlines()
+        if re.match(r'\s*"\$(release|private|adapters)/', line)
+    ]
+    assert direct == [], direct
 
 
 # ---- scripts/rollout_drill.sh: dev box only ---------------------------------------------------------------------------

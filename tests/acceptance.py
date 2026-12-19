@@ -3784,6 +3784,9 @@ P6_SUPPORTING = {
         "test_parity_mxroute::test_a289_bob_resumes_only_in_link_mode_and_refuses_every_other_mode",
         "test_staff_roles::test_a289_the_decision_record_names_the_standing_backfill_and_slice_n",
     ],
+    "9kg.114 the guarded rollout runs every program of its private copy through an interpreter, so a noexec /run never stops it": [
+        "test_or04_rollout::test_9kg114_nothing_in_the_private_copy_is_executed_directly",
+    ],
     "9kg.111.1 (owner-2026-12-18-catalyst-temporary-v2-history-mode) a time-limited V2-records mode lets a V2-native case pass the onboarding guard on V2's own records, while imported cases, adoption and imported-assessment effects, closing notices outside their own stage, invitations with a superseded agreement or any address change, rows held at the source-wait limit (released by the guard's own answer only for a native case), members (superseded records included), repeat submissions, identity conflicts, address changes, pauses and the restore hold, hard bounces, withdrawn, closed, declined, lapsed and held cases, the operator hold and the dispatch sites' duplicate checks keep their refusals or waits; staff-approved replies keep member service but not a withdrawn case or the restore hold; the mode reverts to the seven-source policy at its last day and is recorded by health and the release readback": [
         "test_v2_records_mode::test_9kg1111_a_new_v2_native_applicant_clears_and_the_default_still_needs_the_receipt",
         "test_or04_rollout::test_9kg1111_fail_closed_with_the_v2_records_mode_reports_guarded_completions_and_refuses_them_without_it",
