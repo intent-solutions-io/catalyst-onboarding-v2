@@ -343,6 +343,24 @@ collector opens it read-only and never deletes or moves it.
     itself, and the derivative is flagged `rederived_from_derivative`.
   - The old text is **not** kept, because it may hold the unredacted secret the bump exists to remove.
   - An append-only event records the old and new versions and the old and new text digests.
+  - The command is a **dry run unless `--apply`** is given. Its one output line holds counts only
+    (messages examined, those that would change or changed, those only stamped, those re-derived from the
+    mailbox, those whose digest a reading or a decided outcome pins, and the redactions by kind); it never
+    prints text, addresses or values.
+  - **`--redaction-only`** (9kg.119) never opens the mailbox. It applies the current redaction rules to the
+    stored derivative of each message below the current `redaction_version`, without decoding the text a
+    second time (that would change text holding no secret, and with it the digest). A message whose text
+    does not change only has its `redaction_version` stamped: no event, same digest. A message whose text
+    changes gets the new text, its digest, the redaction counts, the `rederived_from_derivative` flag and
+    the event, and the old text is kept nowhere. A second run finds nothing to do.
+  - `residual_suspects` in the output counts examined messages whose text, after the rules, still has a password
+    or passcode label within about 200 characters before a mixed-case alphanumeric token of 12 to 72 characters;
+    it points the operator at text to read and never blocks the stamp.
+  - An apply writes a message only while its stored digest is still the one the run read; a message changed
+    meanwhile is counted in `skipped_changed_meanwhile` and gets no event.
+  - A changed digest is handled by the existing pins: a queued or held reply reading ends `text_changed`
+    (TEST-P3-41) and a reading or decision taken on the old text no longer matches the stored digest, so
+    the report counts those messages before the owner applies.
 
 **`InboundMessageLocation`** (new). Every place a message was observed is kept:
 
@@ -371,7 +389,19 @@ collector opens it read-only and never deletes or moves it.
    - forms in quoted or forwarded material;
    - forms in link targets recovered from HTML.
 
-   The pattern is shared with `config/redaction.py`. NUL bytes are escaped. **No universal secret
+   The pattern is shared with `config/redaction.py`. NUL bytes are escaped.
+
+   **Redaction version 4 (9kg.119): a welcome password quoted back in a reply.** The value, never the
+   label, is replaced by `[credential removed]`, and the count is recorded as `redactions["credential"]`.
+   The label is `initial` or `temporary` (optionally `mailbox` or `email`) followed by `password`, or a bare
+   `Password` followed by a colon. A no-break space counts as a space. The value is the single token after
+   it: on the same line, glued to the label (a table cell leaves no separator), or after up to four line
+   breaks with quote markers (the HTML part of the welcome puts the value alone on the next line), inside
+   markdown emphasis or not and behind one opening quote, `<`, `(` or `[` or not. It must be credential-shaped: 8 to 72 characters without white
+   space, with a letter and a digit (a bare label also needs both letter cases). Ordinary prose, such as
+   "my password is not working", is left alone. Known limits: a value longer than 72 characters, one
+   split by white space, a label more than four line breaks from its value, a value with an asterisk or
+   quotation mark inside it, and a password quoted without any label are not found. **No universal secret
    detection is promised.**
 6. **Bound.** The result is truncated at a named cap, with `truncated` and the cap recorded.
 7. **Record provenance.** `derivation_version`, `redaction_version`, `omitted_parts` and `redactions`

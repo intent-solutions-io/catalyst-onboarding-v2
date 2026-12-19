@@ -3861,6 +3861,24 @@ P6_SUPPORTING = {
         "test_source_waits::test_a_wait_with_no_receipt_source_is_held_at_the_first_look_and_never_done",
         "test_staff_clearance::test_dy7118_a_row_with_no_receipt_source_is_held_at_the_first_look_and_shown_as_held",
     ],
+    "9kg.119 a plaintext welcome password quoted in a reply is never stored (redaction version 4), and correspondence_rederive purges history by dry run first, then a redaction-only apply that rewrites only changed messages and keeps no old text": [
+        "test_inbound::test_9kg_119_the_credential_rule_replaces_the_value_and_keeps_the_label",
+        "test_inbound::test_9kg_119_ordinary_prose_about_a_password_is_not_redacted",
+        "test_inbound::test_9kg_119_redact_keeps_its_confirmation_link_count_for_existing_callers",
+        "test_inbound::test_9kg_119_a_welcome_quoted_in_both_mime_parts_leaves_no_value_in_the_derivative",
+        "test_inbound::test_9kg_119_ingest_stores_no_value_in_any_column_or_event",
+        "test_inbound::test_9kg_119_a_rederive_dry_run_writes_nothing_and_prints_counts_only",
+        "test_inbound::test_9kg_119_apply_redaction_only_rewrites_only_changed_messages_and_keeps_no_old_text",
+        "test_inbound::test_9kg_119_a_second_apply_is_a_no_op",
+        "test_inbound::test_9kg_119_the_report_counts_changed_messages_that_a_reading_or_decision_pins",
+        "test_inbound::test_9kg_119_the_from_source_mode_redacts_a_credential_the_source_still_holds",
+        "test_inbound::test_9kg_119_the_gap_between_label_and_value_survives_what_real_html_text_puts_there",
+        "test_inbound::test_9kg_119_a_table_cell_value_glued_to_its_label_is_redacted_in_the_derivative",
+        "test_inbound::test_9kg_119_a_hostile_body_of_repeated_labels_is_redacted_in_bounded_time",
+        "test_inbound::test_9kg_119_the_residual_check_flags_a_label_far_from_a_mixed_case_token_and_nothing_else",
+        "test_inbound::test_9kg_119_the_report_counts_residual_suspects_without_blocking_the_stamp",
+        "test_inbound::test_9kg_119_a_message_changed_meanwhile_is_skipped_and_leaves_no_event",
+    ],
 }
 
 # Cases with no pytest evidence of their own: shown only by a live script (026 section 16).
