@@ -6,10 +6,9 @@ FROM cgr.dev/chainguard/wolfi-base@sha256:28c39be5a5e1e9b85081c10740e8495f6518a8
 # Every apk add names the official Wolfi repository; see scripts/install_python_runtime.sh.
 COPY scripts/install_python_runtime.sh /tmp/install_python_runtime.sh
 RUN sh /tmp/install_python_runtime.sh && rm /tmp/install_python_runtime.sh
-# Security floor (CVE-2026-124709, High): the pinned base carries openssl-4.0 4.0.3-r8; take 4.0.4-r0 or later.
-RUN apk add --no-cache --repositories-file /dev/null -X https://packages.wolfi.dev/os 'openssl-4.0-libcrypto>=4.0.4-r0' 'openssl-4.0-libssl>=4.0.4-r0'
-# Security floor (CVE-2026-136270 and CVE-2026-146838, High): the pinned base carries glibc 2.44-r26; take 2.44-r34 or later.
-RUN apk add --no-cache --repositories-file /dev/null -X https://packages.wolfi.dev/os 'glibc-2.44>=2.44-r34' 'glibc-2.44-locale-posix>=2.44-r34' 'ld-linux-2.44>=2.44-r34' 'libcrypt1-2.44>=2.44-r34'
+# Security floors on the pinned base (High): openssl-4.0 4.0.3-r8 -> 4.0.4-r0 or later (CVE-2026-124709); glibc 2.44-r26 ->
+# 2.44-r34 or later (CVE-2026-136270, CVE-2026-146838).
+RUN apk add --no-cache --repositories-file /dev/null -X https://packages.wolfi.dev/os 'openssl-4.0-libcrypto>=4.0.4-r0' 'openssl-4.0-libssl>=4.0.4-r0' 'glibc-2.44>=2.44-r34' 'glibc-2.44-locale-posix>=2.44-r34' 'ld-linux-2.44>=2.44-r34' 'libcrypt1-2.44>=2.44-r34'
 
 FROM runtime AS test-runtime
 RUN apk add --no-cache --repositories-file /dev/null -X https://packages.wolfi.dev/os openssl-4.0 bash git coreutils
