@@ -1096,14 +1096,17 @@ and again if the mode has lapsed, so the reversion to the seven-source policy is
 wait is no longer the gate to exception handling. An eligible V2-native applicant proceeds as soon as the deterministic
 checks pass. Every remaining wait is classified by its cause:
 
-- **A case condition with an owner** (a pause, a hold stage, the restore hold, an open staff item, an open hard bounce,
-  a pending address change of the case or a held scope): the row looks again on the existing capped backoff and never
-  takes the time-limit hold. It resumes by itself when the condition clears.
+- **A case condition with an owner** (a pause, a hold stage, the restore hold, an open applicant-facing staff item, an
+  open hard bounce or a pending address change of the case), when it is the only cause: the row looks again on the
+  existing capped backoff and never takes the time-limit hold. It resumes by itself when the condition clears. Internal
+  bookkeeping items never count as an owner, and an unowned cause beside an owned one (a blocked or unresolved scope, a
+  pending withdrawal, an unprocessed reply or a settled address change) makes the wait transient.
 - **A dependency that cannot arrive by itself** (a receipt is required and no receipt directory exists, as in the first
   fail-closed release): the row is held on its first look, and the owned exception opens at once, with the reason and
   the action that resolves it (publishing the history receipt through the `dy7.9` exporters, or an owner decision on the
   case).
-- **A transient failure** (the directory exists but the receipt is absent or unreadable): bounded retries on the
+- **A transient failure** (the directory exists but the receipt is absent or cannot be read, or an unowned cause
+  above): bounded retries on the
   existing backoff. The default limit drops from 72 hours to 6 hours. At the limit the row is held and Bob owns it at
   once; one he cannot release within an hour goes to the owner as an actionable item (was seven days).
 
