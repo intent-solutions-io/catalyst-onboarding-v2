@@ -385,7 +385,11 @@ class SendPasswordWelcome(_Action):
 
                 if code == onboarding_guard.HISTORY:
                     ledger.source_wait(
-                        claim, self, reason=code, write=lambda _code: reopen()
+                        claim,
+                        self,
+                        reason=code,
+                        write=lambda _code: reopen(),
+                        cause=onboarding_guard.claim_wait_cause(claim, self.kind),
                     )
                 else:
                     retry = code in core.MAIL_WAITS

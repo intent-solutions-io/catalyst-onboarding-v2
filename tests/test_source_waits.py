@@ -37,6 +37,9 @@ class Waiting:
     def __init__(self):
         self.recorded = []
         self.outcome = None  # None: wait; "done" or "other": finish that way instead
+        self.cause = (
+            None  # why it waits (None: transient), as `guard.wait_cause` reports it
+        )
 
     def lock_subject(self, claim):
         pass
@@ -52,7 +55,7 @@ class Waiting:
                 error="provider_unavailable",
             )
         else:
-            raise ledger.AwaitingSourceEvidence(HISTORY)
+            raise ledger.AwaitingSourceEvidence(HISTORY, self.cause)
 
     def record(self, claim, kind, data):
         self.recorded.append((kind, data))
@@ -102,7 +105,11 @@ def test_the_delay_doubles_from_the_base_and_stops_at_the_cap(settings):
         settings.CATALYST_SOURCE_WAIT_BASE_SECONDS,
         settings.CATALYST_SOURCE_WAIT_CAP_SECONDS,
         settings.CATALYST_SOURCE_WAIT_LIMIT_SECONDS,
-    ) == (600, 3600, 72 * 3600)
+    ) == (
+        600,
+        3600,
+        6 * 3600,
+    )  # the limit was 72 hours until the owner decision of 2026-12-18
     seconds = [ledger.source_wait_delay(n).total_seconds() for n in range(0, 8)]
     assert seconds == [600, 1200, 2400, 3600, 3600, 3600, 3600, 3600]
     assert ledger.source_wait_delay(10**6).total_seconds() == 3600  # no overflow either
@@ -224,6 +231,50 @@ def test_the_fences_still_hold_a_waiting_row(waiting, privileged_reset):
     owner = privileged_reset.connect("owner", autocommit=True)
     owner.execute("DELETE FROM workflow_automationpause WHERE id = %s", [hold.pk])
     assert ledger.claim_next(waiting.registry) is not None
+
+
+# --- the cause of a wait decides whether it can end at the limit (owner decision 2026-12-18) ------------------------
+
+
+def test_a_wait_on_an_owned_condition_never_takes_the_limit_and_a_transient_one_does(
+    waiting, settings
+):
+    action = make_action()
+    waiting.cause = ledger.CONDITION
+    wait_once(waiting, action)
+    PendingAction.objects.filter(pk=action.pk).update(
+        source_wait_since=Now() - timedelta(hours=100)
+    )  # far past the limit
+    for count in (2, 3):
+        wait_once(waiting, action)
+        assert (action.status, action.last_error) == ("queued", HISTORY)
+        assert action.source_waits == count
+    assert [k for k, _ in waiting.recorded if k.startswith("source_wait_")] == [
+        "source_wait_started"
+    ]
+    # The same row, once nothing owns its wait any more, is a transient one: it is held at the limit.
+    waiting.cause = None
+    wait_once(waiting, action)
+    assert (action.status, action.last_error) == ("held", ledger.SOURCE_WAIT_EXCEEDED)
+    assert action.completed_at is None and action.attempts == 0
+
+
+def test_a_wait_with_no_receipt_source_is_held_at_the_first_look_and_never_done(
+    waiting,
+):
+    action = make_action()
+    waiting.cause = ledger.UNAVAILABLE
+    wait_once(waiting, action)
+    assert (action.status, action.last_error) == ("held", ledger.SOURCE_UNAVAILABLE)
+    assert (action.attempts, action.completed_at) == (
+        0,
+        None,
+    )  # nothing dispatched, nothing done
+    assert [k for k, _ in waiting.recorded] == ["source_wait_source_unavailable"]
+    assert ledger.claim_next(waiting.registry) is None  # the ledger never requeues it
+    queue = system_health.queue_health()
+    assert queue["held_source_unavailable"] == 1
+    assert queue["held_source_wait_exceeded"] == 1  # one count of every held wait
 
 
 # --- health -------------------------------------------------------------------------------------------------------
@@ -595,7 +646,38 @@ def test_no_history_branch_keeps_a_fixed_recheck(path):
 def test_the_ledger_has_no_fixed_recheck_left():
     source = (ROOT / "workflow/ledger.py").read_text()
     assert "CATALYST_RELEASE_RECHECK_SECONDS" not in source
-    assert "source_wait(claim, handler, reason=str(waiting))" in source
+
+
+def test_every_source_wait_call_site_passes_a_cause():
+    """Owner decision 2026-12-18: a wait names why it waits. A call that leaves it out would be classed transient and
+    wait for hours on a receipt nothing can publish (or take the limit on an owned condition)."""
+    skip = {".git", ".claude", ".venv", "venv", "tests", "migrations", "node_modules"}
+    calls = []
+    for path in sorted(ROOT.rglob("*.py")):
+        if skip & set(path.relative_to(ROOT).parts):
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute | ast.Name)
+                and getattr(node.func, "attr", getattr(node.func, "id", ""))
+                == "source_wait"
+                and path.name != "ledger.py"
+            ):
+                calls.append((str(path.relative_to(ROOT)), node.lineno, node))
+    assert (
+        len(calls) >= 5
+    )  # the main site's own file is checked below, so a scan that finds nothing fails
+    for name, line, node in calls:
+        assert "cause" in {kw.arg for kw in node.keywords}, (name, line)
+    ledger_calls = [
+        node
+        for node in ast.walk(ast.parse((ROOT / "workflow/ledger.py").read_text()))
+        if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "source_wait"
+    ]
+    assert ledger_calls and all(
+        "cause" in {kw.arg for kw in node.keywords} for node in ledger_calls
+    )
 
 
 def test_the_old_fixed_setting_stays_for_the_waits_that_are_not_source_evidence(

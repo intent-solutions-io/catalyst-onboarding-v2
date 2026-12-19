@@ -97,7 +97,7 @@ def parse_activation(text):
         return name, value == "true"
     if re.fullmatch(r"[0-9]{1,6}", value):
         return name, int(value)
-    if re.fullmatch(r"[a-z_]{1,64}", value):
+    if re.fullmatch(r"[a-z0-9_]{1,64}", value):
         return name, value
     raise ValueError
 

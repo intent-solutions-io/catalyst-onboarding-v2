@@ -7,10 +7,13 @@ Bob's deterministic step in the coordinator sweep (`config.authority` action `re
 
 Two holds, each with its own selector and refusal codes, never mixed:
 
-- `wait_exceeded`: held with `ledger.SOURCE_WAIT_EXCEEDED` after the source-evidence wait limit. Released only when the
+- `wait_exceeded`: held with `ledger.SOURCE_WAIT_EXCEEDED` after the source-evidence wait limit, or with
+  `ledger.SOURCE_UNAVAILABLE` at its first look because no receipt source exists. Released only when the
   guard's read-only receipt lookup (`onboarding_guard.receipt_disposition`) now finds a current receipt for that row's
   own scope (the scope the cycle requests and the worker's guard asks about). A missing receipt never establishes
-  absence and an aged-out one never authorizes: both are `receipt_still_absent`.
+  absence and an aged-out one never authorizes: both are `receipt_still_absent`. While the owner's V2-records mode is in
+  force (9kg.111.1) a V2-native case's eligible effect has no receipt to find: the guard's own mode answer is used
+  instead (a wait is `receipt_still_absent` too, any other refusal `guard_refused`); an imported case keeps the receipt.
 - `outside_authority`: held by the a28.5 services (`issue_nda`, `advance_agreements` issuing the User Agreement, `countersign_agreement`,
   `provision_welcome_password`) while `authority.system_permitted` refused. Released only when it passes again. The
   automatic mailbox release (`auto_release`) is queued for a recheck rather than held, so it needs no release.
@@ -61,6 +64,7 @@ from correspondence.staff_items import HELD_WAIT_REASON, identity_held, resolve_
 from . import ledger
 from . import onboarding_guard as guard
 from .models import AutomationPause, PendingAction
+from .onboarding_sources import V2_RECORDS_ELIGIBLE
 from .standing_backfill import _lock_timeout
 
 Status = PendingAction.Status
@@ -68,9 +72,11 @@ Status = PendingAction.Status
 ACTION = "release_held_wait"
 WAIT_EXCEEDED = "wait_exceeded"
 OUTSIDE_AUTHORITY = "outside_authority"
+# The `last_error` values each hold covers. A wait-exceeded release also covers the row held at its first look because no
+# receipt source exists (owner decision 2026-12-18): the same release, the same receipt rule.
 HOLDS = {
-    WAIT_EXCEEDED: ledger.SOURCE_WAIT_EXCEEDED,
-    OUTSIDE_AUTHORITY: "outside_authority",
+    WAIT_EXCEEDED: ledger.SOURCE_WAIT_HELD,
+    OUTSIDE_AUTHORITY: ("outside_authority",),
 }
 EVENTS = {
     WAIT_EXCEEDED: "source_wait_released",
@@ -123,7 +129,7 @@ def held_rows(hold: str):
     """The held rows of one hold, application subjects only (a case-level item needs a case)."""
     return PendingAction.objects.filter(
         status=Status.HELD,
-        last_error=HOLDS[hold],
+        last_error__in=HOLDS[hold],
         subject_type="application",
     )
 
@@ -173,7 +179,11 @@ def _live_sibling(row) -> bool:
     """Another row for the same obligation that is queued, running or itself releasable and older: releasing this one
     could run the obligation twice. Of two held siblings the older answers first, so the pair never blocks each other."""
     siblings = PendingAction.objects.filter(**_identity(row)).exclude(pk=row.pk)
-    releasable = Q(status=Status.HELD, last_error__in=HOLDS.values(), pk__lt=row.pk)
+    releasable = Q(
+        status=Status.HELD,
+        last_error__in=[e for v in HOLDS.values() for e in v],
+        pk__lt=row.pk,
+    )
     return siblings.filter(
         Q(status__in=(Status.QUEUED, Status.RUNNING)) | releasable
     ).exists()
@@ -190,8 +200,9 @@ def _authority_action(row, application) -> str:
     return authority.issue_action(next_type.key) if next_type is not None else ""
 
 
-def _scope_refusal(row) -> Outcome | None:
-    """None when the guard's read-only lookup finds a current receipt for this row's own scope."""
+def _scope_refusal(row, application) -> Outcome | None:
+    """None when the guard's read-only lookup finds a current receipt for this row's own scope, or, while the owner's
+    V2-records mode is in force, when the guard's own answer for a V2-native case's eligible effect now clears."""
     from workflow.management.commands import catalyst_onboarding_cycle as cycle
 
     if row.kind not in cycle.DUE_KINDS:
@@ -208,7 +219,20 @@ def _scope_refusal(row) -> Outcome | None:
         TypeError,
     ):
         return Outcome("scope_unresolved")  # fails closed, for this row alone
-    state = guard.receipt_disposition(request["scope"], request["effect"])
+    if (
+        guard.v2_records_in_force()
+        and request["effect"] in V2_RECORDS_ELIGIBLE
+        and guard.v2_native(application)
+    ):
+        # No receipt exists in this mode: the same question the worker's guard asks at dispatch, answered the same way.
+        state = guard.mode_disposition(
+            application,
+            request["effect"],
+            input_ref=request["input"],
+            claim=row if request["action"] == row.pk else None,
+        )
+    else:
+        state = guard.receipt_disposition(request["scope"], request["effect"])
     if state == guard.HISTORY:
         return Outcome("receipt_still_absent")
     return Outcome("guard_refused", state) if state else None
@@ -217,7 +241,7 @@ def _scope_refusal(row) -> Outcome | None:
 def _refusal(application, row, hold: str) -> Outcome | None:
     if row.status != Status.HELD:
         return Outcome("not_held")
-    if row.last_error != HOLDS[hold]:
+    if row.last_error not in HOLDS[hold]:
         return Outcome(
             "not_this_hold"
         )  # a wait release never frees an authority hold, nor the reverse
@@ -238,7 +262,7 @@ def _refusal(application, row, hold: str) -> Outcome | None:
     if _live_sibling(row):
         return Outcome("live_sibling")
     if hold == WAIT_EXCEEDED:
-        return _scope_refusal(row)
+        return _scope_refusal(row, application)
     action = _authority_action(row, application)
     if not action:
         return Outcome("authority_unresolved")
@@ -356,7 +380,7 @@ def _release_locked(
         fields["attempts"] = Greatest(F("attempts") - 1, 0)
     if (
         PendingAction.objects.filter(
-            pk=row.pk, status=Status.HELD, last_error=HOLDS[hold]
+            pk=row.pk, status=Status.HELD, last_error=row.last_error
         ).update(**fields)
         != 1
     ):

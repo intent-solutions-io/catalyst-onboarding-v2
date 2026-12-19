@@ -1106,14 +1106,24 @@ CATALYST_AGREEMENT_COUNTERSIGN_ATTEMPTS = (
 # CATALYST_RELEASE_RECHECK_SECONDS.
 CATALYST_RELEASE_MODE = "owner"
 CATALYST_RELEASE_RECHECK_SECONDS = 600
+# 9kg.111.1 (owner decision owner-2026-12-18-catalyst-temporary-v2-history-mode): the onboarding guard's history
+# requirement. "seven_sources" (the default and the full policy) needs the independent seven-source receipt. "v2_records"
+# is the temporary, owner-commissioned mode that lets a V2-native case pass on V2's own records, for as long as the
+# configured date (UTC, inclusive, never later than config.guards.V2_RECORDS_LATEST) and the approval reference say; after
+# it the guard reverts to seven sources by itself. Fixed in code or in the digest-bound parity profile, never from the
+# environment (config.guards.history_mode_problems).
+CATALYST_ONBOARDING_HISTORY_MODE = "seven_sources"
+CATALYST_ONBOARDING_HISTORY_MODE_UNTIL = ""
+CATALYST_ONBOARDING_HISTORY_MODE_REF = ""
 # dy7.10.1 (acting-CTO decision, 2026-12-10): an action that waits for source evidence it was not given (the
 # onboarding guard's `onboarding_history_unverified`) backs off in the one ledger: min(BASE * 2**waits, CAP) seconds
-# between looks, and once LIMIT seconds have passed since its first wait it is HELD as `onboarding_history_wait_exceeded`
+# between looks, and once LIMIT seconds (six hours; owner decision 2026-12-18, it was 72 hours) have passed since its first
+# transient wait it is HELD as `onboarding_history_wait_exceeded`
 # (never failed, which redelivers, and never done, which would assert a prior-onboarding check that did not happen).
 CATALYST_SOURCE_WAIT_BASE_SECONDS = number("CATALYST_SOURCE_WAIT_BASE_SECONDS", "600")
 CATALYST_SOURCE_WAIT_CAP_SECONDS = number("CATALYST_SOURCE_WAIT_CAP_SECONDS", "3600")
 CATALYST_SOURCE_WAIT_LIMIT_SECONDS = number(
-    "CATALYST_SOURCE_WAIT_LIMIT_SECONDS", str(72 * 3600)
+    "CATALYST_SOURCE_WAIT_LIMIT_SECONDS", str(6 * 3600)
 )
 if not (
     CATALYST_SOURCE_WAIT_BASE_SECONDS
@@ -1126,9 +1136,11 @@ if not (
     )
 # bbl.12 (owner decision 2026-12-10): a row held at the source-wait limit has Bob as its owner. Bob releases it when the guard's
 # read-only receipt lookup finds a receipt. The case is handed to the owner only when a release is refused for any other reason,
-# or when the row has stayed held this many seconds (counted from the hold, the database clock). Seven days by default.
+# or when the row has stayed held this many seconds (counted from the hold, the database clock). One hour by default
+# (owner-2026-12-18-catalyst-remove-72h-history-wait, was seven days): Bob gets his sweeps to reconcile the row, and one he
+# could not release is then handed to the owner as an actionable item instead of after a further week.
 CATALYST_HELD_WAIT_ESCALATE_SECONDS = number(
-    "CATALYST_HELD_WAIT_ESCALATE_SECONDS", str(7 * 86400)
+    "CATALYST_HELD_WAIT_ESCALATE_SECONDS", str(3600)
 )
 
 # bgl.14 (034 rows 42 and 43; owner answer of 2026-10-31, which reverses D-08 on activation): the Twenty projection. Off

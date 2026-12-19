@@ -644,6 +644,11 @@ def test_dy7166_the_activation_option_reads_the_three_value_kinds():
         "CATALYST_RELEASE_MODE",
         "owner",
     )
+    # 9kg.111.1: a mode name may carry a digit.
+    assert helper.parse_activation("CATALYST_ONBOARDING_HISTORY_MODE=v2_records") == (
+        "CATALYST_ONBOARDING_HISTORY_MODE",
+        "v2_records",
+    )
     for bad in ("lower=1", "CATALYST_X", "CATALYST_X=Value!", "CATALYST_X="):
         with pytest.raises(ValueError):
             helper.parse_activation(bad)
@@ -1117,13 +1122,16 @@ def test_dy7166_an_activation_must_be_a_fence_check_rollout_judges_with_its_type
             "CATALYST_ROUTINE_ADVANCE_ACTIVATION": 1,
             "CATALYST_MAIL_TAKEOVER": True,
             "CATALYST_RELEASE_MODE": "automatic",
+            "CATALYST_ONBOARDING_HISTORY_MODE": "v2_records",
         },
     )
+    assert fences["CATALYST_ONBOARDING_HISTORY_MODE"] == "seven_sources"
     for approved, code in (
         ({"CATALYST_MADE_UP": 1}, "evidence_activation_unknown"),
         ({"CATALYST_ROUTINE_ADVANCE_ACTIVATION": True}, "evidence_activation_type"),
         ({"CATALYST_MAIL_TAKEOVER": 1}, "evidence_activation_type"),
         ({"CATALYST_RELEASE_MODE": 2}, "evidence_activation_type"),
+        ({"CATALYST_ONBOARDING_HISTORY_MODE": True}, "evidence_activation_type"),
     ):
         with pytest.raises(builder.Refusal, match=code):
             seal(out, commit, activations_approved=approved)

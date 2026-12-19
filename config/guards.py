@@ -9,6 +9,7 @@ import hashlib
 import ipaddress
 import logging
 import re
+from datetime import date, datetime, timezone
 from urllib.parse import urlsplit
 from collections.abc import Mapping
 
@@ -1854,6 +1855,86 @@ def intake_problems(settings, environ: Mapping[str, str]) -> list[str]:
     return problems
 
 
+# 9kg.111.1 (owner-2026-12-18-catalyst-temporary-v2-history-mode): the onboarding guard's history requirement is the
+# seven-source receipt ("seven_sources", the default) or, temporarily, V2's own records for a V2-native case
+# ("v2_records"). The mode needs an approval reference and a last day (UTC, inclusive) no later than the owner's
+# outside date; it is never read from the environment and never extends itself. Past the last day the guard is back on
+# seven sources without any change: a configured but lapsed mode is not a start-up refusal (health reports it).
+HISTORY_MODES = ("seven_sources", "v2_records")
+V2_RECORDS_LATEST = date(2027, 1, 15)
+HISTORY_MODE_FIXED = (
+    "CATALYST_ONBOARDING_HISTORY_MODE",
+    "CATALYST_ONBOARDING_HISTORY_MODE_UNTIL",
+    "CATALYST_ONBOARDING_HISTORY_MODE_REF",
+)
+HISTORY_MODE_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/#-]{2,119}")
+
+
+def history_mode_until(settings) -> date | None:
+    """The configured last day of the V2-records mode, or None when it is missing or not a plain YYYY-MM-DD date."""
+    raw = getattr(settings, "CATALYST_ONBOARDING_HISTORY_MODE_UNTIL", "")
+    if not isinstance(raw, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw):
+        return None
+    try:
+        return date.fromisoformat(raw)
+    except ValueError:
+        return None
+
+
+def history_mode_ref_valid(settings) -> bool:
+    ref = getattr(settings, "CATALYST_ONBOARDING_HISTORY_MODE_REF", "")
+    return isinstance(ref, str) and HISTORY_MODE_REF.fullmatch(ref) is not None
+
+
+def v2_records_in_force(settings, now: datetime | None = None) -> bool:
+    """True only while the V2-records mode is configured completely and its last day (UTC) has not passed.
+
+    Any missing or malformed part, a last day beyond the owner's outside date, or a day after the last day is False:
+    the guard then asks for the seven-source receipt, exactly as without the mode."""
+    if getattr(settings, "CATALYST_ONBOARDING_HISTORY_MODE", "") != "v2_records":
+        return False
+    until = history_mode_until(settings)
+    if (
+        until is None
+        or until > V2_RECORDS_LATEST
+        or not history_mode_ref_valid(settings)
+    ):
+        return False
+    today = (now or datetime.now(timezone.utc)).astimezone(timezone.utc).date()
+    return today <= until
+
+
+def history_mode_problems(settings, environ: Mapping[str, str]) -> list[str]:
+    """9kg.111.1: refuse start-up for an unknown mode, for any of the three values in the environment, and, for
+    "v2_records", a missing or unparseable last day, a last day after V2_RECORDS_LATEST or a missing approval reference.
+    A last day already past is accepted: the mode simply is not in force."""
+    problems = [
+        f"{name} may not be set from the environment"
+        for name in HISTORY_MODE_FIXED
+        if name in environ
+    ]
+    mode = getattr(settings, "CATALYST_ONBOARDING_HISTORY_MODE", "seven_sources")
+    if mode not in HISTORY_MODES:
+        problems.append(
+            "CATALYST_ONBOARDING_HISTORY_MODE must be 'seven_sources' (the default) or 'v2_records'"
+        )
+    elif mode == "v2_records":
+        until = history_mode_until(settings)
+        if until is None:
+            problems.append(
+                "CATALYST_ONBOARDING_HISTORY_MODE_UNTIL must be a YYYY-MM-DD date for the v2_records mode"
+            )
+        elif until > V2_RECORDS_LATEST:
+            problems.append(
+                f"CATALYST_ONBOARDING_HISTORY_MODE_UNTIL may not be later than {V2_RECORDS_LATEST.isoformat()}"
+            )
+        if not history_mode_ref_valid(settings):
+            problems.append(
+                "CATALYST_ONBOARDING_HISTORY_MODE_REF must name the owner's approval for the v2_records mode"
+            )
+    return problems
+
+
 def community_problems(settings, environ):
     """Default-off integration; enabling grants is separate from protective access.
 
@@ -1955,6 +2036,7 @@ def all_problems(settings, environ: Mapping[str, str]) -> list[str]:
         + custody_key_problems(settings, _process_kind())
         + intake_problems(settings, environ)
         + automation_problems(settings, environ)
+        + history_mode_problems(settings, environ)
         + parity.process_problems(settings, _process_kind())
     )
 

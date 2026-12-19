@@ -23,7 +23,7 @@ from django.db.models import Q
 from django.db.models.functions import Greatest, Now
 
 from workflow import business_days
-from workflow.ledger import SOURCE_WAIT_EXCEEDED
+from workflow.ledger import SOURCE_WAIT_HELD
 from workflow.models import PendingAction
 
 from .messages import only_duplicate_key
@@ -175,7 +175,7 @@ def sync_reminders(question, status: str) -> int:
         # only an explicit owner or authorized release does. A released row backs off from the base again.
         return (
             actions.filter(status=Status.HELD)
-            .exclude(last_error=SOURCE_WAIT_EXCEEDED)
+            .exclude(last_error__in=SOURCE_WAIT_HELD)
             .update(
                 status=Status.QUEUED,
                 last_error="",

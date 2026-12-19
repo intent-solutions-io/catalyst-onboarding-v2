@@ -146,6 +146,31 @@ def test_dy7161_fence_reports_the_target_code_activations_and_codes_never_values
 
 
 @pytest.mark.django_db
+def test_9kg1111_fence_records_the_history_mode_the_guard_will_run_in(
+    settings, monkeypatch
+):
+    from datetime import datetime, timezone as utc_zone
+
+    name = "CATALYST_ONBOARDING_HISTORY_MODE"
+    assert (name, ("seven_sources", "v2_records")) in readback.FENCE_MODES
+    assert facts("fence")[0]["modes"][name] == "seven_sources"
+    settings.CATALYST_ONBOARDING_HISTORY_MODE = "v2_records"
+    settings.CATALYST_ONBOARDING_HISTORY_MODE_UNTIL = "2027-01-15"
+    settings.CATALYST_ONBOARDING_HISTORY_MODE_REF = "owner-2026-12-18-synthetic-mode"
+    today = datetime(2026, 12, 20, 12, 0, tzinfo=utc_zone.utc)
+    monkeypatch.setattr(
+        readback, "timezone", type("Clock", (), {"now": staticmethod(lambda: today)})
+    )
+    assert facts("fence")[0]["modes"][name] == "v2_records"
+    # A configured mode past its last day is the seven-source policy, and the record says so.
+    settings.CATALYST_ONBOARDING_HISTORY_MODE_UNTIL = "2026-12-19"
+    assert facts("fence")[0]["modes"][name] == "seven_sources"
+    settings.CATALYST_ONBOARDING_HISTORY_MODE = "records"
+    changed, text = facts("fence")
+    assert changed["modes"][name] == "other" and "records" not in text
+
+
+@pytest.mark.django_db
 def test_dy7161_fence_counts_pauses():
     AutomationPause.objects.create(
         subject_type="application",

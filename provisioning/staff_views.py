@@ -514,7 +514,7 @@ def _clearance_state(application, request) -> str:
         return ""
     if row.status != "held":
         return "waiting"
-    return "held" if row.last_error == ledger.SOURCE_WAIT_EXCEEDED else "held_refused"
+    return "held" if row.last_error in ledger.SOURCE_WAIT_HELD else "held_refused"
 
 
 def _approved_next_action(application, live):

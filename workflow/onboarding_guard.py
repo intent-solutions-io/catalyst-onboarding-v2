@@ -4,13 +4,16 @@ The deployment's independently maintained, read-only reconciliation receipts are
 the database and its backups. A missing source or receipt never establishes absence.
 """
 
+import errno
 import json
+import logging
 import os
 import stat
 from pathlib import Path
 from uuid import UUID
 
 from django.conf import settings
+from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from django.utils import timezone
 from django.db import connection
 from django.db.models import Q
@@ -19,23 +22,34 @@ from django.db.models.functions import Lower
 from applications.identity import email_key, lock_recipient
 from applications.models import Application, Invitation, MemberAgreementOnFile, Stage
 from correspondence.models import AddressChange, ApprovedMessage
-from firstgen.models import ImportedRecord
+from config import guards
+from firstgen.models import ImportedCase, ImportedRecord
 from provisioning.models import CredentialSetup, ProvisioningRequest
 
 from . import ledger
 from . import onboarding_receipts as receipts
+from .models import AutomationPause
 from .onboarding_sources import (
     CHECKLIST_CREATE,
     CONTINUATION,
     MEMBER_SERVICE_REPLY,
+    NDA_STEPS,
+    QUESTION,
     REVEAL,
     SERVICE_REPLY,
+    V2_RECORDS_ELIGIBLE,
     category,
 )
+
+logger = logging.getLogger(__name__)
 
 DIRECTORY = Path("/run/catalyst/onboarding-reconciliation")
 HISTORY = "onboarding_history_unverified"
 INVALID = "onboarding_source_evidence_invalid"
+# The receipt mount could not be read (an I/O, permission or similar fault, not a missing or forged receipt). It is a
+# wait, never a clearance and never a permanent hold: the lookup answers HISTORY, which backs off to the limit and then
+# has Bob's and the owner's item (owner decision 2026-12-18).
+UNREADABLE = "onboarding_source_unreadable"
 # dy7.11.2: an effect in no registry category (onboarding_sources) is refused outright.
 UNCLASSIFIED = "onboarding_effect_unclassified"
 AMBIGUOUS = "onboarding_identity_ambiguous"
@@ -46,6 +60,18 @@ REVEAL_UNSENT = "onboarding_reveal_welcome_missing"
 # dy7.11.2: a staff message to an existing member or a prior mailbox owner is the registry's
 # held effect. The refusal names it, so it reads as a suppression, not a wait for evidence.
 MEMBER_SERVICE_HELD = f"onboarding_held_{MEMBER_SERVICE_REPLY}"
+# 9kg.111.1: a case the applicant withdrew or the owner closed takes no onboarding effect on V2's own records. (A receipt
+# binds the case's stage, so a stage change after discovery already voided it; the V2-records mode has no receipt.)
+CASE_ENDED = "onboarding_case_ended"
+# 9kg.111.1: V2's own records show the person took part before (a repeat submission after verification).
+PRIOR_PARTICIPATION = "onboarding_prior_participation"
+# The one effect each stage's closing notice is dispatched in: a declined case still gets its decline notice, a lapsed
+# one its lapse note, a held one its hold notice. Every other effect stops there.
+CLOSING_NOTICE = {
+    Stage.DECLINED: "decline",
+    Stage.LAPSED: "lapse_note",
+    Stage.ON_HOLD: "hold_notice",
+}
 CREDENTIAL_EFFECTS = {
     "provision_invite",
     "provision_welcome_password",
@@ -55,6 +81,9 @@ AFTER_CREATE = CREDENTIAL_EFFECTS | {"provision_activate", "initial_welcome"}
 # A staff message is routed to one of two registered effects: a service reply to a pre-NDA
 # applicant (discovered) or to a member or later case (held). Both keep the same checks.
 ROUTED = {ApprovedMessage.Kind.STAFF_MESSAGE: (SERVICE_REPLY, MEMBER_SERVICE_REPLY)}
+
+NOTICE_STAGE = {notice: stage for stage, notice in CLOSING_NOTICE.items()}
+NOTICE_STAGE_MOVED = "onboarding_notice_stage_moved"
 
 
 def registered(effect):
@@ -107,7 +136,14 @@ def read_receipt(key):
             os.close(directory)
     except FileNotFoundError:
         return None
-    except OSError, ValueError, RecursionError:
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+            return INVALID  # a link or a non-directory where the custodian's file belongs: forged, not a fault
+        logger.warning(
+            "receipt source unreadable: %s", errno.errorcode.get(exc.errno, "unknown")
+        )
+        return UNREADABLE
+    except ValueError, RecursionError:
         return INVALID
     return data if data is not None else INVALID
 
@@ -150,7 +186,7 @@ def receipt_disposition(key, effect):
     """The read-only receipt lookup for one scope digest: "" when a current receipt clears it, `HISTORY` when none
     does (missing or aged out) and `INVALID` otherwise. Nothing is written. bbl.12 asks it of a held row's own scope."""
     data = read_receipt(key)
-    if data is None:
+    if data is None or data == UNREADABLE:
         return HISTORY
     state = receipts.assess(data, key, effect, timezone.now().timestamp())
     if state == receipts.EXPIRED:
@@ -405,6 +441,115 @@ def _isolated_recipient(aliases):
     )
 
 
+def v2_native(application):
+    """A case with no first-generation record and no adoption of an existing member. This says only that V2 itself
+    holds nothing from the first generation for the case; it never says the person never took part before."""
+    return not (
+        ImportedRecord.objects.filter(application=application).exists()
+        or ImportedCase.objects.filter(application=application).exists()
+        or application.events.filter(kind="adopted_existing_member").exists()
+    )
+
+
+def v2_records_in_force():
+    """9kg.111.1: the owner's temporary V2-records mode is configured completely and its last day has not passed."""
+    return guards.v2_records_in_force(settings, timezone.now())
+
+
+def _restore_hold():
+    from config.backup import RESTORE_HOLD
+
+    return AutomationPause.objects.filter(
+        subject_type=RESTORE_HOLD[0], subject_id=RESTORE_HOLD[1]
+    ).exists()
+
+
+def _v2_records_disposition(application, effect, scope, aliases, *, service_reply):
+    """The V2-records mode's answer for one obligation, or None when the seven-source receipt must decide.
+
+    It runs after every local check of `problem` and its provider writer check, so it only ever replaces the receipt
+    lookup, and it re-asks for the case-level facts the seven-source observer attests (onboarding_journey.native_journey,
+    onboarding_continuation): a V2-native case still waits or is refused for them.
+
+    A staff-approved, content-bound service reply is a human-approved message, not an onboarding action: in the mode it
+    passes for any case, imported or native, member or not. It does not pass a withdrawn case or the restore hold; an
+    application pause does not hold it (correspondence.outbound, as the observer's `staff` rule).
+
+    Every other effect passes only for an eligible effect of a V2-native case, and not while: its scope is held, blocked
+    or unresolved, or the case is at a stage the effect does not belong to, or has repeated its submission, has an
+    agreement on file for any of its addresses (superseded included), has another case's address change on its
+    address or one of its own still pending, is paused (or the restore hold is on), has a hard bounce open (or, for the
+    first question, any open staff item), or the operator's hold is present.
+    """
+    if not v2_records_in_force():
+        return None
+    if service_reply:
+        if application.stage == Stage.WITHDRAWN:
+            return CASE_ENDED
+        if _restore_hold():
+            return HISTORY
+        return INVALID if hold_active() else ""
+    if effect not in V2_RECORDS_ELIGIBLE or not v2_native(application):
+        return None
+    # The case's end and the operator's hold decide before anything may wait: a caller that tolerates a wait
+    # (`staff_intent`) must not turn either into success.
+    stage = application.stage
+    if stage in (Stage.WITHDRAWN, Stage.CLOSED) or (
+        stage in (Stage.DECLINED, Stage.LAPSED) and effect != CLOSING_NOTICE[stage]
+    ):
+        return CASE_ENDED
+    if hold_active():
+        return INVALID
+    if effect in NOTICE_STAGE and stage != NOTICE_STAGE[effect]:
+        # A closing notice belongs to its own stage: one queued before the case was reopened or moved is moot.
+        return NOTICE_STAGE_MOVED
+    if (
+        scope.get("blocked")
+        or (
+            effect in CONTINUATION
+            and (scope.get("held") is not False or scope.get("history") is None)
+        )
+        or (effect in NDA_STEPS and "provider" not in scope)
+    ):
+        return HISTORY
+    if stage == Stage.ON_HOLD and effect != CLOSING_NOTICE[stage]:
+        return HISTORY
+    if application.events.filter(kind="repeat_submission").exists():
+        return PRIOR_PARTICIPATION
+    if MemberAgreementOnFile.objects.filter(email_key__in=aliases).exists():
+        # A native application does not show the person never took part: an agreement on file for any address holds
+        # it, a corrected (superseded) record as well.
+        return "onboarding_existing_member"
+    if (
+        AddressChange.objects.exclude(application=application)
+        .annotate(normalized=Lower("new_address"))
+        .filter(normalized__in=aliases)
+        .exists()
+    ):
+        return AMBIGUOUS
+    if AddressChange.objects.filter(
+        application=application, state=AddressChange.State.PENDING
+    ).exists():
+        return HISTORY  # the case's own identity is still changing
+    from correspondence.staff_items import hard_bounce_open, holding_items
+
+    if (
+        _restore_hold()
+        or AutomationPause.objects.filter(
+            subject_type="application", subject_id=application.public_ref
+        ).exists()
+        or hard_bounce_open(application)
+        or (effect == QUESTION and holding_items(application).exists())
+    ):
+        return HISTORY
+    logger.info(
+        "onboarding guard cleared on V2 records: effect=%s ref=%s",
+        effect,
+        getattr(settings, "CATALYST_ONBOARDING_HISTORY_MODE_REF", ""),
+    )
+    return ""
+
+
 def invitation_problem(key, mail):
     """An invitation can precede an application. Check before superseding or preparing mail."""
     lock_recipient(key)
@@ -421,6 +566,18 @@ def invitation_problem(key, mail):
         return "onboarding_prior_application"
     if _isolated_recipient([key]):
         return ""
+    if v2_records_in_force():
+        # An invitee has no first-generation case here: V2's own records are the check. As for a case, an agreement on
+        # file (superseded included) or an address change of any state to this address is prior participation, and the
+        # restore hold waits.
+        if (
+            MemberAgreementOnFile.objects.filter(email_key=key).exists()
+            or AddressChange.objects.filter(new_address__iexact=key).exists()
+        ):
+            return "onboarding_prior_application"
+        if _restore_hold():
+            return HISTORY
+        return INVALID if hold_active() else ""
     return independent_disposition(
         {
             "version": 1,
@@ -445,13 +602,153 @@ def before_dispatch(application, effect, *, input_ref, claim, service_digest="")
         claim=claim,
         service_digest=service_digest,
     )
-    return undispatched_disposition(reason)
+    return undispatched_disposition(
+        reason,
+        application,
+        effect,
+        input_ref=input_ref,
+        action_id=claim.id if claim else None,
+    )
 
 
-def undispatched_disposition(reason):
+def undispatched_disposition(
+    reason, application=None, effect=None, *, input_ref="", action_id=None
+):
     if reason == HISTORY:
-        raise ledger.AwaitingSourceEvidence(reason)
+        raise ledger.AwaitingSourceEvidence(
+            reason,
+            wait_cause(application, effect, input_ref=input_ref, action_id=action_id),
+        )
     return reason
+
+
+def claim_wait_cause(claim, effect) -> str:
+    """`wait_cause` for a handler that holds only its claim (the sites that call `ledger.source_wait` themselves)."""
+    application = Application.objects.filter(public_ref=claim.subject_id).first()
+    return wait_cause(
+        application, effect, input_ref=claim.input_ref, action_id=claim.id
+    )
+
+
+def mode_disposition(application, effect, *, input_ref, claim=None):
+    """The guard's own answer for a V2-native case's eligible effect under the owner's V2-records mode, asked read-only by
+    bbl.12's release (no dispatch follows from it: the released row is re-guarded by the worker under its own claim)."""
+    return problem(application, effect, input_ref=input_ref, claim=claim)
+
+
+def receipt_source_present() -> bool:
+    """Whether the receipt directory exists at all. Absent (the first release mounts none) means no publisher can ever
+    supply a receipt, so a wait for one is not a wait that time resolves. Anything that exists but cannot be read or
+    trusted is not absent: the lookup itself refuses it (INVALID)."""
+    try:
+        os.close(os.open(DIRECTORY, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW))
+    except FileNotFoundError, NotADirectoryError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def owned_conditions(application) -> list:
+    """The case-level conditions that have their own record and clear by themselves, as codes: a held stage, the
+    restore hold, an automation pause or a stop, an open staff item that is about the case (a hard bounce included;
+    internal bookkeeping items never count, owner rule 2026-12-04) and the case's own pending address change."""
+    from agreements.completion import stopped
+    from correspondence.staff_items import (
+        INTERNAL_ONLY,
+        hard_bounce_open,
+        holding_items,
+    )
+
+    found = []
+    if application.stage == Stage.ON_HOLD:
+        found.append("stage_on_hold")
+    if _restore_hold():
+        found.append("restore_hold")
+    if AutomationPause.objects.filter(
+        subject_type="application", subject_id=application.public_ref
+    ).exists():
+        found.append("automation_pause")
+    if stopped(application):
+        found.append("case_stopped")
+    if hard_bounce_open(application):
+        found.append("hard_bounce")
+    if holding_items(application).exclude(reason_code__in=INTERNAL_ONLY).exists():
+        found.append("open_staff_item")
+    if AddressChange.objects.filter(
+        application=application, state=AddressChange.State.PENDING
+    ).exists():
+        found.append("pending_address_change")
+    return found
+
+
+def _owned_condition(application) -> bool:
+    return bool(owned_conditions(application))
+
+
+def _unowned_cause(application, effect, scope) -> bool:
+    """A cause of a wait that no record clears by itself: a blocked or unresolved scope, a provider binding that is not
+    there, and, for a continuation, an unprocessed inbound message, a pending withdrawal link or a settled address
+    change (the causes of its `held` flag that are not an owned condition)."""
+    from correspondence.models import InboundMessage
+
+    if scope.get("blocked") or (effect in NDA_STEPS and "provider" not in scope):
+        return True
+    if effect not in CONTINUATION:
+        return False
+    if scope.get("history") is None:
+        return True
+    if scope.get("held") is False:
+        return False
+    return bool(
+        InboundMessage.objects.filter(
+            Q(application=application)
+            | Q(approved_message__application=application)
+            | Q(from_normalized=application.email_key),
+            status__in=("received", "awaiting_processing", "exception"),
+        )
+        .exclude(classification__in=("own_copy", "automatic"))
+        .exists()
+        or application.withdrawals.filter(
+            state__in=("pending", "sent", "used", "uncertain")
+        ).exists()
+        or AddressChange.objects.filter(
+            Q(application=application) | Q(new_address__iexact=application.email_key)
+        )
+        .exclude(state=AddressChange.State.PENDING)
+        .exists()
+    )
+
+
+def wait_cause(application, effect, *, input_ref="", action_id=None) -> str:
+    """Why a wait for history evidence waits (owner decision 2026-12-18), asked after the guard answered HISTORY.
+
+    A V2-native case under the owner's V2-records mode needs no receipt: it waits on a case-level condition. That is a
+    CONDITION only when every cause present has its own record that clears it (an unowned cause anywhere makes it
+    TRANSIENT even beside an owned one), and TRANSIENT otherwise: it then ends at the limit with an owned exception,
+    never in an unowned wait. A staff reply held by the restore hold is a CONDITION too. A case that needs a receipt
+    waits on one: UNAVAILABLE when there is no receipt directory for anything to publish into, TRANSIENT when there is
+    one (or it cannot be read) and the receipt has not come yet."""
+    if application is not None and v2_records_in_force():
+        if effect in ROUTED and _restore_hold():
+            return ledger.CONDITION
+        if effect in V2_RECORDS_ELIGIBLE and v2_native(application):
+            try:
+                scope = obligation_scope(
+                    application,
+                    effect,
+                    input_ref=input_ref,
+                    aliases={application.email_key},
+                    action_id=action_id,
+                )
+            except ObjectDoesNotExist, ValidationError, ValueError:
+                return ledger.TRANSIENT
+            if _unowned_cause(application, effect, scope):
+                return ledger.TRANSIENT
+            return (
+                ledger.CONDITION if _owned_condition(application) else ledger.TRANSIENT
+            )
+    return ledger.TRANSIENT if receipt_source_present() else ledger.UNAVAILABLE
 
 
 def problem(
@@ -594,7 +891,11 @@ def problem(
             return HISTORY
     if service_reply:
         scope["content"] = service_digest
-    disposition = independent_disposition(scope, service_reply=service_reply)
+    disposition = _v2_records_disposition(
+        application, effect, scope, aliases, service_reply=service_reply
+    )
+    if disposition is None:
+        disposition = independent_disposition(scope, service_reply=service_reply)
     if member_service and disposition == HISTORY:
         return MEMBER_SERVICE_HELD
     if staff_intent and disposition == HISTORY:

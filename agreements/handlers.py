@@ -299,7 +299,15 @@ def onboarding_problem(
         application, type_key
     ):
         return "onboarding_agreement_history_unresolved"
-    return onboarding_guard.undispatched_disposition(reason) if undispatched else reason
+    if undispatched:
+        return onboarding_guard.undispatched_disposition(
+            reason,
+            application,
+            effect,
+            input_ref=input_ref,
+            action_id=claim.id if claim else None,
+        )
+    return reason
 
 
 def start_agreement(
@@ -381,6 +389,7 @@ class Decision:
     due_in: timedelta | None = None
     write: object = None
     source_wait: bool = False  # dy7.10.1: wait for absent source evidence in the one ledger, bounded and counted
+    wait_cause: str = ledger.TRANSIENT  # why it waits (owner decision 2026-12-18)
 
 
 def settle(claim, handler, decision: Decision) -> bool:
@@ -390,6 +399,7 @@ def settle(claim, handler, decision: Decision) -> bool:
             handler,
             reason=decision.reason,
             write=None if decision.write is None else lambda code: decision.write(),
+            cause=decision.wait_cause,
         )
     return ledger.finish(
         claim,
@@ -1252,6 +1262,14 @@ class DistributeAgreement(_ProviderStep):
                         reason,
                         refund=retry,
                         source_wait=retry,
+                        wait_cause=onboarding_guard.wait_cause(
+                            application,
+                            self.kind,
+                            input_ref=str(instance.public_id),
+                            action_id=claim.id,
+                        )
+                        if retry
+                        else ledger.TRANSIENT,
                     )
             if early is not None:
                 self._finish_attempt(plan.attempt_id, Out.NOT_SENT, early.reason)

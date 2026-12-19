@@ -194,6 +194,16 @@ overlapping, a root-owned directory and no hold marker. Verify the host's mounts
 ownership, publisher provenance and a scoped test receipt as in the README before
 choosing it.
 
+**History mode.** The readback's `CATALYST_ONBOARDING_HISTORY_MODE` is the mode the guard
+will run in: `seven_sources` (the default and the full policy) or `v2_records`, the owner's
+temporary mode that lets a V2-native case pass on V2's own records (decision
+`owner-2026-12-18-catalyst-temporary-v2-history-mode`). A configured `v2_records` whose last
+day has passed, or whose date or reference is unusable, reads as `seven_sources`. Evidence
+that approves the mode names `CATALYST_ONBOARDING_HISTORY_MODE: "v2_records"` in
+`activations_approved`; any other state of the mode differing from the evidence is
+`activation_differs_from_the_approved_set`. `catalyst_health` reports `onboarding_mode`
+(mode, last day, days remaining) and pages seven days before the last day and after a lapse.
+
 The activation fences are named in `config/release_readback.py` and judged against
 `activations_approved` (default: every automatic step off). A name the readback
 reports that this release does not know is a refusal. The ledger classification is

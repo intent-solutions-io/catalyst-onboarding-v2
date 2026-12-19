@@ -424,6 +424,7 @@ fi
             "modes": {
                 "CATALYST_AGREEMENT_COUNTERSIGN": "manual", "CATALYST_RELEASE_MODE": "owner",
                 "CATALYST_INTAKE_MODE": "invitation", "CATALYST_PROVISIONING_CREDENTIAL_MODE": "set_your_own",
+                "CATALYST_ONBOARDING_HISTORY_MODE": "seven_sources",
             },
             "pauses": 0, "restore_hold": False,
         }  # fmt: skip
@@ -870,6 +871,13 @@ FAULTS = {
         _readback(
             "readback-fence.json",
             lambda f: f["activations"].update(CATALYST_ROUTINE_ADVANCE_ACTIVATION=1),
+        ),
+    ),
+    "history_mode_approved_but_not_running": Fault(
+        "preflight",
+        "activation_differs_from_the_approved_set",
+        _evidence(
+            activations_approved={"CATALYST_ONBOARDING_HISTORY_MODE": "v2_records"}
         ),
     ),
     "unknown_fence_name": Fault(
@@ -1589,6 +1597,25 @@ def _signed_guarded_completion(w):
     )
 
 
+def _v2_records_guarded_completion(w):
+    """9kg.111.1: fail-closed with the owner's V2-records mode approved and running. The guard clears V2-native cases on
+    V2's own records, so guarded completions and evidence after the start are its own work: reported, not refused."""
+    w.evidence["activations_approved"] = {
+        "CATALYST_ONBOARDING_HISTORY_MODE": "v2_records"
+    }
+    w.change(
+        "readback-fence.json",
+        lambda f: f["modes"].update(CATALYST_ONBOARDING_HISTORY_MODE="v2_records"),
+    )
+
+    def cleared(e):
+        e["since"]["ledger"]["done"]["guarded"].update(send_verification=2)
+        e["since"]["evidence"]["outbound_message"]["guarded"]["send_verification"] = 2
+        e["since"]["evidence"]["journal"].update(sends={"exempt": 0, "guarded": 2})
+
+    w.change("readback-effects.serving.json", cleared)
+
+
 def _signed_guarded_evidence(w):
     """In signed mode every kind of guarded evidence is the guard's own work after a receipt: reported, not refused."""
     _signed_publication(w)
@@ -1709,6 +1736,7 @@ CONTROLS = {
     "accepted_uncertain_reconciliation": _accepted_uncertain,
     "allow_listed_anomaly": _allowed_anomaly,
     "signed_guarded_completion": _signed_guarded_completion,
+    "v2_records_guarded_completion_in_fail_closed": _v2_records_guarded_completion,
     "signed_guarded_effect_evidence": _signed_guarded_evidence,
     "fail_closed_evidence_that_is_allowed": _evidence_that_is_allowed,
     "approved_community_grant": _approved_community_grant,
