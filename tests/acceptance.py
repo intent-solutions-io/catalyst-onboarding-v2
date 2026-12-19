@@ -3887,6 +3887,17 @@ P6_SUPPORTING = {
         "test_link_reissue::test_9kg118_the_delivery_history_clause_needs_no_exemption_for_a_series_that_never_left",
         "test_link_reissue::test_9kg118_the_holds_the_series_bound_and_the_delivery_history_still_apply",
     ],
+    "a28.6 (assessment-rerun slice) Bob requeues an assessment whose latest run ended for a technical cause (an answer refused after its repair, or a provider failure) when that run's assessment_failed item is the case's only open item, through the existing requeue action as the agent, settling the item; at most two coordinator runs per snapshot, never past a pause, another item, a queued run or a refusal by enqueue_assessment, and a refused or capped run stays with staff": [
+        "test_assessment_rerun::test_a286_bob_requeues_an_invalid_output_run_settles_its_item_as_the_agent_and_the_rerun_can_succeed",
+        "test_assessment_rerun::test_a286_a_provider_failure_is_a_technical_cause_too",
+        "test_assessment_rerun::test_a286_the_bound_holds_and_the_third_failure_stays_with_staff",
+        "test_assessment_rerun::test_a286_a_refused_or_capped_run_is_not_a_technical_cause",
+        "test_assessment_rerun::test_a286_a_refused_run_is_not_a_technical_cause",
+        "test_assessment_rerun::test_a286_a_pause_or_another_open_item_leaves_the_case_alone",
+        "test_assessment_rerun::test_a286_a_queued_run_leaves_the_case_alone",
+        "test_assessment_rerun::test_a286_the_rerun_that_enqueue_refuses_is_the_outcome_and_nothing_is_settled",
+        "test_assessment_rerun::test_a286_the_dispatch_guards_discovery_accepts_the_rerun_under_the_read_only_source_role",
+    ],
 }
 
 # Cases with no pytest evidence of their own: shown only by a live script (026 section 16).
