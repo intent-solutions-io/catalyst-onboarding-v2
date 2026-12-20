@@ -936,6 +936,7 @@ ESTATES = {
     "routine": {"routine_advance"},
     "coordinator[proceed_without_claims]": {"proceed_without_claims"},
     "coordinator[requeue_missing_assessment]": {"requeue_missing_assessment"},
+    "coordinator[requeue_routine_advance]": {"requeue_routine_advance"},  # 9kg.124
     "service_reply": {"service_correspondence"},
     # dy7.11.2 fix pass: a requeued action is attested again (the observer's own due query and evidence).
     "retried_assessment": {"run_assessment"},

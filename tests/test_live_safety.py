@@ -1507,3 +1507,30 @@ def test_9kg124_the_health_report_and_the_release_readback_carry_the_part(
     assert (
         "model_use.model_use_approval_stale" in release_readback.serving()["anomalies"]
     )
+
+
+def test_9kg124_the_routine_requeue_reads_the_real_approval_of_both_clarification_purposes(
+    privileged_reset, settings, monkeypatch
+):
+    from assessments import coordinator
+
+    settings.CATALYST_ASSESSMENT_MODEL = LIVE
+    assert coordinator.routine_approvals_pass() is False  # never approved
+    record_approval(privileged_reset, purpose="clarification_draft")
+    assert coordinator.routine_approvals_pass() is False  # the check is still missing
+    record_approval(privileged_reset, purpose="clarification_check")
+    assert coordinator.routine_approvals_pass() is True
+    monkeypatch.setitem(
+        approval.FIELDS,
+        "clarification_check",
+        (*approval.FIELDS["clarification_check"], "draft.synthetic_extra"),
+    )
+    assert (
+        coordinator.routine_approvals_pass() is False
+    )  # stale for one purpose is enough
+    monkeypatch.undo()
+    settings.CATALYST_ASSESSMENT_MODEL = LIVE
+    revoke_row(privileged_reset, "clarification_draft")
+    assert coordinator.routine_approvals_pass() is False  # revoked
+    settings.CATALYST_ASSESSMENT_MODEL = "none"
+    assert coordinator.routine_approvals_pass() is False  # no live model named

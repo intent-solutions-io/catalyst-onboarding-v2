@@ -38,6 +38,14 @@ is not a cause: it has had its own 24-hour retry window (`workflow.provider_retr
 failure was an outage or a refused key, so it stays with staff, as do a refusal, a cap, an unapproved model use, an
 unexpected model behaviour and a handler defect.
 
+9kg.124: a case in `awaiting_decision` whose routine advance ("ask a question") ran out of attempts only because the owner's
+recorded model-use approval for the clarification draft or its check was stale or missing, whose only open item is that
+run's `routine_advance_failed`, and whose approvals now pass, is Bob's: `requeue_routine_advance` queues one further
+`routine_advance` row for the same run (once per run: `routine_requeue_due`) and settles the item as the agent. No model
+decision is made here; the row's own handler re-reads the case before anything is drafted or sent. The dispatch guard's
+discovery recomputes the same condition without the approval read (`approvals=False`): the source role cannot read the
+owner's approval records, and the approval is not what the receipt attests.
+
 Actions owned by sibling slices are reached through `CAPABILITIES`: a missing module is recorded as
 `capability_not_deployed` and changes nothing, so this loop works before those slices ship and uses them once they do.
 """
@@ -76,6 +84,8 @@ from correspondence.staff_items import (
 from workflow import ledger, standing_backfill
 from workflow.models import AutomationPause, PendingAction
 
+from . import approval
+
 logger = logging.getLogger(__name__)
 Status = PendingAction.Status
 
@@ -92,6 +102,17 @@ TECHNICAL = "technical_recovery"
 RERUN_LIMIT = 2  # a28.6: coordinator runs per snapshot, counting the first requeue; the third stays with staff
 RERUN_CASE_LIMIT = 4  # a28.6: coordinator reruns per application, whatever the snapshot; the fifth stays with staff
 RERUN_CAUSE = "invalid_output_after_repair"  # the one technical cause (a run's `invalid_output` ending)
+ROUTINE_REQUEUE = (
+    "requeue_routine_advance"  # 9kg.124: the coordinator action and its authority entry
+)
+ROUTINE_REQUEUE_CODE = "routine_requeue"  # its verdict
+ROUTINE_REQUEUE_EVENT = (
+    "routine_advance_requeued"  # the coordinator's own record of it, once per run
+)
+# The ledger reasons a routine row ends with when the draft or the check was refused for the owner's approval alone.
+ROUTINE_APPROVAL_CAUSES = frozenset(
+    f"self_caused:ModelUnavailable:{code}" for code in approval.APPROVAL_REFUSALS
+)
 RERUN_PREFIX = "assessment_rerun_"  # + the number of this rerun, so each rerun is its own verdict for the daily attempt
 # Verdict kinds: the first five mean the case has an owner; "none" means it has none.
 NEXT, QUEUED, WAITING, STAFF, TIER3, NONE = (
@@ -151,6 +172,7 @@ def classify(
     inspect_import_history=True,
     record_only=True,
     ignore_items=(),
+    approvals=True,
 ) -> Verdict:
     """Primary dispatch condition. Each mutation still enforces its domain prerequisites.
 
@@ -159,7 +181,10 @@ def classify(
     record-only action needs none, and they read under a role that cannot see correspondence.
 
     `ignore_items` (bbl.9) are item primary keys read as if they were not open: the question "would this case be owned
-    without its own hand-off?" that `resolve_own_items` asks."""
+    without its own hand-off?" that `resolve_own_items` asks.
+
+    `approvals=False` (9kg.124) leaves the owner's model-use approvals out of `routine_requeue_due`: the source-evidence
+    observers run under a role that cannot read them, and scope a receipt for the obligation, not for the approval."""
     return next(
         _conditions(
             application,
@@ -167,6 +192,7 @@ def classify(
             inspect_import_history=inspect_import_history,
             record_only=record_only,
             ignore_items=ignore_items,
+            approvals=approvals,
         ),
         Verdict(f"unowned_{application.stage}", NONE),
     )
@@ -353,8 +379,126 @@ def technical_rerun(application) -> int:
     return used + 1 if used < RERUN_LIMIT and asked < RERUN_CASE_LIMIT else 0
 
 
+def routine_approvals_pass() -> bool:
+    """9kg.124: whether the owner's recorded approvals for BOTH clarification purposes (the draft and its check) match the
+    terms this image computes now: `approval.require` for each, the check the pre-call makes. A pack the code refuses, a
+    model setting that names no live model, or any refusal reads as not passing."""
+    from .pack import PackRefused
+
+    for purpose in ("clarification_draft", "clarification_check"):
+        try:
+            approval.require(approval.Use.current(purpose))
+        except approval.NotApproved, PackRefused:
+            return False
+    return True
+
+
+def routine_requeue_due(application, *, approvals=True) -> str:
+    """9kg.124: the public id of the run whose routine advance this case is due to have queued once more, or "" when none
+    is. Due only when ALL hold:
+
+    - the case is a native one in `awaiting_decision` with a verified contact, not paused, no decision recorded, and the
+      routine advance acts (`CATALYST_ROUTINE_ADVANCE_ACTIVATION` at 2) with `requeue_routine_advance` not disabled
+      (`CATALYST_AGENT_DISABLED_ACTIONS`); read from settings alone;
+    - its latest run (of any status) is succeeded, and the one open item that counts is that run's
+      `routine_advance_failed` (dedupe key `routine:<run>`);
+    - the run's routine rows are all finished, none exists under the retry key (once per run: a missing record of it
+      still reads as used) and the latest ended DONE with a `last_error` in `ROUTINE_APPROVAL_CAUSES`;
+    - the run's own record agrees and holds nothing else: a `routine_hold_exhausted` event, every `routine_held` and
+      exhausted event with an approval cause (a provider failure, a budget stop, a policy hold or a refusal in any
+      attempt makes it a person's), no clarification sent or refused, no advance recorded, and no earlier
+      `routine_advance_requeued` event for the run;
+    - `approvals` (the default): both clarification approvals pass now (`routine_approvals_pass`). The dispatch guard's
+      discovery recomputes this under the read-only source role, which cannot read approval records, and passes False:
+      it attests the history of the obligation, not the owner's approval.
+
+    Reads only what the source role may read (ledger row `last_error`, events, item keys, run id and status), as
+    `technical_rerun` does. The caller holds the application lock when it acts."""
+    from .models import AssessmentRun, QualificationDecision
+
+    if (
+        application.stage != Stage.AWAITING_DECISION
+        or application.contact_verified_at is None
+        or int(getattr(settings, "CATALYST_ROUTINE_ADVANCE_ACTIVATION", 0) or 0) < 2
+        or ROUTINE_REQUEUE in getattr(settings, "CATALYST_AGENT_DISABLED_ACTIONS", ())
+        or application.first_generation_records.exists()
+    ):
+        return ""
+    if (
+        AutomationPause.objects.filter(
+            subject_type="application", subject_id=application.public_ref
+        ).exists()
+        or QualificationDecision.objects.filter(application=application).exists()
+    ):
+        return ""
+    latest = (
+        AssessmentRun.objects.filter(application=application)
+        .order_by("-id")
+        .values_list("public_id", "status")
+        .first()
+    )
+    if latest is None or latest[1] != AssessmentRun.Status.SUCCEEDED:
+        return ""
+    run = str(latest[0])
+    if list(_open_items(application).values_list("reason_code", "dedupe_key")) != [
+        ("routine_advance_failed", f"routine:{run}")
+    ]:
+        return ""
+    from . import routine
+
+    rows = PendingAction.objects.filter(
+        kind=routine.KIND,
+        subject_type="application",
+        subject_id=application.public_ref,
+        input_ref=run,
+    )
+    if (
+        rows.exclude(status__in=(Status.DONE, Status.FAILED, Status.CANCELLED)).exists()
+        or PendingAction.objects.filter(
+            idempotency_key=routine.requeue_key(run)
+        ).exists()
+    ):
+        return ""
+    last = rows.order_by("-id").values_list("status", "last_error").first()
+    if last is None or last[0] != Status.DONE or last[1] not in ROUTINE_APPROVAL_CAUSES:
+        return ""
+    events = application.events.filter(data__run=run)
+    if events.filter(
+        kind__in=(
+            ROUTINE_REQUEUE_EVENT,
+            "routine_clarification_sent",
+            "routine_clarification_refused",
+            "routine_advanced",
+            "routine_advance_refused",
+            "routine_model_refused",
+        )
+    ).exists():
+        return ""
+    exhausted = list(
+        events.filter(kind="routine_hold_exhausted").values_list(
+            "data__reason", flat=True
+        )
+    )
+    held = list(
+        events.filter(kind="routine_held").values_list("data__reason", flat=True)
+    )
+    if not exhausted or any(
+        reason not in ROUTINE_APPROVAL_CAUSES for reason in (*exhausted, *held)
+    ):
+        return ""
+    if approvals and not routine_approvals_pass():
+        return ""
+    return run
+
+
 def _conditions(
-    application, *, mail_down, inspect_import_history, record_only=True, ignore_items=()
+    application,
+    *,
+    mail_down,
+    inspect_import_history,
+    record_only=True,
+    ignore_items=(),
+    approvals=True,
 ):
     from .models import AssessmentRun
 
@@ -560,6 +704,17 @@ def _conditions(
                 action="requeue_missing_assessment",
                 detail={"items": ["assessment_failed"], "rerun": rerun},
             )
+    if (
+        stage == Stage.AWAITING_DECISION
+        and items == {"routine_advance_failed"}
+        and routine_requeue_due(application, approvals=approvals)
+    ):
+        yield Verdict(
+            ROUTINE_REQUEUE_CODE,
+            NEXT,
+            action=ROUTINE_REQUEUE,
+            detail={"items": ["routine_advance_failed"]},
+        )
     if remaining:
         yield Verdict(remaining[0], STAFF, detail={"items": remaining})
     if items and verification:
@@ -640,6 +795,42 @@ def _requeue_assessment(application) -> str:
             actor_ref=ACTOR,
             data={"run": str(run.public_id), "rerun": rerun},
         )
+    return "queued"
+
+
+def _requeue_routine_advance(application) -> str:
+    """9kg.124: queue the run's one further `routine_advance` row and settle the exhausted item as the agent. Re-reads the
+    condition under the application lock (`routine_requeue_due`, approvals included) and decides nothing about the
+    applicant: the row's handler re-reads the case, its caps and its pause before anything is drafted or sent."""
+    from . import routine
+    from .models import AssessmentRun
+
+    run = routine_requeue_due(application)
+    if not run:
+        return "no_longer_due"
+    action, created = routine.requeue(
+        AssessmentRun.objects.select_related("application").get(
+            application=application, public_id=run
+        )
+    )
+    if not created:
+        return "already_requeued"
+    for item in _open_items(application).filter(
+        reason_code="routine_advance_failed", dedupe_key=f"routine:{run}"
+    ):
+        resolve_item(
+            item,
+            code="routine_requeued",
+            actor_ref=ACTOR,
+            actor_type=ApplicationEvent.ActorType.AGENT,
+        )
+    ApplicationEvent.objects.create(
+        application=application,
+        kind=ROUTINE_REQUEUE_EVENT,
+        actor_type=ApplicationEvent.ActorType.AGENT,
+        actor_ref=ACTOR,
+        data={"run": run, "pending_action_id": action.pk},
+    )
     return "queued"
 
 
@@ -816,6 +1007,7 @@ RECORD_ONLY = {"reown_reply": _reown_reply}
 CAPABILITIES = {
     "requeue_missing_assessment": _requeue_assessment,
     "proceed_without_claims": _proceed_without_claims,  # 9kg.105
+    ROUTINE_REQUEUE: _requeue_routine_advance,  # 9kg.124
     "continue_imported_assessment": _continue_imported,  # slice D (#222)
     "reprepare_legacy_review": lambda application: (
         "capability_not_deployed"
@@ -825,6 +1017,7 @@ CAPABILITIES = {
 AUTHORITY_FOR = {
     "requeue_missing_assessment": "requeue_missing_assessment",
     "proceed_without_claims": "proceed_without_claims",
+    ROUTINE_REQUEUE: ROUTINE_REQUEUE,
     "continue_imported_assessment": "routine_admit",
     "reprepare_legacy_review": "reprepare_legacy_review",
     "reown_reply": "reown_reply",

@@ -248,7 +248,23 @@ def routine_evidence(action, application):
         application=application, public_id=UUID(action.input_ref)
     )
     _single_action(action, sources.ROUTINE)
-    require(action.idempotency_key == f"{sources.ROUTINE}:{run.public_id}")
+    key = f"{sources.ROUTINE}:{run.public_id}"
+    if action.idempotency_key != key:
+        # 9kg.124: the one further row the coordinator queues for a run (`routine.requeue`), under its own key, and only
+        # after the coordinator recorded it and with no clarification yet sent or refused for the run.
+        require(action.idempotency_key == f"{key}:retry1")
+        require(
+            application.events.filter(
+                kind="routine_advance_requeued", data__run=str(run.public_id)
+            ).exists()
+            and not application.events.filter(
+                kind__in=(
+                    "routine_clarification_sent",
+                    "routine_clarification_refused",
+                ),
+                data__run=str(run.public_id),
+            ).exists()
+        )
     require(application.stage == Stage.AWAITING_DECISION)
     _verified(application)
     require(run.status == AssessmentRun.Status.SUCCEEDED)
@@ -268,7 +284,9 @@ def coordinator_evidence(action, application, effect):
     """The coordinator's verdict for this case, recomputed in this snapshot.
 
     `classify` only reads: it is the coordinator's own primary dispatch condition, and the
-    snapshot is READ ONLY. Only the two pre-decision actions are ever discovered.
+    snapshot is READ ONLY. Only the two pre-decision actions and the routine-advance requeue
+    (9kg.124, an awaiting_decision case) are ever discovered. The requeue's owner-approval read is
+    left out (`approvals=False`): this role cannot read it and the receipt attests the obligation.
     """
     from assessments import coordinator
 
@@ -280,7 +298,7 @@ def coordinator_evidence(action, application, effect):
             f"{coordinator.KIND}:{application.public_ref}:"
         )
     )
-    verdict = coordinator.classify(application, record_only=False)
+    verdict = coordinator.classify(application, record_only=False, approvals=False)
     require(verdict.kind == coordinator.NEXT and verdict.action == effect)
     _verified(application)
     items = set(blocking_items(application).values_list("reason_code", flat=True))
@@ -300,6 +318,12 @@ def coordinator_evidence(action, application, effect):
             not AssessmentRun.objects.filter(
                 application=application, status__in=("queued", "reserved")
             ).exists()
+        )
+    elif effect == coordinator.ROUTINE_REQUEUE:
+        require(
+            application.stage == Stage.AWAITING_DECISION
+            and items == {"routine_advance_failed"}
+            and coordinator.routine_requeue_due(application, approvals=False)
         )
     else:
         require(

@@ -14,9 +14,9 @@ import pytest
 from django.db import transaction
 from django.db.models.functions import Now
 
-from assessments import coordinator, runs
-from assessments.models import AssessmentRun
-from correspondence.models import StaffItem
+from assessments import agent, approval, coordinator, runs
+from assessments.models import AssessmentInvocation, AssessmentRun
+from correspondence.models import Question, StaffItem
 from correspondence.staff_items import open_item
 from tests.test_assessment import (  # noqa: F401  (fixtures and helpers)
     a,
@@ -26,10 +26,12 @@ from tests.test_assessment import (  # noqa: F401  (fixtures and helpers)
     scripted,
     valid,
 )
+from tests.test_clarification import c  # noqa: F401  (fixture)
 from tests.test_coordinator import run_coordinator
 from tests.test_evidence import collect, ev, url  # noqa: F401
 from tests.test_inbound import tls  # noqa: F401
 from tests.test_outbound import p2, run_worker  # noqa: F401
+from tests.test_routine_advance import DRAFT, PASS, ask, events, r  # noqa: F401  (fixture and helpers)
 from tests.test_source_role import source_grants  # noqa: F401  (fixture)
 from workflow.models import AutomationPause, PendingAction
 
@@ -399,3 +401,468 @@ def test_a286_the_dispatch_guards_discovery_accepts_the_rerun_under_the_read_onl
         ).update(status="resolved"),
     )
     assert source_grants.denied == []
+
+
+# --- 9kg.124: Bob requeues a routine advance exhausted only by a model-use approval refusal ----------------------------
+#
+# Production, 2026-12-19: a release changed two purposes' field lists, their recorded approvals went stale, and every
+# "ask a question" outcome was held with `self_caused:ModelUnavailable:model_use_approval_stale` until the owner
+# re-approved; one case used up its attempts (`routine_hold_exhausted`, an open `routine_advance_failed` item) and
+# nothing re-queued it. The scripted model plays the draft and the check; the approval gate is the real
+# `agent.build_model` wrapped so that it refuses the two clarification purposes while the test says the owner has not yet
+# approved, and `approval.require` (the coordinator's own read) answers the same way.
+
+REQUEUE = "requeue_routine_advance"
+STALE = "model_use_approval_stale"
+
+
+@pytest.fixture
+def gate(monkeypatch):
+    """What the owner has recorded: `gate["refuse"]` is the reason code the clarification purposes are refused with, or
+    None once the owner approved. It governs both the worker's pre-call and the coordinator's own read."""
+    state = {"refuse": STALE, "raise": None}
+    real_build = agent.build_model
+
+    def build(use=None):
+        if use is not None and use.purpose in (
+            "clarification_draft",
+            "clarification_check",
+        ):
+            if state["raise"] is not None:
+                raise state["raise"]
+            if state["refuse"]:
+                raise agent.ModelUnavailable(state["refuse"])
+        return real_build(use)
+
+    def require(use):
+        if state["refuse"]:
+            raise approval.NotApproved(state["refuse"])
+
+    monkeypatch.setattr(agent, "build_model", build)
+    monkeypatch.setattr(approval, "require", require)
+    return state
+
+
+def routine_rows(run):
+    return PendingAction.objects.filter(
+        kind="routine_advance", input_ref=str(run.public_id)
+    ).order_by("id")
+
+
+def drain():
+    for _ in range(3):
+        run_worker()
+
+
+def exhausted(r, monkeypatch, gate, *outputs):
+    """The production shape: the case's routine advance asked a question, every attempt was refused for the approval, the
+    row is done and the case waits with its `routine_advance_failed` item."""
+    app, run, _ = assessed(r, monkeypatch, ask(), *outputs)
+    drain()
+    app.refresh_from_db()
+    (row,) = routine_rows(run)
+    assert (row.status, row.last_error) == (
+        "done",
+        f"self_caused:ModelUnavailable:{STALE}",
+    )
+    assert row.attempts == row.max_attempts == 2
+    assert (app.stage, open_items(app, "routine_advance_failed")) == (
+        "awaiting_decision",
+        1,
+    )
+    assert events(app, "routine_hold_exhausted")
+    return app, run
+
+
+def owner_approved(gate):
+    gate["refuse"] = None
+
+
+def test_9kg124_the_production_shape_is_requeued_once_and_the_new_row_sends_the_round(
+    r, runtime_agent, monkeypatch, gate
+):
+    app, run = exhausted(r, monkeypatch, gate)
+    owner_approved(gate)
+    verdict = coordinator.classify(app)
+    assert (verdict.code, verdict.kind, verdict.action) == (
+        "routine_requeue",
+        coordinator.NEXT,
+        REQUEUE,
+    )
+    seen = scripted(
+        monkeypatch, DRAFT, PASS
+    )  # the model plays the draft and the check next
+    coordinate(app)
+    first, second = routine_rows(run)
+    assert second.idempotency_key == f"routine_advance:{run.public_id}:retry1"
+    assert (second.status, second.input_ref, second.max_attempts) == (
+        "queued",
+        str(run.public_id),
+        first.max_attempts,
+    )
+    item = StaffItem.objects.get(application=app, reason_code="routine_advance_failed")
+    assert (
+        item.status == "resolved"
+        and item.resolution.resolution_code == "routine_requeued"
+    )
+    settled = app.events.get(
+        kind="staff_item_resolved", data__resolution="routine_requeued"
+    )
+    assert (settled.actor_ref, settled.actor_type) == (coordinator.ACTOR, "agent")
+    recorded = app.events.get(kind="routine_advance_requeued")
+    assert (recorded.actor_ref, recorded.actor_type, recorded.data["run"]) == (
+        coordinator.ACTOR,
+        "agent",
+        str(run.public_id),
+    )
+    acted = app.events.get(kind=coordinator.EVENT)
+    assert (
+        acted.data["classification"],
+        acted.data["action"],
+        acted.data["outcome"],
+    ) == (
+        "routine_requeue",
+        REQUEUE,
+        "queued",
+    )
+    assert coordinator.classify(app).code == "work_queued"
+    drain()
+    app.refresh_from_db()
+    second.refresh_from_db()
+    assert second.status == "done" and second.attempts == 1 and seen["calls"] == 2
+    assert app.stage == "awaiting_answers"
+    assert len(events(app, "routine_clarification_sent")) == 1
+    assert (
+        Question.objects.filter(application=app, approval_state="approved").count() == 1
+    )
+    # the invocations of both rows are distinct attempts of the run: nothing collided, nothing was dropped
+    attempts = list(
+        AssessmentInvocation.objects.filter(run=run, attempt__gte=1000)
+        .order_by("attempt")
+        .values_list("attempt", flat=True)
+    )
+    assert len(attempts) == 6 and len(set(attempts)) == 6
+    assert attempts[:4] == [
+        1011,
+        1012,
+        1021,
+        1022,
+    ]  # the first row's numbers are as they always were
+    assert coordinator.classify(app).code != "routine_requeue"
+
+
+def test_9kg124_a_second_row_cannot_send_a_second_round_for_a_run_that_sent_one(
+    r, runtime_agent, monkeypatch, gate
+):
+    app, run = exhausted(r, monkeypatch, gate)
+    owner_approved(gate)
+    scripted(monkeypatch, DRAFT, PASS)
+    coordinate(app)
+    drain()
+    app.refresh_from_db()
+    assert (
+        app.stage == "awaiting_answers"
+        and len(events(app, "routine_clarification_sent")) == 1
+    )
+    from workflow.models import PendingAction as Row
+
+    again = Row.objects.create(
+        kind="routine_advance",
+        subject_type="application",
+        subject_id=app.public_ref,
+        input_ref=str(run.public_id),
+        idempotency_key=f"routine_advance:{run.public_id}:synthetic-extra",
+        max_attempts=2,
+    )
+    drain()
+    again.refresh_from_db()
+    assert (again.status, again.last_error) == ("done", "superseded")
+    assert len(events(app, "routine_clarification_sent")) == 1
+    assert (
+        Question.objects.filter(application=app, approval_state="approved").count() == 1
+    )
+
+
+@pytest.mark.parametrize("code", [STALE, "model_use_not_approved"])
+def test_9kg124_an_approval_that_still_refuses_requeues_nothing(
+    r, runtime_agent, monkeypatch, gate, code
+):
+    app, run = exhausted(r, monkeypatch, gate)
+    gate["refuse"] = code
+    assert coordinator.routine_requeue_due(app) == ""
+    assert coordinator.classify(app).kind == coordinator.STAFF
+    coordinate(app)
+    assert routine_rows(run).count() == 1
+    assert open_items(app, "routine_advance_failed") == 1
+    assert not app.events.filter(kind="routine_advance_requeued").exists()
+    owner_approved(gate)
+    assert coordinator.routine_requeue_due(app) == str(run.public_id)
+
+
+def test_9kg124_the_approval_read_is_the_real_check_of_both_clarification_purposes(
+    r, runtime_agent, monkeypatch, gate
+):
+    app, run = exhausted(r, monkeypatch, gate)
+    owner_approved(gate)
+    seen = []
+
+    def require(use):
+        seen.append(use.purpose)
+        if use.purpose == "clarification_check":
+            raise approval.NotApproved("model_use_not_approved")
+
+    monkeypatch.setattr(approval, "require", require)
+    # the draft passes and its check refuses: one purpose is not enough
+    assert coordinator.routine_requeue_due(app) == ""
+    assert seen == ["clarification_draft", "clarification_check"]
+    monkeypatch.setattr(approval, "require", lambda use: seen.append(use.purpose))
+    assert coordinator.routine_requeue_due(app) == str(run.public_id)
+
+
+def test_9kg124_another_open_item_leaves_the_case_with_staff(
+    r, runtime_agent, monkeypatch, gate
+):
+    app, run = exhausted(r, monkeypatch, gate)
+    owner_approved(gate)
+    open_item("identity_conflict", "synthetic-9kg124", application=app)
+    assert coordinator.routine_requeue_due(app) == ""
+    assert coordinator.classify(app).code != "routine_requeue"
+    coordinate(app)
+    assert routine_rows(run).count() == 1
+
+
+def test_9kg124_an_item_of_another_run_or_key_is_not_the_runs_own(
+    r, runtime_agent, monkeypatch, gate
+):
+    app, run = exhausted(r, monkeypatch, gate)
+    owner_approved(gate)
+    r.committed.connect("owner", autocommit=True).execute(
+        "UPDATE correspondence_staffitem SET dedupe_key = %s WHERE application_id = %s",
+        ["routine:00000000-0000-0000-0000-000000000000", app.pk],
+    )  # test setup: the application role may only change an item's status
+    assert coordinator.routine_requeue_due(app) == ""
+
+
+@pytest.mark.parametrize(
+    "cause",
+    [
+        "provider",
+        "budget",
+        "model_refused",
+    ],
+)
+def test_9kg124_an_exhausted_hold_with_another_cause_stays_with_staff(
+    r, runtime_agent, monkeypatch, gate, cause
+):
+    gate["refuse"] = None
+    if cause == "provider":
+        app, run, _ = assessed(r, monkeypatch, ask(), OSError("synthetic 503"))
+    else:
+        gate["raise"] = (
+            agent.BudgetStop("usage_limit_exceeded")
+            if cause == "budget"
+            else agent.ModelRefused(1)
+        )
+        app, run, _ = assessed(r, monkeypatch, ask())
+    drain()
+    app.refresh_from_db()
+    (row,) = routine_rows(run)
+    assert row.status == "done" and not row.last_error.endswith(STALE)
+    assert (app.stage, open_items(app, "routine_advance_failed")) == (
+        "awaiting_decision",
+        1,
+    )
+    gate["raise"] = None
+    assert coordinator.routine_requeue_due(app) == ""
+    coordinate(app)
+    assert routine_rows(run).count() == 1
+
+
+def test_9kg124_one_attempt_refused_for_another_reason_keeps_the_case_with_staff(
+    r, runtime_agent, monkeypatch, settings, gate
+):
+    """The last attempt ended with the approval refusal, but an earlier one was a provider failure: not exhausted by the
+    approval alone, whatever the row's own last reason says."""
+    settings.CATALYST_ROUTINE_RETRY_AFTER_SECONDS = 3600
+    gate["refuse"] = None
+    gate["raise"] = agent.ProviderError("synthetic_timeout")
+    app, run, _ = assessed(r, monkeypatch, ask())
+    (row,) = routine_rows(run)
+    assert (row.status, row.attempts) == ("queued", 1)
+    gate["raise"], gate["refuse"] = None, STALE
+    PendingAction.objects.filter(pk=row.pk).update(due_at=Now())
+    drain()
+    row.refresh_from_db()
+    assert (row.status, row.last_error) == (
+        "done",
+        f"self_caused:ModelUnavailable:{STALE}",
+    )
+    assert [e["reason"] for e in events(app, "routine_held")] == [
+        "self_caused:ProviderError:synthetic_timeout"
+    ]
+    owner_approved(gate)
+    assert open_items(app, "routine_advance_failed") == 1
+    assert coordinator.routine_requeue_due(app) == ""
+
+
+def test_9kg124_it_is_requeued_at_most_once_for_a_run(
+    r, runtime_agent, monkeypatch, gate
+):
+    app, run = exhausted(r, monkeypatch, gate)
+    owner_approved(gate)
+    coordinate(app)
+    assert routine_rows(run).count() == 2
+    gate["refuse"] = (
+        STALE  # the owner's approval lapses again; the new row is exhausted too
+    )
+    drain()
+    app.refresh_from_db()
+    assert open_items(app, "routine_advance_failed") == 1  # the item is open again
+    assert routine_rows(run).filter(status="done").count() == 2
+    owner_approved(gate)
+    assert coordinator.routine_requeue_due(app) == ""
+    assert coordinator.classify(app).kind == coordinator.STAFF
+    coordinate(app)
+    assert routine_rows(run).count() == 2
+
+
+def test_9kg124_a_requeue_row_without_the_coordinators_record_still_counts_as_used(
+    r, runtime_agent, monkeypatch, gate
+):
+    app, run = exhausted(r, monkeypatch, gate)
+    owner_approved(gate)
+    assert coordinator.routine_requeue_due(app) == str(run.public_id)
+    PendingAction.objects.create(
+        kind="routine_advance",
+        subject_type="application",
+        subject_id=app.public_ref,
+        input_ref=str(run.public_id),
+        idempotency_key=f"routine_advance:{run.public_id}:retry1",
+        status="done",
+        max_attempts=2,
+    )
+    assert not app.events.filter(kind="routine_advance_requeued").exists()
+    assert coordinator.routine_requeue_due(app) == ""
+
+
+def test_9kg124_the_coordinators_record_without_a_requeue_row_still_counts_as_used(
+    r, runtime_agent, monkeypatch, gate
+):
+    app, run = exhausted(r, monkeypatch, gate)
+    owner_approved(gate)
+    assert coordinator.routine_requeue_due(app) == str(run.public_id)
+    app.events.create(
+        kind="routine_advance_requeued",
+        actor_type="agent",
+        actor_ref=coordinator.ACTOR,
+        data={"run": str(run.public_id)},
+    )
+    assert coordinator.routine_requeue_due(app) == ""
+    coordinate(app)
+    assert routine_rows(run).count() == 1
+
+
+def test_9kg124_a_paused_case_is_left_alone(r, runtime_agent, monkeypatch, gate):
+    app, run = exhausted(r, monkeypatch, gate)
+    owner_approved(gate)
+    AutomationPause.objects.create(
+        subject_type="application",
+        subject_id=app.public_ref,
+        reason="synthetic pause",
+        actor_ref="user:1",
+    )
+    assert coordinator.routine_requeue_due(app) == ""
+    assert coordinator.classify(app).code == "paused"
+    coordinate(app)
+    assert (
+        routine_rows(run).count() == 1
+        and open_items(app, "routine_advance_failed") == 1
+    )
+
+
+def test_9kg124_it_does_not_act_below_level_two_or_when_the_action_is_disabled(
+    r, runtime_agent, monkeypatch, settings, gate
+):
+    app, run = exhausted(r, monkeypatch, gate)
+    owner_approved(gate)
+    assert coordinator.routine_requeue_due(app) == str(run.public_id)
+    settings.CATALYST_ROUTINE_ADVANCE_ACTIVATION = 1
+    assert coordinator.routine_requeue_due(app) == ""
+    coordinate(app)
+    assert routine_rows(run).count() == 1
+    settings.CATALYST_ROUTINE_ADVANCE_ACTIVATION = 2
+    settings.CATALYST_AGENT_DISABLED_ACTIONS = (REQUEUE,)
+    assert coordinator.routine_requeue_due(app) == ""
+    coordinate(app)
+    assert routine_rows(run).count() == 1
+    assert not StaffItem.objects.filter(
+        application=app, reason_code__startswith="agent_"
+    ).exists()  # a deny-listed action is silent: nothing escalates
+    settings.CATALYST_AGENT_DISABLED_ACTIONS = ()
+    assert coordinator.routine_requeue_due(app) == str(run.public_id)
+
+
+def test_9kg124_a_live_row_or_a_round_already_sent_for_the_run_is_not_due(
+    r, runtime_agent, monkeypatch, gate
+):
+    app, run = exhausted(r, monkeypatch, gate)
+    owner_approved(gate)
+    row = routine_rows(run).get()
+    PendingAction.objects.filter(pk=row.pk).update(status="queued")
+    assert coordinator.routine_requeue_due(app) == ""  # not finished
+    PendingAction.objects.filter(pk=row.pk).update(status="done")
+    assert coordinator.routine_requeue_due(app) == str(run.public_id)
+    app.events.create(
+        kind="routine_clarification_sent",
+        actor_type="system",
+        actor_ref="policy:routine_advance:v3",
+        data={"run": str(run.public_id)},
+    )
+    assert coordinator.routine_requeue_due(app) == ""
+
+
+def test_9kg124_the_requeue_is_discovered_and_the_new_row_attested_under_the_read_only_source_role(
+    r, runtime_agent, monkeypatch, gate, source_grants
+):
+    from tests.test_onboarding_outcomes import _Journey
+
+    app, run = exhausted(r, monkeypatch, gate)
+    owner_approved(gate)
+    assert coordinator.queue(app)
+    action = PendingAction.objects.get(
+        kind=coordinator.KIND, subject_id=app.public_ref, status="queued"
+    )
+    j = _Journey(r, monkeypatch, action)
+    assert j.request["effect"] == REQUEUE and j.request["input"] == ""
+    j.accepted()  # under the source role: no approval record, no column it cannot read is asked for
+    j.common_refusals()
+    j.refused_while(
+        lambda: open_item("identity_conflict", "synthetic-discovery", application=app),
+        lambda: StaffItem.objects.filter(
+            application=app, dedupe_key="synthetic-discovery"
+        ).update(status="resolved"),
+    )
+    coordinate(app)  # the claimed coordinator row queues the further row
+    retry = routine_rows(run).get(
+        idempotency_key=f"routine_advance:{run.public_id}:retry1"
+    )
+    k = _Journey(r, monkeypatch, retry)
+    assert k.request["effect"] == "routine_advance"
+    assert k.accepted()["run"] == str(run.public_id)
+    k.common_refusals()
+    # a key that is neither the run's own nor its one further row is not discovered
+    k.refused_while(
+        lambda: k.sql(
+            "UPDATE workflow_pendingaction SET idempotency_key = %s WHERE id = %s",
+            f"routine_advance:{run.public_id}:retry2",
+            retry.pk,
+        ),
+        lambda: k.sql(
+            "UPDATE workflow_pendingaction SET idempotency_key = %s WHERE id = %s",
+            retry.idempotency_key,
+            retry.pk,
+        ),
+    )
+    from tests.test_source_role import _estate
+
+    _estate("coordinator[requeue_routine_advance]", source_grants)
