@@ -644,12 +644,14 @@ with the identity producer, so the pair costs one 20-second slot, not two: 12 + 
 seconds) runs `manage.py catalyst_onboarding_capture correspondence` as `catalyst-cust-correspondence` and as the
 SELECT-only `catalyst_capture_correspondence` login (provisioned from `capture_correspondence_password`; workflow
 migration 0013 grants it exactly the columns its projection reads, never a message body, and fails if the role is
-missing). It writes only `/srv/catalyst/onboarding-capture/correspondence/{pins,captures}`, sends and resends nothing, opens
+missing; its read of the event `data` column is a recorded, bounded exception). It writes only `/srv/catalyst/onboarding-capture/correspondence/{pins,captures}`, sends and resends nothing, opens
 no mailbox connection and marks nothing; an erased subject is refused and a withdrawn one, or one with a response
 outstanding, is captured as suppression. It reads one supplier document in
 `/srv/catalyst/onboarding-capture/correspondence/inputs`: `sent_listing.json`, the service mailbox's complete Sent-folder
 listing as digests (a `message` digest of each Message-ID key, a `recipient` digest of each To address and the server's
-`date`), with `version`, `kind`, `observed_at`, `complete`, `count` and two canaries (the identity producer's address
+`date`; every Sent mail is listed, the To header only, at most 8 MiB, and a mail with no usable Message-ID is listed with
+an `unkeyed` message digest and so holds as an unmatched Sent entry), with `version`, `kind`, `observed_at`, `complete`,
+`count` and two canaries (the identity producer's address
 canary and a Message-ID canary that proves the supplier's normalization). The contract, the frozen Message-ID
 normalization and the 180-second freshness bound (the pin's own life) are the module docstring of
 `workflow/onboarding_correspondence_capture.py`. The supplier is a third identity (`inputs_uid`), owns the `inputs`

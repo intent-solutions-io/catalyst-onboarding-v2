@@ -51,6 +51,7 @@ from workflow import ledger, onboarding_guard
 from workflow.models import AutomationPause, PendingAction
 
 from . import adapter, core, reveal
+from . import credential_history as history
 from .handlers import _Action
 from .models import LIVE_SETUP, CredentialSetup, ProvisioningRequest
 
@@ -69,19 +70,22 @@ ONE_TIME_LINK = "one_time_link"
 WELCOME_TEMPLATE = "provisioning_welcome"
 ITEM_SETUP = "provisioning_setup_needs_staff"
 # bbl.14.5: the history of a link series that a supervised reissue may follow (see `reissuable_link_series`).
-REISSUED = "provisioning_link_reissued"
-REVEAL_FAILED = "provisioning_password_reveal_failed"
+# The names live in `credential_history` (dy7.9.7), which holds the rule the correspondence capture shares.
+REISSUED = history.REISSUED
+REVEAL_FAILED = history.REVEAL_FAILED
 EXPIRED_UNOPENED = "expired_unopened"
-LOST_REVEAL = "lost_reveal"
-DECRYPT_FAILED = "reveal_decrypt_failed"
+LOST_REVEAL = history.LOST_REVEAL
+DECRYPT_FAILED = history.DECRYPT_FAILED
 # 9kg.118: a link round cancelled before any provider call because no link welcome template was approved.
 REFUSED_EVENT = "provisioning_welcome_password_refused"
 NO_LINK_TEMPLATE = "no_approved_link_welcome_template"
 # The only actor that may record a lost-reveal reissue: the owner command's own pair (`provisioning.link_reissue`).
-LINK_REISSUE_ACTOR = "owner_command:provisioning_link_reissue"
+LINK_REISSUE_ACTOR = history.LINK_REISSUE_ACTOR
 # The reveal failures a new round recovers. `reveal_key_unavailable` is not one: a new round could not seal either, so
 # the custody key must be restored first.
-DECRYPT_FAILURES = (reveal.FAILED, reveal.INVALID, reveal.TOKEN)
+DECRYPT_FAILURES = (
+    history.DECRYPT_FAILURES
+)  # a test holds these equal to reveal.FAILED, INVALID and TOKEN
 ITEM_ACTIVATION = "provisioning_activation_blocked"
 REVEAL_EFFECT = "provision_reveal_password"  # the onboarding guard's name for the reveal (an EXEMPT effect, not a ledger kind)
 SUBJECT = "Set the password for your new mailbox"
@@ -137,22 +141,39 @@ def recipient_problem(application, setup) -> str:
     return ""
 
 
-def _link_recovery_recorded(application, key, code: str) -> bool:
-    """The owner command's own record that it reissued after the link series `key` ended this way: an event written with
-    this command's own actor pair, `provisioning_link_reissue` with actor type system (never staff, Bob, an applicant or
-    another owner command's pair), and an approval reference (a recorded label; see `provisioning.link_reissue`)."""
-    from applications.models import ApplicationEvent
+def _setup_rows(application):
+    """The case's credential series as the plain rows `credential_history` reads."""
+    return [
+        {
+            "pk": pk,
+            "request": str(request),
+            "series": series,
+            "state": state,
+            "token": token != "",
+            "attempts": attempts,
+            "mode": mode,
+            "revealed": revealed is not None,
+        }
+        for pk, request, series, state, token, attempts, mode, revealed in CredentialSetup.objects.filter(
+            request__application=application
+        ).values_list(
+            "pk",
+            "request__public_id",
+            "series",
+            "state",
+            "token_sha256",
+            "set_attempts",
+            "mode",
+            "revealed_at",
+        )
+    ]
 
-    return any(
-        isinstance(facts, dict) and facts.get("approval_ref")
-        for facts in application.events.filter(
-            kind=REISSUED,
-            actor_type=ApplicationEvent.ActorType.SYSTEM,
-            actor_ref=LINK_REISSUE_ACTOR,
-            data__request=key[0],
-            data__series=key[1],
-            data__code=code,
-        ).values_list("data", flat=True)
+
+def _history_events(application):
+    return list(
+        application.events.filter(kind__in=history.KINDS).values_list(
+            "kind", "data", "actor_type", "actor_ref"
+        )
     )
 
 
@@ -162,40 +183,16 @@ def reissuable_link_series(application) -> dict[tuple[str, int], int]:
 
     - (a) it expired unopened: `expired`, `revealed_at` NULL and its `provisioning_setup_expired` event;
     - (b) its reveal committed but the response was lost: `completed` with `revealed_at` set, and only after the owner
-      command recorded a reissue for it with an approval reference (`_link_recovery_recorded`), on the member's request;
+      command recorded a reissue for it with an approval reference, on the member's request;
     - (c) it was closed because its sealed password could not be opened: `superseded` with `revealed_at` NULL, a
       `provisioning_password_reveal_failed` event and the `reveal_decrypt_failed` supersede the owner command writes.
 
     Nothing else is relaxed: every other series, and every other event, still counts as delivered or unresolved
-    (December 6 owner decision: a missing receipt never establishes absence)."""
-    found: dict[tuple[str, int], int] = {}
-    for row in CredentialSetup.objects.filter(
-        request__application=application, mode=ONE_TIME_LINK
-    ).select_related("request"):
-        key = (str(row.request.public_id), row.series)
-        facts = {"data__request": key[0], "data__series": key[1]}
-        if row.state == "expired" and row.revealed_at is None:
-            ok = application.events.filter(
-                kind="provisioning_setup_expired", **facts
-            ).exists()
-        elif row.state == "superseded" and row.revealed_at is None:
-            ok = (
-                application.events.filter(
-                    kind="provisioning_setup_superseded",
-                    data__code=DECRYPT_FAILED,
-                    **facts,
-                ).exists()
-                and application.events.filter(
-                    kind=REVEAL_FAILED, data__code__in=DECRYPT_FAILURES, **facts
-                ).exists()
-            )
-        elif row.state == "completed" and row.revealed_at is not None:
-            ok = _link_recovery_recorded(application, key, LOST_REVEAL)
-        else:
-            ok = False
-        if ok:
-            found[key] = row.pk
-    return found
+    (December 6 owner decision: a missing receipt never establishes absence). The rule is
+    `credential_history.recoverable_link_series`, over this case's rows."""
+    return history.recoverable_link_series(
+        _setup_rows(application), _history_events(application)
+    )
 
 
 def cancelled_for_missing_template(request, setup) -> bool:
@@ -285,84 +282,20 @@ def delivery_history_problem(application, setup=None, *, for_redemption=False):
     longer count, so a supervised reissue can open the next series. Without that, an unopened link would strand the
     member behind this guard.
     """
-    recoverable = reissuable_link_series(application)
-    accepted = application.events.filter(
-        kind__in=(
-            "provisioning_welcome_password_sent",
-            "provisioning_setup_invited",
-            "provisioning_setup_completed",
-        )
+    rows, events = _setup_rows(application), _history_events(application)
+    recoverable = history.recoverable_link_series(rows, events)
+    # The rule is `credential_history.history_problem`, shared with the correspondence capture (dy7.9.7).
+    return history.history_problem(
+        rows,
+        events,
+        recoverable,
+        current=(
+            None
+            if setup is None
+            else (setup.pk, str(setup.request.public_id), setup.series)
+        ),
+        for_redemption=for_redemption,
     )
-    for request_ref, series in recoverable:
-        accepted = accepted.exclude(
-            kind="provisioning_welcome_password_sent",
-            data__request=request_ref,
-            data__series=series,
-        )
-    if for_redemption:
-        accepted = accepted.exclude(
-            kind="provisioning_setup_invited",
-            data__request=str(setup.request.public_id),
-            data__series=setup.series,
-        )
-    if accepted.exists():
-        return "onboarding_credential_already_delivered"
-
-    earlier = CredentialSetup.objects.filter(request__application=application).exclude(
-        pk__in=recoverable.values()
-    )
-    if setup is not None:
-        earlier = earlier.exclude(pk=setup.pk)
-    if (
-        earlier.exclude(token_sha256="").exists()
-        or earlier.filter(state="cancelled", set_attempts__gt=0).exists()
-        or earlier.filter(
-            state__in=(
-                "invited",
-                "presented",
-                "expired",
-                "completed",
-                "invitation_uncertain",
-                "set_uncertain",
-                "invitation_sending",
-                "set_pending",
-            )
-        ).exists()
-    ):
-        return "onboarding_delivery_unresolved"
-    superseded = {
-        (str(request), series)
-        for request, series in earlier.filter(state="superseded").values_list(
-            "request__public_id", "series"
-        )
-    }
-    for facts in application.events.filter(
-        kind="provisioning_setup_superseded"
-    ).values_list("data", flat=True):
-        if not isinstance(facts, dict):
-            return "onboarding_delivery_unresolved"
-        key = (facts.get("request"), facts.get("series"))
-        if key in recoverable:
-            continue  # a recovered link series (bbl.14.5): its own supersede is part of what was exempted
-        code = facts.get("code")
-        if (
-            not isinstance(code, str)
-            or not isinstance(key[0], str)
-            or type(key[1]) is not int
-        ):
-            return "onboarding_delivery_unresolved"
-        if not (
-            code.startswith(("login_check_", "password_set_rejected_"))
-            or code
-            in (
-                "delivery_hold_before_password",
-                "delivery_hold_after_password",
-                "operator_reissue_before_dispatch",
-            )
-        ):
-            return "onboarding_delivery_unresolved"
-        superseded.discard(key)
-    return "onboarding_delivery_unresolved" if superseded else ""
 
 
 def open_setup(

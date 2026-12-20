@@ -35,6 +35,8 @@ from correspondence.models import (
     OutboundMessage,
     Question,
 )
+from provisioning import credential_history, credentials
+from provisioning import reveal
 from provisioning.models import (
     AddressReservation,
     CredentialSetup,
@@ -69,7 +71,7 @@ UNITS = ROOT / "deploy" / "production"
 # A frozen value: the producer's own query identity. It changes only when what the projection reads, or a rule that
 # changes what a capture says (including the table of what each effect holds on), changes, and then this line is the
 # review that says so.
-QUERY_SHA256_FROZEN = "35cbf3c7c0cd01b0ce5140acbafd4ae5489f5dd751963692a7898bd88bdd4556"
+QUERY_SHA256_FROZEN = "94cea9796b3e47669305f756c04f52c532161d6d8ff0f4de55b2fa2b4b2781d3"
 # The message canary every supplier document carries: the digest of the key of one fixed Message-ID.
 CANARY_MESSAGE_ID_FROZEN = "  <Canary.Msg+1.Id@Example.TEST>  "
 CANARY_MESSAGE_KEY_FROZEN = "Canary.Msg+1.Id@Example.TEST"
@@ -462,6 +464,9 @@ def test_dy797_the_table_names_every_effect_the_source_qualifies_and_the_one_it_
     assert corr.SIGNING not in corr.PASSED["create_agreement"]
     assert corr.QUESTION in corr.PASSED[sources.QUESTION]
     assert corr.CREDENTIAL in corr.PASSED[sources.VERIFY]
+    # The receipt is sent before the verification link by design: it is ordinary history of a verification.
+    assert corr.RECEIPT not in corr.PASSED[sources.VERIFY]
+    assert corr.VERIFICATION in corr.PASSED[sources.VERIFY]
 
 
 @pytest.mark.django_db
@@ -711,6 +716,59 @@ def test_dy797_a_sent_entry_v2_cannot_place_holds_every_effect_for_that_address(
 
 
 @pytest.mark.django_db
+def test_dy797_a_repeated_sent_entry_is_one_pair_not_a_refusal(cap):
+    entry = listing_entry("<outside-twice@example.test>", cap.app.email)
+    cap.write_listing([entry, dict(entry), {**entry, "date": entry["date"] - 5}])
+    streams = held(cap)
+    assert [r["kind"] for r in streams["sent"]] == ["unmatched_sent"]
+    assert streams["sent"][0]["date"] == entry["date"]
+
+
+@pytest.mark.django_db
+def test_dy797_a_sent_mail_with_no_usable_message_id_is_listed_and_holds_as_unmatched(
+    cap,
+):
+    """The supplier lists every Sent mail; one with no Message-ID gets an `unkeyed` digest and no record can match it."""
+    unkeyed = {
+        "message": receipts.digest(["unkeyed", "supplier-entry-7"]),
+        "recipient": key_digest(cap.app.email),
+        "date": int(time.time()) - 100,
+    }
+    cap.write_listing([unkeyed])
+    streams = held(cap, sources.ASSESS)
+    assert [(r["kind"], r["message"]) for r in streams["sent"]] == [
+        ("unmatched_sent", unkeyed["message"])
+    ]
+
+
+@pytest.mark.django_db
+def test_dy797_a_sent_entry_is_accounted_for_by_message_and_recipient_not_by_the_message_alone(
+    cap,
+):
+    AddressChange.objects.create(
+        application=cap.app,
+        held_message_id=DANGLING,
+        verified_request_id=DANGLING,
+        new_address_challenge_id=DANGLING,
+        new_address="New.Address@Example.test",
+        state="pending",
+        expires_at=_now(),
+    )
+    sent(cap, message_id="<both-1@example.test>")
+    cap.write_listing(
+        [
+            listing_entry("<both-1@example.test>", cap.app.email),
+            listing_entry("<both-1@example.test>", "new.address@example.test"),
+        ]
+    )
+    streams = held(cap)
+    assert sorted(r["kind"] for r in streams["sent"]) == [
+        "unmatched_sent",
+        "verification",
+    ]
+
+
+@pytest.mark.django_db
 def test_dy797_a_sent_entry_to_an_address_the_case_asked_to_change_to_is_the_same_persons_history(
     cap,
 ):
@@ -735,9 +793,19 @@ def test_dy797_a_send_to_the_address_from_another_case_is_found_and_another_pers
     cap,
 ):
     other = Application.objects.create(
-        email=cap.app.email.upper(),
+        email="not-the-same@example.test",
         email_key="not-the-same@example.test",
         display_name="Other Example",
+    )
+    # The other case asked to change to this person's address: that is how its mail reaches them.
+    AddressChange.objects.create(
+        application=other,
+        held_message_id=DANGLING,
+        verified_request_id=DANGLING,
+        new_address_challenge_id=DANGLING,
+        new_address=cap.app.email.upper(),
+        state="pending",
+        expires_at=_now(),
     )
     stranger = Application.objects.create(
         email="stranger@example.test",
@@ -791,9 +859,10 @@ def test_dy797_another_cases_closing_notice_is_the_guards_prior_participation_no
     cap,
 ):
     other = Application.objects.create(
-        email="other-decline@example.test",
-        email_key="other-decline@example.test",
+        email=cap.app.email,
+        email_key=cap.app.email_key,
         display_name="Other Example",
+        stage="declined",  # an earlier, closed case of the same person (one open case holds a key)
     )
     notice = ApprovedMessage.objects.create(
         kind="decline",
@@ -816,6 +885,80 @@ def test_dy797_another_cases_closing_notice_is_the_guards_prior_participation_no
 
 
 @pytest.mark.django_db
+def test_dy797_a_lapse_note_holds_only_while_the_case_is_lapsed_and_a_decline_never_clears(
+    cap,
+):
+    """A reply or a signature reopens a lapsed case by design (`correspondence.lapse`, `agreements.completion`), so the
+    notice is no equivalent of the work that follows; a decline is permanent."""
+    lapse = approved(cap, "lapse_note")
+    sent(
+        cap,
+        action="send_message",
+        message=lapse,
+        message_id="<lapse-1@example.test>",
+    )
+    assert clear(cap, sources.ASSESS)["outbound"] == []  # reopened (or never lapsed)
+    Application.objects.filter(pk=cap.app.pk).update(stage="lapsed")
+    for effect in (sources.ASSESS, sources.VERIFY, sources.ADVANCE):
+        assert [r["kind"] for r in held(cap, effect)["outbound"]] == ["lapse_note"]
+    Application.objects.filter(pk=cap.app.pk).update(stage="evidence")  # a reply
+    assert clear(cap, sources.ASSESS)["outbound"] == []
+    sent(
+        cap,
+        action="send_message",
+        message=approved(cap, "decline"),
+        message_id="<decline-9@example.test>",
+    )
+    for stage, kinds in (
+        ("evidence", ["ending"]),
+        ("lapsed", ["ending", "lapse_note"]),
+        ("declined", ["ending"]),
+    ):
+        Application.objects.filter(pk=cap.app.pk).update(stage=stage)
+        found = sorted(r["kind"] for r in held(cap, sources.ASSESS)["outbound"])
+        assert found == kinds
+
+
+@pytest.mark.django_db
+def test_dy797_an_unknown_attempt_of_a_message_evidence_settled_is_an_acceptance_not_an_uncertainty(
+    cap,
+):
+    """`correspondence.outbound.accept_by_evidence` leaves the attempts `unknown` and settles the message."""
+    message = approved(cap, "question", disposition="accepted_by_evidence")
+    sent(
+        cap,
+        action="send_message",
+        message=message,
+        status="unknown",
+        accepted=False,
+        message_id="<evidence-1@example.test>",
+    )
+    streams = held(cap, sources.VERIFY)
+    assert [r["kind"] for r in streams["smtp"]] == ["question"]
+    assert streams["uncertain"] == []
+    assert [r["status"] for r in streams["outbound"]] == ["unknown"]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("status", ["sending", "transport_blocked"])
+def test_dy797_only_an_unknown_attempt_is_settled_by_evidence_other_statuses_stay_uncertain(
+    cap, status
+):
+    message = approved(cap, "question", disposition="accepted_by_evidence")
+    sent(
+        cap,
+        action="send_message",
+        message=message,
+        status=status,
+        accepted=False,
+        message_id="<evidence-2@example.test>",
+    )
+    streams = held(cap, sources.VERIFY)
+    assert [r["status"] for r in streams["uncertain"]] == [status]
+    assert streams["smtp"] == []
+
+
+@pytest.mark.django_db
 def test_dy797_an_ordinary_predecessor_is_history_not_a_hold(cap):
     """The case was sent its verification and its receipt before a question; that is the journey, not a duplicate."""
     sent(cap, "send_verification", message_id="<v-1@example.test>")
@@ -830,12 +973,17 @@ def test_dy797_an_ordinary_predecessor_is_history_not_a_hold(cap):
         content=message.content_sha256,
     )
     assert streams["outbound"] == []
-    # ... but each is itself a hold for its own effect, and the receipt is one for the verification too.
+    # ... but each is itself a hold for its own effect; a receipt is not one for the verification (it is sent first).
     assert [r["kind"] for r in held(cap, sources.RECEIPT)["outbound"]] == ["receipt"]
-    assert sorted(r["kind"] for r in held(cap, sources.VERIFY)["outbound"]) == [
-        "receipt",
-        "verification",
+    assert [r["kind"] for r in held(cap, sources.VERIFY)["outbound"]] == [
+        "verification"
     ]
+
+
+@pytest.mark.django_db
+def test_dy797_a_receipt_alone_is_not_a_hold_for_the_verification(cap):
+    sent(cap, "send_receipt", message_id="<r-only@example.test>")
+    assert clear(cap, sources.VERIFY)["outbound"] == []
 
 
 @pytest.mark.django_db
@@ -1034,6 +1182,467 @@ def test_dy797_an_earlier_welcome_holds_the_activation_and_the_welcome(cap):
     assert "welcome" in [r["kind"] for r in streams["outbound"]]
 
 
+# --- credential history: the producer classifies like the delivery guard -------------------------------------------
+
+SENT_EVENT = "provisioning_welcome_password_sent"
+INVITED_EVENT = "provisioning_setup_invited"
+SUPERSEDED_EVENT = "provisioning_setup_superseded"
+SAFE_SUPERSEDE_CODES = (
+    "login_check_imap_unreachable",
+    "login_check_other",
+    "password_set_rejected_weak",
+    "delivery_hold_before_password",
+    "delivery_hold_after_password",
+    "operator_reissue_before_dispatch",
+)
+# What `_supersede_and_reopen` records when a series cannot be trusted any more (`send_uncertain`, `set_uncertain`,
+# `set_timed_out`) and an arbitrary unknown one: none is known to precede SMTP.
+UNSAFE_SUPERSEDE_CODES = ("send_uncertain", "set_uncertain", "set_timed_out", "unheard")
+
+
+def S(
+    state,
+    *,
+    series=0,
+    mode="one_time_password",
+    attempts=0,
+    token=False,
+    revealed=False,
+    events=(),
+):
+    """One credential series of a history, with the events it has: (kind, extra data[, actor_ref])."""
+    return {
+        "state": state,
+        "series": series,
+        "mode": mode,
+        "attempts": attempts,
+        "token": token,
+        "revealed": revealed,
+        "events": events,
+    }
+
+
+def build_history(cap, specs, loose=()):
+    """One mailbox request with the given series, each with its events, and `loose` events no series explains."""
+    n = uuid.uuid4().hex[:10]
+    reservation = AddressReservation.objects.create(
+        application=cap.app,
+        local_part=f"hist.{n}",
+        domain="example.test",
+        basis="naming_rule",
+    )
+    request = ProvisioningRequest.objects.create(
+        application=cap.app,
+        reservation=reservation,
+        method="api",
+        quota_mb=1,
+        send_limit=1,
+        prerequisite_digest="0" * 64,
+    )
+    setups = []
+    for spec in specs:
+        token = receipts.digest(["token", uuid.uuid4().hex]) if spec["token"] else ""
+        setup = CredentialSetup.objects.create(
+            request=request,
+            series=spec["series"],
+            recipient=cap.app.email,
+            mode=spec["mode"],
+            state=spec["state"],
+            token_sha256=token,
+            expires_at=_now() if token else None,
+            set_attempts=spec["attempts"],
+            revealed_at=_now() if spec["revealed"] else None,
+        )
+        setups.append(setup)
+        for kind, extra, *actor in spec["events"]:
+            ApplicationEvent.objects.create(
+                application=cap.app,
+                kind=kind,
+                actor_type="system",
+                actor_ref=actor[0] if actor else "synthetic",
+                data={
+                    "request": str(request.public_id),
+                    "series": spec["series"],
+                    **extra,
+                },
+            )
+    for kind, data in loose:
+        ApplicationEvent.objects.create(
+            application=cap.app,
+            kind=kind,
+            actor_type="system",
+            actor_ref="synthetic",
+            data=data,
+        )
+    return setups
+
+
+def superseded(code, **kwargs):
+    return S("superseded", events=[(SUPERSEDED_EVENT, {"code": code})], **kwargs)
+
+
+def link(state, *, events=(), **kwargs):
+    kwargs.setdefault("token", state in ("invited", "presented", "completed"))
+    return S(state, mode="one_time_link", events=events, **kwargs)
+
+
+OWNER_REISSUE = (
+    "provisioning_link_reissued",
+    {"code": "lost_reveal", "approval_ref": "approval-1"},
+    credential_history.LINK_REISSUE_ACTOR,
+)
+# name -> (series, events no series explains, whether the delivery guard sees nothing owed, so is clean).
+HISTORIES = {
+    "no_series": ([], [], True),
+    "delivered_and_completed": (
+        [S("completed", events=[(SENT_EVENT, {})])],
+        [],
+        False,
+    ),
+    "invitation_delivered_and_completed": (
+        [S("completed", events=[(INVITED_EVENT, {})])],
+        [],
+        False,
+    ),
+    **{
+        f"superseded_with_{code}": ([superseded(code)], [], True)
+        for code in SAFE_SUPERSEDE_CODES
+    },
+    **{
+        f"superseded_with_{code}": ([superseded(code)], [], False)
+        for code in UNSAFE_SUPERSEDE_CODES
+    },
+    "superseded_with_no_event": ([S("superseded")], [], False),
+    "superseded_with_a_safe_and_an_unsafe_event": (
+        [
+            S(
+                "superseded",
+                events=[
+                    (SUPERSEDED_EVENT, {"code": "delivery_hold_before_password"}),
+                    (SUPERSEDED_EVENT, {"code": "send_uncertain"}),
+                ],
+            )
+        ],
+        [],
+        False,
+    ),
+    "superseded_with_no_readable_code": (
+        [S("superseded", events=[(SUPERSEDED_EVENT, {"code": 7})])],
+        [],
+        False,
+    ),
+    "superseded_event_that_is_not_a_document": (
+        [],
+        [(SUPERSEDED_EVENT, ["not", "a", "document"])],
+        False,
+    ),
+    "unsafe_supersede_event_naming_no_series": (
+        [],
+        [(SUPERSEDED_EVENT, {"request": "elsewhere", "series": 4, "code": "unheard"})],
+        False,
+    ),
+    "safe_supersede_event_naming_no_series": (
+        [],
+        [
+            (
+                SUPERSEDED_EVENT,
+                {
+                    "request": "elsewhere",
+                    "series": 4,
+                    "code": "delivery_hold_before_password",
+                },
+            )
+        ],
+        True,
+    ),
+    "supersede_event_with_a_boolean_series": (
+        [],
+        [(SUPERSEDED_EVENT, {"request": "elsewhere", "series": True, "code": "x"})],
+        False,
+    ),
+    "cancelled_after_a_set_attempt": ([S("cancelled", attempts=1)], [], False),
+    "cancelled_with_a_token": ([S("cancelled", token=True)], [], False),
+    "cancelled_before_any_attempt": ([S("cancelled")], [], True),
+    "cancelled_for_the_missing_template": (
+        [
+            link(
+                "cancelled",
+                events=[
+                    (
+                        "provisioning_welcome_password_refused",
+                        {"reason": "no_approved_link_welcome_template"},
+                    )
+                ],
+            )
+        ],
+        [],
+        True,
+    ),
+    "cancelled_for_the_missing_template_after_an_attempt": (
+        [
+            link(
+                "cancelled",
+                attempts=1,
+                events=[
+                    (
+                        "provisioning_welcome_password_refused",
+                        {"reason": "no_approved_link_welcome_template"},
+                    )
+                ],
+            )
+        ],
+        [],
+        False,
+    ),
+    "expired_unopened_link_with_its_event": (
+        [
+            link(
+                "expired",
+                events=[(SENT_EVENT, {}), ("provisioning_setup_expired", {})],
+            )
+        ],
+        [],
+        True,
+    ),
+    "expired_unopened_link_without_its_event": (
+        [link("expired", events=[(SENT_EVENT, {})])],
+        [],
+        False,
+    ),
+    "expired_invitation_that_is_not_a_link": (
+        [
+            S(
+                "expired",
+                events=[(INVITED_EVENT, {}), ("provisioning_setup_expired", {})],
+            )
+        ],
+        [],
+        False,
+    ),
+    "lost_reveal_after_the_owner_command": (
+        [link("completed", revealed=True, events=[(SENT_EVENT, {}), OWNER_REISSUE])],
+        [],
+        True,
+    ),
+    "lost_reveal_with_no_owner_record": (
+        [link("completed", revealed=True, events=[(SENT_EVENT, {})])],
+        [],
+        False,
+    ),
+    "lost_reveal_recorded_by_anyone_else": (
+        [
+            link(
+                "completed",
+                revealed=True,
+                events=[
+                    (SENT_EVENT, {}),
+                    (OWNER_REISSUE[0], OWNER_REISSUE[1], "someone_else"),
+                ],
+            )
+        ],
+        [],
+        False,
+    ),
+    "unopenable_sealed_password_closed_by_the_owner_command": (
+        [
+            link(
+                "superseded",
+                events=[
+                    (SENT_EVENT, {}),
+                    (SUPERSEDED_EVENT, {"code": "reveal_decrypt_failed"}),
+                    (
+                        "provisioning_password_reveal_failed",
+                        {"code": "reveal_decrypt_failed"},
+                    ),
+                ],
+            )
+        ],
+        [],
+        True,
+    ),
+    "unopenable_sealed_password_without_its_failure_event": (
+        [
+            link(
+                "superseded",
+                events=[
+                    (SENT_EVENT, {}),
+                    (SUPERSEDED_EVENT, {"code": "reveal_decrypt_failed"}),
+                ],
+            )
+        ],
+        [],
+        False,
+    ),
+    **{
+        f"series_left_{state}": ([S(state)], [], False)
+        for state in credential_history.UNRESOLVED_STATES
+    },
+    "series_that_held_a_token_and_failed": (
+        [S("invitation_failed", token=True)],
+        [],
+        False,
+    ),
+    "completion_event_no_series_explains": (
+        [],
+        [("provisioning_setup_completed", {"request": "elsewhere", "series": 0})],
+        False,
+    ),
+    "delivery_event_no_series_explains": (
+        [],
+        [(SENT_EVENT, {"request": "elsewhere", "series": 0})],
+        False,
+    ),
+    "a_second_series_after_a_safe_supersede": (
+        [
+            superseded("login_check_imap_unreachable"),
+            S("completed", series=1, events=[(SENT_EVENT, {})]),
+        ],
+        [],
+        False,
+    ),
+}
+
+
+def credential_records(streams):
+    return streams["outbound"] != [] or streams["uncertain"] != []
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("name", sorted(HISTORIES))
+def test_dy797_the_producer_and_the_delivery_guard_agree_over_a_table_of_histories(
+    cap, name
+):
+    """The delivery guard and the capture read one classification (`provisioning.credential_history`): a case the guard
+    sees nothing owed on is clean in the capture, and any other case has a credential record in it."""
+    series, loose, clean = HISTORIES[name]
+    build_history(cap, series, loose)
+    application = Application.objects.get(pk=cap.app.pk)
+    assert (credentials.delivery_history_problem(application) == "") is clean
+    streams = cap.derive(sources.ADVANCE)[0]
+    assert credential_records(streams) is not clean
+
+
+def test_dy797_the_history_classification_names_what_the_provisioning_modules_name():
+    """The pure module holds the names its two readers share; none may drift from the module that writes the events."""
+    assert set(credential_history.DECRYPT_FAILURES) == {
+        reveal.INVALID,
+        reveal.FAILED,
+        reveal.TOKEN,
+    }
+    assert credentials.DECRYPT_FAILURES == credential_history.DECRYPT_FAILURES
+    assert credentials.REISSUED == credential_history.REISSUED
+    assert credentials.LINK_REISSUE_ACTOR == credential_history.LINK_REISSUE_ACTOR
+    assert credentials.LOST_REVEAL == credential_history.LOST_REVEAL
+    assert credentials.DECRYPT_FAILED == credential_history.DECRYPT_FAILED
+    assert credentials.REVEAL_FAILED == credential_history.REVEAL_FAILED
+    assert (
+        credential_history.BEFORE_SMTP_CODES
+    )  # the codes `password_welcome` and the owner command write
+    assert credential_history.SYSTEM_ACTOR == "system"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("code", SAFE_SUPERSEDE_CODES + UNSAFE_SUPERSEDE_CODES)
+def test_dy797_a_series_superseded_out_of_uncertainty_reads_clean_only_for_a_code_known_to_precede_smtp(
+    cap, code
+):
+    """`_supersede_and_reopen` moves `invitation_uncertain` or `set_uncertain` straight to `superseded` with a supersede
+    event and no delivery event: the earlier credential may have reached the member, and the activation and the welcome
+    must not read clean for the second series' one delivery."""
+    first, second = build_history(
+        cap,
+        [
+            superseded(code),
+            S("completed", series=1, events=[(SENT_EVENT, {})]),
+        ],
+    )
+    extra = {"credential": {"setup": str(second.public_id), "series": 1}}
+    if code in SAFE_SUPERSEDE_CODES:
+        streams = clear(cap, sources.ACTIVATE, **extra)
+        assert streams["uncertain"] == []
+    else:
+        streams = held(cap, sources.ACTIVATE, **extra)
+        assert streams["uncertain"] == [
+            {
+                "case": cap.request["case"],
+                "kind": "credential",
+                "setup": str(first.public_id),
+                "series": 0,
+                "state": "superseded",
+            }
+        ]
+        welcome = approved(cap, "welcome")
+        held(
+            cap,
+            sources.WELCOME,
+            input=str(welcome.send_ref),
+            content=welcome.content_sha256,
+            **extra,
+        )
+
+
+@pytest.mark.django_db
+def test_dy797_a_cancelled_series_with_a_set_attempt_holds_the_activation(cap):
+    first, second = build_history(
+        cap,
+        [
+            S("cancelled", attempts=2),
+            S("completed", series=1, events=[(SENT_EVENT, {})]),
+        ],
+    )
+    streams = held(
+        cap,
+        sources.ACTIVATE,
+        credential={"setup": str(second.public_id), "series": 1},
+    )
+    assert [(r["series"], r["state"]) for r in streams["uncertain"]] == [
+        (0, "cancelled")
+    ]
+
+
+@pytest.mark.django_db
+def test_dy797_a_link_series_the_guard_lets_a_reissue_follow_does_not_strand_the_next_delivery(
+    cap,
+):
+    """An unopened expiry is the app's own recoverable series: its sent event and row do not count, so the reissue's one
+    delivery qualifies the activation, as `open_setup` lets the reissue open."""
+    first, second = build_history(
+        cap,
+        [
+            link(
+                "expired",
+                events=[(SENT_EVENT, {}), ("provisioning_setup_expired", {})],
+            ),
+            link("completed", series=1, events=[(SENT_EVENT, {})]),
+        ],
+    )
+    streams = clear(
+        cap,
+        sources.ACTIVATE,
+        credential={"setup": str(second.public_id), "series": 1},
+    )
+    assert [r["series"] for r in streams["outbound"]] == [1]
+    assert streams["uncertain"] == []
+
+
+@pytest.mark.django_db
+def test_dy797_an_unplaceable_supersede_event_is_one_credential_record(cap):
+    build_history(
+        cap, [], [(SUPERSEDED_EVENT, {"request": "x", "series": 0, "code": "y"})]
+    )
+    streams = held(cap, sources.ADVANCE)
+    assert [r["state"] for r in streams["uncertain"]] == ["supersede_unplaceable"]
+
+
+@pytest.mark.django_db
+def test_dy797_the_producer_reads_a_token_only_as_present_or_absent(cap):
+    """The hash of a link token reaches the producer as a yes or a no, never as a value."""
+    build_history(cap, [S("cancelled", token=True)])
+    streams = held(cap, sources.ADVANCE)
+    assert [r["state"] for r in streams["uncertain"]] == ["cancelled"]
+    assert "token" not in json.dumps(cap.captured()[1])
+
+
 # --- suppression ---------------------------------------------------------------------------------------------------
 
 
@@ -1087,24 +1696,105 @@ def test_dy797_a_response_outstanding_on_a_question_is_captured_as_suppression(
     ]
 
 
-@pytest.mark.django_db
-def test_dy797_a_trusted_human_reply_awaiting_a_person_is_outstanding(cap):
-    def reply(**fields):
-        return InboundMessage.objects.create(
-            mailbox_ref="synthetic-mailbox",
-            original_sha256=uuid.uuid4().hex * 2,
-            application=cap.app,
-            classification=fields.pop("classification", "human"),
-            status=fields.pop("status", "awaiting_processing"),
-            trust_decision=fields.pop("trust_decision", "trusted"),
-        )
+def inbound(cap, **fields):
+    application = fields.pop("application", cap.app)
+    return InboundMessage.objects.create(
+        mailbox_ref="synthetic-mailbox",
+        original_sha256=uuid.uuid4().hex * 2,
+        application=application,
+        classification=fields.pop("classification", "human"),
+        status=fields.pop("status", "awaiting_processing"),
+        trust_decision=fields.pop("trust_decision", ""),
+        **fields,
+    )
 
-    reply(classification="automatic")
-    reply(trust_decision="")
-    reply(status="processed")
+
+@pytest.mark.django_db
+def test_dy797_mail_from_the_person_nobody_has_dealt_with_is_outstanding_like_the_guards_own_rule(
+    cap,
+):
+    """The rule is `onboarding_nda.protected` and `onboarding_continuation._held`: the case's own, a reply to its approved
+    message or anything from one of its addresses; received, awaiting processing or an exception; excluding only our own
+    copies and automatic mail. Trust is not required."""
+    inbound(cap, classification="automatic")
+    inbound(cap, classification="own_copy", status="received")
+    inbound(cap, status="processed")
+    inbound(cap, status="automated_reply")
+    other = Application.objects.create(
+        email="elsewhere@example.test",
+        email_key="elsewhere@example.test",
+        display_name="Elsewhere Example",
+    )
+    inbound(cap, application=other, from_normalized="stranger@example.test")
     assert clear(cap, sources.VERIFY)["suppression"] == []
-    reply()
+    inbound(
+        cap
+    )  # untrusted, unclassified trust: still a message a person has to look at
     assert [r["kind"] for r in held(cap)["suppression"]] == ["reply_awaiting"]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("status", ["received", "awaiting_processing", "exception"])
+def test_dy797_an_unmatched_message_from_the_applicants_address_is_outstanding(
+    cap, status
+):
+    """`unmatched_known_applicant`: held as an exception with no application, known only by its sender."""
+    inbound(
+        cap,
+        application=None,
+        status=status,
+        classification="human",
+        from_normalized=cap.app.email_key,
+    )
+    assert held(cap)["suppression"] == [
+        {"case": cap.request["case"], "kind": "reply_awaiting", "state": status}
+    ]
+
+
+@pytest.mark.django_db
+def test_dy797_a_message_from_an_address_the_case_asked_to_change_to_is_outstanding(
+    cap,
+):
+    AddressChange.objects.create(
+        application=cap.app,
+        held_message_id=DANGLING,
+        verified_request_id=DANGLING,
+        new_address_challenge_id=DANGLING,
+        new_address="New.Address@Example.test",
+        state="pending",
+        expires_at=_now(),
+    )
+    inbound(
+        cap,
+        application=None,
+        status="exception",
+        from_normalized="new.address@example.test",
+    )
+    assert [r["kind"] for r in held(cap)["suppression"]] == ["reply_awaiting"]
+
+
+@pytest.mark.django_db
+def test_dy797_a_reply_to_the_cases_approved_message_is_outstanding(cap):
+    message = approved(cap, "question")
+    inbound(cap, application=None, approved_message=message)
+    assert [r["kind"] for r in held(cap)["suppression"]] == ["reply_awaiting"]
+
+
+@pytest.mark.django_db
+def test_dy797_a_staff_reply_is_not_held_by_the_message_it_answers_but_by_a_withdrawal(
+    cap,
+):
+    """`workflow.onboarding_journey`: the service reply's suppression is withdrawal only."""
+    inbound(cap, trust_decision="trusted")
+    question_for(cap, approved(cap, "question"), status="reply_pending")
+    streams = cap.derive(sources.SERVICE_REPLY)[0]
+    assert streams["suppression"] == []
+    for effect in (sources.ASSESS, sources.VERIFY):
+        kinds = sorted(r["kind"] for r in held(cap, effect)["suppression"])
+        assert kinds == ["question_response_outstanding", "reply_awaiting"]
+    Application.objects.filter(pk=cap.app.pk).update(stage="withdrawn")
+    streams = cap.derive(sources.SERVICE_REPLY)[0]
+    assert [r["kind"] for r in streams["suppression"]] == ["withdrawn"]
 
 
 @pytest.mark.django_db
@@ -1227,6 +1917,13 @@ def test_dy797_the_deriver_performs_no_provider_call_or_effect():
     }, called
     registry = (ROOT / "workflow" / "effects.py").read_text()
     assert "onboarding_correspondence_capture" not in registry
+    # The classification it shares with the delivery guard is pure: no import at all, so no model, ledger or provider.
+    pure = ast.parse((ROOT / "provisioning" / "credential_history.py").read_text())
+    assert not [
+        node
+        for node in ast.walk(pure)
+        if isinstance(node, (ast.Import, ast.ImportFrom))
+    ]
 
 
 # --- the supplier's Sent listing -----------------------------------------------------------------------------------
@@ -1305,10 +2002,6 @@ LISTING_FAULTS = {
     ),
     "date_after_the_observation": (
         lambda cap: cap.write_listing([{**good, "date": int(time.time()) + 3600}]),
-        "input_malformed",
-    ),
-    "duplicate_pair": (
-        lambda cap: cap.write_listing([good, dict(good)]),
         "input_malformed",
     ),
     "address_canary_missing": (
@@ -1446,6 +2139,48 @@ def test_dy797_a_request_refused_for_its_own_case_leaves_no_pin_while_others_are
     cap.write_batch({**cap.request, "identities": receipts.digest(["another"])})
     assert cap.run()["reasons"] == {"identity_mismatch": 1}
     assert cap.pins() == []
+
+
+@pytest.mark.django_db
+def test_dy797_a_statement_that_really_fails_refuses_only_its_own_request(
+    cap, monkeypatch
+):
+    """Each request is derived in a savepoint of the pass's one transaction: a statement past its timeout refuses that
+    request (no pin, an earlier one withdrawn) and the next is still derived on the same connection."""
+    other = Application.objects.create(
+        email="second@example.test",
+        email_key="second@example.test",
+        display_name="Second Example",
+    )
+    second = {
+        **cap.request,
+        "case": str(other.public_ref),
+        "scope": receipts.digest(["scope", "second"]),
+        "identities": receipts.digest(["second@example.test"]),
+    }
+    cap.write_batch(cap.request, second)
+    cap.write_listing()
+    assert cap.run()["captured"] == 2
+    assert len(cap.pins()) == 2
+    original = corr.CorrespondenceDeriver._attempts
+
+    def slow(self, app_id, *args, **kwargs):
+        if app_id == cap.app.id:
+            with connection.cursor() as cursor:
+                cursor.execute("SET LOCAL statement_timeout = 100")
+                cursor.execute("SELECT pg_sleep(5)")
+        return original(self, app_id, *args, **kwargs)
+
+    monkeypatch.setattr(corr.CorrespondenceDeriver, "_attempts", slow)
+    result = cap.run()
+    assert (result["captured"], result["refused"]) == (1, 1)
+    assert result["reasons"] == {"not_derivable": 1}
+    assert cap.pins() == [second["scope"] + ".json"]
+    # The connection is still usable and the timeout did not outlive the failed request's savepoint.
+    assert Application.objects.filter(pk=cap.app.pk).exists()
+    with connection.cursor() as cursor:
+        cursor.execute("SHOW statement_timeout")
+        assert cursor.fetchone()[0] != "100ms"
 
 
 @pytest.mark.django_db
@@ -1692,14 +2427,17 @@ def test_dy797_the_query_identity_follows_what_the_producer_reads_and_what_it_ho
         "SELECT sent_at FROM correspondence_outboundmessage",
         "SELECT smtp_reply_code FROM correspondence_outboundmessage",
         "SELECT reveal_ciphertext FROM provisioning_credentialsetup",
-        "SELECT token_sha256 FROM provisioning_credentialsetup",
         "SELECT recipient FROM provisioning_credentialsetup",
+        "SELECT set_started_at FROM provisioning_credentialsetup",
+        "SELECT expires_at FROM provisioning_credentialsetup",
+        "SELECT trust_decision FROM correspondence_inboundmessage",
+        "SELECT from_address FROM correspondence_inboundmessage",
         "SELECT token_sha256 FROM provisioning_withdrawalconfirmation",
         "SELECT recipient FROM provisioning_withdrawalconfirmation",
         "SELECT display_name FROM applications_application",
         "SELECT email FROM applications_application",
         "SELECT contact_verified_at FROM applications_application",
-        "SELECT actor_ref FROM applications_applicationevent",
+        "SELECT occurred_at FROM applications_applicationevent",
         "SELECT status FROM workflow_pendingaction",
         "INSERT INTO correspondence_outboundmessage (application_id) VALUES (1)",
         "UPDATE correspondence_outboundmessage SET status = 'accepted'",
@@ -1800,7 +2538,6 @@ def test_dy797_the_capture_role_holds_select_on_exactly_the_migrations_columns()
         ("correspondence_inboundmessage", "from_address"),
         ("correspondence_question", "text"),
         ("provisioning_credentialsetup", "reveal_ciphertext"),
-        ("provisioning_credentialsetup", "token_sha256"),
         ("provisioning_credentialsetup", "recipient"),
         ("provisioning_withdrawalconfirmation", "token_sha256"),
         ("applications_application", "display_name"),
@@ -1875,8 +2612,17 @@ def test_dy797_the_columns_the_producer_reads_are_exactly_the_columns_the_migrat
     statements = [q["sql"] for q in queries.captured_queries]
     assert statements, "the producer issued no query"
     for sql in statements:
+        if re.match(r"\s*(RELEASE )?SAVEPOINT\b", sql, re.I):
+            continue  # each request's own savepoint, no table
         assert sql.lstrip().upper().startswith("SELECT"), sql[:40]
         referenced |= set(re.findall(r'"([a-z0-9_]+)"\."([a-z0-9_]+)"', sql))
+        if '"token_sha256"' in sql:
+            # A link token's hash is read only as present or absent, inside one CASE; it is never a selected column.
+            assert (
+                sql.count('"token_sha256"') == 1
+                and 'CASE WHEN NOT ("provisioning_credentialsetup"."token_sha256" = '
+                in sql
+            ), sql[:120]
         bare = re.sub(r"'(?:[^']|'')*'", "''", sql)
         # A subquery or a self-join reads through an unquoted alias (T3.column, U0.column) the extraction cannot see.
         assert not re.search(r"\b[A-Z]\d+\b", bare), sql[:80]
@@ -2415,15 +3161,15 @@ def test_dy797_the_cycle_starts_both_producers_together_after_discovery_and_befo
     script = (UNITS / "onboarding-source-cycle").read_text()
     discover = script.index("catalyst-onboarding-source@discover.service")
     produce = script.index("for producer in identity correspondence")
-    waited = script.index('wait "$pid" || status=1')
+    waited = script.index('wait "${pair#*:}" ||')
     publishers = script.index("for role in")
     assert discover < produce < waited < publishers
     assert (
         'systemctl start "catalyst-onboarding-capture@${producer}.service" &' in script
     )
-    assert 'pids="$pids $!"' in script
+    assert 'pids="$pids ${producer}:$!"' in script
     # A refusal never stops the cycle: the assembler still runs, and either producer's failure is the cycle's status.
-    assert "set -eu" in script and 'wait "$pid" || status=1' in script
+    assert "set -eu" in script and 'wait "${pair#*:}" ||' in script
     assert "A producer failure does not stop the other units" in script
     assert "still reports failure" in script
     assert "catalyst-onboarding-source@assemble.service || status=1" in script
@@ -2440,10 +3186,15 @@ def test_dy797_two_producers_fit_the_cycles_own_timeout_only_because_they_run_to
     cycle_total = _timeout("catalyst-onboarding-source-cycle.service")
     producers = 2
     # Concurrent: the slower producer counts once, 12 + 20 + 7 x 12 + 12 = 128 of 135 seconds.
-    publishers = (
-        len(sources.STREAMS) + 1
-    )  # the six capture-backed sources and django_history
-    assert publishers == 7
+    # One publisher for each name in the script's own `for role in` list (the six capture-backed sources and django_history).
+    publishers = len(
+        re.search(
+            r"^for role in (.+)$",
+            (UNITS / "onboarding-source-cycle").read_text(),
+            re.M,
+        )[1].split()
+    )
+    assert publishers == len(sources.STREAMS) + 1
     assert unit + producer + publishers * unit + unit <= cycle_total
     assert unit + producer + publishers * unit + unit == 128
     # One after the other they would take 148 seconds and not fit: the arithmetic the script's loop exists for.
@@ -2451,6 +3202,98 @@ def test_dy797_two_producers_fit_the_cycles_own_timeout_only_because_they_run_to
     assert unit + producers * producer + publishers * unit + unit > cycle_total
     template = (UNITS / "catalyst-onboarding-capture@.service").read_text()
     assert "concurrently" in template and "148" in template
+
+
+def run_cycle(tmp_path, failing):
+    """The deployed cycle script, run for real with a `systemctl` that logs each unit's start and end in order."""
+    import subprocess
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    calls = tmp_path / "calls.log"
+    stub = bin_dir / "systemctl"
+    stub.write_text(
+        "#!/bin/sh\n"
+        f'echo "begin $2" >> {calls}\n'
+        'case "$2" in\n'
+        "  *capture@identity.service) sleep 0.3 ;;\n"
+        "  *capture@correspondence.service) sleep 0.6 ;;\n"
+        "esac\n"
+        f'echo "end $2" >> {calls}\n'
+        + (
+            f'[ "$2" = "catalyst-onboarding-capture@{failing}.service" ] && exit 1\n'
+            if failing
+            else ""
+        )
+        + "exit 0\n"
+    )
+    stub.chmod(0o755)
+    done = subprocess.run(
+        ["/bin/sh", str(UNITS / "onboarding-source-cycle")],
+        env={"PATH": f"{bin_dir}:/usr/bin:/bin"},
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    return done, calls.read_text().splitlines()
+
+
+@pytest.mark.parametrize("failing", ["identity", "correspondence", None])
+def test_dy797_the_cycle_waits_for_both_producers_before_any_publisher_and_names_a_failing_one(
+    tmp_path, failing
+):
+    done, calls = run_cycle(tmp_path, failing)
+    publishers = [
+        i
+        for i, line in enumerate(calls)
+        if line.startswith("begin catalyst-onboarding-source@")
+        and "@discover" not in line
+        and "@assemble" not in line
+    ]
+    assert len(publishers) == len(
+        re.search(
+            r"^for role in (.+)$", (UNITS / "onboarding-source-cycle").read_text(), re.M
+        )[1].split()
+    )
+    started = {
+        c: calls.index(f"begin catalyst-onboarding-capture@{c}.service")
+        for c in ("identity", "correspondence")
+    }
+    ended = {
+        c: calls.index(f"end catalyst-onboarding-capture@{c}.service")
+        for c in ("identity", "correspondence")
+    }
+    assert calls[0] == "begin catalyst-onboarding-source@discover.service"
+    assert max(started.values()) < min(
+        ended.values()
+    )  # started together, not one after the other
+    assert max(ended.values()) < min(
+        publishers
+    )  # both ended before the first publisher started
+    # The assembler still ran, last, whether or not a producer failed.
+    assert calls[-1] == "end catalyst-onboarding-source@assemble.service"
+    if failing is None:
+        assert done.returncode == 0 and done.stderr == ""
+    else:
+        assert done.returncode == 1
+        assert f"the {failing} capture producer failed" in done.stderr
+        other = "correspondence" if failing == "identity" else "identity"
+        assert other not in done.stderr
+
+
+def test_dy797_every_denial_list_in_the_guards_refuses_every_capture_role():
+    capture = set(guards.CAPTURE_ROLES)
+    assert (
+        capture
+        == set(runtime.CAPTURE_KINDS)
+        == {"capture_identity", "capture_correspondence"}
+    )
+    for denied in (
+        guards.TWENTY_TOKEN_DENIED_ROLES,
+        guards.CUSTODY_KEY_DENIED_ROLES,
+        guards.PROCESS_ROLES,
+    ):
+        assert capture <= set(denied)
 
 
 def test_dy797_the_readme_states_the_unit_the_supplier_contract_and_the_signing_link_hold():

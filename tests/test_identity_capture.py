@@ -2293,9 +2293,13 @@ def test_dy793_the_cycle_starts_the_producer_after_discovery_and_before_the_publ
     assert (
         'systemctl start "catalyst-onboarding-capture@${producer}.service" &' in script
     )
-    assert 'wait "$pid" || status=1' in script
-    assert script.index('wait "$pid"') < publishers
+    assert 'wait "${pair#*:}" ||' in script and "status=1" in script
+    assert script.index('wait "${pair#*:}"') < publishers
     assert "set -eu" in script
+
+
+def script_text(name):
+    return (UNITS / name).read_text()
 
 
 def _timeout(name):
@@ -2311,7 +2315,12 @@ def test_dy793_the_producers_timeouts_fit_inside_the_cycles_own():
     unit = _timeout("catalyst-onboarding-source@.service")
     cycle_total = _timeout("catalyst-onboarding-source-cycle.service")
     assert producer == 20
-    assert unit + producer + len(sources.STREAMS) * unit + unit <= cycle_total
+    publishers = len(
+        re.search(r"^for role in (.+)$", script_text("onboarding-source-cycle"), re.M)[
+            1
+        ].split()
+    )
+    assert unit + producer + publishers * unit + unit <= cycle_total
     # The command's own waits fit inside the producer's: connecting, then any one statement or lock wait.
     waits = (
         command.CONNECT_TIMEOUT_SECONDS * 1000

@@ -12,11 +12,11 @@ pids=""
 for producer in identity correspondence
 do
     systemctl start "catalyst-onboarding-capture@${producer}.service" &
-    pids="$pids $!"
+    pids="$pids ${producer}:$!"
 done
-for pid in $pids
+for pair in $pids
 do
-    wait "$pid" || status=1
+    wait "${pair#*:}" || { echo "onboarding-source-cycle: the ${pair%%:*} capture producer failed" >&2; status=1; }
 done
 for role in flask_history django_history identity membership mailbox agreements correspondence
 do

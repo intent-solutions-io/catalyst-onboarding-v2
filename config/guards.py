@@ -1287,13 +1287,10 @@ TWENTY_TEST_ONLY = (
 )
 # The process roles that never call Twenty (the fetcher reaches applicant-supplied addresses; the post-restore step reads
 # only the restored tables and the Sent folder; the source observer only reads the database, dy7.9.2).
-TWENTY_TOKEN_DENIED_ROLES = (
-    "fetcher",
-    "reconcile",
-    "source",
-    "capture_identity",
-    "capture_correspondence",
-)
+# The independent capture producers (dy7.9.3, dy7.9.7): each reads one source's records and holds nothing else. Defined once,
+# before its first use, so every denial list below that must refuse them is derived from it and cannot miss one.
+CAPTURE_ROLES = ("capture_identity", "capture_correspondence")
+TWENTY_TOKEN_DENIED_ROLES = ("fetcher", "reconcile", "source", *CAPTURE_ROLES)
 
 
 def twenty_problems(settings, environ: Mapping[str, str], kind: str = "") -> list[str]:
@@ -1616,7 +1613,6 @@ def journal_problems(settings) -> list[str]:
 
 
 # dy7.9.3, dy7.9.7: one process role for each capture producer (config.runtime.CAPTURE_KINDS names the same kinds).
-CAPTURE_ROLES = ("capture_identity", "capture_correspondence")
 PROCESS_ROLES = (
     "",
     "web",

@@ -9,9 +9,21 @@ by default (NOINHERIT, read-only by default).
 The grant is column-level SELECT on exactly the columns `workflow.onboarding_correspondence_capture` reads, measured
 the way 0012 was: by running the producer under this role (tests/test_correspondence_capture.py fails on any privilege
 denial and on any column granted that the projection does not read; Postgres also needs SELECT on the columns of a
-join or a filter, so those are listed too). The projection reads no message body, subject, name, address as typed on an
-application, credential secret or token; only identifiers, states, kinds, stored digests and the recipient and message
-id that identify an earlier send. Nothing else is granted: no INSERT, UPDATE or DELETE (so no row lock either), no
+join or a filter, so those are listed too). The projection reads no message body, subject, display name or sealed
+password. It does read, for matching and digesting only and never into a capture, a log or an error: the recipient of an
+earlier send (raw), the message id of an earlier send, an address a case asked to change to (`new_address`, raw) and a
+reply's normalized sender (`from_normalized`); a capture carries their digests and counts, never the values.
+
+Two reads are accepted, bounded exceptions, recorded here so a reviewer need not rediscover them:
+- `applications_applicationevent.data` (and `actor_type`, `actor_ref`): the projection reads the events of five kinds
+  (the credential delivery, completion, expiry, supersede, reveal-failure and reissue events of the case) to classify its
+  credential history exactly as `provisioning.credential_history` does for the delivery guard. The column is a free JSON
+  document and the role cannot be restricted to those kinds by a column grant; nothing from `data` reaches a capture (only
+  its request reference, series and code are compared) and the logs carry exception class names only. The source role
+  already holds the column. A filtered view for a narrower grant is a follow-up.
+- `provisioning_credentialsetup.token_sha256`: the SHA-256 of a link token, read only as "is it empty" (a SQL CASE; the
+  value never reaches Python), because a series that ever held a token may have reached the member. The sealed password
+  (`reveal_ciphertext`) is never granted. Nothing else is granted: no INSERT, UPDATE or DELETE (so no row lock either), no
 sequence, no trigger and no Django bookkeeping table. The migration refuses to run when the role does not exist (run
 scripts/provision_db_roles.py first), like 0009 to 0012. `COLUMNS` is the one list both directions read; the reverse
 revokes exactly these column grants.
@@ -25,7 +37,13 @@ from config.db_roles import grant
 ROLE_KEY = "capture_correspondence"
 COLUMNS = {
     "applications_application": ("email_key", "id", "public_ref", "stage"),
-    "applications_applicationevent": ("application_id", "data", "kind"),
+    "applications_applicationevent": (
+        "actor_ref",
+        "actor_type",
+        "application_id",
+        "data",
+        "kind",
+    ),
     "correspondence_addresschange": ("application_id", "new_address"),
     "correspondence_approvedmessage": (
         "application_id",
@@ -45,9 +63,10 @@ COLUMNS = {
     ),
     "correspondence_inboundmessage": (
         "application_id",
+        "approved_message_id",
         "classification",
+        "from_normalized",
         "status",
-        "trust_decision",
     ),
     "correspondence_outboundmessage": (
         "application_id",
@@ -67,7 +86,16 @@ COLUMNS = {
         "round",
         "status",
     ),
-    "provisioning_credentialsetup": ("public_id", "request_id", "series", "state"),
+    "provisioning_credentialsetup": (
+        "mode",
+        "public_id",
+        "request_id",
+        "revealed_at",
+        "series",
+        "set_attempts",
+        "state",
+        "token_sha256",
+    ),
     "provisioning_provisioningrequest": ("application_id", "id", "public_id"),
     "provisioning_withdrawalconfirmation": ("application_id", "state"),
     "workflow_pendingaction": ("id", "kind"),

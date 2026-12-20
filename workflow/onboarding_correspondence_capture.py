@@ -22,12 +22,16 @@ wording and the signing origin, which are settings and notices outside the corre
 An earlier equivalent send is found, for each effect, by the one table `PASSED`: the purposes of mail that mean the
 obligation was already met or passed. A send of the effect's own purpose, or of any later onboarding purpose, is
 reported (a first verification is repeated by an earlier verification, a clarification question by any earlier question,
-a credential or welcome by an earlier welcome or credential), and so is a closing notice (decline, lapse) to the case
-itself and any mail this module cannot place (`unclassified`), for every effect. Another case's closing notice is the
-guard's own prior-participation check, not an equivalent of this obligation. Earlier-stage mail is the ordinary history of the journey and is not reported
-(a question's case was sent its verification). A frozen message adds its own attempts and any send of the same content.
+a credential or welcome by an earlier welcome or credential), and so is a closing notice to the case itself and any mail
+this module cannot place (`unclassified`), for every effect. A decline holds permanently; a lapse note holds only while the
+case's stage is `lapsed`, because a reply or a signature reopens a lapsed case by design (`correspondence.lapse`,
+`agreements.completion`), so the work that follows is not an equivalent of the notice. Another case's closing notice is the
+guard's own prior-participation check, not an equivalent of this obligation. Earlier-stage mail is the ordinary history of
+the journey and is not reported (a question's case was sent its verification, and a verification's case was sent its receipt
+first). A frozen message adds its own attempts and any send of the same content.
 The search is by the case and by every address the case holds (its intake key and each address it asked to change to),
-across every application, because a send to the person's address from another case is the same person's history.
+across every application that holds one of them (found by the stored intake key or the requested address, then by case),
+because a send to the person's address from another case is the same person's history.
 `PASSED` is part of `QUERY_SHA256`, so changing what is held changes the pin's identity.
 
 Streams (every row is digests, codes and counts; no address, no message id, no text):
@@ -44,12 +48,25 @@ Streams (every row is digests, codes and counts; no address, no message id, no t
   "not sent", and a Sent entry V2 cannot place holds every effect.
 - `filing`: the equivalent attempts with a filed-copy state other than `none` (`pending`, `filed`, `failed`). A failed
   filing never authorizes a resend: it is a record, and a record holds.
-- `uncertain`: equivalent attempts left `sending`, `unknown` or `transport_blocked`, mail that cannot be placed, every
-  credential series left unresolved (`invitation_sending`, `invitation_uncertain`, `set_pending`, `set_uncertain`) and
-  every series past `invitation_pending` that no delivery event of its own accounts for.
-- `suppression`: the case is withdrawn or has a withdrawal request open or used, a trusted reply from the applicant is
-  awaiting a person, or a question has a reply pending or partly answered (a response is outstanding). An erased
-  subject is refused (`subject_erased`) as the identity producer refuses it, never attested.
+- `uncertain`: equivalent attempts left `sending`, `unknown` or `transport_blocked` (an `unknown` attempt of a message that
+  admissible provider evidence settled, `accepted_by_evidence`, is an acceptance and reads as `smtp`), mail that cannot be
+  placed, and the credential series the delivery guard counts (see below).
+- `suppression`: the case is withdrawn or has a withdrawal request open or used (every effect); and, for every effect but a
+  staff service reply (whose answer is to that very message), mail from the person that nobody has dealt with (the case's
+  own, a reply to its approved message, or from one of its addresses; received, awaiting processing or an exception;
+  excluding only our own copies and automatic mail, the rule of `onboarding_nda.protected` and
+  `onboarding_continuation._held`), or a question with a reply pending or partly answered. An erased subject is refused
+  (`subject_erased`) as the identity producer refuses it, never attested.
+
+Credential history is classified by `provisioning.credential_history`, the one pure function over plain rows that
+`delivery_history_problem` runs too, so the two cannot drift: a series is unresolved when it ever held a token, was cancelled
+after a set attempt, went past `invitation_pending` with no delivery event of its own, or was superseded for any reason but one
+known to precede SMTP (`_supersede_and_reopen` moves a possibly delivered series to `superseded` without a delivery event); a
+link series the guard lets a supervised reissue follow (an unopened expiry, a lost reveal, an unopenable sealed password) is
+not. The one read of `applications_applicationevent.data` this needs is recorded in workflow migration 0013.
+
+One failed statement refuses only its own request: each request is derived inside a savepoint of the pass's one repeatable
+read transaction, so the next request is derived on the same snapshot and the failed one is refused with no pin.
 
 Wherever the stored state is ambiguous the capture holds: an unclassifiable mail, an unplaceable delivery, an unplaceable
 Sent entry and every non-`active` or mismatched frozen message produce a record or no frozen record, and `qualify`
@@ -62,9 +79,15 @@ identity beside the producer and the publisher), complete for the service mailbo
      "observed_at": <unix seconds>, "complete": true, "count": <n>,
      "entries": [{"message": <64 hex>, "recipient": <64 hex>, "date": <unix seconds>}]}
 
-An entry is one (message, recipient) pair: `message` is `message_digest` of the Message-ID header, `recipient` is
-`address_digest` of one address of the To header (`workflow.onboarding_identity_capture.address_digest`, the digest of the
-identity key), and `date` is the server's internal date, not after `observed_at`. Pairs are unique. Two canaries prove the
+The listing is every mail in the Sent folder, none left out, and covers the To header only (a Cc or Bcc recipient is not
+listed, so mail copied to the person is not seen here). The file is at most 8 MiB (`workflow.onboarding_capture.INPUT_LIMIT`);
+a larger one is refused, never truncated. An entry is one (message, recipient) pair: `message` is `message_digest` of the
+Message-ID header, `recipient` is `address_digest` of one address of the To header
+(`workflow.onboarding_identity_capture.address_digest`, the digest of the identity key), and `date` is the server's internal
+date, not after `observed_at`. A mail with no Message-ID header, or one `message_key` cannot read, is still listed, with
+`message` = `receipts.digest(["unkeyed", <a value the supplier defines, stable for that entry>])`; no record of ours can
+match it, so it holds as `unmatched_sent`. A repeated pair is one pair (the later date stands), not a refusal; a Sent entry
+is accounted for by an attempt only with the same message and the same recipient digest. Two canaries prove the
 supplier's normalization before any record is read: `canary` (the identity producer's: NFKC, case folding and IDNA of one
 fixed address) and `message_canary`, the digest of the key of one fixed Message-ID,
 
@@ -86,14 +109,16 @@ V2 side has no such window: an attempt is recorded before the SMTP exchange. A c
 import logging
 import re
 import uuid
+from functools import reduce
+from operator import or_
 
 from django.core.exceptions import (
     MultipleObjectsReturned,
     ObjectDoesNotExist,
     ValidationError,
 )
-from django.db import DatabaseError
-from django.db.models import Q
+from django.db import DatabaseError, transaction
+from django.db.models import BooleanField, Case, Q, Value, When
 
 from applications.identity import email_key
 from applications.models import Application, ApplicationEvent
@@ -105,9 +130,9 @@ from correspondence.models import (
     OutboundMessage,
     Question,
 )
+from provisioning import credential_history as history
 from provisioning.models import (
     CredentialSetup,
-    ProvisioningRequest,
     WithdrawalConfirmation,
 )
 
@@ -125,7 +150,13 @@ MAX_ROWS = 500  # outbound attempts examined for one case and its addresses; mor
 # The one list of what the projection reads. Workflow migration 0013's COLUMNS is the grant, and a test holds the two equal.
 READS = {
     "applications_application": ("email_key", "id", "public_ref", "stage"),
-    "applications_applicationevent": ("application_id", "data", "kind"),
+    "applications_applicationevent": (
+        "actor_ref",
+        "actor_type",
+        "application_id",
+        "data",
+        "kind",
+    ),
     "correspondence_addresschange": ("application_id", "new_address"),
     "correspondence_approvedmessage": (
         "application_id",
@@ -145,9 +176,10 @@ READS = {
     ),
     "correspondence_inboundmessage": (
         "application_id",
+        "approved_message_id",
         "classification",
+        "from_normalized",
         "status",
-        "trust_decision",
     ),
     "correspondence_outboundmessage": (
         "application_id",
@@ -167,7 +199,16 @@ READS = {
         "round",
         "status",
     ),
-    "provisioning_credentialsetup": ("public_id", "request_id", "series", "state"),
+    "provisioning_credentialsetup": (
+        "mode",
+        "public_id",
+        "request_id",
+        "revealed_at",
+        "series",
+        "set_attempts",
+        "state",
+        "token_sha256",
+    ),
     "provisioning_provisioningrequest": ("application_id", "id", "public_id"),
     "provisioning_withdrawalconfirmation": ("application_id", "state"),
     "workflow_pendingaction": ("id", "kind"),
@@ -183,14 +224,15 @@ VERIFICATION, RECEIPT, QUESTION, SIGNING, CREDENTIAL, WELCOME, STAFF = (
     "welcome",
     "staff_message",
 )
-ENDING, ONGOING, UNCLASSIFIED = "ending", "ongoing", "unclassified"
+ENDING, LAPSE, ONGOING, UNCLASSIFIED = "ending", "lapse_note", "ongoing", "unclassified"
 AFTER_SIGNING = frozenset({CREDENTIAL, WELCOME})
 AFTER_QUESTION = AFTER_SIGNING | {SIGNING}
 AFTER_RECEIPT = AFTER_QUESTION | {QUESTION}
 # Per effect: the purposes whose earlier existence means the obligation was met or passed. Every discovered effect is here
 # except `send_signing_link` (see the module docstring); a test holds the two sets together.
 PASSED = {
-    sources.VERIFY: AFTER_RECEIPT | {VERIFICATION, RECEIPT},
+    # A receipt is sent before the verification link by design, so it is the ordinary history of a verification.
+    sources.VERIFY: AFTER_RECEIPT | {VERIFICATION},
     sources.RECEIPT: AFTER_RECEIPT | {RECEIPT},
     sources.QUESTION: AFTER_RECEIPT,
     sources.NDA: AFTER_QUESTION,
@@ -226,36 +268,28 @@ BY_MESSAGE_KIND = {
     ("send_message", "question"): QUESTION,
     ("send_message", "welcome"): WELCOME,
     ("send_message", "decline"): ENDING,
-    ("send_message", "lapse_note"): ENDING,
+    ("send_message", "lapse_note"): LAPSE,
     ("send_message", "reminder"): ONGOING,
     ("send_message", "hold_notice"): ONGOING,
     ("send_message", "agent_answer"): ONGOING,
     ("send_staff_message", "staff_message"): STAFF,
 }
 ACCEPTED = ("accepted", "accepted_by_server")
+EVIDENCE_ACCEPTED = "accepted_by_evidence"  # an approved message's disposition once admissible provider evidence settled it
+REPLY_STATUSES = ("received", "awaiting_processing", "exception")
+NOT_A_REPLY = ("own_copy", "automatic")
 UNCERTAIN_ATTEMPT = ("sending", "unknown", "transport_blocked")
-DELIVERY_EVENTS = ("provisioning_welcome_password_sent", "provisioning_setup_invited")
+DELIVERY_EVENTS = (history.SENT, history.INVITED)
 UNCERTAIN_SETUP = (
     "invitation_sending",
     "invitation_uncertain",
     "set_pending",
     "set_uncertain",
 )
-# A series in one of these states went past `invitation_pending`, so a credential may have reached the member; one with no
-# delivery event of its own is a delivery nothing recorded, which is held, never read as "nothing was sent".
-MAY_HAVE_REACHED = (
-    "invitation_sending",
-    "invited",
-    "invitation_uncertain",
-    "presented",
-    "set_pending",
-    "completed",
-    "set_uncertain",
-)
 OWED_REPLY = ("reply_pending", "partially_answered")
 OPEN_WITHDRAWAL = ("pending", "sent", "used", "uncertain")
 # Bumped whenever a rule below changes what a capture says, so a pin from before the change is never accepted after it.
-RULES = 1
+RULES = 2
 QUERY_SHA256 = receipts.digest(
     {
         "dataset": DATASET,
@@ -339,7 +373,7 @@ def _sent(config, now):
             and doc["count"] == len(doc["entries"])
             and type(doc["observed_at"]) is int
         )
-        by_recipient, pairs = {}, set()
+        pairs = {}
         for entry in doc["entries"]:
             sources.require(
                 isinstance(entry, dict)
@@ -348,10 +382,19 @@ def _sent(config, now):
                 and sources.hex_digest(entry["recipient"])
                 and type(entry["date"]) is int
                 and 0 < entry["date"] <= doc["observed_at"]
-                and (entry["message"], entry["recipient"]) not in pairs
             )
-            pairs.add((entry["message"], entry["recipient"]))
-            by_recipient.setdefault(entry["recipient"], []).append(entry)
+            # One mail copied to the same address twice (a repeated Sent entry) is one pair: the later date stands, so a
+            # listing never refuses for listing a mail twice, and never reports it twice.
+            pair = (entry["message"], entry["recipient"])
+            if pair not in pairs or entry["date"] > pairs[pair]["date"]:
+                pairs[pair] = {
+                    "message": entry["message"],
+                    "recipient": entry["recipient"],
+                    "date": entry["date"],
+                }
+        by_recipient = {}
+        for pair in sorted(pairs):
+            by_recipient.setdefault(pair[1], []).append(pairs[pair])
     except ValueError:
         raise Refusal("input_malformed") from None
     max_age = _limit(config, "sent_max_age_seconds", SENT_MAX_AGE)
@@ -386,7 +429,10 @@ class CorrespondenceDeriver:
 
     def derive(self, state, request, now):
         try:
-            return self._derive(state, request)
+            # A savepoint inside the pass's one REPEATABLE READ transaction: a statement that fails (a timeout, a lock)
+            # rolls back to it, so the next request is derived on the same snapshot and only this one is refused.
+            with transaction.atomic():
+                return self._derive(state, request)
         except (
             DatabaseError,
             ObjectDoesNotExist,
@@ -424,25 +470,36 @@ class CorrespondenceDeriver:
         # The stored key as it is; an address change is digested as typed (the supplier's own rule), as the identity
         # producer does. Every address the case holds is searched.
         typed = {key}
+        keys = {key}
         digests = {receipts.digest(key)}
         for new_address in AddressChange.objects.filter(
             application_id=app["id"]
         ).values_list("new_address", flat=True):
             typed.add(new_address)
             digests.add(_address(new_address))
+            try:
+                keys.add(email_key(new_address))
+            except ValueError, AttributeError:
+                pass  # a reply's sender is stored as a key, so an address with no key matches none; its digest still searches
 
         frozen, message = self._frozen(app, key, request)
-        attempts = self._attempts(app["id"], typed, digests, frozen=message)
-        accounted = {a["message"] for a in attempts}
+        attempts = self._attempts(app["id"], typed, keys, digests, frozen=message)
+        # A Sent entry is accounted for by a (message, recipient) pair, never by the message alone: the same mail copied to
+        # another of the person's addresses is a send nothing recorded.
+        accounted = {(a["message"], a["recipient"]) for a in attempts}
         wanted = PASSED[effect] | {UNCLASSIFIED}
-        # A closing notice (decline, lapse) is the case's own history; another case's is for the guard's prior-participation
-        # check, and is not an equivalent of this obligation.
+        lapsed = app["stage"] == "lapsed"
+        # A closing notice is the case's own history; another case's is for the guard's prior-participation check, and is
+        # not an equivalent of this obligation. A decline is permanent. A lapse note holds only while the case is lapsed:
+        # a reply or a signature reopens it by design (correspondence.lapse, agreements.completion), so its later work
+        # is not an equivalent of the notice.
         equivalent = [
             a
             for a in attempts
             if a["purpose"] in wanted
             or a["same"]
             or (a["purpose"] == ENDING and a["own"])
+            or (a["purpose"] == LAPSE and a["own"] and lapsed)
         ]
         # Every `PASSED` set holds the credential purpose, so every effect is asked about the case's credential history.
         delivered, uncertain_credentials = self._credentials(case, app["id"])
@@ -463,7 +520,7 @@ class CorrespondenceDeriver:
                     sent.append(row(attempt, date=entry["date"]))
         for digest in sorted(digests):
             for entry in state["sent"].get(digest, ()):
-                if entry["message"] not in accounted:
+                if (entry["message"], digest) not in accounted:
                     sent.append(
                         {
                             "case": case,
@@ -492,12 +549,11 @@ class CorrespondenceDeriver:
                     [
                         row(a, status=a["status"])
                         for a in equivalent
-                        if a["status"] in UNCERTAIN_ATTEMPT
-                        or a["purpose"] == UNCLASSIFIED
+                        if a["uncertain"] or a["purpose"] == UNCLASSIFIED
                     ]
                     + uncertain_credentials
                 ),
-                "suppression": _ordered(self._suppression(case, app)),
+                "suppression": _ordered(self._suppression(case, app, keys, effect)),
             },
         )
 
@@ -575,13 +631,29 @@ class CorrespondenceDeriver:
             }
         ], message
 
-    def _attempts(self, app_id, typed, digests, *, frozen):
-        """Every attempt to the case or to any of its addresses, from any application, placed by purpose."""
-        match = Q(application_id=app_id)
-        for address in sorted(typed):
-            match |= Q(recipient__iexact=address)
+    def _attempts(self, app_id, typed, keys, digests, *, frozen):
+        """Every attempt to the case or to any of its addresses, from any application, placed by purpose.
+
+        The cases are the one and every other that holds one of the person's addresses: a case whose intake key is one of
+        the keys (equality on the stored key) or that asked to change to one of the typed addresses. Their attempts are
+        found by the case, which is an indexed lookup, not by a scan of every recipient; one that is not to one of this
+        person's addresses is dropped below."""
+        cases = {app_id}
+        cases |= set(
+            Application.objects.filter(email_key__in=sorted(keys)).values_list(
+                "id", flat=True
+            )
+        )
+        changed = reduce(or_, (Q(new_address__iexact=a) for a in sorted(typed)))
+        cases |= set(
+            AddressChange.objects.filter(changed).values_list(
+                "application_id", flat=True
+            )
+        )
         found = list(
-            OutboundMessage.objects.filter(match).values_list(
+            OutboundMessage.objects.filter(
+                application_id__in=sorted(cases)
+            ).values_list(
                 "application_id",
                 "recipient",
                 "message_id",
@@ -593,6 +665,7 @@ class CorrespondenceDeriver:
                 "approved_message_id",
                 "approved_message__kind",
                 "approved_message__content_sha256",
+                "approved_message__disposition",
             )[: MAX_ROWS + 1]
         )
         if len(found) > MAX_ROWS:
@@ -610,6 +683,7 @@ class CorrespondenceDeriver:
             approved_id,
             approved_kind,
             approved_content,
+            disposition,
         ) in found:
             to = _address(recipient)
             own = owner == app_id
@@ -622,12 +696,18 @@ class CorrespondenceDeriver:
                     and frozen["content_sha256"] in (approved_content, rendered)
                 )
             )
+            # Admissible provider evidence settles the message as accepted and leaves its attempts `unknown` (it shows the
+            # message was accepted, not which attempt): such an attempt is an acceptance, not an unresolved send.
+            settled = status == "unknown" and disposition == EVIDENCE_ACCEPTED
             attempts.append(
                 {
                     "recipient": to,
                     "message": _message(message_id),
                     "status": status,
-                    "accepted": status in ACCEPTED or accepted_at is not None,
+                    "uncertain": status in UNCERTAIN_ATTEMPT and not settled,
+                    "accepted": status in ACCEPTED
+                    or accepted_at is not None
+                    or settled,
                     "filing": filing if filing not in ("", "none") else "",
                     "purpose": purpose(pending_kind, approved_kind),
                     "own": own,
@@ -637,51 +717,120 @@ class CorrespondenceDeriver:
         return attempts
 
     def _credentials(self, case, app_id):
-        """`(delivered, uncertain)` credential records of the case's own requests: one delivered record for each delivery
-        event (never collapsed), and an uncertain record for each series that may have reached the member without an
-        event saying so, or whose delivery was left unresolved."""
-        requests = dict(
-            ProvisioningRequest.objects.filter(application_id=app_id).values_list(
-                "public_id", "id"
+        """`(delivered, uncertain)` credential records of the case's own requests.
+
+        The classification is `provisioning.credential_history`, the code `delivery_history_problem` itself runs, over this
+        case's rows, so the capture and the delivery guard cannot disagree about which series reached the member:
+
+        - `delivered`: one record for each delivery event (`provisioning_welcome_password_sent`, `provisioning_setup_invited`)
+          and never collapsed, so a second delivery is a second record; except the sent event of a link series the guard
+          itself lets a supervised reissue follow (an unopened expiry, a lost reveal, an unopenable sealed password);
+        - `uncertain`: every series left unresolved (`invitation_sending`, `invitation_uncertain`, `set_pending`,
+          `set_uncertain`), and every earlier series the guard counts that no delivery event of its own accounts for: one
+          that held a token, was cancelled after a set attempt, went past `invitation_pending`, or was superseded for any
+          reason but one known to precede SMTP (a superseded series moves out of `invitation_uncertain` with no delivery
+          event, so without this a possibly delivered credential would read clean); a completion event no delivery event
+          explains; and one record when a supersede event cannot be placed."""
+        rows = [
+            {
+                "pk": str(public_id),
+                "request": str(request),
+                "series": series,
+                "state": state,
+                "token": token,
+                "attempts": attempts,
+                "mode": mode,
+                "revealed": revealed is not None,
+            }
+            for public_id, request, series, state, token, attempts, mode, revealed in CredentialSetup.objects.filter(
+                request__application_id=app_id
             )
+            .annotate(
+                held_token=Case(
+                    When(~Q(token_sha256=""), then=Value(True)),
+                    default=Value(False),
+                    output_field=BooleanField(),
+                )
+            )
+            .values_list(
+                "public_id",
+                "request__public_id",
+                "series",
+                "state",
+                "held_token",
+                "set_attempts",
+                "mode",
+                "revealed_at",
+            )
+        ]
+        events = list(
+            ApplicationEvent.objects.filter(
+                application_id=app_id, kind__in=history.KINDS
+            ).values_list("kind", "data", "actor_type", "actor_ref")
         )
-        setups = {
-            (request, series): (public_id, state)
-            for public_id, request, series, state in CredentialSetup.objects.filter(
-                request_id__in=list(requests.values())
-            ).values_list("public_id", "request_id", "series", "state")
-        }
-        by_ref = {str(public): pk for public, pk in requests.items()}
-        delivered, covered = [], set()
-        for _, data in ApplicationEvent.objects.filter(
-            application_id=app_id, kind__in=DELIVERY_EVENTS
-        ).values_list("kind", "data"):
-            setup, series = "", -1
+        recoverable = history.recoverable_link_series(rows, events)
+        unresolved, orphan = history.unresolved_series(rows, events, recoverable)
+        by_key = {(row["request"], row["series"]): row for row in rows}
+        delivered, covered, reported = [], set(), set()
+        for kind, data, _, _ in events:
+            if kind not in DELIVERY_EVENTS:
+                continue
+            if kind == history.SENT and any(
+                history.about(data, r, q) for r, q in recoverable
+            ):
+                continue
+            setup, series, ref = "", -1, None
             if isinstance(data, dict):
                 if type(data.get("series")) is int:
                     series = data["series"]
-                found = setups.get((by_ref.get(str(data.get("request"))), series))
+                ref = (str(data.get("request")), series)
+                found = by_key.get(ref)
                 if found is not None:
-                    setup = str(found[0])
-                    covered.add((by_ref[str(data["request"])], series))
+                    setup = found["pk"]
+                    covered.add(found["pk"])
+            reported.add(ref)
             delivered.append(
                 {"case": case, "setup": setup, "series": series, "kind": "credential"}
             )
-        uncertain = [
-            {
-                "case": case,
-                "kind": "credential",
-                "setup": str(public_id),
-                "series": series,
-                "state": state,
-            }
-            for (request, series), (public_id, state) in setups.items()
-            if state in UNCERTAIN_SETUP
-            or (state in MAY_HAVE_REACHED and (request, series) not in covered)
-        ]
+        uncertain = []
+
+        def record(setup, series, state):
+            uncertain.append(
+                {
+                    "case": case,
+                    "kind": "credential",
+                    "setup": setup,
+                    "series": series,
+                    "state": state,
+                }
+            )
+
+        flagged = set()
+        for row in rows:
+            if row["state"] in UNCERTAIN_SETUP or (
+                row["pk"] in unresolved and row["pk"] not in covered
+            ):
+                flagged.add(row["pk"])
+                record(row["pk"], row["series"], row["state"])
+        for kind, data, _, _ in events:
+            if kind == history.COMPLETED:
+                ref = (
+                    (str(data.get("request")), data["series"])
+                    if isinstance(data, dict) and type(data.get("series")) is int
+                    else None
+                )
+                found = by_key.get(ref)
+                if ref not in reported and not (found and found["pk"] in flagged):
+                    record(
+                        found["pk"] if found else "",
+                        found["series"] if found else -1,
+                        "completion_without_delivery",
+                    )
+        if orphan:
+            record("", -1, "supersede_unplaceable")
         return delivered, uncertain
 
-    def _suppression(self, case, app):
+    def _suppression(self, case, app, keys, effect):
         rows = []
         if app["stage"] == "withdrawn":
             rows.append({"case": case, "kind": "withdrawn", "state": "stage"})
@@ -691,15 +840,25 @@ class CorrespondenceDeriver:
                 application_id=app["id"], state__in=OPEN_WITHDRAWAL
             ).values_list("state", flat=True)
         ]
-        # A response is outstanding: a trusted human reply awaits a person, or a question's reply awaits (more of) an answer.
+        if effect == sources.SERVICE_REPLY:
+            # A staff reply is the answer to the person's message, so the message awaiting it is no reason to hold it:
+            # only a withdrawal stops it (`workflow.onboarding_journey`).
+            return rows
+        # A response is outstanding: any mail from the person that nobody has dealt with, or a question's reply awaiting
+        # (more of) an answer. This is `onboarding_nda.protected` and `onboarding_continuation._held` for mail: the case's
+        # own, a reply to its approved message, or anything from one of its addresses; received, awaiting processing or
+        # an exception; excluding only our own copies and automatic mail. Trust is not required: an unmatched or
+        # unclassified sender is exactly what a person still has to look at.
         rows += [
             {"case": case, "kind": "reply_awaiting", "state": status}
             for status in InboundMessage.objects.filter(
-                application_id=app["id"],
-                status__in=("received", "awaiting_processing"),
-                classification="human",
-                trust_decision__in=("trusted", "staff_associated"),
-            ).values_list("status", flat=True)
+                Q(application_id=app["id"])
+                | Q(approved_message__application_id=app["id"])
+                | Q(from_normalized__in=sorted(keys)),
+                status__in=REPLY_STATUSES,
+            )
+            .exclude(classification__in=NOT_A_REPLY)
+            .values_list("status", flat=True)
         ]
         rows += [
             {"case": case, "kind": "question_response_outstanding", "state": status}
