@@ -7,17 +7,17 @@ tables) is in git history at `579255f`.
 | Field | Value |
 |---|---|
 | Document | `006-LS-STAT-status` |
-| Last verified | 2026-12-20T03:17Z (`catalyst_health` in the running worker, read-only counts, repository state) |
+| Last verified | 2026-12-20T18:40Z (`catalyst_health` and named settings in the running worker, read-only counts, repository state) |
 | Classification | Public; aggregate counts only |
-| Latest milestone AAR | [151](000-aars/151-AA-AACR-december-20-release-approval-health-routine-requeue-and-the-receipt-step-root-cause.md) (the December 19 releases: [149](000-aars/149-AA-AACR-december-19-production-release-and-bob-activation.md), [150](000-aars/150-AA-AACR-december-19-second-release-containment-recoveries-and-link-welcome.md)) |
+| Latest milestone AAR | [152](000-aars/152-AA-AACR-december-20-milestone-capture-producers-released-census-and-january-15-risk.md) (earlier: [151](000-aars/151-AA-AACR-december-20-release-approval-health-routine-requeue-and-the-receipt-step-root-cause.md), [150](000-aars/150-AA-AACR-december-19-second-release-containment-recoveries-and-link-welcome.md), [149](000-aars/149-AA-AACR-december-19-production-release-and-bob-activation.md)) |
 
 ## Revisions
 
 | Item | Value |
 |---|---|
-| Main | `46ed92c` (PR #353, 2026-12-20) plus the receipt-step fix and this status update |
-| Production | `46ed92c`, image `sha256:9a3ce8482ac6…129d`, promoted 2026-12-20T03:05:08Z by the guarded rollout (deploy `20261220T025646Z-46ed92c-r1`), stopped by the guard's receipt step at 03:05:29Z and serving since the forward recovery at 03:08:46Z (AAR 151 section 5.1); no migration |
-| Gap | the receipt-step fix (bead `catalyst-v2-0es.3`): release tooling only, no application change |
+| Main | `e53b4e3` (PR #356, 2026-12-20) plus this status update and the serving-leaves record |
+| Production | `e53b4e3`, image `sha256:c526f483b9f7…f73f`, deploy `20261220T182925Z-e53b4e3-r1`, serving since 2026-12-20T18:35:44Z after one guarded attempt with no intervention (receipt `smoke_readback: pass`); migrations `workflow.0012` and `0013` (capture role grants) |
+| Gap | none: main equals production |
 | Released tag | `v0.2.0` (`21c29a5`) |
 
 ## Automation profile in production (named-setting readback)
@@ -35,35 +35,34 @@ grants off (not configured); hold notice off (wording not approved).
 | Area | State at last verification |
 |---|---|
 | Services | web, worker, fetcher, egress, proxy and database running on the serving image; worker heartbeat current; collector clean |
-| Applicant flow | 199 applications, 107 active members, 22 at agreements, 21 awaiting answers, 4 awaiting a decision (all for a person), 3 in provisioning (each holding a live one-time link sent 2026-12-19), 1 with agreements complete, 0 in assessment |
+| Applicant flow | 107 active members; 64 open cases: 35 with an item waiting on Intent Solutions (oldest 44 days), 26 waiting only on the applicant (oldest 17 days), 3 in provisioning (each holding a live one-time link sent 2026-12-19); 0 waiting on a provider, a model or an unowned item (AAR 152 section 10) |
 | Health anomalies | aged issued agreements, replies awaiting processing (25), unowned human replies (6), owed erasure handoffs (3), effect journal never shipped. The provisioning problem cleared with the three reissues |
-| Staff queue | 69 open items |
+| Staff queue | 71 open items |
 | Stored credentials | contained: the 6 quoted initial passwords were all already dead (login-only check), and the purge removed them from the database on 2026-12-19 (bead `9kg.119`) |
-| Backups | pre-deploy backup taken inside the release window 2026-12-19T21:27Z and bound to the operation |
+| Backups | protected pre-deploy backup taken inside the release window, finished 2026-12-20T18:34:32Z and bound to the operation |
 | Recovery | not proven: journal never shipped off-host; no production restore drill; owner accepted this risk until 2027-01-15 |
 
 ## Active initiative and blockers
 
-- **Active initiative:** stabilize production on `46ed92c`: watch the first link welcomes (gate g), measure reply
-  readings on the corrected check, and release the receipt-step fix (bead `catalyst-v2-0es.3`) so a guarded
-  release no longer stops after it is serving.
-- **Model-use approvals:** the owner approved the current terms for the two clarification and two knowledge-answer
-  purposes on 2026-12-19 and kept agent correspondence at level 2 (reference
-  `owner-2026-12-19-model-use-terms-and-level-2`). All seven purposes read `approved` in the new `model_use`
-  health part. Both held question rounds have been sent; no applicant is held by an approval.
-- **Owner actions waiting:** the go and a single-use restore-drill exception for the release that carries the
-  receipt-step fix; and, from AAR 149, the hold-notice wording, one member's admin approval in the external
-  organization, 4 qualification decisions and 1 Tier 3 item.
-- **Deadline:** the V2-records mode expires on 2027-01-15. The publishers and the guard exist for all seven sources;
-  what the six external sources lack is a capture producer and its custodian inputs. The shared capture kit and the
-  identity source's producer are in main, not released and not commissioned (141 step 8a). Still to build: the
-  correspondence, mailbox, agreements and membership producers (dy7.9.4–7), the first-generation archive reader
-  (dy7.9.1), then commissioning (dy7.21).
+- **Active initiative:** stabilize production on `e53b4e3`: watch the first link welcomes (gate g), measure reply
+  readings on the corrected check, and settle how the January 15 transition is met.
+- **Model use:** production runs `minimax:MiniMax-M3`; all seven purposes are approved for it and read `approved`.
+  MiniMax-M4 is neither configured nor approved, and there is no independent fallback route (epic
+  `catalyst-v2-9dx`, research and backlog only).
+- **January 15 (at risk):** after 2027-01-15 every onboarding effect needs a receipt from all seven history
+  sources. The identity and correspondence producers are released but not commissioned; the first-generation,
+  membership, mailbox and agreements producers do not exist; no source has input suppliers; production has no
+  receipt mount. The owner's decision between commissioning all seven and amending the temporary mode is due
+  2026-12-23 (bead `catalyst-v2-dy7.21.3`; AAR 152 section 14).
+- **Owner actions waiting:** that decision; model key posture and routes (`catalyst-v2-9dx.1`); and, from AAR 149,
+  the hold-notice wording, one member's admin approval in the external organization, 4 qualification decisions
+  and 1 Tier 3 item.
 
 ## Next recommended milestone
 
-Release the receipt-step fix; gate g on the link welcome (the three live links expire near 2026-12-20T22:00Z);
-seven days of reply readings on the corrected check; then the exporters and recovery commissioning by 2027-01-15.
+The owner's January 15 decision, then the remaining producers, the signing-link derivation and the Sent supplier
+under it; gate g on the link welcome (the three live links expire near 2026-12-20T22:00Z); independent recovery by
+2027-01-15 (bead `catalyst-v2-9kg.127`).
 
 ## Authoritative evidence
 
@@ -74,6 +73,6 @@ seven days of reply readings on the corrected check; then the exporters and reco
 | Release control and exceptions | [032](032-OD-CHNG-release-control-and-host-requests.md), [`deploy/production/guarded-rollout.md`](../deploy/production/guarded-rollout.md) |
 | Engineering reports | [000-INDEX](000-INDEX.md), register [090](090-RA-REFF-remediation-register.md) |
 | Live production state | `catalyst_health`, `catalyst_owner_digest`, `catalyst_case_status` on the production host (read-only) |
-| Work state | Beads (`bd ready`, `bd show catalyst-v2-9kg.124`) |
+| Work state | Beads (`bd ready`, `bd show catalyst-v2-dy7.21.3`) |
 
 Refresh this page at each material milestone. Do not add history here; history belongs in AARs.
