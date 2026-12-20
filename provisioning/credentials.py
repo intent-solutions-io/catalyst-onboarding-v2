@@ -74,6 +74,9 @@ REVEAL_FAILED = "provisioning_password_reveal_failed"
 EXPIRED_UNOPENED = "expired_unopened"
 LOST_REVEAL = "lost_reveal"
 DECRYPT_FAILED = "reveal_decrypt_failed"
+# 9kg.118: a link round cancelled before any provider call because no link welcome template was approved.
+REFUSED_EVENT = "provisioning_welcome_password_refused"
+NO_LINK_TEMPLATE = "no_approved_link_welcome_template"
 # The only actor that may record a lost-reveal reissue: the owner command's own pair (`provisioning.link_reissue`).
 LINK_REISSUE_ACTOR = "owner_command:provisioning_link_reissue"
 # The reveal failures a new round recovers. `reveal_key_unavailable` is not one: a new round could not seal either, so
@@ -193,6 +196,81 @@ def reissuable_link_series(application) -> dict[tuple[str, int], int]:
         if ok:
             found[key] = row.pk
     return found
+
+
+def cancelled_for_missing_template(request, setup) -> bool:
+    """True when this link series was cancelled before any provider call only because no link welcome template was
+    approved: no counted round (`set_attempts` 0, no `set_started_at`), no reveal, no token, and its own refusal event
+    with that one reason. `link_reissue.stale_kind` and `counted_series` both read it, so they never disagree."""
+    return (
+        setup.mode == ONE_TIME_LINK
+        and setup.state == "cancelled"
+        and setup.set_attempts == 0
+        and setup.set_started_at is None
+        and setup.revealed_at is None
+        and setup.token_sha256 == ""
+        and request.application.events.filter(
+            kind=REFUSED_EVENT,
+            data__reason=NO_LINK_TEMPLATE,
+            data__request=str(request.public_id),
+            data__series=setup.series,
+        ).exists()
+    )
+
+
+def _ended_only_by_login_outage(request, setup) -> bool:
+    """True when this series was superseded only because the login host did not answer, and nothing was sent: state
+    `superseded`, no reveal, no completion, no token (no link was minted), every `provisioning_setup_superseded` event
+    of its own carries the outage code (and there is one), and it has none of the events `delivery_history_problem`
+    reads as a delivery (`provisioning_welcome_password_sent`, `provisioning_setup_invited`,
+    `provisioning_setup_completed`). The database already forbids a reveal or completion time on a superseded row
+    (`setup_revealed_consistent`, `setup_completed_consistent`); the two checks here only restate that."""
+    from .password_welcome import OUTAGE
+
+    if (
+        setup.state != "superseded"
+        or setup.revealed_at is not None
+        or setup.completed_at is not None
+        or setup.token_sha256 != ""
+    ):
+        return False
+    own = request.application.events.filter(
+        data__request=str(request.public_id), data__series=setup.series
+    )
+    codes = set(
+        own.filter(kind="provisioning_setup_superseded").values_list(
+            "data__code", flat=True
+        )
+    )
+    return (
+        codes == {OUTAGE}
+        and not own.filter(
+            kind__in=(
+                "provisioning_welcome_password_sent",
+                "provisioning_setup_invited",
+                "provisioning_setup_completed",
+            )
+        ).exists()
+    )
+
+
+def counted_series(request) -> int:
+    """How many of the request's series count toward the link reissue bound: every series that may have reached the
+    member. A series is left out only when the record proves nothing was delivered, by one of two clauses and no other:
+    it was cancelled before any provider call for the missing link welcome template (`cancelled_for_missing_template`),
+    or it ended only by the login-host outage with no welcome sent (`_ended_only_by_login_outage`). A series whose facts
+    are missing or ambiguous counts (December 6 owner decision: a missing receipt never establishes absence). Not used by
+    `_supersede_and_reopen`, whose bound counts every series to stop the automatic loop during an outage; nor by
+    `_reopen_after`, because an expired series is itself delivery history that `open_setup` refuses, so counting less
+    there would change nothing; nor by the staff `reissue`, which is unbounded."""
+    return sum(
+        1
+        for setup in request.setups.all()
+        if not (
+            cancelled_for_missing_template(request, setup)
+            or _ended_only_by_login_outage(request, setup)
+        )
+    )
 
 
 def delivery_history_problem(application, setup=None, *, for_redemption=False):

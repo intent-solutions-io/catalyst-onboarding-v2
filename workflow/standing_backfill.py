@@ -62,7 +62,9 @@ Bounds (the owner commands are unchanged and have none of these):
   series is a link that expired unopened, cannot be opened, or was cancelled before any provider call only because no
   link welcome template was approved (`link_reissue.candidate_ids`, bead 9kg.118), never for a lost reveal (that
   needs the member's request: `lost_reveal_needs_owner`), only in `one_time_link` mode (`credential_mode_not_link`), and
-  never beyond `CATALYST_SETUP_INVITE_MAX_SERIES` series for the request (`series_limit_reached`). While the link welcome is
+  never beyond `CATALYST_SETUP_INVITE_MAX_SERIES` series that may have reached the member (`series_limit_reached`;
+  `credentials.counted_series`, bead 9kg.125: a round cancelled before any provider call for the missing template, or ended
+  only by the login-host outage with nothing sent, is not counted). While the link welcome is
   still not approved the answer for that last kind is `link_template_not_approved`: held, nothing written, and (being
   `TRANSIENT`) not remembered, so the next sweep after the owner approves the template opens the round.
 
