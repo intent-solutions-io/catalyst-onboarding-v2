@@ -643,7 +643,7 @@ The correspondence source has its own capture producer too (dy7.9.7), built on t
 with the identity producer, so the pair costs one 20-second slot, not two: 12 + 20 + 7 x 12 + 12 = 128 of the cycle's 135
 seconds) runs `manage.py catalyst_onboarding_capture correspondence` as `catalyst-cust-correspondence` and as the
 SELECT-only `catalyst_capture_correspondence` login (provisioned from `capture_correspondence_password`; workflow
-migration 0013 grants it exactly the columns its projection reads, never a message body, and fails if the role is
+migrations 0013 and 0014 grant it exactly the columns its projection reads, never a message body, and fails if the role is
 missing; its read of the event `data` column is a recorded, bounded exception). It writes only `/srv/catalyst/onboarding-capture/correspondence/{pins,captures}`, sends and resends nothing, opens
 no mailbox connection and marks nothing; an erased subject is refused and a withdrawn one, or one with a response
 outstanding, is captured as suppression. It reads one supplier document in
@@ -660,8 +660,12 @@ separate supplier-side deliverable: no tool for it is shipped with this producer
 refuses and the correspondence publisher holds every obligation. Its configuration is
 `/etc/catalyst/onboarding-source/correspondence-capture.json` (`root:catalyst-cust-correspondence`, 0640): `capture_uid`,
 `inputs_uid`, `publisher_uid` (three different uids), `pins`, `captures`, `inputs`, `batch_directory`, `dataset`
-(`correspondence-projection-1`), and optionally `sent_max_age_seconds` (an integer that can only shorten the default).
-`send_signing_link` is not derived by this producer and is held.
+(`correspondence-projection-1`), `signing_base_url` and optionally `sent_max_age_seconds` (an integer that can only
+shorten the default). `signing_base_url` is the origin the agreement service signs at (https, a host and nothing else),
+the same value as `CATALYST_AGREEMENT_SIGNING_BASE_URL`; the producer digests it itself and never reads the application's
+settings. The first NDA signing link is derived from the agreement and notice records (a link of any other agreement kind
+is refused); without `signing_base_url` that link is refused (`signing_origin_unconfigured`) and so held, and every other
+obligation is unaffected.
 
 Record effective Unix and database identities plus test reads and refused writes before
 requesting activation. On the isolated host, run one cycle and inspect each role:

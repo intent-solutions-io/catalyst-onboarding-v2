@@ -3,9 +3,9 @@
 The correspondence source of the seven-source onboarding cycle attests, for one obligation, that no earlier equivalent
 message was frozen, sent, accepted, copied, filed or left uncertain, and that nobody owes the applicant a reply.
 `workflow.onboarding_capture` is the producer; this module is its deriver for the `correspondence` dataset. It reads a
-read-only projection of V2's own records (`READS`; workflow migration 0013 grants its role exactly those columns) and one
-supplier document, the service mailbox's Sent-folder listing, and it sends nothing, resends nothing and marks nothing:
-its only writes are its own capture and pin. A message body is never read: the content of a frozen message is its stored
+read-only projection of V2's own records (`READS`; workflow migrations 0013 and 0014 grant its role exactly those
+columns) and one supplier document, the service mailbox's Sent-folder listing, and it sends nothing, resends nothing and
+marks nothing: its only writes are its own capture and pin. A message body is never read: the content of a frozen message is its stored
 digest (`content_sha256`), which the request carries as well.
 
 What `onboarding_sources.qualify` requires of the capture, and so what is derived for a request, by effect:
@@ -15,9 +15,8 @@ What `onboarding_sources.qualify` requires of the capture, and so what is derive
 - The first clarification question and a staff service reply: `frozen` exactly one `{case, input, content, kind}` and every
   other stream empty.
 - Every other discovered effect: every stream empty.
-`send_signing_link` is the one discovered effect this producer does not derive: its frozen record binds the approved
-wording and the signing origin, which are settings and notices outside the correspondence records. It is refused
-(`not_derivable`, no pin), so it is held, never cleared. (A follow-up derives it from the agreement records.)
+- The first NDA signing link (`send_signing_link`, series 0; dy7.9.12): `frozen` exactly one `{case, input, envelope,
+  identities, participants, wording, signing_origin, series: 0}` and every other stream empty. See "The signing link" below.
 
 An earlier equivalent send is found, for each effect, by the one table `PASSED`: the purposes of mail that mean the
 obligation was already met or passed. A send of the effect's own purpose, or of any later onboarding purpose, is
@@ -35,7 +34,35 @@ across every application that holds one of them (found by the stored intake key 
 because a send to the person's address from another case is the same person's history.
 `PASSED` is part of `QUERY_SHA256`, so changing what is held changes the pin's identity.
 
-Streams (every row is digests, codes and counts; no address, no message id, no text):
+The signing link (dy7.9.12). The request's `provider` binding (`onboarding_nda.provider_binding`) names the envelope, the
+participants, the approved wording and the signing origin. This producer does not echo it: it derives each from its own
+reads and compares, and a difference is refused (`binding_mismatch`, no pin), never cleared.
+- `envelope`: the digest of the envelope id of the agreement instance the request's `input` names, read only if that
+  instance is the case's own (an instance of another case, or none, is `not_derivable`).
+- `participants`: the digest of the instance's recipient rows in signing order with the very fields the request's binding
+  digests (`who`, `role`, `signing_order`, `required`, `email`, `name`). The applicant slot must be the case's own address
+  (`identity_mismatch` otherwise): a link is never attested for a signer who is not the case.
+- `wording`: the stored digest of the newest approved-or-retired version of the `agreement_link_nda` notice, which must be
+  approved and not synthetic (`wording_unapproved`: a draft, a missing, a retired or a placeholder wording is refused).
+- `signing_origin`: not read from application settings. The producer's own configuration carries `signing_base_url` (the
+  origin the agreement service signs at, as `CATALYST_AGREEMENT_SIGNING_BASE_URL`), digested as the binding digests it
+  (`receipts.digest` of the value without trailing slashes). A configuration without it, or with a value that is not an
+  https origin (a host and nothing else), refuses only these requests (`signing_origin_unconfigured`,
+  `signing_origin_invalid`; the value is never logged), so neither a producer commissioned before this key existed nor a
+  mistyped value holds any other obligation of any applicant.
+- Stage: a link is attested only for a case whose stored stage is `agreements` and equals the stage the request carries;
+  otherwise a `suppression` row `{kind: "stage", state: <stage>}` is reported (a lapsed, declined, closed or active case,
+  or one that moved), which `qualify` holds, with the reason recorded rather than a refusal.
+- Series: only the first send (series 0) has a binding. `first_provider_action` gives a series above 0 (a signing
+  reminder) and a reissue no `provider` binding, so such a request carries none and is refused (`binding_mismatch`); and a
+  link already sent to the case, on whatever instance (a replaced one included), is a prior link and holds.
+Only an NDA's link is derived: any other agreement kind is `not_derivable`, so no User Agreement link is attested here and
+the NDA is always the first signing link a case is sent. A signing link, a credential or a welcome already sent to the case
+or to one of its addresses is an earlier equivalent send (`PASSED` below, the same set a clarification question holds on), so
+the capture reports it and the guard holds; the link is never resent from here.
+
+Streams (every row is digests, codes and counts, plus the case and the input, which are opaque public UUIDs; no address, no
+message id, no text):
 - `frozen`: the approved message `input` names, only while it is active, bound to the case's own address, and (a question)
   with every linked question approved and open, (a staff reply) human-approved with its draft, (a welcome) the system's.
   Otherwise empty, which `qualify` refuses.
@@ -112,6 +139,7 @@ import re
 import uuid
 from functools import reduce
 from operator import or_
+from urllib.parse import urlsplit
 
 from django.core.exceptions import (
     MultipleObjectsReturned,
@@ -121,6 +149,7 @@ from django.core.exceptions import (
 from django.db import DatabaseError, transaction
 from django.db.models import BooleanField, Case, Q, Value, When
 
+from agreements.models import AgreementInstance, AgreementRecipient
 from applications.identity import email_key
 from applications.models import TERMINAL_STAGES, Application, ApplicationEvent
 from correspondence.models import (
@@ -128,6 +157,7 @@ from correspondence.models import (
     ApprovedMessage,
     ApprovedMessageQuestion,
     InboundMessage,
+    MessageTemplateVersion,
     OutboundMessage,
     Question,
 )
@@ -148,7 +178,8 @@ DATASET = "correspondence-projection-1"
 SENT_FILE = "sent_listing.json"
 SENT_MAX_AGE = 180
 MAX_ROWS = 500  # outbound attempts examined for one case and its addresses; more is refused, never truncated
-# The one list of what the projection reads. Workflow migration 0013's COLUMNS is the grant, and a test holds the two equal.
+# The one list of what the projection reads. Workflow migrations 0013's and 0014's COLUMNS together are the grant, and a
+# test holds the two equal.
 READS = {
     "applications_application": ("email_key", "id", "public_ref", "stage"),
     "applications_applicationevent": (
@@ -159,6 +190,23 @@ READS = {
         "kind",
     ),
     "correspondence_addresschange": ("application_id", "new_address"),
+    "agreements_agreementinstance": (
+        "agreement_type_id",
+        "application_id",
+        "envelope_id",
+        "id",
+        "public_id",
+    ),
+    "agreements_agreementrecipient": (
+        "email",
+        "instance_id",
+        "name",
+        "required",
+        "role",
+        "signing_order",
+        "who",
+    ),
+    "agreements_agreementtype": ("id", "key"),
     "correspondence_approvedmessage": (
         "application_id",
         "authority",
@@ -193,6 +241,14 @@ READS = {
         "server_accepted_at",
         "status",
     ),
+    "correspondence_messagetemplate": ("id", "key"),
+    "correspondence_messagetemplateversion": (
+        "content_sha256",
+        "status",
+        "synthetic",
+        "template_id",
+        "version",
+    ),
     "correspondence_question": (
         "application_id",
         "approval_state",
@@ -226,17 +282,20 @@ VERIFICATION, RECEIPT, QUESTION, SIGNING, CREDENTIAL, WELCOME, STAFF = (
     "staff_message",
 )
 ENDING, LAPSE, ONGOING, UNCLASSIFIED = "ending", "lapse_note", "ongoing", "unclassified"
+SIGNING_LINK = "send_signing_link"  # the ledger kind of the signing-link send, and the discovered effect
 AFTER_SIGNING = frozenset({CREDENTIAL, WELCOME})
 AFTER_QUESTION = AFTER_SIGNING | {SIGNING}
 AFTER_RECEIPT = AFTER_QUESTION | {QUESTION}
-# Per effect: the purposes whose earlier existence means the obligation was met or passed. Every discovered effect is here
-# except `send_signing_link` (see the module docstring); a test holds the two sets together.
+# Per effect: the purposes whose earlier existence means the obligation was met or passed. Every discovered effect is here;
+# a test holds the two sets together.
 PASSED = {
     # A receipt is sent before the verification link by design, so it is the ordinary history of a verification.
     sources.VERIFY: AFTER_RECEIPT | {VERIFICATION},
     sources.RECEIPT: AFTER_RECEIPT | {RECEIPT},
     sources.QUESTION: AFTER_RECEIPT,
     sources.NDA: AFTER_QUESTION,
+    # The first NDA link: an earlier link, credential or welcome means a link was sent or the journey is past it.
+    SIGNING_LINK: AFTER_QUESTION,
     "create_agreement": AFTER_SIGNING,
     "distribute_agreement": AFTER_SIGNING,
     sources.EVIDENCE: AFTER_QUESTION,
@@ -258,12 +317,15 @@ FROZEN_KIND = {
     sources.SERVICE_REPLY: ("staff_message", "staff_message"),
     sources.WELCOME: ("welcome", "welcome"),
 }
-NOT_DERIVED = frozenset({"send_signing_link"})
+SIGNING_NOTICE = "agreement_link_"  # the signing-link notice's template key is this and the agreement type's key
+NDA_KIND = "nda"
+LINK_STAGE = "agreements"  # the one stage a first signing link is sent in
+ORIGIN_KEY = "signing_base_url"  # the producer's own configuration for the origin the agreement service signs at
 # The ledger kind that sent an attempt, and for a message kind the approved message's kind, give the attempt's purpose.
 PURPOSE = {
     "send_verification": VERIFICATION,
     "send_receipt": RECEIPT,
-    "send_signing_link": SIGNING,
+    SIGNING_LINK: SIGNING,
 }
 BY_MESSAGE_KIND = {
     ("send_message", "question"): QUESTION,
@@ -290,7 +352,7 @@ UNCERTAIN_SETUP = (
 OWED_REPLY = ("reply_pending", "partially_answered")
 OPEN_WITHDRAWAL = ("pending", "sent", "used", "uncertain")
 # Bumped whenever a rule below changes what a capture says, so a pin from before the change is never accepted after it.
-RULES = 4
+RULES = 5
 QUERY_SHA256 = receipts.digest(
     {
         "dataset": DATASET,
@@ -410,6 +472,37 @@ def purpose(pending_kind, message_kind):
     return BY_MESSAGE_KIND.get((pending_kind, message_kind), UNCLASSIFIED)
 
 
+def _origin(config):
+    """`(digest, problem)` of the signing origin the producer's own configuration names.
+
+    `problem` is None for a usable origin, `signing_origin_unconfigured` when the key is absent and `signing_origin_invalid`
+    when it is not an origin the signing link can be built on (the rule the start-up guard applies to the application's own
+    setting: https, a host and nothing else). Either problem refuses only the signing-link requests, never the pass: a
+    configuration fault here must not hold every other obligation of every applicant. Nothing of the value is logged."""
+    if ORIGIN_KEY not in config:
+        return None, "signing_origin_unconfigured"
+    value = config[ORIGIN_KEY]
+    usable = isinstance(value, str) and 0 < len(value) <= 2048
+    if usable:
+        try:
+            parts = urlsplit(value)
+            usable = (
+                parts.scheme == "https"
+                and bool(parts.hostname)
+                and parts.path in ("", "/")
+                and not parts.query
+                and not parts.fragment
+                and not parts.username
+                and parts.port is None
+            )
+        except ValueError:
+            usable = False
+    if not usable:
+        logger.info("correspondence capture signing origin refused: malformed")
+        return None, "signing_origin_invalid"
+    return receipts.digest(value.rstrip("/")), None
+
+
 def _ordered(rows):
     """Deterministic and never collapsed: two identical records are two records (a credential delivered twice)."""
     return sorted(rows, key=receipts.digest)
@@ -421,12 +514,18 @@ class CorrespondenceDeriver:
     query_sha256 = QUERY_SHA256
 
     def check_config(self, config):
-        """The bound is checked with the rest of the configuration, before anything is read."""
+        """The bounds are checked with the rest of the configuration, before anything is read."""
         _limit(config, "sent_max_age_seconds", SENT_MAX_AGE)
 
     def prepare(self, config, now):
         by_recipient, until = _sent(config, now)
-        return {"sent": by_recipient, "until": until}
+        origin, problem = _origin(config)
+        return {
+            "sent": by_recipient,
+            "until": until,
+            "origin": origin,
+            "origin_problem": problem,
+        }
 
     def derive(self, state, request, now):
         try:
@@ -446,7 +545,7 @@ class CorrespondenceDeriver:
 
     def _derive(self, state, request):
         effect, case = request["effect"], request["case"]
-        if effect in NOT_DERIVED or effect not in PASSED:
+        if effect not in PASSED:
             raise Refusal("not_derivable")
         try:
             public_ref = uuid.UUID(case)
@@ -483,7 +582,7 @@ class CorrespondenceDeriver:
             except ValueError, AttributeError:
                 pass  # a reply's sender is stored as a key, so an address with no key matches none; its digest still searches
 
-        frozen, message = self._frozen(app, key, request)
+        frozen, message = self._frozen(app, key, request, state, identities)
         attempts = self._attempts(app["id"], typed, keys, digests, frozen=message)
         # A Sent entry is accounted for by a (message, recipient) pair, never by the message alone: the same mail copied to
         # another of the person's addresses is a send nothing recorded.
@@ -557,12 +656,106 @@ class CorrespondenceDeriver:
                     ]
                     + uncertain_credentials
                 ),
-                "suppression": _ordered(self._suppression(case, app, keys, effect)),
+                "suppression": _ordered(
+                    self._suppression(case, app, keys, effect, request)
+                ),
             },
         )
 
-    def _frozen(self, app, key, request):
+    def _signing_link(self, app, key, request, state, identities):
+        """The one frozen record of an NDA's first signing link, derived from the agreement and notice records.
+
+        Each bound value is read here and compared with the request's binding: a difference refuses, it never clears.
+        Nothing in the record is copied from the request but the case and the input that name what was asked."""
+        try:
+            ref = uuid.UUID(str(request["input"]))
+        except ValueError:
+            raise Refusal("not_derivable") from None
+        instance = (
+            AgreementInstance.objects.filter(public_id=ref, application_id=app["id"])
+            .values("id", "envelope_id", "agreement_type__key")
+            .first()
+        )
+        if (
+            instance is None
+            or instance["agreement_type__key"] != NDA_KIND
+            or not instance["envelope_id"]
+        ):
+            raise Refusal("not_derivable")
+        rows = list(
+            AgreementRecipient.objects.filter(instance_id=instance["id"])
+            .order_by("signing_order")
+            .values("who", "role", "signing_order", "required", "email", "name")
+        )
+        applicants = [row for row in rows if row["who"] == "applicant"]
+        if not applicants:
+            raise Refusal("not_derivable")
+        for row in applicants:
+            try:
+                to_the_case = email_key(row["email"]) == key
+            except ValueError:
+                to_the_case = False
+            if not to_the_case:
+                raise Refusal("identity_mismatch")
+        version = (
+            MessageTemplateVersion.objects.filter(
+                template__key=SIGNING_NOTICE + NDA_KIND,
+                status__in=(
+                    MessageTemplateVersion.Status.APPROVED,
+                    MessageTemplateVersion.Status.RETIRED,
+                ),
+            )
+            .order_by("-version")
+            .values("status", "content_sha256", "synthetic")
+            .first()
+        )
+        if (
+            version is None
+            or version["status"] != MessageTemplateVersion.Status.APPROVED
+            or version["synthetic"] is not False
+            or not sources.hex_digest(version["content_sha256"])
+        ):
+            raise Refusal("wording_unapproved")
+        if state["origin"] is None:
+            raise Refusal(state["origin_problem"])
+        native = request.get("provider")
+        wording = native.get("wording") if isinstance(native, dict) else None
+        own = {
+            "envelope": receipts.digest(instance["envelope_id"]),
+            "participants": receipts.digest(rows),
+            "wording": version["content_sha256"],
+            "signing_origin": state["origin"],
+        }
+        if not (
+            isinstance(wording, dict)
+            and wording.get("status") == "approved"
+            and wording.get("synthetic") is False
+            and own
+            == {
+                "envelope": native.get("envelope"),
+                "participants": native.get("participants"),
+                "wording": wording.get("sha256"),
+                "signing_origin": native.get("signing_origin"),
+            }
+        ):
+            raise Refusal("binding_mismatch")
+        return [
+            {
+                "case": request["case"],
+                "input": str(ref),
+                "envelope": own["envelope"],
+                "identities": identities,
+                "participants": own["participants"],
+                "wording": own["wording"],
+                "signing_origin": own["signing_origin"],
+                "series": 0,
+            }
+        ]
+
+    def _frozen(self, app, key, request, state, identities):
         """`(frozen records, the approved message the input names or None)` for an effect that binds one."""
+        if request["effect"] == SIGNING_LINK:
+            return self._signing_link(app, key, request, state, identities), None
         spec = FROZEN_KIND.get(request["effect"])
         if spec is None:
             return [], None
@@ -852,10 +1045,17 @@ class CorrespondenceDeriver:
             record("", -1, "supersede_unplaceable")
         return delivered, uncertain
 
-    def _suppression(self, case, app, keys, effect):
+    def _suppression(self, case, app, keys, effect, request):
         rows = []
         if app["stage"] == "withdrawn":
             rows.append({"case": case, "kind": "withdrawn", "state": "stage"})
+        if effect == SIGNING_LINK and (
+            app["stage"] != LINK_STAGE or request.get("stage") != app["stage"]
+        ):
+            # A link is sent to a case in the agreements stage only (`onboarding_nda.provider_evidence`). A lapsed, declined,
+            # closed or active case, or one that moved since the request was built, must never be attested for one; the row
+            # records why, so `qualify` holds it with the reason in the capture.
+            rows.append({"case": case, "kind": "stage", "state": str(app["stage"])})
         rows += [
             {"case": case, "kind": "withdrawal_request", "state": state}
             for state in WithdrawalConfirmation.objects.filter(

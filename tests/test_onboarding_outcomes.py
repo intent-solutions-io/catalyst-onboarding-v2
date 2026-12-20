@@ -697,7 +697,7 @@ def test_cycle_observes_only_first_credential_for_its_verified_new_mailbox(
 
 
 def test_original_nda_published_created_distributed_and_mailed_once(
-    otp, settings, monkeypatch, publisher_estate
+    otp, settings, monkeypatch, publisher_estate, tmp_path
 ):
     import hashlib
     from tests.test_countersign_release import PDF
@@ -791,17 +791,31 @@ def test_original_nda_published_created_distributed_and_mailed_once(
                         }
                     )
             if role == "correspondence" and kind == "send_signing_link":
+                # dy7.9.12: the correspondence source's own producer derives this link's evidence from the agreement
+                # and notice records, with its own configuration of the signing origin, and is compared with the
+                # binding the guard built; nothing is staged for this role.
+                from tests.test_correspondence_capture import build
+
                 instance = nda(app)
-                (frozen,) = rows["frozen"]
+                producer = build(estate, tmp_path, None, app=app, request=request)
+                producer.config["signing_base_url"] = "https://sign.example.test"
+                producer.write_listing()
+                result = producer.run()
+                assert (result["captured"], result["refused"]) == (1, 0), result
+                (frozen,) = producer.captured()[1]["streams"]["frozen"]
                 approved_wording = MessageTemplateVersion.objects.get(
                     template__key="agreement_link_nda", status="approved"
                 )
                 assert frozen["wording"] == approved_wording.content_sha256
                 assert frozen["envelope"] == receipts.digest(instance.envelope_id)
                 assert frozen["identities"] == receipts.digest([app.email_key])
+                assert frozen["signing_origin"] == receipts.digest(
+                    "https://sign.example.test"
+                )
                 assert not OutboundMessage.objects.filter(
                     application=app, template_key="agreement_link_nda"
                 ).exists()
+                continue
             estate.capture(role, request, rows, int(time.time()))
         for role, uid in estate.uids.items():
             estate.reader[0] = uid
