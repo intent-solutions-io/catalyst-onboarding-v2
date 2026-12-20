@@ -335,6 +335,10 @@ def test_dy793_the_rollout_checks_and_the_rehearsal_name_exactly_the_roles_the_s
         re.search(r"^READ_ONLY_ROLES = (\{.*\})$", source, re.M)[1]
     )
     assert set(reads) <= declared
+    # The judgement here and the readback's computation cover the same read-only roles.
+    from config import release_readback
+
+    assert set(reads) == set(release_readback.READ_ONLY_ROLE_KEYS)
     # Each read-only role has its own rehearsed refusal, and both the pre-fence and the migrated judgement use the one
     # existence check.
     assert set(reads.values()) <= {f.code for f in rehearsal.FAULTS.values() if f.code}

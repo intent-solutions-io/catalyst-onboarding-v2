@@ -59,7 +59,7 @@ DANGLING = 2_000_000_000  # an id no row has: foreign keys are deferred, and the
 UNITS = ROOT / "deploy" / "production"
 # A frozen value: the producer's own query identity. It changes only when what the projection reads, or a rule that
 # changes what a capture says, changes, and then this line is the review that says so.
-QUERY_SHA256_FROZEN = "f3ca7feb788f2c5fdfdc3e863a418b121029fccd566c28998c6741bccfc1b54e"
+QUERY_SHA256_FROZEN = "e0a48271e6d9c93a8f84cce7031684ab400cc155237d435a923ba9e1f46d2581"
 # The canary every custodian document carries: the digest of one fixed synthetic address, normalized as the producer
 # compares addresses (fullwidth capital, case, a sharp s and an IDN domain). Frozen here and in the module docstring.
 CANARY_ADDRESS_FROZEN = "Ｃanary.Ünï+ß@Exämple.TEST"
@@ -829,6 +829,41 @@ def test_dy793_one_producer_runs_at_a_time(cap):
             cap.run()
     # That producer's pins are its own: a run that cannot take the lock withdraws nothing.
     assert cap.pins() == [kept + ".json"]
+
+
+@pytest.mark.django_db
+def test_dy793_the_pass_bounds_itself_and_refuses_the_requests_it_did_not_reach(cap):
+    """A monotonic deadline for the whole pass: past it every remaining request is refused as `pass_deadline` with its
+    pin withdrawn, and the command (non-zero on any refusal) ends the cycle's step as a failure."""
+    second = {**cap.request, "scope": receipts.digest("a second scope")}
+    cap.write_batch(cap.request, second)
+    cap.write_inputs()
+    leave_pins(cap, second["scope"])
+    ticks = iter([0, 0, kit.PASS_DEADLINE + 1, kit.PASS_DEADLINE + 2])
+    clock = lambda: next(ticks)  # noqa: E731
+    cap.estate.reader[0] = cap.uid
+    try:
+        result = kit.run(identity.DERIVER, cap.config, clock=clock)
+    finally:
+        cap.estate.reader[0] = cap.estate.owner
+    assert (result["captured"], result["refused"]) == (1, 1)
+    assert result["reasons"] == {"pass_deadline": 1}
+    assert cap.pins() == [
+        cap.request["scope"] + ".json"
+    ]  # the unreached request's old pin is gone
+
+
+@pytest.mark.django_db
+def test_dy793_a_pass_within_its_deadline_is_not_refused(cap):
+    cap.write_batch()
+    cap.write_inputs()
+    ticks = iter(range(0, 1000))
+    cap.estate.reader[0] = cap.uid
+    try:
+        result = kit.run(identity.DERIVER, cap.config, clock=lambda: next(ticks))
+    finally:
+        cap.estate.reader[0] = cap.estate.owner
+    assert (result["captured"], result["refused"]) == (1, 0)
 
 
 @pytest.mark.django_db
@@ -1632,12 +1667,54 @@ def test_dy793_every_form_of_an_address_has_the_digest_the_producer_compares():
             identity.address_digest(bad)
 
 
-def test_dy793_the_identity_key_is_idempotent_for_what_the_producer_digests():
-    """The case's own key is already normalized; digesting it again (as the custodians digest an address) changes nothing."""
+def test_dy793_email_key_is_idempotent_for_the_listed_forms_only():
+    """This proves idempotence for the listed forms and the canary, and nothing more: `email_key` is not idempotent for
+    every address, which is why the producer digests the stored key as it is and never `email_key(key)`."""
     for form in (*FORMS, CANARY_ADDRESS_FROZEN):
         key = email_key(form)
         assert email_key(key) == key
         assert identity._address(key) == identity.address_digest(form)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("typed", FORMS)
+def test_dy793_the_case_digest_is_the_one_a_custodian_computes_from_the_typed_address(
+    cap, typed
+):
+    """For each listed form the case's stored key is `email_key(typed)`, and the producer's digest of that stored key (as
+    it is) equals `address_digest(typed)`: a first-generation record digested from the typed address matches, and the
+    case is held (a false clear would be worse than a hold)."""
+    app = Application.objects.create(
+        email=typed.strip(),
+        email_key=email_key(typed),
+        display_name="Typed Example",
+        stage="submitted",
+    )
+    assert receipts.digest(app.email_key) == identity.address_digest(typed)
+    request = {
+        **cap.request,
+        "case": str(app.public_ref),
+        "identities": receipts.digest(sorted({app.email_key})),
+    }
+    cap.write_batch(request)
+    cap.write_inputs(
+        firstgen={
+            "records": [
+                {
+                    "subject": receipts.digest("subject-typed"),
+                    "original": identity.address_digest(typed),
+                    "confirmed": "",
+                }
+            ]
+        }
+    )
+    assert cap.run()["captured"] == 1
+    _, document = cap.captured()
+    assert "firstgen_prior_claim" in {
+        r["kind"] for r in document["streams"]["conflicts"]
+    }
+    with pytest.raises(ValueError):
+        sources.qualify("identity", request, document)
 
 
 @pytest.mark.django_db
@@ -1717,7 +1794,8 @@ def test_dy793_housekeeping_removes_only_old_orphans_by_exact_name(cap):
     live = pin["capture_sha256"] + ".json"
     pins, captures = cap.cfg["pins"], cap.cfg["captures"]
     now = time.time()
-    old, fresh = now - 2 * 86400, now - 600
+    day = 86400
+    old, fresh = now - 2 * day, now - 600
 
     def place(directory, name, when):
         cap.estate.put(directory, name, b"{}", cap.uid)
@@ -1726,12 +1804,15 @@ def test_dy793_housekeeping_removes_only_old_orphans_by_exact_name(cap):
 
     temp = ".observation-" + "a" * 32
     orphan_capture = receipts.digest("an orphan capture") + ".json"
+    # An orphaned temporary file is not evidence (a day); a capture no pin names is (90 days, erasure/registry.py).
     gone = [
         place(pins, temp, old),
         place(captures, temp, old),
-        place(captures, orphan_capture, old),
+        place(captures, orphan_capture, now - 91 * day),
     ]
     kept = [
+        place(captures, receipts.digest("unnamed, two days") + ".json", old),
+        place(captures, receipts.digest("unnamed, 89 days") + ".json", now - 89 * day),
         place(pins, ".observation-" + "b" * 32, fresh),  # a producer may be writing it
         place(captures, receipts.digest("a recent capture") + ".json", fresh),
         place(captures, "notes.txt", old),  # not a name this producer ever writes
@@ -1758,7 +1839,7 @@ def test_dy793_housekeeping_judges_no_capture_when_a_pin_cannot_be_read(cap):
     captures = cap.cfg["captures"]
     orphan = captures / (receipts.digest("an orphan capture") + ".json")
     cap.estate.put(captures, orphan.name, b"{}", cap.uid)
-    os.utime(orphan, (time.time() - 2 * 86400,) * 2)
+    os.utime(orphan, (time.time() - 91 * 86400,) * 2)
     scope_pin = cap.cfg["pins"] / (cap.request["scope"] + ".json")
     real = kit.receipts._read_file
 
@@ -1778,6 +1859,41 @@ def test_dy793_housekeeping_judges_no_capture_when_a_pin_cannot_be_read(cap):
     assert not orphan.exists()
 
 
+@pytest.mark.django_db
+def test_dy793_housekeeping_works_through_a_full_directory_oldest_first(
+    cap, monkeypatch
+):
+    """Not a fixed sorted prefix: with a removal bound smaller than the number of old entries, each pass removes the
+    oldest ones, whatever their names sort like, so every entry is eventually reached."""
+    cap.write_batch()
+    cap.write_inputs()
+    assert cap.run()["captured"] == 1
+    captures = cap.cfg["captures"]
+    now = time.time()
+    ages = {
+        400: "f",
+        300: "e",
+        200: "b",
+        100: "a",
+    }  # the oldest have the names that sort last
+    paths = {}
+    for days, letter in ages.items():
+        name = receipts.digest("orphan " + letter) + ".json"
+        cap.estate.put(captures, name, b"{}", cap.uid)
+        os.utime(captures / name, (now - (days + 90) * 86400,) * 2)
+        paths[days] = captures / name
+    monkeypatch.setattr(kit, "HOUSEKEEPING_BOUND", 2)
+    cap.run()
+    assert [paths[d].exists() for d in (400, 300, 200, 100)] == [
+        False,
+        False,
+        True,
+        True,
+    ]
+    cap.run()
+    assert [paths[d].exists() for d in (400, 300, 200, 100)] == [False] * 4
+
+
 # --- review fix-ups (C1, C4): what holds a case --------------------------------------------------------------------
 
 
@@ -1790,30 +1906,21 @@ def other_change(cap, state):
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("state", ["pending", "confirmed"])
-def test_dy793_another_cases_change_to_my_address_competes_while_it_is_in_play(
+@pytest.mark.parametrize("state", ["pending", "confirmed", "conflict"])
+def test_dy793_another_cases_change_to_my_address_holds_my_case_in_every_state(
     cap, state
 ):
+    """A `conflict` change is an open identity dispute for a person (an `identity_conflict` staff item), not a settled
+    denial: it holds like the others until a decision is readable by the producer (a tracked follow-up)."""
     cap.write_batch()
     cap.write_inputs()
     other_change(cap, state)
     assert cap.run()["captured"] == 1
     assert "competing_change" in conflicts_of(cap)
     _, document = cap.captured()
-    with pytest.raises(ValueError):
-        sources.qualify("identity", cap.request, document)
-
-
-@pytest.mark.django_db
-def test_dy793_another_cases_terminal_conflict_change_no_longer_holds_my_case(cap):
-    cap.write_batch()
-    cap.write_inputs()
-    other_change(cap, "conflict")  # denied or expired on another case
-    assert cap.run()["captured"] == 1
-    assert "competing_change" not in conflicts_of(cap)
-    # That other case still shares nothing here (a different key), so the capture is clear and the publisher accepts it.
-    _, document = cap.captured()
-    sources.qualify("identity", cap.request, document)
+    for effect in (sources.VERIFY, sources.QUESTION):
+        with pytest.raises(ValueError):
+            sources.qualify("identity", {**cap.request, "effect": effect}, document)
 
 
 @pytest.mark.django_db
@@ -1846,13 +1953,14 @@ def test_dy793_a_cases_own_change_in_any_state_holds_that_case(
 
 
 def test_dy793_the_query_identity_changed_with_the_rule_it_changed():
-    assert identity.RULES == 2
-    assert (
-        receipts.digest(
-            {"dataset": identity.DATASET, "reads": identity.READS, "rules": 1}
+    assert identity.RULES == 3
+    for earlier in (1, 2):
+        assert (
+            receipts.digest(
+                {"dataset": identity.DATASET, "reads": identity.READS, "rules": earlier}
+            )
+            != identity.QUERY_SHA256
         )
-        != identity.QUERY_SHA256
-    )
 
 
 @pytest.mark.django_db
@@ -1896,6 +2004,8 @@ def test_dy793_the_columns_the_producer_reads_are_exactly_the_columns_the_migrat
     for sql in statements:
         assert sql.lstrip().upper().startswith("SELECT"), sql[:40]
         referenced |= set(re.findall(r'"([a-z_]+)"\."([a-z_]+)"', sql))
+        # A subquery or a self-join would read through an unquoted alias (T3.column) the extraction cannot see.
+        assert not re.search(r"\b[TU]\d+\.", sql), sql[:80]
     granted = {(t, c) for t, cols in MIGRATION.COLUMNS.items() for c in cols}
     assert referenced == granted
     # A column added to both hand-kept lists but read by no query fails here, and so does a read that is not granted.
@@ -2198,6 +2308,16 @@ def test_dy793_the_producers_timeouts_fit_inside_the_cycles_own():
         + command.LOCK_TIMEOUT_MS
     )
     assert 0 < waits < producer * 1000
+    # The pass bounds itself in process, inside the unit's timeout, even with one more statement or lock wait in flight
+    # and, separately, after the connection's own wait.
+    assert 0 < kit.PASS_DEADLINE < producer
+    assert (
+        kit.PASS_DEADLINE * 1000
+        + command.STATEMENT_TIMEOUT_MS
+        + command.LOCK_TIMEOUT_MS
+        < producer * 1000
+    )
+    assert kit.PASS_DEADLINE + command.CONNECT_TIMEOUT_SECONDS < producer
 
 
 def test_dy793_the_cycle_says_a_producer_failure_does_not_stop_the_others_and_is_reported():

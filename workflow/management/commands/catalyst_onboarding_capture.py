@@ -13,8 +13,11 @@ the source login. Its derivation runs in one REPEATABLE READ, READ ONLY snapshot
 
 Output is one JSON line of counts and fixed codes. The command exits non-zero when any request was refused, so a cycle
 that produced nothing is never read as a success. It also exits non-zero, after withdrawing every pin it can, when the
-pass cannot run at all (an unreadable configuration or batch, a database that cannot be reached); it withdraws nothing
-only when another producer holds the directory.
+pass cannot run at all (an expired or unreadable batch, a database that cannot be reached). It withdraws nothing when
+another producer holds the directory, and it cannot withdraw anything when the configuration itself is unreadable or a
+role or start-up guard refuses it before the configuration is read: those pins end by their own life, at most 180
+seconds. The whole pass is bounded in process (`workflow.onboarding_capture.PASS_DEADLINE`, 14 seconds): a request not
+reached by then is refused as `pass_deadline`.
 
 Its timeouts fit inside the unit's own 20 seconds (deploy/production/catalyst-onboarding-capture@.service): five seconds
 to connect, and three to run any one statement or wait for any one lock.

@@ -20,12 +20,18 @@ What the kit guarantees, whatever the deriver:
   earlier run left for the same scope, so an earlier positive never outlives the evidence that now fails. The same holds
   for a failure that aborts the whole run (an expired batch, a configuration fault, a deriver that raises, a database
   that cannot be reached): every pin in the directory is withdrawn, best effort, before the run ends non-zero. A run that
-  completes also withdraws the pins of scopes that are no longer in the batch. The one exception is a run that cannot
-  take the directory's lock: another producer is running and its pins are its own. Nothing is ever resolved here: a
+  completes also withdraws the pins of scopes that are no longer in the batch. A run that cannot take the directory's
+  lock withdraws nothing: another producer is running and its pins are its own. Nor can a failure that happens before
+  the pass starts withdraw anything (an unreadable configuration, a role or start-up guard refusal before the
+  configuration is read): those pins end by their own life, at most 180 seconds. Nothing is ever resolved here: a
   deriver that finds a conflict captures it truthfully and the publisher (`qualify`) holds it.
+- The pass is bounded in-process (`PASS_DEADLINE`, a monotonic clock): once it has run that long every remaining request
+  is refused (`pass_deadline`) and its pin withdrawn, so the unit's own kill is never the limit.
 - The supplier of the inputs is another identity from the producer (`inputs_uid`): it can mislead a deriver but cannot
   write a pin, and the producer cannot write its own inputs.
-- Housekeeping, bounded: an orphaned temporary file, and a capture no pin names, older than a day are removed.
+- Housekeeping, bounded and oldest first: an orphaned temporary file older than a day is removed (it is not evidence);
+  a capture no pin names is evidence and is kept for the registry's period, 90 days (`erasure/registry.py`, the
+  `evidence` retention: superseded raw captures within 90 days of ceasing to be needed), and then removed.
 - A pin's life never exceeds what `observe` enforces (900 seconds from `observed_at`; this kit uses 180, the
   Django-history observation's own), the batch's own expiry, or the life the deriver reports for its least durable
   input.
@@ -50,10 +56,15 @@ from . import onboarding_sources as sources
 LIFE = 180  # a pin's own life, seconds; `observe` allows up to 900 and this is the Django-history observation's life
 CAPTURE_LIMIT = 262144  # the most `observe` reads of one capture
 INPUT_LIMIT = 8 * 1024 * 1024
-HOUSEKEEPING_AGE = (
+TEMPORARY_AGE = (
     24 * 3600
-)  # an orphaned temporary file or an unnamed capture is removed once this old
-HOUSEKEEPING_BOUND = 256  # entries looked at per directory per run
+)  # an orphaned temporary file is not evidence: removed once a day old
+# A capture no pin names is evidence relied on: erasure/registry.py (CATEGORY_RETENTION["evidence"]) says superseded raw
+# captures go "within 90 days of ceasing to be needed", so one is kept at least 90 days from when it was written.
+CAPTURE_AGE = 90 * 24 * 3600
+HOUSEKEEPING_BOUND = 256  # entries removed per directory per run, oldest first
+HOUSEKEEPING_SCAN = 50_000  # names examined per directory per run
+PASS_DEADLINE = 14  # seconds, monotonic, for the whole pass: inside the unit's own 20-second start timeout
 # The closed set of reasons a request may be refused with. Counts are reported by these names, never by value.
 CODES = frozenset(
     {
@@ -70,6 +81,7 @@ CODES = frozenset(
         "capture_too_large",
         "capture_mismatch",
         "unwritable",
+        "pass_deadline",
     }
 )
 
@@ -203,23 +215,17 @@ def _withdraw(pins, scope):
         pass
 
 
-def _old(directory, name, now):
-    """Whether a regular file of this name is older than the housekeeping age (never follows a link)."""
-    meta = os.stat(name, dir_fd=directory, follow_symlinks=False)
-    return stat.S_ISREG(meta.st_mode) and now - meta.st_mtime > HOUSEKEEPING_AGE
-
-
 def _housekeeping(pins, captures, now, uid):
-    """Remove, bounded and by exact name pattern only, what a crash or a refusal left behind: orphaned temporary files,
-    and captures no pin names, once they are a day old. If any pin cannot be read, no capture is judged unnamed."""
+    """Remove, bounded and by exact name pattern only, what a crash or a refusal left behind. Orphaned temporary files go
+    once a day old; a capture no pin names goes once `CAPTURE_AGE` old (it is evidence, see above). Candidates are
+    examined oldest first, so a directory fuller than the bound is still worked through from its oldest entry. If any pin
+    cannot be read, no capture is judged unnamed."""
     named = set()
     readable = True
     try:
         pin_names = sorted(_pins_named(pins))
-        readable = (
-            len(pin_names) <= HOUSEKEEPING_BOUND
-        )  # a fuller directory is not judged in one run
-        for name in pin_names[:HOUSEKEEPING_BOUND]:
+        readable = len(pin_names) <= HOUSEKEEPING_SCAN
+        for name in pin_names[:HOUSEKEEPING_SCAN]:
             try:
                 pin = sources._json(receipts._read_file(pins, name, 8192, uid))
                 named.add(pin["capture_sha256"])
@@ -229,22 +235,31 @@ def _housekeeping(pins, captures, now, uid):
         readable = False
     for directory, pattern in ((pins, None), (captures, receipts.RECEIPT_NAME)):
         try:
-            names = sorted(os.listdir(directory))[: 4 * HOUSEKEEPING_BOUND]
+            names = os.listdir(directory)[:HOUSEKEEPING_SCAN]
         except OSError:
             continue
+        candidates = []
         for name in names:
-            orphan = receipts.TEMPORARY_NAME.fullmatch(name) is not None
-            unnamed = (
+            if receipts.TEMPORARY_NAME.fullmatch(name):
+                age = TEMPORARY_AGE
+            elif (
                 pattern is not None
                 and readable
-                and pattern.fullmatch(name) is not None
+                and pattern.fullmatch(name)
                 and name[: -len(".json")] not in named
-            )
-            if not (orphan or unnamed):
+            ):
+                age = CAPTURE_AGE
+            else:
                 continue
             try:
-                if _old(directory, name, now):
-                    os.unlink(name, dir_fd=directory)
+                meta = os.stat(name, dir_fd=directory, follow_symlinks=False)
+            except OSError:
+                continue
+            if stat.S_ISREG(meta.st_mode) and now - meta.st_mtime > age:
+                candidates.append((meta.st_mtime, name))
+        for _, name in sorted(candidates)[:HOUSEKEEPING_BOUND]:
+            try:
+                os.unlink(name, dir_fd=directory)
             except OSError:
                 pass
 
@@ -308,13 +323,13 @@ def capture_one(deriver, config, batch, request, state, now, *, pins, captures):
     receipts.replace_json(pins, scope + ".json", pin)  # last
 
 
-def run(deriver, config, *, now=None):
+def run(deriver, config, *, now=None, clock=time.monotonic):
     """One producer pass over the current discovery batch. Returns counts and codes only; never a value.
 
     A failure that aborts the pass withdraws every pin (best effort) and is raised; a pass that cannot take the lock
     raises `Busy` and touches nothing."""
     try:
-        return _run(deriver, config, now)
+        return _run(deriver, config, now, clock)
     except Busy:
         raise
     except Exception:
@@ -322,7 +337,8 @@ def run(deriver, config, *, now=None):
         raise
 
 
-def _run(deriver, config, now):
+def _run(deriver, config, now, clock):
+    started = clock()
     _check_config(deriver, config)
     batch = sources.load_batch(config)
     now = int(time.time()) if now is None else now
@@ -345,6 +361,8 @@ def _run(deriver, config, now):
             state, failure = None, exc
         for request in batch["requests"]:
             try:
+                if clock() - started > PASS_DEADLINE:
+                    raise Refusal("pass_deadline")
                 if failure is not None:
                     raise failure
                 capture_one(

@@ -21,7 +21,7 @@ What `onboarding_sources.qualify` requires of the identity capture, and so what 
 Inputs (the two custodian documents are required; with either absent, stale or malformed the producer refuses and
 writes no pin). Both live in `config["inputs"]`, owned by the supplier (`config["inputs_uid"]`), a third identity beside
 the producer and the publisher: the supplier can mislead this deriver but cannot write a pin, and the producer cannot
-write its own inputs. An address is always its digest, `address_digest(address)`, which is
+write its own inputs (`config["publisher_uid"]` is checked for distinctness only). An address is always its digest, `address_digest(address)`, which is
 `receipts.digest(applications.identity.email_key(address))` (the SHA-256 of the JSON string of the identity key), never
 the address. So that a custodian proves it digests addresses the way this producer compares them (NFKC, case folding,
 IDNA, as `email_key` does), each document carries a `canary`: the digest of one fixed synthetic address,
@@ -31,6 +31,7 @@ IDNA, as `email_key` does), each document carries a `canary`: the digest of one 
     CANARY_DIGEST  = 056bbdd6740c022808d31f7cc23010b530eb220f39beded5e000ffa48096cac7
 
 which the producer recomputes. A document whose canary differs was digested another way, and is refused (`input_malformed`).
+The canary proves the supplier's tool digests addresses as this producer does; it does not prove each record.
 
 `firstgen_addresses.json` (the archive custodian's complete listing, at most `FIRSTGEN_MAX_AGE` seconds old):
     {"version": 1, "kind": "firstgen_addresses", "retirement_receipt": <64 hex, the same value as the flask_history
@@ -47,9 +48,12 @@ those): the case's key, public reference and verification time; the application 
 the address and state of each address change; and the public references of other applications on the same key. It reads
 no name, no address as typed, no stage and no submitted value, and it writes nothing.
 
-Another case's address change to this case's address is a competing claim only while it is `pending` or `confirmed`: a
-terminal `conflict` change (denied, expired) on another case no longer holds this one (owner decision recorded on the
-bead, 2026-12-20; `RULES` 2). A case's own `conflict` change still holds that case.
+Another case's address change to this case's address is a competing claim in every state (`pending`, `confirmed` and
+`conflict`), and a case's own change holds that case in every state. A `conflict` change is not a settled denial: it
+opens an `identity_conflict` staff item (`correspondence.address_change.conflict`) whose decision is whether the other
+address belongs to the applicant, an identity dispute reserved for a person. It therefore holds until a person's
+decision on that dispute is readable by this producer. That is a tracked follow-up: the producer does not read staff
+items, so nothing here clears a `conflict` row. (`RULES` 3.)
 
 Configuration may only tighten the freshness bounds: `firstgen_max_age_seconds` and `provider_max_age_seconds` must be
 integers above zero and no larger than the defaults.
@@ -97,7 +101,7 @@ READS = {
     "correspondence_addresschange": ("application_id", "new_address", "state"),
 }
 # Bumped whenever a rule below changes what a capture says, so a pin from before the change is never accepted after it.
-RULES = 2
+RULES = 3
 QUERY_SHA256 = receipts.digest({"dataset": DATASET, "reads": READS, "rules": RULES})
 PENDING, CONFIRMED, UNPROVEN = (
     "pending_first_challenge",
@@ -308,9 +312,10 @@ class IdentityDeriver:
             raise Refusal(
                 "subject_key_invalid"
             )  # neither an address key nor a tombstone: a corrupt row
-        mine = _address(
-            key
-        )  # the digest a custodian computes for this address; the key is already normalized
+        # The stored key as it is: a custodian digests `email_key(typed)`, which is this very key. Digesting
+        # `email_key(key)` again would differ wherever `email_key` is not idempotent, miss a first-generation match and
+        # read clear, a false clear, which is worse than a hold.
+        mine = receipts.digest(key)
         # The very digest the guard binds into the scope: the sorted alias set of the case's one intake key.
         identities = receipts.digest(sorted({key}))
         if identities != request["identities"]:
@@ -357,12 +362,10 @@ class IdentityDeriver:
             conflicts.append(
                 _record(case, "shared_address", mine, receipts.digest(str(other)))
             )
-        # Only a claim still in play competes: a terminal `conflict` change of another case (denied, expired) does not.
+        # Another case's change to this address holds this case in every state: a `conflict` row is an open identity
+        # dispute for a person (see the module docstring), never a settled denial.
         for other in (
-            AddressChange.objects.filter(
-                new_address__iexact=key,
-                state__in=[AddressChange.State.PENDING, AddressChange.State.CONFIRMED],
-            )
+            AddressChange.objects.filter(new_address__iexact=key)
             .exclude(application_id=app["id"])
             .values_list("application_id", flat=True)
         ):
