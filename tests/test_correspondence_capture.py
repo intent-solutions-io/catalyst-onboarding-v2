@@ -71,7 +71,7 @@ UNITS = ROOT / "deploy" / "production"
 # A frozen value: the producer's own query identity. It changes only when what the projection reads, or a rule that
 # changes what a capture says (including the table of what each effect holds on), changes, and then this line is the
 # review that says so.
-QUERY_SHA256_FROZEN = "94cea9796b3e47669305f756c04f52c532161d6d8ff0f4de55b2fa2b4b2781d3"
+QUERY_SHA256_FROZEN = "eb85d2734de30f79e389c761f9a315605377c0daaeefd7c905595e5f6404567d"
 # The message canary every supplier document carries: the digest of the key of one fixed Message-ID.
 CANARY_MESSAGE_ID_FROZEN = "  <Canary.Msg+1.Id@Example.TEST>  "
 CANARY_MESSAGE_KEY_FROZEN = "Canary.Msg+1.Id@Example.TEST"
@@ -882,6 +882,31 @@ def test_dy797_another_cases_closing_notice_is_the_guards_prior_participation_no
         message_id="<decline-2@example.test>",
     )
     assert clear(cap, sources.ASSESS)["outbound"] == []
+
+
+@pytest.mark.django_db
+def test_dy797_another_case_with_a_different_key_and_no_address_change_that_wrote_to_the_address_holds(
+    cap,
+):
+    """Found by the recipient alone: the other case holds neither this person's key nor an address change to it, and the
+    Sent listing cannot catch the send (it is accounted under the other case's own record)."""
+    other = Application.objects.create(
+        email="unrelated-key@example.test",
+        email_key="unrelated-key@example.test",
+        display_name="Other Example",
+    )
+    sent(
+        cap,
+        owner=other,
+        recipient=cap.app.email.upper(),
+        message_id="<recipient-only-1@example.test>",
+    )
+    cap.write_listing([listing_entry("<recipient-only-1@example.test>", cap.app.email)])
+    streams = held(cap)
+    assert [(r["kind"], r["own"]) for r in streams["outbound"]] == [
+        ("verification", False)
+    ]
+    assert streams["uncertain"] == [] and streams["sent"][0]["own"] is False
 
 
 @pytest.mark.django_db

@@ -3179,6 +3179,7 @@ P6_SUPPORTING = {
         "test_correspondence_capture::test_dy797_the_history_classification_names_what_the_provisioning_modules_name",
         "test_correspondence_capture::test_dy797_a_series_superseded_out_of_uncertainty_reads_clean_only_for_a_code_known_to_precede_smtp",
         "test_correspondence_capture::test_dy797_a_cancelled_series_with_a_set_attempt_holds_the_activation",
+        "test_correspondence_capture::test_dy797_another_case_with_a_different_key_and_no_address_change_that_wrote_to_the_address_holds",
         "test_correspondence_capture::test_dy797_a_link_series_the_guard_lets_a_reissue_follow_does_not_strand_the_next_delivery",
         "test_correspondence_capture::test_dy797_an_unplaceable_supersede_event_is_one_credential_record",
         "test_correspondence_capture::test_dy797_the_producer_reads_a_token_only_as_present_or_absent",

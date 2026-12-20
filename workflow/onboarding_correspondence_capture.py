@@ -289,7 +289,7 @@ UNCERTAIN_SETUP = (
 OWED_REPLY = ("reply_pending", "partially_answered")
 OPEN_WITHDRAWAL = ("pending", "sent", "used", "uncertain")
 # Bumped whenever a rule below changes what a capture says, so a pin from before the change is never accepted after it.
-RULES = 2
+RULES = 3
 QUERY_SHA256 = receipts.digest(
     {
         "dataset": DATASET,
@@ -634,10 +634,13 @@ class CorrespondenceDeriver:
     def _attempts(self, app_id, typed, keys, digests, *, frozen):
         """Every attempt to the case or to any of its addresses, from any application, placed by purpose.
 
-        The cases are the one and every other that holds one of the person's addresses: a case whose intake key is one of
-        the keys (equality on the stored key) or that asked to change to one of the typed addresses. Their attempts are
-        found by the case, which is an indexed lookup, not by a scan of every recipient; one that is not to one of this
-        person's addresses is dropped below."""
+        Found two ways, together and never one instead of the other: by case (this one, every other whose stored intake key
+        is one of the keys, every one that asked to change to one of the typed addresses: an indexed lookup) and by
+        recipient (any attempt addressed to one of the typed addresses, whatever case sent it). The second covers a case
+        that holds neither the person's key nor an address change to it yet wrote to them, which the Sent listing cannot
+        catch (that mail is accounted under the other case's own record). The recipient scan is bounded by the table and
+        runs inside the request's savepoint; an attempt of another case that is not to one of this person's addresses is
+        dropped below."""
         cases = {app_id}
         cases |= set(
             Application.objects.filter(email_key__in=sorted(keys)).values_list(
@@ -650,10 +653,11 @@ class CorrespondenceDeriver:
                 "application_id", flat=True
             )
         )
+        match = Q(application_id__in=sorted(cases))
+        for address in sorted(typed):
+            match |= Q(recipient__iexact=address)
         found = list(
-            OutboundMessage.objects.filter(
-                application_id__in=sorted(cases)
-            ).values_list(
+            OutboundMessage.objects.filter(match).values_list(
                 "application_id",
                 "recipient",
                 "message_id",
