@@ -101,7 +101,10 @@ Sent entry and every non-`active` or mismatched frozen message produce a record 
 refuses either. Nothing here resolves or clears anything.
 
 The supplier input, `sent_listing.json`, in `config["inputs"]`, owned by the supplier (`config["inputs_uid"]`, a third
-identity beside the producer and the publisher), complete for the service mailbox's Sent folder as of `observed_at`:
+identity beside the producer and the publisher), complete for the service mailbox's Sent folder as of `observed_at`. The
+supplier is `workflow.onboarding_sent_supplier` (dy7.9.13): it reads the Sent folder read-only under its own identity, which
+holds the mailbox credential this producer never does, and digests with `workflow.onboarding_digests`, the module this one
+imports `message_key`, `message_digest` and `address_digest` from, so the two sides cannot drift:
 
     {"version": 1, "kind": "sent_listing", "canary": <CANARY_DIGEST>, "message_canary": <MESSAGE_CANARY_DIGEST>,
      "observed_at": <unix seconds>, "complete": true, "count": <n>,
@@ -111,7 +114,7 @@ The listing is every mail in the Sent folder, none left out, and covers the To h
 listed, so mail copied to the person is not seen here). The file is at most 8 MiB (`workflow.onboarding_capture.INPUT_LIMIT`);
 a larger one is refused, never truncated. An entry is one (message, recipient) pair: `message` is `message_digest` of the
 Message-ID header, `recipient` is `address_digest` of one address of the To header
-(`workflow.onboarding_identity_capture.address_digest`, the digest of the identity key), and `date` is the server's internal
+(`workflow.onboarding_digests.address_digest`, the digest of the identity key), and `date` is the server's internal
 date, not after `observed_at`. A mail with no Message-ID header, or one `message_key` cannot read, is still listed, with
 `message` = `receipts.digest(["unkeyed", <a value the supplier defines, stable for that entry>])`; no record of ours can
 match it, so it holds as `unmatched_sent`. A repeated pair is one pair (the later date stands), not a refusal; a Sent entry
@@ -135,7 +138,6 @@ V2 side has no such window: an attempt is recorded before the SMTP exchange. A c
 """
 
 import logging
-import re
 import uuid
 from functools import reduce
 from operator import or_
@@ -170,7 +172,14 @@ from provisioning.models import (
 from . import onboarding_receipts as receipts
 from . import onboarding_sources as sources
 from .onboarding_capture import Derived, Refusal, read_input, require_fresh
-from .onboarding_identity_capture import CANARY_DIGEST, address_digest
+from .onboarding_digests import (  # noqa: F401  (CANARY_MESSAGE_ID is part of the module's contract)
+    CANARY_DIGEST,
+    CANARY_MESSAGE_ID,
+    MESSAGE_CANARY_DIGEST,
+    address_digest,
+    message_digest,
+    message_key,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -362,29 +371,8 @@ QUERY_SHA256 = receipts.digest(
     }
 )
 
-CANARY_MESSAGE_ID = "  <Canary.Msg+1.Id@Example.TEST>  "
-
-
-def message_key(value):
-    """The key of one Message-ID header value: surrounding whitespace and one pair of angle brackets removed, the case
-    kept (a Message-ID is compared exactly). Raises ValueError for anything that is not one. A key contains no bracket and
-    no whitespace, so this is idempotent; it is still applied once, to the header."""
-    if not isinstance(value, str):
-        raise ValueError("not a message id")
-    text = value.strip()
-    if text.startswith("<") and text.endswith(">"):
-        text = text[1:-1]
-    if not re.fullmatch(r"[\x21-\x3b\x3d\x3f-\x7e]{1,998}", text):
-        raise ValueError("not a message id")
-    return text
-
-
-def message_digest(value):
-    """The digest a supplier's file carries for a Message-ID header: the digest of its key, never the id."""
-    return receipts.digest(message_key(value))
-
-
-MESSAGE_CANARY_DIGEST = message_digest(CANARY_MESSAGE_ID)
+# `address_digest`, `CANARY_DIGEST`, `CANARY_MESSAGE_ID`, `message_key`, `message_digest` and `MESSAGE_CANARY_DIGEST` are
+# defined once in `workflow.onboarding_digests`, shared with the supplier (dy7.9.13) so the two sides cannot drift.
 
 
 def _message(value):

@@ -69,7 +69,6 @@ from django.core.exceptions import (
 )
 from django.db import DatabaseError
 
-from applications.identity import email_key
 from applications.models import Application, ContactChallenge
 from correspondence.models import AddressChange
 
@@ -80,6 +79,11 @@ from .onboarding_capture import (
     Refusal,
     read_input,
     require_fresh,
+)
+from .onboarding_digests import (  # noqa: F401  (CANARY_ADDRESS is part of the module's contract)
+    CANARY_ADDRESS,
+    CANARY_DIGEST,
+    address_digest,
 )
 
 logger = logging.getLogger(__name__)
@@ -124,16 +128,8 @@ ALIAS_KINDS = {"v2_confirmed_change", "firstgen_original", "firstgen_confirmed"}
 REVOCATION_KINDS = {"v2_superseded_address", "firstgen_superseded"}
 
 
-CANARY_ADDRESS = "Ｃanary.Ünï+ß@Exämple.TEST"
-
-
-def address_digest(address):
-    """The digest of one address as this producer compares it: the identity key's, never the address. Pure; raises
-    ValueError for anything that is not an address. A custodian's files must carry exactly this."""
-    return receipts.digest(email_key(address))
-
-
-CANARY_DIGEST = address_digest(CANARY_ADDRESS)
+# `address_digest(address)` (the digest of the identity key, never the address), `CANARY_ADDRESS` and `CANARY_DIGEST` are
+# defined once in `workflow.onboarding_digests`, shared with the supplier (dy7.9.13) so the two sides cannot drift.
 
 
 def _address(value):

@@ -89,6 +89,7 @@ IMAP_READS = {
     "meta",
     "fetch",
     "fetch_headers",
+    "fetch_listing",  # dy7.9.13: the Sent listing's supplier reads the internal date and two header fields, never a body
 }
 MODEL_RUNS = {"run", "run_sync", "run_stream", "run_stream_events", "iter"}
 # Spelled through PYDANTIC so this file never matches the text guard of test_live_safety (oc4.9: only

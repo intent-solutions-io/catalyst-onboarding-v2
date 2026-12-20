@@ -44,6 +44,23 @@ _UIDVALIDITY = re.compile(rb"UIDVALIDITY (\d+)")
 _UIDNEXT = re.compile(rb"UIDNEXT (\d+)")
 _SIZE = re.compile(rb"RFC822\.SIZE (\d+)")
 _DATE = re.compile(rb'INTERNALDATE ("[^"]*")')
+_FETCHED_UID = re.compile(rb"\bUID (\d+)")
+_RESPONSE_START = re.compile(rb"\s*\d+ \(")
+# dy7.9.13: what the supplier of the Sent listing asks for, and nothing more: the internal date and the Message-ID and To
+# header fields. BODY.PEEK never sets a flag and never returns a body.
+LISTING_ITEMS = "(INTERNALDATE BODY.PEEK[HEADER.FIELDS (MESSAGE-ID TO)])"
+LISTING_BATCH = 100  # UIDs asked for in one FETCH
+
+
+def _uid_set(uids: list[int]) -> str:
+    """An IMAP UID set for ascending, distinct UIDs: runs become `a:b`, so a batch of consecutive UIDs stays short."""
+    runs: list[list[int]] = []
+    for uid in uids:
+        if runs and uid == runs[-1][1] + 1:
+            runs[-1][1] = uid
+        else:
+            runs.append([uid, uid])
+    return ",".join(str(a) if a == b else f"{a}:{b}" for a, b in runs)
 
 
 class MailboxClient:
@@ -149,6 +166,42 @@ class MailboxClient:
     def fetch_headers(self, uid: int) -> bytes:
         return self._literal(uid, "BODY.PEEK[HEADER]")
 
+    def fetch_listing(self, uids: list[int]) -> dict[int, tuple[str, bytes]]:
+        """dy7.9.13: for each UID, `(INTERNALDATE as the server wrote it, the Message-ID and To header fields)`, fetched in
+        batches of UID sets with BODY.PEEK[HEADER.FIELDS (MESSAGE-ID TO)]. Never a body, never a flag change. A UID the
+        server no longer has (expunged since the search) is absent from the answer."""
+        found: dict[int, tuple[str, bytes]] = {}
+        ordered = sorted(set(uids))
+        for start in range(0, len(ordered), LISTING_BATCH):
+            data = self._ok(
+                self.imap.uid(
+                    "FETCH",
+                    _uid_set(ordered[start : start + LISTING_BATCH]),
+                    LISTING_ITEMS,
+                )
+            )
+            # One response per message: a (prefix, literal) pair then the rest of the line, or a line with no literal.
+            responses: list[list] = []
+            for part in data:
+                if isinstance(part, tuple) and len(part) == 2:
+                    responses.append([part[0], part[1]])
+                elif isinstance(part, bytes) and part.strip(b" )"):
+                    if _RESPONSE_START.match(part) or not responses:
+                        responses.append([part, b""])
+                    else:
+                        responses[-1][0] += b" " + part
+            for prefix, literal in responses:
+                uid, date = _FETCHED_UID.search(prefix), _DATE.search(prefix)
+                if uid is None or date is None:
+                    if literal:
+                        raise MailboxError("protocol_error")
+                    continue  # an unsolicited update (flags and the like) that is no answer to this FETCH
+                found[int(uid.group(1))] = (
+                    date.group(1).decode(errors="replace"),
+                    literal,
+                )
+        return found
+
     def search_message_id(self, folder: str, message_id: str) -> list[int]:
         self.examine(folder)
         data = self._ok(
@@ -209,8 +262,9 @@ class MailboxClient:
 
 class ReadOnlyMailbox:
     """9kg.49 (security review): the Sent reader's view of the client, read-only by construction: no `append`, no
-    STORE, no writable SELECT. Commands available: EXAMINE, UID SEARCH, UID FETCH (sizes, dates, BODY.PEEK) and
-    LOGOUT, after the client's own CAPABILITY and LOGIN."""
+    STORE, no writable SELECT. Commands available: EXAMINE, UID SEARCH, UID FETCH (sizes, dates, BODY.PEEK, and for the
+    Sent listing's supplier, dy7.9.13, only the internal date and the Message-ID and To header fields) and LOGOUT, after
+    the client's own CAPABILITY and LOGIN."""
 
     def __init__(self, timeout: float):
         self._client = MailboxClient(timeout=timeout)
@@ -238,3 +292,6 @@ class ReadOnlyMailbox:
 
     def fetch(self, uid: int):
         return self._client.fetch(uid)
+
+    def fetch_listing(self, uids):
+        return self._client.fetch_listing(uids)

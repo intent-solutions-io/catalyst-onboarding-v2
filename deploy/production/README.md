@@ -655,9 +655,8 @@ an `unkeyed` message digest and so holds as an unmatched Sent entry), with `vers
 canary and a Message-ID canary that proves the supplier's normalization). The contract, the frozen Message-ID
 normalization and the 180-second freshness bound (the pin's own life) are the module docstring of
 `workflow/onboarding_correspondence_capture.py`. The supplier is a third identity (`inputs_uid`), owns the `inputs`
-directory (0750, group `catalyst-capture-correspondence`) and the file (0640, one link). The listing tool itself is a
-separate supplier-side deliverable: no tool for it is shipped with this producer, and without a fresh listing the producer
-refuses and the correspondence publisher holds every obligation. Its configuration is
+directory (0750, group `catalyst-capture-correspondence`) and the file (0640, one link). Without a fresh listing the
+producer refuses and the correspondence publisher holds every obligation. Its configuration is
 `/etc/catalyst/onboarding-source/correspondence-capture.json` (`root:catalyst-cust-correspondence`, 0640): `capture_uid`,
 `inputs_uid`, `publisher_uid` (three different uids), `pins`, `captures`, `inputs`, `batch_directory`, `dataset`
 (`correspondence-projection-1`), `signing_base_url` and optionally `sent_max_age_seconds` (an integer that can only
@@ -666,6 +665,33 @@ the same value as `CATALYST_AGREEMENT_SIGNING_BASE_URL`; the producer digests it
 settings. The first NDA signing link is derived from the agreement and notice records (a link of any other agreement kind
 is refused); without `signing_base_url` that link is refused (`signing_origin_unconfigured`) and so held, and every other
 obligation is unaffected.
+
+The correspondence source's supplier is in the repository too (dy7.9.13): `workflow.onboarding_sent_supplier`, run as
+`catalyst-onboarding-supply@correspondence.service` (the template `catalyst-onboarding-supply@.service`, the drop-in
+`catalyst-onboarding-supply@correspondence.service.d/supply-role.conf` and the launcher `onboarding-supply-role`) as its own
+user `catalyst-supply-correspondence`, the producer's `inputs_uid` and a member of `catalyst-capture-correspondence`, so it is
+a third identity beside the producer (`catalyst-cust-correspondence`) and the publisher (`catalyst-source-correspondence`).
+It lists the service mailbox's Sent folder read-only (EXAMINE, UID SEARCH, and a UID FETCH with BODY.PEEK of the internal
+date and the Message-ID and To header fields; never a body) and writes `sent_listing.json` atomically (a temporary file in
+the same directory, fsynced, mode 0640, one link, `os.replace`) in the producer's `inputs` directory, the one place it can
+write. It digests with `workflow.onboarding_digests`, the same functions the producer imports, and refuses, writing nothing,
+on any mailbox failure, a document over 8 MiB (never truncated), a read that does not finish in 6 seconds or a mail whose date
+it cannot read. It opens no database connection, imports no model and reads none of the application's `CATALYST_*` settings
+or secrets: its configuration is `/etc/catalyst/onboarding-source/correspondence-supply.json` (`root:catalyst-supply-correspondence`,
+0640) with `environment`, `host`, `user`, `password_file`, `folder` (the Sent folder's name) and `inputs`, and optionally
+`imap_port`, `allowed_hosts`, `user_sha256`, `denied_user_sha256`, `takeover`, `ca_file` and `test_host`, which mean what the
+application's `CATALYST_ENV`, `CATALYST_MAIL_ALLOWED_HOSTS`, `CATALYST_MAIL_USER_SHA256`, `CATALYST_MAIL_DENIED_USER_SHA256`,
+`CATALYST_MAIL_TAKEOVER` and `CATALYST_MAIL_CA_FILE` mean and are judged by the same rules, and the same client checks apply
+(implicit TLS with a verifying context, the allow-listed host for the declared kind `supply_correspondence`, which may read
+the Sent folder and send nothing, and the connected peer before the login). Its one secret is the service mailbox's credential,
+`/etc/catalyst/onboarding-source/secrets/supply_correspondence_password` (`root`, 0600), loaded by the unit as the systemd
+credential `imap_password`; no other unit loads it and the producer never holds it. `onboarding-source-cycle` starts the supplier
+beside discovery and waits for it before either producer, so the listing is refreshed in every cycle and the cycle's 135 seconds
+still hold (12 + 20 + 7 x 12 + 12 = 128: the supplier takes discovery's own 12-second slot; started after it, the total would be 140).
+A supplier that fails is named in the cycle's output and the cycle carries on: the producer refuses the stale listing and the
+correspondence publisher holds. There is deliberately no timer of its own (one scheduler, the cycle's), because a listing refreshed
+on a separate schedule is older when the producer reads it and the pin may rest on it for 180 seconds from its `observed_at`.
+The one item the owner must supply is a read-only credential for the service mailbox's Sent folder: see docs 141 step 8a.
 
 Record effective Unix and database identities plus test reads and refused writes before
 requesting activation. On the isolated host, run one cycle and inspect each role:
