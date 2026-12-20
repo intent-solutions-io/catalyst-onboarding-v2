@@ -41,8 +41,9 @@ unexpected model behaviour and a handler defect.
 9kg.124: a case in `awaiting_decision` whose routine advance ("ask a question") ran out of attempts only because the owner's
 recorded model-use approval for the clarification draft or its check was stale or missing, whose only open item is that
 run's `routine_advance_failed`, and whose approvals now pass, is Bob's: `requeue_routine_advance` queues one further
-`routine_advance` row for the same run (once per run: `routine_requeue_due`) and settles the item as the agent. No model
-decision is made here; the row's own handler re-reads the case before anything is drafted or sent. The dispatch guard's
+`routine_advance` row for the same run (once per run: `routine_requeue_due`) and settles the item as the agent. The coordinator
+itself makes no decision and calls no model: the row's own handler re-reads the case and applies the routine policy under the
+authority it already has, before anything is drafted, sent or admitted. The dispatch guard's
 discovery recomputes the same condition without the approval read (`approvals=False`): the source role cannot read the
 owner's approval records, and the approval is not what the receipt attests.
 
@@ -382,8 +383,17 @@ def technical_rerun(application) -> int:
 def routine_approvals_pass() -> bool:
     """9kg.124: whether the owner's recorded approvals for BOTH clarification purposes (the draft and its check) match the
     terms this image computes now: `approval.require` for each, the check the pre-call makes. A pack the code refuses, a
-    model setting that names no live model, or any refusal reads as not passing."""
+    model setting that names no live model, or any refusal reads as not passing. For a live-named model it also needs what
+    `agent.build_model` needs after the approval: the live activation (`live.activated`) and a complete live
+    configuration (`live.configured() == ""`); otherwise the worker's call would still refuse and a requeue would only
+    spend the run's one further row. A test model needs neither, as in `build_model`."""
+    from . import live
     from .pack import PackRefused
+
+    if approval.parse_model(settings.CATALYST_ASSESSMENT_MODEL) is not None and (
+        not live.activated() or live.configured() != ""
+    ):
+        return False
 
     for purpose in ("clarification_draft", "clarification_check"):
         try:
@@ -397,7 +407,8 @@ def routine_requeue_due(application, *, approvals=True) -> str:
     """9kg.124: the public id of the run whose routine advance this case is due to have queued once more, or "" when none
     is. Due only when ALL hold:
 
-    - the case is a native one in `awaiting_decision` with a verified contact, not paused, no decision recorded, and the
+    - the case is a native one (`onboarding_guard.v2_native`: no first-generation record or imported case and no adoption of an
+      existing member) in `awaiting_decision` with a verified contact, not paused, no decision recorded, and the
       routine advance acts (`CATALYST_ROUTINE_ADVANCE_ACTIVATION` at 2) with `requeue_routine_advance` not disabled
       (`CATALYST_AGENT_DISABLED_ACTIONS`); read from settings alone;
     - its latest run (of any status) is succeeded, and the one open item that counts is that run's
@@ -414,6 +425,8 @@ def routine_requeue_due(application, *, approvals=True) -> str:
 
     Reads only what the source role may read (ledger row `last_error`, events, item keys, run id and status), as
     `technical_rerun` does. The caller holds the application lock when it acts."""
+    from workflow import onboarding_guard
+
     from .models import AssessmentRun, QualificationDecision
 
     if (
@@ -421,7 +434,7 @@ def routine_requeue_due(application, *, approvals=True) -> str:
         or application.contact_verified_at is None
         or int(getattr(settings, "CATALYST_ROUTINE_ADVANCE_ACTIVATION", 0) or 0) < 2
         or ROUTINE_REQUEUE in getattr(settings, "CATALYST_AGENT_DISABLED_ACTIONS", ())
-        or application.first_generation_records.exists()
+        or not onboarding_guard.v2_native(application)
     ):
         return ""
     if (
@@ -800,14 +813,25 @@ def _requeue_assessment(application) -> str:
 
 def _requeue_routine_advance(application) -> str:
     """9kg.124: queue the run's one further `routine_advance` row and settle the exhausted item as the agent. Re-reads the
-    condition under the application lock (`routine_requeue_due`, approvals included) and decides nothing about the
-    applicant: the row's handler re-reads the case, its caps and its pause before anything is drafted or sent."""
-    from . import routine
+    condition under the application lock (`routine_requeue_due`, approvals included). The coordinator itself makes no
+    decision: the row's handler re-reads the case, its caps and its pause and applies the routine policy under the
+    authority it already has before anything is drafted, sent or admitted."""
+    from . import decisions, routine
     from .models import AssessmentRun
 
     run = routine_requeue_due(application)
     if not run:
         return "no_longer_due"
+    # The handler's own test (`RoutineAdvance.precall`): a row for a run that is no longer the case's current one is
+    # dropped as superseded, so the item is not settled, and the run's one further row not spent, for such a row. Read
+    # here only: the source role cannot compute a decision state, so the discovery does not.
+    state = decisions.decision_state(application)
+    if (
+        state["run"] is None
+        or str(state["run"].public_id) != run
+        or state["pack"] is None
+    ):
+        return "run_not_current"
     action, created = routine.requeue(
         AssessmentRun.objects.select_related("application").get(
             application=application, public_id=run

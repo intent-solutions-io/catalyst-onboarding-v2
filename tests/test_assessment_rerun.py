@@ -27,7 +27,7 @@ from tests.test_assessment import (  # noqa: F401  (fixtures and helpers)
     valid,
 )
 from tests.test_clarification import c  # noqa: F401  (fixture)
-from tests.test_coordinator import run_coordinator
+from tests.test_coordinator import run_coordinator, set_stage
 from tests.test_evidence import collect, ev, url  # noqa: F401
 from tests.test_inbound import tls  # noqa: F401
 from tests.test_outbound import p2, run_worker  # noqa: F401
@@ -866,3 +866,221 @@ def test_9kg124_the_requeue_is_discovered_and_the_new_row_attested_under_the_rea
     from tests.test_source_role import _estate
 
     _estate("coordinator[requeue_routine_advance]", source_grants)
+
+
+# --- 9kg.124 review fix-ups ----------------------------------------------------------------------------------------
+
+
+def invocations(run):
+    return AssessmentInvocation.objects.filter(run=run, attempt__gte=1000)
+
+
+@pytest.mark.parametrize("shape", ["imported_case", "adopted_member"])
+def test_9kg124_an_imported_or_adopted_case_is_not_due(
+    r, runtime_agent, monkeypatch, gate, shape
+):
+    """`onboarding_guard.v2_native`: an imported-case row with no imported records, or an adoption of an existing member,
+    keeps the case with staff, as the first-generation records already did."""
+    app, run = exhausted(r, monkeypatch, gate)
+    owner_approved(gate)
+    assert coordinator.routine_requeue_due(app) == str(run.public_id)
+    if shape == "imported_case":
+        r.committed.connect("owner", autocommit=True).execute(
+            "INSERT INTO firstgen_importedcase (application_id, v1_case_id, reference, v1_state, v1_resume_state,"
+            " v1_cohort, v1_created_at, v1_state_changed_at, mapped_stage, crm_person_id, crm_note_id, findings,"
+            " run_ref) VALUES (%s, 'synthetic-v1-case', 'CAT-SYNTH-1', 'review', '', '', now(), now(),"
+            " 'awaiting_decision', '', '', '[]', gen_random_uuid())",
+            [app.pk],
+        )  # test setup: only the owner role writes imported history
+    else:
+        app.events.create(
+            kind="adopted_existing_member",
+            actor_type="system",
+            actor_ref="synthetic",
+            data={},
+        )
+    assert coordinator.routine_requeue_due(app) == ""
+    assert coordinator.classify(app).code != "routine_requeue"
+    assert routine_rows(run).count() == 1
+
+
+def test_9kg124_a_run_that_is_no_longer_the_current_one_is_not_requeued(
+    r, runtime_agent, monkeypatch, gate
+):
+    from assessments import pack as packs
+
+    app, run = exhausted(r, monkeypatch, gate)
+    owner_approved(gate)
+    r.committed.connect("owner", autocommit=True).execute(
+        "UPDATE assessments_evidenceitem SET reason_code = 'synthetic_changed' WHERE application_id = %s",
+        [app.pk],
+    )  # test setup: the case's evidence no longer matches the run's snapshot
+    assert coordinator.routine_requeue_due(app) == str(
+        run.public_id
+    )  # the discovery cannot tell
+    with transaction.atomic():
+        assert coordinator.CAPABILITIES[REQUEUE](app) == "run_not_current"
+    assert routine_rows(run).count() == 1
+    assert open_items(app, "routine_advance_failed") == 1
+    assert not app.events.filter(kind="routine_advance_requeued").exists()
+    # the pack the run was frozen under can no longer be loaded: the handler's own `superseded` reading, too
+    r.committed.connect("owner", autocommit=True).execute(
+        "UPDATE assessments_evidenceitem SET reason_code = '' WHERE application_id = %s",
+        [app.pk],
+    )
+    monkeypatch.setattr(
+        packs, "load", lambda *a, **k: (_ for _ in ()).throw(packs.PackRefused("x"))
+    )
+    with transaction.atomic():
+        assert coordinator.CAPABILITIES[REQUEUE](app) == "run_not_current"
+    assert (
+        routine_rows(run).count() == 1
+        and open_items(app, "routine_advance_failed") == 1
+    )
+
+
+def requeued(r, monkeypatch, gate):
+    app, run = exhausted(r, monkeypatch, gate)
+    owner_approved(gate)
+    scripted(monkeypatch, DRAFT, PASS)
+    coordinate(app)
+    retry = routine_rows(run).get(
+        idempotency_key=f"routine_advance:{run.public_id}:retry1"
+    )
+    assert retry.status == "queued"
+    return app, run, retry
+
+
+def test_9kg124_a_stage_change_between_the_requeue_and_the_claim_supersedes_the_row(
+    r, runtime_agent, monkeypatch, gate
+):
+    app, run, retry = requeued(r, monkeypatch, gate)
+    before = invocations(run).count()
+    set_stage(
+        r, app, "awaiting_answers"
+    )  # a person (a decision, a hold) moved the case meanwhile
+    drain()
+    retry.refresh_from_db()
+    assert (retry.status, retry.last_error) == ("done", "superseded")
+    assert not events(app, "routine_clarification_sent")
+    assert invocations(run).count() == before
+
+
+def test_9kg124_withdrawn_proposals_between_the_requeue_and_the_claim_send_nothing(
+    r, runtime_agent, monkeypatch, gate
+):
+    app, run, retry = requeued(r, monkeypatch, gate)
+    before = invocations(run).count()
+    Question.objects.filter(application=app).update(status="withdrawn")
+    drain()
+    retry.refresh_from_db()
+    assert (retry.status, retry.last_error) == ("done", "no_proposal_to_send")
+    assert not events(app, "routine_clarification_sent")
+    assert invocations(run).count() == before
+
+
+def test_9kg124_a_pause_between_the_requeue_and_the_claim_leaves_the_row_unclaimed(
+    r, runtime_agent, monkeypatch, gate
+):
+    app, run, retry = requeued(r, monkeypatch, gate)
+    before = invocations(run).count()
+    AutomationPause.objects.create(
+        subject_type="application",
+        subject_id=app.public_ref,
+        reason="synthetic pause",
+        actor_ref="user:1",
+    )
+    drain()
+    retry.refresh_from_db()
+    assert (retry.status, retry.attempts) == ("queued", 0)
+    assert not events(app, "routine_clarification_sent")
+    assert invocations(run).count() == before
+
+
+def test_9kg124_the_daily_send_cap_stops_the_requeued_row_as_it_would_the_first(
+    r, runtime_agent, monkeypatch, settings, gate
+):
+    app, run, retry = requeued(r, monkeypatch, gate)
+    before = invocations(run).count()
+    settings.CATALYST_ROUTINE_DAILY_SENDS = 0  # the day's sends are spent
+    drain()
+    retry.refresh_from_db()
+    assert (retry.status, retry.last_error) == ("done", "daily_send_cap")
+    assert events(app, "routine_cap_stop") == [
+        {"run": str(run.public_id), "reason": "daily_send_cap"}
+    ]
+    assert open_items(app, "routine_send_cap_reached") == 1
+    assert not events(app, "routine_clarification_sent")
+    assert invocations(run).count() == before
+    app.refresh_from_db()
+    assert app.stage == "awaiting_decision"
+
+
+def test_9kg124_a_failure_after_the_row_is_queued_leaves_no_row_and_the_run_still_due(
+    r, runtime_agent, monkeypatch, gate
+):
+    app, run = exhausted(r, monkeypatch, gate)
+    owner_approved(gate)
+
+    def fails(*args, **kwargs):
+        raise RuntimeError("synthetic failure after the row was queued")
+
+    monkeypatch.setattr(coordinator, "resolve_item", fails)
+    with pytest.raises(RuntimeError):
+        coordinate(app)  # the coordinator's transaction rolls back as one
+    assert routine_rows(run).count() == 1
+    assert not app.events.filter(kind="routine_advance_requeued").exists()
+    assert open_items(app, "routine_advance_failed") == 1
+    assert coordinator.routine_requeue_due(app) == str(run.public_id)
+
+
+def test_9kg124_the_capability_reports_a_condition_that_cleared_and_never_a_repeat(
+    r, runtime_agent, monkeypatch, gate
+):
+    app, run = exhausted(r, monkeypatch, gate)
+    owner_approved(gate)
+    gate["refuse"] = STALE  # the approval lapsed again before the capability ran
+    with transaction.atomic():
+        assert coordinator.CAPABILITIES[REQUEUE](app) == "no_longer_due"
+    assert routine_rows(run).count() == 1
+    # `already_requeued` is unreachable by design: `routine_requeue_due` itself refuses once the retry key exists, in
+    # the same transaction and under the same application lock, so `get_or_create` there always creates.
+
+
+def test_9kg124_a_larger_retry_limit_and_a_bumped_first_row_never_collide_on_attempt_numbers(
+    r, runtime_agent, monkeypatch, settings, gate
+):
+    from django.db.models import F
+
+    settings.CATALYST_ROUTINE_RETRY_LIMIT = 4
+    app, run, _ = assessed(r, monkeypatch, ask())
+    for _ in range(6):
+        drain()
+    (first,) = routine_rows(run)
+    assert (first.status, first.attempts, first.max_attempts) == ("done", 5, 5)
+    before = sorted(invocations(run).values_list("attempt", flat=True))
+    assert before == [
+        1011,
+        1012,
+        1021,
+        1022,
+        1031,
+        1032,
+        1041,
+        1042,
+        1051,
+        1052,
+    ]  # as before this change
+    # the pause path (ledger.py) adds one attempt to a final row it interrupted
+    PendingAction.objects.filter(pk=first.pk).update(max_attempts=F("max_attempts") + 1)
+    owner_approved(gate)
+    scripted(monkeypatch, DRAFT, PASS)
+    coordinate(app)
+    drain()
+    after = sorted(invocations(run).values_list("attempt", flat=True))
+    assert after[:10] == before and len(after) == 12 and len(set(after)) == 12
+    assert after[10:] == [
+        1071,
+        1072,
+    ]  # past every number the first row could have used (1 + 5 attempts)
+    assert len(events(app, "routine_clarification_sent")) == 1

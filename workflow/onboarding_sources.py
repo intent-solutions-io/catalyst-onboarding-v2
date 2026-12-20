@@ -121,7 +121,7 @@ DISCOVERED = {
     ASSESS: "the case's own queued, uninvoked assessment run",
     ROUTINE: "the routine decision on the case's current succeeded run, with no decision yet",
     **{
-        action: "a coordinator action on a pre-decision case, recomputed in the snapshot"
+        action: "a coordinator action on a pre-decision case (the routine requeue: a case awaiting its decision), recomputed in the snapshot"
         for action in COORDINATOR
     },
     SERVICE_REPLY: "a staff-approved service reply to a pre-NDA applicant, every other stream empty",

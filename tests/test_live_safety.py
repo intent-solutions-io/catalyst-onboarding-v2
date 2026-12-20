@@ -1515,6 +1515,11 @@ def test_9kg124_the_routine_requeue_reads_the_real_approval_of_both_clarificatio
     from assessments import coordinator
 
     settings.CATALYST_ASSESSMENT_MODEL = LIVE
+    settings.CATALYST_ASSESSMENT_LIVE_BASE_URL = "https://api.minimax.example/v1"
+    settings.CATALYST_ASSESSMENT_API_KEY = "synthetic-key-never-sent"
+    settings.CATALYST_ASSESSMENT_LIVE_ACTIVATION = (
+        1  # the worker's gate needs these too (`agent.build_model`)
+    )
     assert coordinator.routine_approvals_pass() is False  # never approved
     record_approval(privileged_reset, purpose="clarification_draft")
     assert coordinator.routine_approvals_pass() is False  # the check is still missing
@@ -1534,3 +1539,59 @@ def test_9kg124_the_routine_requeue_reads_the_real_approval_of_both_clarificatio
     assert coordinator.routine_approvals_pass() is False  # revoked
     settings.CATALYST_ASSESSMENT_MODEL = "none"
     assert coordinator.routine_approvals_pass() is False  # no live model named
+
+
+def test_9kg124_the_coordinator_and_the_worker_agree_on_both_clarification_purposes(
+    privileged_reset, settings, monkeypatch
+):
+    """With a live-named model and real approval rows, `routine_approvals_pass()` is True exactly when the worker's own
+    gate (`agent.build_model`) raises no approval, activation or configuration refusal for either purpose."""
+    from assessments import coordinator
+
+    settings.CATALYST_ASSESSMENT_MODEL = LIVE
+    settings.CATALYST_ASSESSMENT_LIVE_BASE_URL = "https://api.minimax.example/v1"
+    settings.CATALYST_ASSESSMENT_API_KEY = "synthetic-key-never-sent"
+    settings.CATALYST_ASSESSMENT_LIVE_ACTIVATION = 1
+    monkeypatch.setattr(
+        agent._models, "ALLOW_MODEL_REQUESTS", True
+    )  # the worker entry point's switch
+    purposes = ("clarification_draft", "clarification_check")
+
+    def refusals():
+        found = []
+        for purpose in purposes:
+            try:
+                agent.build_model(approval.Use.current(purpose))
+            except agent.ModelUnavailable as exc:
+                found.append(str(exc))
+        return found
+
+    def agree(expected_refusal=None):
+        found = refusals()
+        assert coordinator.routine_approvals_pass() is (not found)
+        if expected_refusal is not None:
+            assert expected_refusal in found
+
+    agree("model_use_not_approved")  # nothing recorded
+    record_approval(privileged_reset, purpose="clarification_draft")
+    agree("model_use_not_approved")  # the check is missing
+    record_approval(privileged_reset, purpose="clarification_check")
+    agree()
+    assert coordinator.routine_approvals_pass() is True
+    settings.CATALYST_ASSESSMENT_LIVE_ACTIVATION = 0  # live activation off
+    agree()
+    assert coordinator.routine_approvals_pass() is False
+    settings.CATALYST_ASSESSMENT_LIVE_ACTIVATION = 1
+    agree()
+    assert coordinator.routine_approvals_pass() is True
+    settings.CATALYST_ASSESSMENT_API_KEY = ""  # `live.configured()` reports a problem
+    agree("live_api_key_missing")
+    assert coordinator.routine_approvals_pass() is False
+    settings.CATALYST_ASSESSMENT_API_KEY = "synthetic-key-never-sent"
+    monkeypatch.setitem(
+        approval.FIELDS,
+        "clarification_draft",
+        (*approval.FIELDS["clarification_draft"], "questions[].synthetic_extra"),
+    )
+    agree("model_use_approval_stale")
+    assert coordinator.routine_approvals_pass() is False

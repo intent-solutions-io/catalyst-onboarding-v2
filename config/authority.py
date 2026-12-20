@@ -74,7 +74,8 @@ ACTIONS = {
     "reconcile_case": (Tier.TECHNICAL, "H"),
     "requeue_missing_assessment": (Tier.TECHNICAL, "H"),
     # 9kg.124: a technical retry of a routine advance (already authorized at activation level 2) that ran out of attempts
-    # only because a model-use approval refused it and now passes; it decides nothing about the applicant.
+    # only because a model-use approval refused it and now passes. The coordinator makes no decision itself; the new row's
+    # handler re-reads the case and applies the routine policy under the authority it already has.
     "requeue_routine_advance": (Tier.TECHNICAL, "H"),
     "reassess_on_new_marker_set": (Tier.TECHNICAL, "B"),
     "reprepare_legacy_review": (Tier.TECHNICAL, "D"),
