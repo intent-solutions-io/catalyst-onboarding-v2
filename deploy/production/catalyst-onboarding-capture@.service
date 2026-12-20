@@ -15,8 +15,10 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=yes
-# With the discovery (12 s), the seven publishers (12 s each) and the assembler (12 s) this keeps the cycle (135 s) whole:
-# 12 + 20 + 7 x 12 + 12 = 128. The command's own connect, statement and lock timeouts fit inside it.
+# With the discovery (12 s), the seven publishers (12 s each) and the assembler (12 s) this keeps the cycle (135 s) whole
+# while the producers run concurrently (onboarding-source-cycle starts them together and waits for both):
+# 12 + 20 + 7 x 12 + 12 = 128. Run one after another, two producers would take 148 s. The command's own connect,
+# statement and lock timeouts fit inside it.
 TimeoutStartSec=20s
 # Each producer's drop-in supplies its own database login, its credentials, its read-only inputs and the two places it
 # writes (its pins and captures directories). Keep the producer and the publisher of one source separate.

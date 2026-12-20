@@ -14,6 +14,8 @@ from urllib.parse import urlsplit
 
 from django.core.exceptions import ImproperlyConfigured
 
+from config.runtime import CAPTURE_KINDS
+
 STRINGS = frozenset(
     """ASSESSMENT_MODEL ASSESSMENT_PROMPT_PACK ASSESSMENT_LIVE_BASE_URL AGREEMENT_PROVIDER_URL
 AGREEMENT_PROVIDER_ADDRESS AGREEMENT_PROVIDER_CA_FILE AGREEMENT_STORAGE_DIR
@@ -227,7 +229,14 @@ def process_problems(settings, kind):
     if (
         kind != "web"
         and role
-        not in ("web", "fetcher", "reconcile", "backup", "source", "capture_identity")
+        not in (
+            "web",
+            "fetcher",
+            "reconcile",
+            "backup",
+            "source",
+            *sorted(CAPTURE_KINDS),
+        )
         and kind != "reconcile"
     ):
         return []

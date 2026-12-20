@@ -3,10 +3,21 @@
 set -eu
 systemctl start catalyst-onboarding-source@discover.service
 status=0
-# dy7.9.3: the identity source's own producer writes its capture and pin for this batch before any publisher reads them.
-# A producer failure does not stop the other units: a refusal leaves no pin, so the identity publisher holds the
-# obligation and the assembler still runs, and the cycle as a whole still reports failure.
-systemctl start catalyst-onboarding-capture@identity.service || status=1
+# dy7.9.3, dy7.9.7: the identity and correspondence sources' own producers write their capture and pin for this batch
+# before any publisher reads them. They run concurrently, so the cycle's budget counts the slower one once:
+# 12 s discovery + 20 s producers + 7 x 12 s publishers + 12 s assembler = 128 s of the 135 s.
+# A producer failure does not stop the other units: a refusal leaves no pin, so its publisher holds the obligation,
+# the assembler still runs, and the cycle as a whole still reports failure.
+pids=""
+for producer in identity correspondence
+do
+    systemctl start "catalyst-onboarding-capture@${producer}.service" &
+    pids="$pids ${producer}:$!"
+done
+for pair in $pids
+do
+    wait "${pair#*:}" || { echo "onboarding-source-cycle: the ${pair%%:*} capture producer failed" >&2; status=1; }
+done
 for role in flask_history django_history identity membership mailbox agreements correspondence
 do
     systemctl start "catalyst-onboarding-source@${role}.service" || status=1

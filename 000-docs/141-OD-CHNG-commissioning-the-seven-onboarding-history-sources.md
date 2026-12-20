@@ -5,7 +5,7 @@ Apply the [material evidence requirements](009-DR-STND-developer-workflow-and-qu
 | Field | Value |
 |---|---|
 | Document | `141-OD-CHNG-commissioning-the-seven-onboarding-history-sources` |
-| Version | 0.1.1 (2026-12-10): custodian identities renamed `catalyst-cust-<ext>` (the host limits user names to 32 characters and `catalyst-custodian-correspondence` is 33); the CPython 3.14.10 install for step 4 |
+| Version | 0.2.0 (2026-12-20): step 8a covers the identity and correspondence capture producers (migrations `0012`, `0013`). 0.1.1 (2026-12-10): custodian identities renamed `catalyst-cust-<ext>` (the host limits user names to 32 characters and `catalyst-custodian-correspondence` is 33); the CPython 3.14.10 install for step 4 |
 | Status | **PROPOSED.** Ten host steps, in order, each with commands, verification and rollback. Writing this request authorizes nothing. Each step runs only under the recorded host authority for the release (`039` section 9); none sends a message, an agreement or a credential, and no step enables an automatic effect. |
 | Owner | Jeremy Longshore |
 | Beads | `dy7.21` (the per-role unit definitions and this request); related: `dy7.9.2` (the django_history source role), `dy7.10.1` (bounded source waits), `dy7.10.2` (the scheduled cycle), `dy7.11.8` (staff clearance through the worker) |
@@ -199,68 +199,86 @@ Expected, per role: the effective user and groups are the unit's; a write into a
 
 **Rollback.** Remove the files the custodian placed and the six configuration files. The publishers then fail hard on the missing configuration (status 2) and publish nothing, which is the safe state.
 
-### Step 8a: the identity source's capture producer (added 2026-12-20, bead `catalyst-v2-dy7.9.3`)
+### Step 8a: the identity and correspondence capture producers (added 2026-12-20, beads `catalyst-v2-dy7.9.3` and `dy7.9.7`)
 
-For the identity source, step 8's hand-placed pin and capture are replaced by a producer in the repository:
-`manage.py catalyst_onboarding_capture identity`, started by `onboarding-source-cycle` after discover and before the
-publishers. The other five external sources still follow step 8 until their producers exist. Only items 1 to 6 below
-are needed for the release; commissioning the producer is a separate host change with its own authorization.
+For the identity and correspondence sources, step 8's hand-placed pin and capture are replaced by producers in the
+repository: `manage.py catalyst_onboarding_capture identity` and `... correspondence`, started together by
+`onboarding-source-cycle` after discover and before the publishers. The other four external sources (first-generation
+history, membership, mailbox, agreements) still follow step 8 until their producers exist. Only items 1 to 6 below are
+needed for the release; commissioning the producers is a separate host change with its own authorization. Commission
+both producers together: the cycle script starts both, so a missing unit makes every cycle report failure.
 
-**Before the release that carries migration `0012`** (host and secret changes, each needing the owner's go):
+**Before the release that carries migrations `0012` and `0013`** (host and secret changes, each needing the owner's
+go):
 
 1. Read-only: the serving pointer and the six existing roles, catalog facts only, as in step 2. Load the target
    image on the host; item 4 and the guard both need it present.
-2. Create the secret file `capture_identity_password` beside `source_password`, same owner and mode. Never print it.
-3. Add the secret mapping to the host's reviewed compose definition (a re-render from the release commit) and record
-   the new `compose_sha256` for the rollout evidence.
-4. Run role provisioning with the **target** image (the serving image does not know the seventh role). Expect
-   `7 roles ready`.
-5. Read-only: `catalyst_capture_identity` can log in, has no other attribute, inherits nothing, is a member of
-   nothing, defaults to read-only transactions and holds no table privilege yet.
-6. Read-only, with the target image: `catalyst_release readback roles` shows the role; the applied and known
-   migrations differ by exactly `workflow.0012_capture_identity_role_grants`.
+2. Create the secret files `capture_identity_password` and `capture_correspondence_password` beside
+   `source_password`, same owner and mode, two different values. Never print them.
+3. Add both secret mappings to the host's reviewed compose definition (one re-render from the release commit) and
+   record the new `compose_sha256` for the rollout evidence. Only the provisioning service mounts them.
+4. Run role provisioning with the **target** image (the serving image does not know the two new roles). Expect
+   `8 roles ready`.
+5. Read-only, for each of `catalyst_capture_identity` and `catalyst_capture_correspondence`: can log in, has no other
+   attribute, inherits nothing, is a member of nothing, defaults to read-only transactions, holds no table privilege
+   yet, and is a different login from the other.
+6. Read-only, with the target image: `catalyst_release readback roles` shows both roles; the applied and known
+   migrations differ by exactly `workflow.0012_capture_identity_role_grants` and
+   `workflow.0013_capture_correspondence_role_grants` (check against the migrations between the serving commit and the
+   release commit; if others exist, list them too).
 
-The guard's preflight now refuses `database_role_missing` before the fence if item 4 was skipped. Nothing is
-stopped, but the refusal still leaves a hold that must be reconciled before the next run. After the release
-the migrated-stage readback requires the role to read at least one table and write none
-(`capture_role_grants_differ`).
+The guard's preflight refuses `database_role_missing` before the fence if item 4 was skipped. Nothing is stopped, but
+the refusal still leaves a hold that must be reconciled before the next run. After the release the migrated-stage
+readback requires each capture role to read at least one table and write none (`capture_role_grants_differ`, shared
+by both roles; the readback file says which). Build the release with `scripts/build_release_package.py` and
+`scripts/rollout_evidence.py`, never the superseded private builder.
 
-**Commissioning the producer** (after that release):
+**Commissioning the producers** (after that release; each item applies to both unless it says otherwise):
 
-- **Identities.** Three different UIDs: the producer `catalyst-cust-identity` (`capture_uid`), the input supplier
-  (`inputs_uid`; the README's `catalyst-supply-identity` is a suggested name) and the identity publisher
-  (`publisher_uid`). No other process may run as the producer's identity.
-- **Secret.** A second copy of `capture_identity_password` at
-  `/etc/catalyst/onboarding-source/secrets/capture_identity_password`, `root`, `0600`, for the unit's
-  `LoadCredential`. Step 3's count of secret files grows by one.
-- **Checkout.** Advance the pinned `/opt/catalyst/onboarding-source` checkout to the release commit. The unit runs
+- **Identities.** Per producer, three different UIDs: the producer `catalyst-cust-<source>` (`capture_uid`), its input
+  supplier (`inputs_uid`) and the source's publisher (`publisher_uid`). No other process may run as a producer's
+  identity. The README names suggested supplier identities.
+- **Secrets.** A second copy of each password at `/etc/catalyst/onboarding-source/secrets/<name>`, `root`, `0600`, for
+  the unit's `LoadCredential`. Step 3's two files become four: `secret_key`, `source_password`,
+  `capture_identity_password`, `capture_correspondence_password`.
+- **Checkout.** Advance the pinned `/opt/catalyst/onboarding-source` checkout to the release commit. The units run
   `manage.py` from there; without the command every run fails.
-- **Directories.** `pins` and `captures` as in section 2. `inputs` is owned by the supplier, group
-  `catalyst-capture-identity`, `0750`; each input file is owned by the supplier with that same group, `0640`, one
-  link. Without the group the producer cannot read them. The producer reads `inputs` and cannot write it.
-- **Inputs.** `firstgen_addresses.json` (at most 86400 seconds old) and `provider_proof.json` (at most 180 seconds
-  old, so its supplier must refresh it every cycle). Both carry digests only and the `canary` digest that proves the
-  supplier's tool normalizes addresses as the producer does (it proves the tool, not each record); the contract is the module docstring of
-  `workflow/onboarding_identity_capture.py`. The first needs access to the retired first-generation archive; the
-  second needs a read-only provider listing. Neither supplier exists yet.
-- **Configuration.** `/etc/catalyst/onboarding-source/identity-capture.json` with the keys the README lists. The
-  identity publisher's own `identity.json` must name dataset `identity-projection-1` and the `query_sha256` the
-  producer prints, or it refuses the pin.
-- **Units.** Install the `catalyst-onboarding-capture@.service` template, the identity drop-in, the launcher and an
-  enrollment drop-in with the database host and name, **then** reinstall `onboarding-source-cycle`. The reverse order
-  makes every cycle report failure.
-- **Verify.** First the native-role proof step 7 runs for the publishers, for this unit: it starts under its own
-  identity with its sandbox directives (it carries some the `django_history` unit does not) and reaches the
-  database and nothing else. Then: with no inputs the producer exits non-zero, writes no pin and withdraws any it
-  finds; the identity publisher reports `held_no_pin`. With synthetic inputs under the hold, one request round-trips to a receipt.
+- **Directories.** `pins` and `captures` as in section 2. `inputs` per source is owned by its supplier, group
+  `catalyst-capture-<source>`, `0750`; each input file is owned by the supplier with that same group, `0640`, one link.
+  Without the group the producer cannot read them; without the directory the unit does not start. A producer reads
+  its `inputs` and cannot write it.
+- **Identity inputs.** `firstgen_addresses.json` (at most 86400 seconds old) and `provider_proof.json` (at most 180
+  seconds old). The first needs access to the retired first-generation archive; the second a read-only provider
+  listing.
+- **Correspondence input.** `sent_listing.json` (at most 180 seconds old): every mail in the service mailbox's Sent
+  folder, as digests, including mail without a usable Message-ID. It lists the To recipients only (a Cc or Bcc
+  recipient is not listed), and a file larger than 8 MiB is refused, not truncated. It needs read-only access to that
+  folder, which the producer must never hold.
+- **Inputs, both.** Digests only, `complete`, a count, and the canaries that prove the supplier's tool normalizes as
+  the producer does (they prove the tool, not each record). The contracts are the module docstrings of
+  `workflow/onboarding_identity_capture.py` and `workflow/onboarding_correspondence_capture.py`. A supplier must
+  refresh a 180-second input at least once per cycle. No supplier exists yet for any of the three inputs.
+- **Configuration.** `/etc/catalyst/onboarding-source/<source>-capture.json`, `root:catalyst-cust-<source>`, `0640`,
+  with the keys the README lists. Each publisher's own configuration must name the producer's dataset
+  (`identity-projection-1`, `correspondence-projection-1`) and the `query_sha256` the producer prints, or it refuses
+  the pin. Refresh it whenever a release changes the producer's rules.
+- **Units.** Install the `catalyst-onboarding-capture@.service` template, both drop-ins, the launcher and an
+  enrollment drop-in per producer with the database host and name, **then** reinstall `onboarding-source-cycle` last.
+- **Verify.** For each unit, the native-role proof step 7 runs for the publishers: it starts under its own identity
+  with its sandbox directives (some that the `django_history` unit lacks) and reaches the database and nothing else.
+  With no inputs a producer exits non-zero, writes no pin and withdraws any it finds; its publisher reports
+  `held_no_pin`. With synthetic inputs under the hold, one request per source round-trips to a receipt. Run one cycle
+  by hand and record its elapsed time against 135 seconds. In step 9, add the producers' journal lines to the evidence.
 
-**Open before activation:** network confinement of the unit to the database (the `django_history` unit has the same
-gap); a health part for the producer; retention and erasure treatment of the capture, pin and input files, and
-whether the address digests may stay unkeyed (owner decisions).
+**Open before activation:** network confinement of both units to the database (the `django_history` unit has the same
+gap); a health part for the producers; retention and erasure treatment of capture, pin and input files, and whether
+address and Message-ID digests may stay unkeyed (owner decisions); who runs each supplier and under which identity.
 
-**Rollback.** Reinstall the previous cycle script first, then remove the unit, drop-in and launcher, restore the
-previous `identity.json`, and set the role `NOLOGIN` (do not drop it). A code revert must keep migration `0012`: the
-guard refuses any image that does not know an applied migration.
+**Rollback.** Reinstall the previous cycle script first, then remove the units, drop-ins and launcher, restore each
+publisher's previous configuration, and set both roles `NOLOGIN` (do not drop them). Removing only one producer also needs a
+cycle script without it; the repository keeps only the script that starts both. `0012` and `0013` are not
+forward-only, so a code revert to an image without them is allowed; it leaves both roles and their grants in place,
+unused once the units are gone.
 
 ### Step 9: the first all-seven cycle under hold, a sandboxed synthetic positive and the trials
 
@@ -269,13 +287,14 @@ guard refuses any image that does not know an applied migration.
 ```sh
 ev=/var/lib/catalyst/onboarding-history-evidence/step9-$(date -u +%Y%m%dT%H%M%SZ); install -d -o root -g root -m 0700 "$ev"
 systemctl start catalyst-onboarding-source-cycle.service
-for r in discover flask_history django_history identity membership mailbox agreements correspondence assemble; do
-  systemctl show "catalyst-onboarding-source@$r.service" -p Result -p ExecMainStatus
-  journalctl -u "catalyst-onboarding-source@$r.service" --since "-5min" --no-pager | tail -n 1
+for u in capture@identity capture@correspondence source@discover source@flask_history source@django_history \
+         source@identity source@membership source@mailbox source@agreements source@correspondence source@assemble; do
+  systemctl show "catalyst-onboarding-$u.service" -p Result -p ExecMainStatus
+  journalctl -u "catalyst-onboarding-$u.service" --since "-5min" --no-pager | tail -n 1
 done | tee "$ev/live-cycle.txt"; sha256sum "$ev/live-cycle.txt" | tee "$ev/live-cycle.sha256"
 ```
 
-**Verify (a).** `held` equal to `requested` is **not** a success, and neither is `Result=success` alone: a cycle that publishes nothing can look the same. For each role read `reasons` and compare it with the reasons recorded **in advance** for that role in step 8 (which custodian has supplied which pins). Only these are acceptable, and only for the roles and obligations named in advance:
+**Verify (a).** `held` equal to `requested` is **not** a success, and neither is `Result=success` alone: a cycle that publishes nothing can look the same. For each role read `reasons` and compare it with the reasons recorded **in advance** for that role in step 8 (which custodian has supplied which pins). Record in advance that the correspondence source refuses `send_signing_link` as `not_derivable`: it is held, never cleared, until a derivation for it exists. Only these are acceptable, and only for the roles and obligations named in advance:
 
 | Reason | Means | Acceptable |
 |---|---|---|
