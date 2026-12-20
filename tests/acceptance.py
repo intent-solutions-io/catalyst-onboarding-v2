@@ -3909,6 +3909,13 @@ P6_SUPPORTING = {
         "test_inbound::test_9kg_119_the_report_counts_residual_suspects_without_blocking_the_stamp",
         "test_inbound::test_9kg_119_a_message_changed_meanwhile_is_skipped_and_leaves_no_event",
     ],
+    "9kg.125 the bound on the link reissue counts only credential rounds that may have reached the member: a round cancelled before any provider call for the missing link welcome template, or ended only by the login-host outage with nothing sent, is not counted by the link reissue, every other round or unclear record counts, and Bob still stops at the bound once delivered rounds reach it": [
+        "test_link_reissue::test_9kg125_outage_rounds_and_a_template_cancellation_do_not_use_the_bound_for_the_owner_command",
+        "test_link_reissue::test_9kg125_outage_rounds_and_a_template_cancellation_do_not_use_the_bound_for_bob",
+        "test_link_reissue::test_9kg125_a_round_the_record_does_not_prove_undelivered_counts",
+        "test_link_reissue::test_9kg125_the_same_history_with_every_round_proved_undelivered_passes_the_bound_of_one",
+        "test_link_reissue::test_9kg125_bob_stops_at_the_bound_once_delivered_rounds_reach_it",
+    ],
     "9kg.118 a link round cancelled before any provider call only because no link welcome template was approved is reopened, by Bob's standing backfill or the owner command, once the approved link welcome passes the round's own check; until then it stays held and nothing is written, and the holds, the series bound and the duplicate-onboarding history still apply": [
         "test_link_reissue::test_9kg118_bob_reopens_a_round_cancelled_for_want_of_a_link_welcome_once_it_is_approved_and_only_once",
         "test_link_reissue::test_9kg118_the_owner_command_reports_it_held_then_dry_runs_then_reissues_and_a_second_apply_does_nothing",

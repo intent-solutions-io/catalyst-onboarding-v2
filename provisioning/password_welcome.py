@@ -778,6 +778,7 @@ def resume_after_outage(
     outcome as a code; with `apply` false it changes nothing. Applying needs the approval reference (a plain label):
     it is stored as the resolution's note and on the event. The round opened here is one beyond
     `CATALYST_SETUP_INVITE_MAX_SERIES`, once per owner run: that bound counts rounds the system opens by itself.
+    This resume checks no series count of its own (bead 9kg.125 left it as it was).
     Two callers: the owner command (the defaults) and Bob's standing backfill (a28.9, `workflow.standing_backfill`), which
     passes its own actor and its standing reference and adds its own limit of one resume per request."""
     from correspondence.models import StaffItem

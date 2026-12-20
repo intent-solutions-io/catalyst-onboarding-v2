@@ -28,6 +28,7 @@ from correspondence.models import StaffItem
 from correspondence.staff_items import open_item
 from provisioning import core, credentials, link_reissue, services
 from provisioning.models import CredentialSetup, ProvisioningRequest
+from provisioning.password_welcome import OUTAGE
 from tests.test_link_welcome import (  # noqa: F401  (fixtures and helpers)
     LINK_URL,
     approved,
@@ -1107,7 +1108,9 @@ def test_9kg118_the_holds_the_series_bound_and_the_delivery_history_still_apply(
             and open_items(app).count() == 1
         )
 
-    settings.CATALYST_SETUP_INVITE_MAX_SERIES = 1
+    # 9kg.125: the cancelled series was never delivered and is not counted, so a bound of one no longer stops it; a bound
+    # of zero does (the test only proves the bound can still fire here).
+    settings.CATALYST_SETUP_INVITE_MAX_SERIES = 0
     refused("series_limit_reached")
     settings.CATALYST_SETUP_INVITE_MAX_SERIES = 3
     # a welcome already accepted for this case (any series) is a delivered credential: never replayed
@@ -1292,3 +1295,193 @@ def test_9kg118_a_request_not_awaiting_setup_and_an_active_member_are_refused(
         link_reissue.reissue_link(request.pk, apply=True, approval_ref=REF)
         == "reissued"
     )
+
+
+# --- 9kg.125: the automatic bound counts only the rounds that may have reached the member ---------------------------------
+
+
+def add_round(app, request, series, *, mode, state, token="", events=()):
+    """A synthetic earlier series with its own events: (kind, extra data) pairs recorded for this request and series."""
+    row = CredentialSetup.objects.create(
+        request=request, series=series, recipient=newest(request).recipient, mode=mode
+    )
+    CredentialSetup.objects.filter(pk=row.pk).update(
+        state=state,
+        token_sha256=token,
+        set_attempts=1 if mode != "one_time_link" else 0,
+    )
+    for kind, extra in events:
+        core.record(
+            app,
+            kind,
+            {"request": str(request.public_id), "series": series, **extra},
+            "t",
+        )
+    return row
+
+
+def outage_events(code=OUTAGE):
+    return [("provisioning_setup_superseded", {"code": code})]
+
+
+def production_history(app, request, odd=None):
+    """What production held: series 0 is the real round cancelled for want of a template; series 1 to 3 are one-time
+    password rounds the login-host outage superseded (each with its own event, nothing sent); series 4 is a link round
+    cancelled before any provider call for the missing template. `odd` replaces series 2 with a round the record does not
+    prove undelivered."""
+    for series in (1, 2, 3):
+        kwargs = {"events": outage_events()}
+        if series == 2 and odd == "no_event":
+            kwargs = {"events": []}
+        if series == 2 and odd == "sent":
+            kwargs["events"] = outage_events() + [
+                ("provisioning_welcome_password_sent", {})
+            ]
+        if series == 2 and odd in ("invited", "completed_event"):
+            kind = {
+                "invited": "provisioning_setup_invited",
+                "completed_event": "provisioning_setup_completed",
+            }[odd]
+            kwargs["events"] = outage_events() + [(kind, {})]
+        if series == 2 and odd == "token":
+            kwargs["token"] = "ab" * 32
+        if series == 2 and odd == "decrypt":
+            kwargs["events"] = outage_events(credentials.DECRYPT_FAILED)
+        if series == 2 and odd == "operator":
+            kwargs["events"] = outage_events("operator_reissue_before_dispatch")
+        if series == 2 and odd == "mixed":
+            kwargs["events"] = outage_events() + outage_events("set_timed_out")
+        if series == 2 and odd == "other_series":
+            kwargs["events"] = [
+                ("provisioning_setup_superseded", {"code": OUTAGE, "series": 9})
+            ]  # an event of another series is not this series' own
+        if series == 2 and odd == "cancelled":
+            kwargs["state"] = "cancelled"
+        state = kwargs.pop("state", "superseded")
+        add_round(
+            app,
+            request,
+            series,
+            mode="one_time_password",
+            state=state,
+            **kwargs,
+        )
+    add_round(app, request, 4, mode="one_time_link", state="cancelled")
+    core.record(
+        app,
+        "provisioning_welcome_password_refused",
+        {
+            "request": str(request.public_id),
+            "series": 4,
+            "reason": "no_approved_link_welcome_template",
+        },
+        "t",
+    )
+    assert link_reissue.stale_kind(request) == "template_missing"
+
+
+def reissue_by_owner(request, *, apply=True):
+    return link_reissue.reissue_link(request.pk, apply=apply, approval_ref=REF)
+
+
+def test_9kg125_outage_rounds_and_a_template_cancellation_do_not_use_the_bound_for_the_owner_command(
+    link, monkeypatch, settings
+):
+    app, request = cancelled_for_no_template(link, monkeypatch)
+    production_history(app, request)
+    link_template(link)
+    settings.CATALYST_SETUP_INVITE_MAX_SERIES = 3
+    assert request.setups.count() == 5 and credentials.counted_series(request) == 0
+    assert reissue_by_owner(request, apply=False) == "would_reissue"
+    assert request.setups.count() == 5  # the dry run wrote nothing
+    assert reissue_by_owner(request) == "reissued"
+    assert request.setups.count() == 6
+    assert (
+        reissue_by_owner(request) == "no_stale_link"
+    )  # the newest series is the new round now
+
+
+def test_9kg125_outage_rounds_and_a_template_cancellation_do_not_use_the_bound_for_bob(
+    link, runtime_agent, monkeypatch, settings
+):
+    app, request = cancelled_for_no_template(link, monkeypatch)
+    production_history(app, request)
+    link_template(link)
+    settings.CATALYST_SETUP_INVITE_MAX_SERIES = 3
+    bob_settings(settings, ("provisioning_link_reissue",))
+    assert dict(standing_backfill.sweep()) == {"provisioning_link_reissue:reissued": 1}
+    assert request.setups.count() == 6
+    done = app.events.get(kind="provisioning_link_reissued")
+    assert (done.actor_ref, done.actor_type) == BOB and done.data["series"] == 4
+    assert not any(
+        key.startswith("provisioning_link_reissue:")
+        for key in standing_backfill.sweep()
+    )  # nothing twice
+
+
+@pytest.mark.parametrize(
+    "odd",
+    [
+        "no_event",
+        "sent",
+        "invited",
+        "completed_event",
+        "token",
+        "decrypt",
+        "operator",
+        "mixed",
+        "other_series",
+        "cancelled",
+    ],
+)
+def test_9kg125_a_round_the_record_does_not_prove_undelivered_counts(
+    link, monkeypatch, settings, odd
+):
+    app, request = cancelled_for_no_template(link, monkeypatch)
+    production_history(app, request, odd=odd)
+    link_template(link)
+    assert credentials.counted_series(request) == 1
+    settings.CATALYST_SETUP_INVITE_MAX_SERIES = 1  # the counted total reaches the bound
+    before = app.events.count()
+    for apply in (False, True):
+        assert reissue_by_owner(request, apply=apply) == "series_limit_reached"
+    assert request.setups.count() == 5 and app.events.count() == before
+    assert open_items(app).count() == 1
+    settings.CATALYST_SETUP_INVITE_MAX_SERIES = (
+        2  # one counted round is within a bound of two
+    )
+    assert reissue_by_owner(request, apply=False) != "series_limit_reached"
+
+
+def test_9kg125_the_same_history_with_every_round_proved_undelivered_passes_the_bound_of_one(
+    link, monkeypatch, settings
+):
+    """The control for the test above: nothing but the odd round differs."""
+    app, request = cancelled_for_no_template(link, monkeypatch)
+    production_history(app, request)
+    link_template(link)
+    settings.CATALYST_SETUP_INVITE_MAX_SERIES = 1
+    assert reissue_by_owner(request) == "reissued"
+
+
+def test_9kg125_bob_stops_at_the_bound_once_delivered_rounds_reach_it(
+    link, runtime_agent, monkeypatch, settings
+):
+    """Every round Bob opens that sends a welcome counts afterwards, so repeated reissues stop at the bound."""
+    settings.CATALYST_SETUP_INVITE_MAX_SERIES = 2
+    bob_settings(settings, ("provisioning_link_reissue",))
+    app, request, token, password = expired(link, monkeypatch)  # delivered round 1
+    assert credentials.counted_series(request) == 1
+    assert dict(standing_backfill.sweep()) == {"provisioning_link_reissue:reissued": 1}
+    run_worker()  # a welcome goes out for round 2
+    assert newest(request).state == "invited"
+    sweep_expiry(newest(request))  # nobody opened it either
+    assert credentials.counted_series(request) == 2
+    assert request.setups.count() == 2 and open_items(app).count() == 1
+    for _ in range(3):
+        bob_settings(settings, ("provisioning_link_reissue",))
+        assert dict(standing_backfill.sweep()) == {
+            "provisioning_link_reissue:series_limit_reached": 1
+        }
+    assert reissue_by_owner(request) == "series_limit_reached"
+    assert request.setups.count() == 2 and open_items(app).count() == 1

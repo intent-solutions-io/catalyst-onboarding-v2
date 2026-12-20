@@ -363,3 +363,6 @@ the member reported) sends a fresh link with a fresh password. A fourth recovery
 was cancelled before any provider call only because no link welcome template was approved yet
 (`no_approved_link_welcome_template`): once the owner approves the link welcome, the same command, and Bob when he runs it,
 open one new series for that request; until then the outcome is `link_template_not_approved` and nothing is written.
+The series bound on that reissue (`CATALYST_SETUP_INVITE_MAX_SERIES`) counts only rounds that may have reached the member
+(bead 9kg.125). A round cancelled before any provider call for the missing template, and a round ended only by the
+login-host outage with nothing sent, are not counted. Every other round counts, including any whose record is unclear.

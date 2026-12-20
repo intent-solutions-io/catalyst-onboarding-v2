@@ -35,10 +35,19 @@ three through; the fourth needs none, see below; every other part of the duplica
 
 Refusals, all counted by code and never by name or address: a terminal case, a stopped request, an automation pause, an
 identity hold or a mailbox hold (`core.database_problem`), a round in progress, a request that is not waiting for its
-credential, the series bound (`CATALYST_SETUP_INVITE_MAX_SERIES`, counted over every series of the request; staff keep
+credential, the series bound (`CATALYST_SETUP_INVITE_MAX_SERIES`, counted by `credentials.counted_series`; staff keep
 the unbounded `credentials.reissue`), a recipient whose credential mode is not `one_time_link` (the global mode, or the
 canary list's link mode for a listed recipient; the command never opens a round that would email a password), an
 activation in flight, and any remaining delivery-history problem.
+
+The bound counts the series that may have reached the member (bead 9kg.125). A series is left out only when the record
+proves nothing was delivered: it was cancelled before any provider call for the missing link welcome template (the
+`template_missing` test above), or it was superseded only by the login-host outage (`login_check_imap_unreachable`) with
+no reveal, no token and no sent welcome. Every other series counts, and so does any series whose facts are missing or
+unclear. Every round this command opens that sends a welcome counts afterwards, so Bob never causes more than the bound
+of delivered rounds for one request. `credentials._supersede_and_reopen` still counts every series, so an outage cannot
+loop. The expiry reopen is not changed: an expired series is delivery history that `open_setup` refuses, so counting less
+there would change nothing.
 
 A dry run by default: it prints what it would do and writes nothing. It runs every check `--apply` runs, including the
 delivery-history clause, inside a transaction it then rolls back (the one write that cannot roll back, resolving the
@@ -77,6 +86,8 @@ from .credentials import (
     REISSUED,
     REVEAL_FAILED,
     _outside_company,
+    cancelled_for_missing_template,
+    counted_series,
     delivery_history_problem,
     mode_for,
     open_setup,
@@ -91,8 +102,6 @@ APPROVAL_REF = re.compile(
 KEY_UNAVAILABLE = "reveal_key_unavailable"
 TEMPLATE_MISSING = "template_missing"
 TEMPLATE_NOT_APPROVED = "link_template_not_approved"  # held: nothing is written until the link welcome is approved
-REFUSED_EVENT = "provisioning_welcome_password_refused"
-NO_LINK_TEMPLATE = "no_approved_link_welcome_template"
 
 
 class _Refused(Exception):
@@ -133,17 +142,7 @@ def stale_kind(request) -> str:
     if last.state == "cancelled":
         # Cancelled before the host was touched (no counted round, no token) for this one reason, by this series' own
         # refusal event. Any other reason, or a round that reached the host, is not this recovery.
-        return (
-            TEMPLATE_MISSING
-            if last.set_attempts == 0
-            and last.set_started_at is None
-            and last.revealed_at is None
-            and last.token_sha256 == ""
-            and events.filter(
-                kind=REFUSED_EVENT, data__reason=NO_LINK_TEMPLATE, **ref
-            ).exists()
-            else ""
-        )
+        return TEMPLATE_MISSING if cancelled_for_missing_template(request, last) else ""
     return ""
 
 
@@ -237,7 +236,7 @@ def reissue_link(
             )
             if require_item and not items:
                 return "no_open_item"
-            if request.setups.count() >= settings.CATALYST_SETUP_INVITE_MAX_SERIES:
+            if counted_series(request) >= settings.CATALYST_SETUP_INVITE_MAX_SERIES:
                 return "series_limit_reached"
             if kind == TEMPLATE_MISSING and password_welcome.template_problem(
                 current_template_version(
