@@ -241,7 +241,7 @@ when this version was written; the beads are the state.
 | `CATALYST_ASSESSMENT_LIVE_ACTIVATION` | 1 | The live model branch is enabled. Assessment output is advisory and never an authorization (D-04). |
 | `CATALYST_ASSESSMENT_MODEL` | `minimax:MiniMax-M3` | The model the live branch calls, under the model-use approvals of the December 9 decision. |
 | `CATALYST_REPLY_INTERPRETATION_ACTIVATION` | 1 | Advisory: readings are stored for staff and no reading is applied by this policy. |
-| `CATALYST_AGENT_CORRESPONDENCE_ACTIVATION` | 2 | Act: Bob sends checked answers from the approved knowledge base. In fact nothing can be sent while the model-use approval for drafting an answer is revoked; see the conformance record in section 12.1. |
+| `CATALYST_AGENT_CORRESPONDENCE_ACTIVATION` | 2 | Act: Bob sends checked answers from the approved knowledge base. The owner kept this level and recorded the two knowledge-answer approvals on 2026-12-19; no answer had been sent when this was written. See the conformance record in section 12.1. |
 | `CATALYST_ROUTINE_ADVANCE_ACTIVATION` | 2 | Act: a routine admit and a checked clarification run. A decline is never automatic at any level. |
 | `CATALYST_AGREEMENT_COUNTERSIGN` | `automatic` | The company countersignature on approved agreements runs as slice K. |
 | `CATALYST_RELEASE_MODE` | `automatic` | Mailbox release and approval run as slice K. |
@@ -346,6 +346,16 @@ Routine advance conforms on the record above, with one amendment found on 2026-1
 `78b3cf5` the recorded approvals for `clarification_draft` and `clarification_check` no longer match the terms
 the code computes (two rubric identifiers were added to the fields sent), so every "ask a question" outcome is
 held. Admits and hand-offs to a person are unaffected. This also waits on the owner (same bead).
+
+Amendment, 2026-12-20. On 2026-12-19, after the record above was filed, the owner approved the current terms for
+`clarification_draft`, `clarification_check`, `knowledge_answer_draft` and `knowledge_answer_check` and kept agent
+correspondence at level 2 (reference `owner-2026-12-19-model-use-terms-and-level-2`; approval records 36 to 39,
+each recorded after its digest was re-read against the one shown to him). The shortfall rule's "unless the owner
+records otherwise" is therefore met by his own word and no longer rests on the acting CTO's reading. The pre-call
+check passed for all seven purposes at 23:11Z. One held "ask a question" outcome was sent at 23:33Z; the other had
+used its three attempts at 21:37Z, before the approval, and is the case `requeue_routine_advance` (section 9,
+slice H) exists for. Agent correspondence still has no decision of the acting kind, so its row stays a shortfall
+for insufficient evidence until answers are sent and sampled.
 
 ## Historical operator scope and current controls
 
