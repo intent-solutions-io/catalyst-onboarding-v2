@@ -66,6 +66,7 @@ def delegated(action):
         ).exists()
     if action in {
         "requeue_missing_assessment",
+        "requeue_routine_advance",
         "proceed_without_claims",
         "reprepare_legacy_review",
     }:

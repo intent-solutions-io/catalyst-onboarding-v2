@@ -40,7 +40,13 @@ EVIDENCE = "start_evidence_collection"
 ASSESS = "run_assessment"
 ROUTINE = "routine_advance"
 # The coordinator's own actions are its verdict, recomputed in the observer's snapshot.
-COORDINATOR = {"requeue_missing_assessment", "proceed_without_claims"}
+# 9kg.124: `requeue_routine_advance` is the one coordinator action on an awaiting_decision case (a routine advance
+# retried after only a model-use approval refusal exhausted it); the others are the two pre-decision actions.
+COORDINATOR = {
+    "requeue_missing_assessment",
+    "proceed_without_claims",
+    "requeue_routine_advance",
+}
 # A human-approved staff reply. The guard routes a staff message to one of two effects;
 # only the reply to a pre-NDA applicant is ever discovered.
 SERVICE_REPLY = "service_correspondence"
@@ -115,7 +121,7 @@ DISCOVERED = {
     ASSESS: "the case's own queued, uninvoked assessment run",
     ROUTINE: "the routine decision on the case's current succeeded run, with no decision yet",
     **{
-        action: "a coordinator action on a pre-decision case, recomputed in the snapshot"
+        action: "a coordinator action on a pre-decision case (the routine requeue: a case awaiting its decision), recomputed in the snapshot"
         for action in COORDINATOR
     },
     SERVICE_REPLY: "a staff-approved service reply to a pre-NDA applicant, every other stream empty",

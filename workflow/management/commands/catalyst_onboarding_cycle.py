@@ -159,9 +159,18 @@ def _request(action):
         extra["content"] = message.content_sha256
     elif action.kind == coordinator.KIND:
         # The coordinator asks the guard about its verdict's action; recompute it here, and
-        # only for the two pre-decision stages its discovered actions can come from.
-        sources.require(app.stage in (Stage.CONTACT_VERIFIED, Stage.ASSESSING))
-        effect = coordinator.classify(app, record_only=False).action
+        # only for the stages its discovered actions can come from: the two pre-decision stages and,
+        # for the routine-advance requeue (9kg.124), a case awaiting its decision that is due for it.
+        # That stage is never classified otherwise: the imported-case branch of the classification reads
+        # a first-generation table this role may not, and discovery must not meet it for an unrelated case.
+        sources.require(
+            app.stage in (Stage.CONTACT_VERIFIED, Stage.ASSESSING)
+            or (
+                app.stage == Stage.AWAITING_DECISION
+                and coordinator.routine_requeue_due(app, approvals=False)
+            )
+        )
+        effect = coordinator.classify(app, record_only=False, approvals=False).action
         sources.require(effect in sources.COORDINATOR)
     elif action.kind in continuation.KINDS:
         effect, ref, scope_action = continuation.obligation(action, app)

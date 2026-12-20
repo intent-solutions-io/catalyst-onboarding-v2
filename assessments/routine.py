@@ -84,12 +84,11 @@ def event(application, kind, data, actor_ref=ACTOR):
     )
 
 
-def enqueue(run) -> PendingAction | None:
-    """Inside the run's record transaction: one action per succeeded run, none below activation level 1."""
-    if activation() < 1:
-        return None
-    action, _ = PendingAction.objects.get_or_create(
-        idempotency_key=f"{KIND}:{run.public_id}",
+def _row(run, key: str) -> tuple[PendingAction, bool]:
+    """The ledger row for a run under one idempotency key: its subject, input and attempt bound are the same whichever
+    key it is queued under."""
+    return PendingAction.objects.get_or_create(
+        idempotency_key=key,
         defaults={
             "kind": KIND,
             "subject_type": "application",
@@ -98,7 +97,30 @@ def enqueue(run) -> PendingAction | None:
             "max_attempts": 1 + settings.CATALYST_ROUTINE_RETRY_LIMIT,
         },
     )
+
+
+def enqueue(run) -> PendingAction | None:
+    """Inside the run's record transaction: one action per succeeded run, none below activation level 1."""
+    if activation() < 1:
+        return None
+    action, _ = _row(run, f"{KIND}:{run.public_id}")
     return action
+
+
+REQUEUE_SUFFIX = (
+    "retry1"  # the one further row the coordinator may queue for a run (9kg.124)
+)
+
+
+def requeue_key(run_public_id) -> str:
+    return f"{KIND}:{run_public_id}:{REQUEUE_SUFFIX}"
+
+
+def requeue(run) -> tuple[PendingAction, bool]:
+    """9kg.124 (`coordinator.routine_requeue_due`): the one further row for a run whose first row was exhausted by a
+    model-use approval refusal. Same subject, input and attempt bound as `enqueue`, under its own key. The caller has
+    decided it is due; whether the row is new is the second value, so a repeat queues nothing."""
+    return _row(run, requeue_key(run.public_id))
 
 
 def sends_today() -> int:
@@ -561,9 +583,20 @@ class RoutineAdvance:
         AssessmentInvocation.objects.filter(
             run=run, attempt__gte=DRAFT_ATTEMPT, status="started"
         ).update(status="abandoned", finished_at=Now())
+        # A run's later row (`requeue`) numbers its invocations past every attempt an earlier row could have used, as
+        # (run, attempt) is unique: the first row's numbers are unchanged (nothing earlier, so `spent` is 0).
+        spent = sum(
+            PendingAction.objects.filter(
+                kind=KIND,
+                subject_type="application",
+                subject_id=claim.subject_id,
+                input_ref=claim.input_ref,
+                id__lt=claim.id,
+            ).values_list("max_attempts", flat=True)
+        )
         attempts = (
-            DRAFT_ATTEMPT + 10 * claim.attempt,
-            CHECK_ATTEMPT + 10 * claim.attempt,
+            DRAFT_ATTEMPT + 10 * (spent + claim.attempt),
+            CHECK_ATTEMPT + 10 * (spent + claim.attempt),
         )
         for attempt in attempts:
             AssessmentInvocation.objects.create(

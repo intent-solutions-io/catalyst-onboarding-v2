@@ -281,3 +281,48 @@ def require(use: Use):
     ):
         raise NotApproved("model_use_approval_stale")
     return latest
+
+
+# The activation that puts each purpose in use, and the level from which it calls the model (the code that decides it:
+# `live.activated` for the assessment; `correspondence.processing` for the reply interpreter; `routine.RoutineAdvance`
+# for the clarification, which asks at level 2 only; `agent_reply` for the agent's reading at level 1 and its answer at
+# level 2). `tests/test_live_safety.py` fails when a purpose has no entry, so a new purpose cannot be left out of the
+# health read.
+IN_USE_AT = {
+    "assessment": ("CATALYST_ASSESSMENT_LIVE_ACTIVATION", 1),
+    "interpretation": ("CATALYST_REPLY_INTERPRETATION_ACTIVATION", 1),
+    "clarification_draft": ("CATALYST_ROUTINE_ADVANCE_ACTIVATION", 2),
+    "clarification_check": ("CATALYST_ROUTINE_ADVANCE_ACTIVATION", 2),
+    "agent_interpretation": ("CATALYST_AGENT_CORRESPONDENCE_ACTIVATION", 1),
+    "knowledge_answer_draft": ("CATALYST_AGENT_CORRESPONDENCE_ACTIVATION", 2),
+    "knowledge_answer_check": ("CATALYST_AGENT_CORRESPONDENCE_ACTIVATION", 2),
+}
+
+
+def in_use(purpose: str) -> bool:
+    """Whether the activation settings in force would make a call for this purpose (read-only)."""
+    name, level = IN_USE_AT[purpose]
+    return int(getattr(settings, name, 0) or 0) >= level
+
+
+def state(purpose: str) -> str:
+    """Read-only: `approved`, `stale`, `revoked` or `never` for the purpose's latest record against the terms the code
+    computes now. It is `require` itself, so nothing is compared twice; terms that cannot be computed (a pack the code
+    refuses) match no approval and read as `stale`. The caller has checked that a model is named
+    (`model_not_authorized` is not a state and propagates)."""
+    from .models import ModelUseApproval
+    from .pack import PackRefused
+
+    try:
+        require(Use.current(purpose))
+        return "approved"
+    except PackRefused:
+        return "stale"
+    except NotApproved as exc:
+        code = str(exc)
+        if code == "model_use_approval_stale":
+            return "stale"
+        if code != "model_use_not_approved":
+            raise
+    latest = ModelUseApproval.objects.filter(purpose=purpose).order_by("-id").first()
+    return "never" if latest is None else "revoked"

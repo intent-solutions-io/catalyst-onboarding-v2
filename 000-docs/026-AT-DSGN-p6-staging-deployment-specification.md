@@ -672,7 +672,13 @@ specification text; nothing is built.
   - provisioning staff items that mean something went wrong (alert at once; they clear when staff resolve them),
     and routine waiting items (checklist, name review, blocked) only once overdue;
   - a revocation round that never ran;
-  - hard bounces unresolved past a target.
+  - hard bounces unresolved past a target;
+  - model-use approvals (`model_use`, 9kg.124): for each purpose, `approved`, `stale`, `revoked` or `never`, read with
+    the same comparison the pre-call check makes against the terms the running image computes. A purpose that an
+    activation currently puts in use (`assessments.approval.IN_USE_AT`) raises `model_use_approval_stale` or
+    `model_use_not_approved`; a purpose not in use is printed and never raises. Purpose names and states only. It
+    exists because a release that changed a field list made two approvals stale and held applicants with no signal.
+    With no live model named it reports `configured: false`.
 - The thresholds are configurable placeholders until POL-16 (P6-D-9).
 - After the QA review of PR #64 (two HIGH, four MEDIUM):
   - terminal provisioning states no longer alert forever; the open staff item is the signal, and it clears when

@@ -1165,6 +1165,32 @@ def onboarding_mode_health(now=None) -> dict:
     }
 
 
+def model_use_health() -> dict:
+    """9kg.124: the owner's recorded approval of each model-use purpose against the terms this image computes now.
+    A release that changes a field list, a pack or a budget makes the recorded approval stale, and a call then refuses
+    (`model_use_approval_stale`) with nothing else reporting it. Per purpose: `state` (`approved`, `stale`, `revoked` or
+    `never`; `assessments.approval.state`, the same comparison the pre-call check makes) and `in_use` (the activation
+    in force would call it, `approval.IN_USE_AT`). Only a purpose in use can be an anomaly: `model_use_approval_stale`
+    for a stale one, `model_use_not_approved` for a revoked or never-approved one. A purpose not in use is reported and
+    is never an anomaly. Purpose names and states only: no terms, digest, model output or secret. With no live model
+    named there is nothing to compare (`configured` is false, no anomaly)."""
+    from assessments import approval
+
+    if approval.parse_model(settings.CATALYST_ASSESSMENT_MODEL) is None:
+        return {"configured": False, "purposes": {}, "anomalies": []}
+    purposes = {
+        purpose: {"state": approval.state(purpose), "in_use": approval.in_use(purpose)}
+        for purpose in approval.PURPOSES
+    }
+    live = {name: v["state"] for name, v in purposes.items() if v["in_use"]}
+    anomalies = []
+    if "stale" in live.values():
+        anomalies.append("model_use_approval_stale")
+    if {"revoked", "never"} & set(live.values()):
+        anomalies.append("model_use_not_approved")
+    return {"configured": True, "purposes": purposes, "anomalies": anomalies}
+
+
 def report() -> dict:
     from correspondence.health import (
         collector_health,
@@ -1193,6 +1219,7 @@ def report() -> dict:
         "decision": decision_health(),
         "intake": intake_health(),
         "onboarding_mode": onboarding_mode_health(),
+        "model_use": model_use_health(),
         "erasure": erasure_health(),
         "backup": backup_health(),
         "custody": custody_health(),
