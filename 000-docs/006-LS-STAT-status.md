@@ -7,7 +7,7 @@ tables) is in git history at `579255f`.
 | Field | Value |
 |---|---|
 | Document | `006-LS-STAT-status` |
-| Last verified | 2026-12-20T18:40Z (`catalyst_health` and named settings in the running worker, read-only counts, repository state) |
+| Last verified | 2026-12-20T19:10Z (`catalyst_health` and named settings in the running worker, read-only counts, repository state) |
 | Classification | Public; aggregate counts only |
 | Latest milestone AAR | [152](000-aars/152-AA-AACR-december-20-milestone-capture-producers-released-census-and-january-15-risk.md) (earlier: [151](000-aars/151-AA-AACR-december-20-release-approval-health-routine-requeue-and-the-receipt-step-root-cause.md), [150](000-aars/150-AA-AACR-december-19-second-release-containment-recoveries-and-link-welcome.md), [149](000-aars/149-AA-AACR-december-19-production-release-and-bob-activation.md)) |
 
@@ -52,7 +52,7 @@ grants off (not configured); hold notice off (wording not approved).
 - **January 15 (at risk):** after 2027-01-15 every onboarding effect needs a receipt from all seven history
   sources. The identity and correspondence producers are released but not commissioned; the first-generation,
   membership, mailbox and agreements producers do not exist; no source has input suppliers; production has no
-  receipt mount. The owner's decision between commissioning all seven and amending the temporary mode is due
+  receipt mount (Inferred from the production profile, not read on the host). The owner's decision between commissioning all seven and amending the temporary mode is due
   2026-12-23 (bead `catalyst-v2-dy7.21.3`; AAR 152 section 14).
 - **Owner actions waiting:** that decision; model key posture and routes (`catalyst-v2-9dx.1`); and, from AAR 149,
   the hold-notice wording, one member's admin approval in the external organization, 4 qualification decisions

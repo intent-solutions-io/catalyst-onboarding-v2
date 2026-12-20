@@ -10,7 +10,8 @@
 - **Lane:** full
 - **Milestone:** production stabilization after the December 20 releases; owner directive
   `owner-2026-12-20-release-e53b4e3` (beads `catalyst-v2-dy7.9`, `catalyst-v2-0es.3`, `catalyst-v2-9kg.120`,
-  `catalyst-v2-0es.2`, `catalyst-v2-dy7.21.3`, `catalyst-v2-9dx`)
+  `catalyst-v2-0es.2`, `catalyst-v2-dy7.21.3`, `catalyst-v2-9dx`; the census is recorded on `catalyst-v2-9kg.120`,
+  the reply-interpretation bead)
 - **Acceptance test:** a reviewer can tell from this report what production runs, what was observed in production
   rather than in tests, what is deployed but switched off, what threatens January 15, and what the owner must decide.
 - **GitHub:** #354, #355, #356; this report's PR (records `e53b4e3` as the serving release in `config/release.py`)
@@ -33,7 +34,8 @@ or decision record), **Inferred**, **Planned**, **Unknown**.
 - **Applicants are not stuck on a provider, a model or a missing owner.** Of 64 open cases, 35 have an item
   waiting on Intent Solutions (oldest 44 days) and 26 wait only on the applicant (oldest 17 days) (Observed).
 - **January 15 is at risk.** After that date every onboarding effect needs a receipt from all seven history
-  sources. Four of the seven have no producer, no source has input suppliers, and production has no receipt mount.
+  sources. Four of the seven have no producer, no source has input suppliers, and production has no receipt mount
+  (Inferred from the production profile and runbook 141; not read on the host).
   The estimated work exceeds the time to a December 30 freeze. An owner decision is needed by December 23
   (section 14).
 - **Production runs MiniMax-M3, not M4.** All seven model purposes are approved for M3 and there is no independent
@@ -55,7 +57,7 @@ history mode is a bridge to cross-generation evidence and expires on 2027-01-15 
 | Image | `sha256:c526f483b9f7c8b1fbce751484110e7ccbd756cd4ee5958d870d38ccee15f73f` |
 | Deploy | `20261220T182925Z-e53b4e3-r1`, serving since 2026-12-20T18:35:44Z |
 | Manifest / configuration inputs | `a03171b4…fdb5` / `5f079151…a9f6` |
-| Receipt | `/srv/catalyst-v2/state/receipts/20261220T183656Z.json`, `smoke_readback: pass` |
+| Receipt | the release receipt for this deploy, written 2026-12-20T18:36:56Z, `smoke_readback: pass` |
 | Migrations | every app at its repository head; `workflow` at `0013_capture_correspondence_role_grants` |
 
 ## 4. Current main revision (Repository)
@@ -75,7 +77,7 @@ Reviews: #355 and #356 each had security, data and release-operations reviews; #
 review. All approved the final heads (#356's data review approved the head before the last fix-up, which changed
 producer rules only and was re-read by correspondence and security). The first #356 head was rejected by three
 reviewers for one blocker: an uncertain credential round that was later replaced read as clean, so activation and
-welcome could have cleared for a member who might already hold a credential (19 such rounds exist in production).
+welcome could have cleared for a member who might already hold a credential (production holds 19 superseded rounds; how many of them were uncertain was not counted).
 
 ## 6. Everything deployed (Observed)
 
@@ -97,16 +99,17 @@ None. Main equals production.
 ## 9. Production verification evidence (Observed)
 
 - **Host preparation** under the owner's approval: two capture passwords added to the host's encrypted secret set
-  (backup taken; generated on the host; never printed; distinct from each other and every other password; 43
-  characters); the provisioning service in the host compose given the three password mappings it needs (it lacked
-  `source_password`, so a role provisioning run from that file would have failed; nothing else changed);
+  (backup taken; generated on the host; never printed; distinct from each other and every other password); the provisioning service in the host compose given the three password mappings it needs (it lacked
+  `source_password`, so a role provisioning run from that file could not have mounted it (Inferred); nothing else
+  changed);
   provisioning with the target image: `8 roles ready`; both new roles can log in, are `NOINHERIT`, members of
   nothing, read-only by default and held no grants before migration.
 - **Target-image readbacks before the fence:** migration plan exactly `workflow.0012` and `workflow.0013`; one
   pre-existing accepted uncertain journal intent; live switches equal to the staged activations.
 - **Package:** every program the guard runs from its private tree is in its verified set and is invoked through
   `bash` or `python3`; `/run` is `noexec`.
-- **Rollout rehearsal on the release commit:** `tests/test_or04_rollout.py`, 208 passed.
+- **Rollout rehearsal on the release commit:** `tests/test_or04_rollout.py`, 208 passed in 374 s (local run on
+  `e53b4e3`, recorded on bead `catalyst-v2-dy7.9`).
 - **Run:** 18:30:50 to 18:36:56Z, exit 0; services stopped 18:31:10Z, started 18:35:44Z; protected pre-deploy
   backup finished 18:34:32Z; nothing guarded observed since the fence; `check-rollout: serving ok`.
 - **After serving:** readback roles: source 38 readable / 0 writable, identity 3 / 0, correspondence 12 / 0;
@@ -162,7 +165,8 @@ owner it names (a case with any Intent Solutions item counts as waiting on Inten
   request timeout against a 480 s worker lease; seven purposes (assessment, interpretation, clarification draft and
   check, agent interpretation, knowledge-answer draft and check) approved for MiniMax-M3 (records 21, 31, 35 to
   39); last 14 days: 41 successful runs on M3, 32 refused before any call, 1 invalid output.
-- **The M4 discrepancy:** MiniMax's official documentation lists MiniMax-M4 (released 2026-12-03) and labels M3
+- **The M4 discrepancy (Recorded from vendor documentation retrieved 2026-12-20, platform.minimax.io models and
+  release-notes pages; not re-verified here):** MiniMax's official documentation lists MiniMax-M4 (released 2026-12-03) and labels M3
   "Legacy" on its models page. Catalyst neither configures nor approves M4. Switching would make every approval
   stale until the owner re-records them.
 - **Fallback:** none. Every MiniMax model shares one key, quota, throttle and outage domain, and one cooldown key
@@ -175,7 +179,8 @@ owner it names (a case with any Intent Solutions item counts as waiting on Inten
 
 ## 13. Blueprint and epic reconciliation (Recorded, Beads database, 2026-12-20)
 
-650 beads: 466 closed, 160 open, 18 in progress, 6 deferred.
+Before the hygiene below (snapshot about 18:47Z): 650 beads, 466 closed, 160 open, 18 in progress, 6 deferred.
+The beads filed afterwards and the hygiene changed the open, in-progress and deferred counts; closed is unchanged.
 
 | Epic | State | Next milestone |
 |---|---|---|
@@ -241,7 +246,8 @@ exception. The same dates and owner time compete with section 14.
 
 ## 16. CI/CD and release-path performance (Observed)
 
-- **CI on pull requests:** median 19.7 minutes wall clock per run (45 runs, 2026-12-17 to 12-20). Billed Actions
+- **CI on pull requests:** median 19.7 minutes wall clock per run (45 runs, 2026-12-17 to 12-20; GitHub Actions
+  run timings read with `gh run list`, recorded on bead `catalyst-v2-0es.2`). Billed Actions
   minutes were not read.
 - **Releases:** `78b3cf5` took five attempts; `46ed92c` one attempt with an unplanned receipt-step stop of 3
   minutes 17 seconds; `e53b4e3` one attempt with no unplanned stop.
@@ -253,7 +259,8 @@ the host's hand-maintained compose definition could not mount `source_password`.
 
 ## 18. Business outcome measurements (Observed, outcomes report, intake 2026-11-11 to 2026-12-20)
 
-- Native cohort 116: 60 active, 19 at agreements, 18 awaiting answers, 7 lapsed, 4 awaiting decision, 3
+- Native cohort 116 (applications made in v2 since 2026-11-11; the 107 active members in 006 also include members
+  carried over from the first generation; the census's 11 lapsed includes older lapsed cases outside this window): 60 active, 19 at agreements, 18 awaiting answers, 7 lapsed, 4 awaiting decision, 3
   provisioning, 2 withdrawn, 2 closed, 1 agreements complete.
 - Median time from application to completed onboarding 13.8 hours (59 cases); intake to contact verification 79
   seconds; intake to verification send 4.9 seconds; mailbox creation attempt 3.3 seconds.
@@ -282,6 +289,12 @@ the host's hand-maintained compose definition could not mount `source_password`.
    which identity, the first-generation archive key custody, and keyed or unkeyed digests and retention (dy7.21.1).
 2. Model continuity: key posture and routes, M3 or M4 as preferred, data terms per new provider, a spend ceiling
    (9dx.1).
+
+The owner replied on 2026-12-20 that the January 15 decision comes on December 23, and that headless Grok and
+headless Codex are available. Both are installed on the development box. They are recorded on 9dx.1 and 9dx.7 as
+candidate model routes, to be qualified on synthetic data. On dy7.21.3 they are recorded as possible extra builders
+under plan A. Neither is an approval for applicant data. Parallel branches still need the owner's exception to the
+one-branch rule.
 3. From report 149, unchanged: hold-notice wording, one member's administrative approval in the external
    organization, community credentials, four qualification decisions, one Tier 3 item.
 4. The selection-quality gate conflict (section 13) and the audit items A18 to A21.
@@ -296,7 +309,7 @@ the host's hand-maintained compose definition could not mount `source_password`.
 ## 23. References
 
 PRs #354, #355, #356; commits `c8c92bc`, `d0185f5`, `e53b4e3`; beads `catalyst-v2-0es.3` (closed with production
-evidence), `catalyst-v2-dy7.9.7` (closed), `catalyst-v2-dy7.9` (release record), `catalyst-v2-9kg.120` (census),
+evidence), `catalyst-v2-dy7.9.7` (closed), `catalyst-v2-dy7.9` (release record), `catalyst-v2-9kg.120` (reply interpretation; carries the census note),
 `catalyst-v2-0es.2` (baselines), `catalyst-v2-dy7.21.3` to `.7`, `catalyst-v2-dy7.9.12` to `.16`,
 `catalyst-v2-9dx` and children, `catalyst-v2-9kg.127`, `catalyst-v2-0es.4`; runbook 141 step 8a; report 151.
 
@@ -320,6 +333,6 @@ evidence), `catalyst-v2-dy7.9.7` (closed), `catalyst-v2-dy7.9` (release record),
   re-read only by the reviewers it concerned.
 - **Release:** one staging and one run; every read-only target-image check done before the fence.
 - **Research:** three read-only reconciliations ran in parallel with the release record.
-- **Waste:** none on the release. The latent compose defect would have failed the next role provisioning.
+- **Waste:** none on the release. The latent compose defect was corrected before any provisioning run used it.
 - **Outcome measure:** first clean guarded release; 0 applicants held by the release; January 15 risk surfaced
   26 days ahead.
