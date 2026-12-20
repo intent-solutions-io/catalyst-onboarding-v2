@@ -71,7 +71,7 @@ UNITS = ROOT / "deploy" / "production"
 # A frozen value: the producer's own query identity. It changes only when what the projection reads, or a rule that
 # changes what a capture says (including the table of what each effect holds on), changes, and then this line is the
 # review that says so.
-QUERY_SHA256_FROZEN = "eb85d2734de30f79e389c761f9a315605377c0daaeefd7c905595e5f6404567d"
+QUERY_SHA256_FROZEN = "367b90f05caca428d2e646d827e7ce41876a2f65347313e9e02d3588752db8da"
 # The message canary every supplier document carries: the digest of the key of one fixed Message-ID.
 CANARY_MESSAGE_ID_FROZEN = "  <Canary.Msg+1.Id@Example.TEST>  "
 CANARY_MESSAGE_KEY_FROZEN = "Canary.Msg+1.Id@Example.TEST"
@@ -742,6 +742,23 @@ def test_dy797_a_sent_mail_with_no_usable_message_id_is_listed_and_holds_as_unma
 
 
 @pytest.mark.django_db
+def test_dy797_an_attempt_with_a_blank_message_id_never_accounts_for_a_supplier_entry_that_has_none(
+    cap,
+):
+    """The unkeyed fallback digest of a blank stored id must not match a supplier entry digested the same way."""
+    sent(cap, message_id="")
+    blank = {
+        "message": receipts.digest(["unkeyed", ""]),
+        "recipient": key_digest(cap.app.email),
+        "date": int(time.time()) - 100,
+    }
+    cap.write_listing([blank])
+    streams = held(cap)
+    assert [r["kind"] for r in streams["sent"]] == ["unmatched_sent"]
+    assert [r["kind"] for r in streams["outbound"]] == ["verification"]
+
+
+@pytest.mark.django_db
 def test_dy797_a_sent_entry_is_accounted_for_by_message_and_recipient_not_by_the_message_alone(
     cap,
 ):
@@ -926,6 +943,11 @@ def test_dy797_a_lapse_note_holds_only_while_the_case_is_lapsed_and_a_decline_ne
     Application.objects.filter(pk=cap.app.pk).update(stage="lapsed")
     for effect in (sources.ASSESS, sources.VERIFY, sources.ADVANCE):
         assert [r["kind"] for r in held(cap, effect)["outbound"]] == ["lapse_note"]
+    # `close_inactive` moves a lapsed case to closed: a closed case is not reopened and must not read clear.
+    for stage in ("closed", "declined", "withdrawn"):
+        Application.objects.filter(pk=cap.app.pk).update(stage=stage)
+        found = [r["kind"] for r in held(cap, sources.ASSESS)["outbound"]]
+        assert found == ["lapse_note"]
     Application.objects.filter(pk=cap.app.pk).update(stage="evidence")  # a reply
     assert clear(cap, sources.ASSESS)["outbound"] == []
     sent(
@@ -937,7 +959,7 @@ def test_dy797_a_lapse_note_holds_only_while_the_case_is_lapsed_and_a_decline_ne
     for stage, kinds in (
         ("evidence", ["ending"]),
         ("lapsed", ["ending", "lapse_note"]),
-        ("declined", ["ending"]),
+        ("declined", ["ending", "lapse_note"]),
     ):
         Application.objects.filter(pk=cap.app.pk).update(stage=stage)
         found = sorted(r["kind"] for r in held(cap, sources.ASSESS)["outbound"])
@@ -1134,7 +1156,7 @@ def test_dy797_a_completion_alone_is_not_a_delivery_and_a_series_nothing_account
         kind="provisioning_setup_completed",
         actor_type="system",
         actor_ref="synthetic",
-        data={"request": str(setup.request.public_id), "series": 0},
+        data={"request": str(setup.request.public_id)},  # the real shape: no series
     )
     streams = held(
         cap,
@@ -1143,7 +1165,11 @@ def test_dy797_a_completion_alone_is_not_a_delivery_and_a_series_nothing_account
     )
     assert streams["outbound"] == []
     # The series is complete with no delivery event of its own: a delivery nothing recorded, held as uncertain.
-    assert [r["state"] for r in streams["uncertain"]] == ["completed"]
+    # ... and the series-less completion event, which no delivery of its request explains, is a record of its own.
+    assert sorted(r["state"] for r in streams["uncertain"]) == [
+        "completed",
+        "completion_without_delivery",
+    ]
 
 
 @pytest.mark.django_db
@@ -1286,9 +1312,13 @@ def build_history(cap, specs, loose=()):
                 actor_type="system",
                 actor_ref=actor[0] if actor else "synthetic",
                 data={
-                    "request": str(request.public_id),
-                    "series": spec["series"],
-                    **extra,
+                    key: value
+                    for key, value in {
+                        "request": str(request.public_id),
+                        "series": spec["series"],
+                        **extra,
+                    }.items()
+                    if value is not DROP
                 },
             )
     for kind, data in loose:
@@ -1507,9 +1537,28 @@ HISTORIES = {
         [],
         False,
     ),
+    # The real set-your-own completion names its request and no series (`provisioning.credentials`).
+    "invited_and_completed_with_a_series_less_completion": (
+        [
+            S(
+                "completed",
+                events=[
+                    (INVITED_EVENT, {}),
+                    ("provisioning_setup_completed", {"series": DROP}),
+                ],
+            )
+        ],
+        [],
+        False,
+    ),
+    "series_less_completion_with_no_delivery_of_its_request": (
+        [S("cancelled", events=[("provisioning_setup_completed", {"series": DROP})])],
+        [],
+        False,
+    ),
     "completion_event_no_series_explains": (
         [],
-        [("provisioning_setup_completed", {"request": "elsewhere", "series": 0})],
+        [("provisioning_setup_completed", {"request": "elsewhere"})],
         False,
     ),
     "delivery_event_no_series_explains": (
@@ -1604,6 +1653,39 @@ def test_dy797_a_series_superseded_out_of_uncertainty_reads_clean_only_for_a_cod
             content=welcome.content_sha256,
             **extra,
         )
+
+
+@pytest.mark.django_db
+def test_dy797_a_series_less_completion_is_explained_by_a_delivery_of_its_request(cap):
+    """The real completion event carries `request` and no `series`: with the request's invitation delivered it is one
+    delivery, and the activation qualifies; with none it is a completion nothing explains."""
+    (setup,) = build_history(
+        cap,
+        [
+            S(
+                "completed",
+                events=[
+                    (INVITED_EVENT, {}),
+                    ("provisioning_setup_completed", {"series": DROP}),
+                ],
+            )
+        ],
+    )
+    streams = clear(
+        cap,
+        sources.ACTIVATE,
+        credential={"setup": str(setup.public_id), "series": 0},
+    )
+    assert len(streams["outbound"]) == 1 and streams["uncertain"] == []
+
+
+@pytest.mark.django_db
+def test_dy797_a_series_less_completion_nothing_delivered_is_completion_without_delivery(
+    cap,
+):
+    build_history(cap, [], [("provisioning_setup_completed", {"request": "elsewhere"})])
+    streams = held(cap, sources.ADVANCE)
+    assert [r["state"] for r in streams["uncertain"]] == ["completion_without_delivery"]
 
 
 @pytest.mark.django_db
@@ -1774,6 +1856,36 @@ def test_dy797_an_unmatched_message_from_the_applicants_address_is_outstanding(
     assert held(cap)["suppression"] == [
         {"case": cap.request["case"], "kind": "reply_awaiting", "state": status}
     ]
+
+
+@pytest.mark.django_db
+def test_dy797_a_reply_filed_against_an_older_closed_case_does_not_hold_the_reapplicants_new_case(
+    cap,
+):
+    """Matched by sender, a reply is this case's only when it is unattached or filed against this case: one filed as
+    `application_closed` against an older case of the same address belongs to that case."""
+    older = Application.objects.create(
+        email=cap.app.email,
+        email_key=cap.app.email_key,
+        display_name="Older Example",
+        stage="closed",
+    )
+    inbound(
+        cap,
+        application=older,
+        status="exception",
+        from_normalized=cap.app.email_key,
+    )
+    assert clear(cap, sources.VERIFY)["suppression"] == []
+    inbound(
+        cap,
+        application=None,
+        status="exception",
+        from_normalized=cap.app.email_key,
+    )
+    assert [r["kind"] for r in held(cap)["suppression"]] == ["reply_awaiting"]
+    inbound(cap, status="received", from_normalized=cap.app.email_key)
+    assert len(held(cap)["suppression"]) == 2
 
 
 @pytest.mark.django_db

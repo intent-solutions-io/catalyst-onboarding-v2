@@ -23,8 +23,9 @@ An earlier equivalent send is found, for each effect, by the one table `PASSED`:
 obligation was already met or passed. A send of the effect's own purpose, or of any later onboarding purpose, is
 reported (a first verification is repeated by an earlier verification, a clarification question by any earlier question,
 a credential or welcome by an earlier welcome or credential), and so is a closing notice to the case itself and any mail
-this module cannot place (`unclassified`), for every effect. A decline holds permanently; a lapse note holds only while the
-case's stage is `lapsed`, because a reply or a signature reopens a lapsed case by design (`correspondence.lapse`,
+this module cannot place (`unclassified`), for every effect. A decline holds permanently; a lapse note holds while the
+case's stage is `lapsed` or terminal (`close_inactive` moves a lapsed case to closed), because only a reply or a signature
+reopens a lapsed case, by design (`correspondence.lapse`,
 `agreements.completion`), so the work that follows is not an equivalent of the notice. Another case's closing notice is the
 guard's own prior-participation check, not an equivalent of this obligation. Earlier-stage mail is the ordinary history of
 the journey and is not reported (a question's case was sent its verification, and a verification's case was sent its receipt
@@ -121,7 +122,7 @@ from django.db import DatabaseError, transaction
 from django.db.models import BooleanField, Case, Q, Value, When
 
 from applications.identity import email_key
-from applications.models import Application, ApplicationEvent
+from applications.models import TERMINAL_STAGES, Application, ApplicationEvent
 from correspondence.models import (
     AddressChange,
     ApprovedMessage,
@@ -289,7 +290,7 @@ UNCERTAIN_SETUP = (
 OWED_REPLY = ("reply_pending", "partially_answered")
 OPEN_WITHDRAWAL = ("pending", "sent", "used", "uncertain")
 # Bumped whenever a rule below changes what a capture says, so a pin from before the change is never accepted after it.
-RULES = 3
+RULES = 4
 QUERY_SHA256 = receipts.digest(
     {
         "dataset": DATASET,
@@ -486,11 +487,14 @@ class CorrespondenceDeriver:
         attempts = self._attempts(app["id"], typed, keys, digests, frozen=message)
         # A Sent entry is accounted for by a (message, recipient) pair, never by the message alone: the same mail copied to
         # another of the person's addresses is a send nothing recorded.
-        accounted = {(a["message"], a["recipient"]) for a in attempts}
+        # An attempt whose stored id is not a message id (blank, or text the supplier cannot key) is digested by the unkeyed
+        # fallback and accounts for no Sent entry: a blank id must never match a supplier entry that has none.
+        accounted = {(a["message"], a["recipient"]) for a in attempts if a["keyed"]}
         wanted = PASSED[effect] | {UNCLASSIFIED}
-        lapsed = app["stage"] == "lapsed"
+        # A lapsed case, and one that went on to a terminal stage (`close_inactive` moves lapsed to closed), is not reopened.
+        not_reopened = app["stage"] == "lapsed" or app["stage"] in TERMINAL_STAGES
         # A closing notice is the case's own history; another case's is for the guard's prior-participation check, and is
-        # not an equivalent of this obligation. A decline is permanent. A lapse note holds only while the case is lapsed:
+        # not an equivalent of this obligation. A decline is permanent. A lapse note holds while the case is lapsed or terminal:
         # a reply or a signature reopens it by design (correspondence.lapse, agreements.completion), so its later work
         # is not an equivalent of the notice.
         equivalent = [
@@ -499,7 +503,7 @@ class CorrespondenceDeriver:
             if a["purpose"] in wanted
             or a["same"]
             or (a["purpose"] == ENDING and a["own"])
-            or (a["purpose"] == LAPSE and a["own"] and lapsed)
+            or (a["purpose"] == LAPSE and a["own"] and not_reopened)
         ]
         # Every `PASSED` set holds the credential purpose, so every effect is asked about the case's credential history.
         delivered, uncertain_credentials = self._credentials(case, app["id"])
@@ -516,7 +520,7 @@ class CorrespondenceDeriver:
         sent = []
         for attempt in equivalent:
             for entry in state["sent"].get(attempt["recipient"], ()):
-                if entry["message"] == attempt["message"]:
+                if attempt["keyed"] and entry["message"] == attempt["message"]:
                     sent.append(row(attempt, date=entry["date"]))
         for digest in sorted(digests):
             for entry in state["sent"].get(digest, ()):
@@ -702,11 +706,17 @@ class CorrespondenceDeriver:
             )
             # Admissible provider evidence settles the message as accepted and leaves its attempts `unknown` (it shows the
             # message was accepted, not which attempt): such an attempt is an acceptance, not an unresolved send.
+            try:
+                message_key(message_id)
+                keyed = True
+            except ValueError:
+                keyed = False
             settled = status == "unknown" and disposition == EVIDENCE_ACCEPTED
             attempts.append(
                 {
                     "recipient": to,
                     "message": _message(message_id),
+                    "keyed": keyed,
                     "status": status,
                     "uncertain": status in UNCERTAIN_ATTEMPT and not settled,
                     "accepted": status in ACCEPTED
@@ -818,11 +828,19 @@ class CorrespondenceDeriver:
                 record(row["pk"], row["series"], row["state"])
         for kind, data, _, _ in events:
             if kind == history.COMPLETED:
-                ref = (
-                    (str(data.get("request")), data["series"])
-                    if isinstance(data, dict) and type(data.get("series")) is int
-                    else None
-                )
+                if isinstance(data, dict) and "series" not in data:
+                    # The real completion event names its request and no series (`provisioning.credentials`): it is
+                    # explained by any delivery of that request.
+                    request = str(data.get("request"))
+                    if any(r is not None and r[0] == request for r in reported):
+                        continue
+                    ref = None
+                else:
+                    ref = (
+                        (str(data.get("request")), data["series"])
+                        if isinstance(data, dict) and type(data.get("series")) is int
+                        else None
+                    )
                 found = by_key.get(ref)
                 if ref not in reported and not (found and found["pk"] in flagged):
                     record(
@@ -858,7 +876,10 @@ class CorrespondenceDeriver:
             for status in InboundMessage.objects.filter(
                 Q(application_id=app["id"])
                 | Q(approved_message__application_id=app["id"])
-                | Q(from_normalized__in=sorted(keys)),
+                | (
+                    Q(from_normalized__in=sorted(keys))
+                    & (Q(application__isnull=True) | Q(application_id=app["id"]))
+                ),
                 status__in=REPLY_STATUSES,
             )
             .exclude(classification__in=NOT_A_REPLY)

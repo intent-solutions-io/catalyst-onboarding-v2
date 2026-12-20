@@ -15,8 +15,9 @@ earlier send (raw), the message id of an earlier send, an address a case asked t
 reply's normalized sender (`from_normalized`); a capture carries their digests and counts, never the values.
 
 Two reads are accepted, bounded exceptions, recorded here so a reviewer need not rediscover them:
-- `applications_applicationevent.data` (and `actor_type`, `actor_ref`): the projection reads the events of five kinds
-  (the credential delivery, completion, expiry, supersede, reveal-failure and reissue events of the case) to classify its
+- `applications_applicationevent.data` (and `actor_type`, `actor_ref`): the projection reads the events of seven kinds
+  (`credential_history.KINDS`: the sent and invited deliveries, completion, expiry, supersede, reveal-failure and reissue
+  events of the case) to classify its
   credential history exactly as `provisioning.credential_history` does for the delivery guard. The column is a free JSON
   document and the role cannot be restricted to those kinds by a column grant; nothing from `data` reaches a capture (only
   its request reference, series and code are compared) and the logs carry exception class names only. The source role
