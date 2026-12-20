@@ -54,8 +54,11 @@ grants off (not configured); hold notice off (wording not approved).
 - **Owner actions waiting:** the go and a single-use restore-drill exception for the release that carries the
   receipt-step fix; and, from AAR 149, the hold-notice wording, one member's admin approval in the external
   organization, 4 qualification decisions and 1 Tier 3 item.
-- **Deadline:** the V2-records mode expires on 2027-01-15; the six exporters (dy7.9.1–7) and commissioning (dy7.21)
-  are needed before then.
+- **Deadline:** the V2-records mode expires on 2027-01-15. The publishers and the guard exist for all seven sources;
+  what the six external sources lack is a capture producer and its custodian inputs. The shared capture kit and the
+  identity source's producer are in main, not released and not commissioned (141 step 8a). Still to build: the
+  correspondence, mailbox, agreements and membership producers (dy7.9.4–7), the first-generation archive reader
+  (dy7.9.1), then commissioning (dy7.21).
 
 ## Next recommended milestone
 

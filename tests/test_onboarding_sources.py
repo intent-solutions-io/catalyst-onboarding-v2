@@ -834,6 +834,8 @@ def publisher_estate(tmp_path, monkeypatch):
         ready=ready,
         queue=queue,
         put=put,
+        private=private,
+        mark=mark,
         encode=encode,
         uids=uids,
         assembler=assembler,

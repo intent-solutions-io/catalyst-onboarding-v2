@@ -69,6 +69,11 @@ class Command(BaseCommand):
         if settings.CATALYST_PROCESS_ROLE == "source":
             # dy7.9.2: the source role is the django_history observer's alone; the start-up guards ran as `management`.
             raise CommandError("the worker may not run as CATALYST_PROCESS_ROLE=source")
+        if settings.CATALYST_PROCESS_ROLE == "capture_identity":
+            # dy7.9.3: likewise the identity capture producer's alone.
+            raise CommandError(
+                "the worker may not run as CATALYST_PROCESS_ROLE=capture_identity"
+            )
         runtime.declare_process("worker")
         # 9kg.69 (review of PR #104, F3): the start-up guards ran before this process declared itself a worker.
         if getattr(settings, "CATALYST_CUSTODY_NEXT_WRAPPING_KEY", ""):

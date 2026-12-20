@@ -198,6 +198,9 @@ CATALYST_DB_ROLES = {
     "source": env(
         "CATALYST_DB_SOURCE_ROLE", "catalyst_source"
     ),  # dy7.9.2: SELECT only, what the django_history source observer reads
+    "capture_identity": env(
+        "CATALYST_DB_CAPTURE_IDENTITY_ROLE", "catalyst_capture_identity"
+    ),  # dy7.9.3: SELECT only, what the identity source's independent producer reads
 }
 # Role names reach SQL as identifiers in migrations: accept only plain lowercase identifiers.
 for _key, _role in CATALYST_DB_ROLES.items():
@@ -207,7 +210,7 @@ for _key, _role in CATALYST_DB_ROLES.items():
         )
 if len(set(CATALYST_DB_ROLES.values())) != len(CATALYST_DB_ROLES):
     raise ImproperlyConfigured(
-        "the owner, application, retention, backup, fetcher and source roles must be different roles"
+        "the owner, application, retention, backup, fetcher, source and capture_identity roles must be different roles"
     )
 # The kind of process for the catalyst.E002 diagnostic. Runtime enforcement does not read it: entry points
 # declare their kind in code (config.runtime), so a stale value cannot exempt the web process.
@@ -269,7 +272,7 @@ CATALYST_PUBLIC_BASE_URL = f"{_base.scheme}://{_base.netloc}"
 CATALYST_PROCESS_ROLE = os.environ.get("CATALYST_PROCESS_ROLE", "").strip()
 CATALYST_VERIFICATION_KEY = secret(
     "CATALYST_VERIFICATION_KEY",
-    "" if CATALYST_PROCESS_ROLE in ("fetcher", "source") else None,
+    "" if CATALYST_PROCESS_ROLE in ("fetcher", "source", "capture_identity") else None,
 )
 CATALYST_VERIFICATION_FALLBACK_KEYS = [
     k.strip()

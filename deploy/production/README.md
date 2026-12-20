@@ -614,6 +614,29 @@ the Django secret key loaded as systemd credentials from
 other login, process role or held secret. Provision the role before migrating: workflow
 migration 0009 grants to it and fails if it is missing. Set compiler output to the
 existing read-only web/worker bind. Keep capture roots outside both runtime containers.
+
+The identity source also has its own capture producer (dy7.9.3), so its pin and capture no longer come from a
+hand-placed file. `catalyst-onboarding-capture@identity.service` (one template plus
+`catalyst-onboarding-capture@identity.service.d/capture-role.conf`, started by `onboarding-source-cycle` after discover
+and before the publishers) runs `manage.py catalyst_onboarding_capture identity` as the custodian identity
+`catalyst-cust-identity` and as the SELECT-only `catalyst_capture_identity` login, a different principal from
+`catalyst_source` (provisioned from `capture_identity_password`; workflow migration 0012 grants it exactly the columns its
+projection reads and fails if the role is missing). It writes only
+`/srv/catalyst/onboarding-capture/identity/{pins,captures}`. It requires two custodian documents in
+`/srv/catalyst/onboarding-capture/identity/inputs` (`firstgen_addresses.json`, the archive's complete address listing, and
+`provider_proof.json`, the provider's complete mailbox and forwarder listing; the contract, the `canary` each document
+must carry (the digest of one fixed synthetic address, which proves the supplier's tool normalizes addresses as the
+producer does; it does not prove each record) and the freshness rules are the module docstring of `workflow/onboarding_identity_capture.py`). The supplier of
+those documents is a third identity, `catalyst-supply-identity` (`inputs_uid`), different from the producer and from
+the publisher: it owns the `inputs` directory (0750, group `catalyst-capture-identity`, so the producer reads and cannot
+write it) and each file in it (0640, one link). The producer never owns its inputs and the supplier can never write a pin
+or a capture. Without both documents, fresh, the producer refuses, withdraws every pin it can and exits non-zero (a failure before the configuration is read cannot withdraw anything: those pins end by their own life, at most 180 seconds). Its
+configuration is `/etc/catalyst/onboarding-source/identity-capture.json` (`root:catalyst-cust-identity`, 0640):
+`capture_uid`, `inputs_uid`, `publisher_uid` (three different uids; `publisher_uid` is checked for distinctness only), `pins`, `captures`, `inputs`, `batch_directory`,
+`dataset` (`identity-projection-1`) and `retirement_receipt`, and optionally `firstgen_max_age_seconds` and
+`provider_max_age_seconds` (integers that can only shorten the defaults). The unit's own timeout is 20 seconds, so the
+cycle's 135 seconds hold with the seven publishers, and the producer bounds its own pass at 14 seconds. The producer
+prints the `query_sha256` it pins; the identity publisher's own `identity.json` must carry that same value.
 Record effective Unix and database identities plus test reads and refused writes before
 requesting activation. On the isolated host, run one cycle and inspect each role:
 

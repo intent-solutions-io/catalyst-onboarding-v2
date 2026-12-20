@@ -226,7 +226,8 @@ def process_problems(settings, kind):
     role = getattr(settings, "CATALYST_PROCESS_ROLE", "")
     if (
         kind != "web"
-        and role not in ("web", "fetcher", "reconcile", "backup", "source")
+        and role
+        not in ("web", "fetcher", "reconcile", "backup", "source", "capture_identity")
         and kind != "reconcile"
     ):
         return []

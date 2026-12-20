@@ -128,6 +128,7 @@ OUTWARD = {
     "workflow/heartbeat.py": "the worker's heartbeat file",
     "workflow/journal.py": "the effect journal",
     "workflow/onboarding_receipts.py": "atomic protected source manifest and scoped receipt publication, including withdrawal",
+    "workflow/onboarding_capture.py": "the custodian capture kit: a producer's own capture and pin files, the withdrawal of its own pins and the removal of its own old orphans; reads a read-only projection, no provider or network access (dy7.9.3)",
     "workflow/journal_segments.py": "closed journal segments and retained archives; no deletion of journal history",
     "workflow/journal_usage.py": "derived per-day request-count cache and checkpoint; never a quota",
     "workflow/journal_pull.py": "the journal transfer lock, staged exports and receiver receipts; no provider or network access",

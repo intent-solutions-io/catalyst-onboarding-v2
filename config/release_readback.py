@@ -17,7 +17,7 @@ section prints only its exception class).
     fence        the activation fences in force in the target code, the restore hold and the pause count
     effects      pending-action ledger counts, the uncertainty sets, the effect journal's head; with a baseline, what
                  completed or failed since the fence and whether the journal still descends from the fenced head
-    roles        the effective database role matrix, including the read-only `catalyst_source` role
+    roles        the effective database role matrix, including the read-only source and capture roles
     custody      custody key store and effect journal health codes
     publication  the onboarding reconciliation directory as this process sees it (fail-closed or signed mode)
     serving      run in the serving worker: release receipt facts, heartbeat and every health anomaly code
@@ -268,6 +268,8 @@ JOURNAL_OPEN_PHASES = {
 MAX_UNCERTAIN = (
     500  # per source; a larger set is reported as such, never silently truncated
 )
+# The roles that only read, by column grant (dy7.9.2, dy7.9.3): their grants are read back the same way after migrate.
+READ_ONLY_ROLE_KEYS = ("source", "capture_identity")
 ROLE_FLAGS = (
     "rolsuper",
     "rolcreaterole",
@@ -800,12 +802,15 @@ def roles(cursor) -> dict:
         key: {"exists": exists, **dict(zip(ROLE_FLAGS, flags))}
         for key, exists, *flags in cursor.fetchall()
     }
-    facts = {"roles": found, "contract": {}, "source": {}, "member_of": {}}
+    facts = {
+        "roles": found,
+        "contract": {},
+        **{key: {} for key in READ_ONLY_ROLE_KEYS},
+        "member_of": {},
+    }
     if not all(found[key]["exists"] for key in keys):
         return facts  # the judge refuses a missing role; the grants cannot be asked of a role that does not exist
-    app, owner, retention, source = (
-        configured[key] for key in ("app", "owner", "retention", "source")
-    )
+    app, owner, retention = (configured[key] for key in ("app", "owner", "retention"))
     facts["current_user_is_app"] = _scalar(cursor, "SELECT current_user = %s", [app])
     cursor.execute(
         """
@@ -833,25 +838,29 @@ def roles(cursor) -> dict:
         "retention_cannot_write_erasure_decision",
     )
     facts["contract"] = dict(zip(names, cursor.fetchone()))
-    # The source role (dy7.9.2) reads (column grants) for the django_history observer and may never write: table counts.
-    cursor.execute(
-        """
-        SELECT count(*) FILTER (WHERE has_any_column_privilege(%(source)s, c.oid, 'SELECT')),
-               count(*) FILTER (WHERE has_table_privilege(%(source)s, c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
-                                   OR has_any_column_privilege(%(source)s, c.oid, 'INSERT,UPDATE'))
-          FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-         WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
-        """,
-        {"source": source},
-    )
-    readable, writable = cursor.fetchone()
-    facts["source"] = {
-        "readable_tables": readable,
-        "writable_tables": writable,
-        "schema_create": _scalar(
-            cursor, "SELECT has_schema_privilege(%s, 'public', 'CREATE')", [source]
-        ),
-    }
+    # The read-only roles (the django_history observer's `source`, dy7.9.2, and each capture producer's own, dy7.9.3) read
+    # by column grant and may never write: table counts, asked of each by the same query.
+    for key in READ_ONLY_ROLE_KEYS:
+        cursor.execute(
+            """
+            SELECT count(*) FILTER (WHERE has_any_column_privilege(%(role)s, c.oid, 'SELECT')),
+                   count(*) FILTER (WHERE has_table_privilege(%(role)s, c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+                                       OR has_any_column_privilege(%(role)s, c.oid, 'INSERT,UPDATE'))
+              FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
+            """,
+            {"role": configured[key]},
+        )
+        readable, writable = cursor.fetchone()
+        facts[key] = {
+            "readable_tables": readable,
+            "writable_tables": writable,
+            "schema_create": _scalar(
+                cursor,
+                "SELECT has_schema_privilege(%s, 'public', 'CREATE')",
+                [configured[key]],
+            ),
+        }
     # A role that is a member of another Catalyst role inherits its grants: only the owner may stand above the rest.
     cursor.execute(
         """

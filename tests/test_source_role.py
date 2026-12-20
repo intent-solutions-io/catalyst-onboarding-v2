@@ -55,6 +55,10 @@ GRANTED = {
     for t, columns in module.COLUMNS.items()
     for c in columns
 } | REVEAL_GRANTS
+READ_ONLY_ROLES = (
+    ROLES["source"],
+    ROLES["capture_identity"],
+)  # the roles provisioning makes NOINHERIT and read-only
 # Secrets the source observer never needs: it reads the database and writes its own manifest, nothing else.
 LISTS = {
     "CATALYST_ERASURE_PREVIOUS_KEYS",
@@ -352,7 +356,7 @@ def test_dy792_provisioning_reads_back_the_source_role_read_only_default(
     ) as admin:
         assert (
             provision.check(
-                admin, names, ROLES["owner"], (ROLES["source"],), (ROLES["source"],)
+                admin, names, ROLES["owner"], READ_ONLY_ROLES, READ_ONLY_ROLES
             )
             == []
         )
@@ -361,7 +365,7 @@ def test_dy792_provisioning_reads_back_the_source_role_read_only_default(
         )
         try:
             assert provision.check(
-                admin, names, ROLES["owner"], (ROLES["source"],), (ROLES["source"],)
+                admin, names, ROLES["owner"], READ_ONLY_ROLES, READ_ONLY_ROLES
             ) == [f"role {ROLES['source']} does not default to read-only transactions"]
         finally:
             admin.execute(

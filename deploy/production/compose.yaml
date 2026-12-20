@@ -103,6 +103,10 @@
         {
           "source": "source_password",
           "target": "source_password"
+        },
+        {
+          "source": "capture_identity_password",
+          "target": "capture_identity_password"
         }
       ],
       "command": [
@@ -984,6 +988,9 @@
     },
     "source_password": {
       "file": "${CATALYST_PRODUCTION_SECRETS:?}/source_password"
+    },
+    "capture_identity_password": {
+      "file": "${CATALYST_PRODUCTION_SECRETS:?}/capture_identity_password"
     },
     "mail_password": {
       "file": "${CATALYST_PRODUCTION_SECRETS:?}/mail_password"

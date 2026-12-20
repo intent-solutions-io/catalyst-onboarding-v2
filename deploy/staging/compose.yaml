@@ -103,6 +103,10 @@
         {
           "source": "source_password",
           "target": "source_password"
+        },
+        {
+          "source": "capture_identity_password",
+          "target": "capture_identity_password"
         }
       ],
       "command": [
@@ -756,6 +760,9 @@
     },
     "source_password": {
       "file": "${CATALYST_STAGING_SECRETS:?}/source_password"
+    },
+    "capture_identity_password": {
+      "file": "${CATALYST_STAGING_SECRETS:?}/capture_identity_password"
     }
   }
 }

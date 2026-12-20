@@ -1287,7 +1287,7 @@ TWENTY_TEST_ONLY = (
 )
 # The process roles that never call Twenty (the fetcher reaches applicant-supplied addresses; the post-restore step reads
 # only the restored tables and the Sent folder; the source observer only reads the database, dy7.9.2).
-TWENTY_TOKEN_DENIED_ROLES = ("fetcher", "reconcile", "source")
+TWENTY_TOKEN_DENIED_ROLES = ("fetcher", "reconcile", "source", "capture_identity")
 
 
 def twenty_problems(settings, environ: Mapping[str, str], kind: str = "") -> list[str]:
@@ -1581,8 +1581,13 @@ def journal_problems(settings) -> list[str]:
         return []
     from workflow import journal
 
-    if getattr(settings, "CATALYST_PROCESS_ROLE", "") in ("fetcher", "source"):
-        # dy7.9.2: the source observer likewise only reads, in a read-only snapshot, and makes no effect.
+    if getattr(settings, "CATALYST_PROCESS_ROLE", "") in (
+        "fetcher",
+        "source",
+        "capture_identity",
+    ):
+        # dy7.9.2: the source observer likewise only reads, in a read-only snapshot, and makes no effect; so does the
+        # identity capture producer (dy7.9.3), which writes only its own pin and capture files.
         # 9kg.63: the fetcher makes no effect and mounts no journal (scripts/render_staging_compose.py names a directory
         # it never has, so a stray write fails loudly); requiring that directory to exist kept it from starting. The
         # role is read, not the process kind: this check runs at start-up, before the worker command declares its kind,
@@ -1604,7 +1609,15 @@ def journal_problems(settings) -> list[str]:
     return []
 
 
-PROCESS_ROLES = ("", "web", "worker", "fetcher", "reconcile", "source")
+PROCESS_ROLES = (
+    "",
+    "web",
+    "worker",
+    "fetcher",
+    "reconcile",
+    "source",
+    "capture_identity",
+)
 # dy7.9.2: the source observer holds the Django secret key and its own database login, and nothing else: no mail
 # password, no webhook secret, no provider, assessment, Twenty or community token, no link-signing, custody or erasure
 # key, in every environment and whether or not parity is on.
@@ -1617,7 +1630,16 @@ SOURCE_DENIED_SECRETS = tuple(
 
 
 def source_secret_problems(settings) -> list[str]:
-    if (getattr(settings, "CATALYST_PROCESS_ROLE", "") or "") != "source":
+    role = getattr(settings, "CATALYST_PROCESS_ROLE", "") or ""
+    if role == "capture_identity":
+        # dy7.9.3: the identity producer holds exactly what the source observer does (the Django key and its own database
+        # login) and for the same reason: it reads the database and writes only its own files.
+        return [
+            f"{name} may not be given to the identity capture producer (dy7.9.3)"
+            for name in SOURCE_DENIED_SECRETS
+            if getattr(settings, name, None)
+        ]
+    if role != "source":
         return []
     return [
         f"{name} may not be given to the source observer (dy7.9.2)"
@@ -1652,6 +1674,15 @@ def process_role_problems(settings, kind: str) -> list[str]:
         problems.append(
             "the django_history source observer runs only as CATALYST_PROCESS_ROLE=source"
         )
+    # dy7.9.3: likewise the identity capture producer, which declares its kind in code before it connects.
+    if role == "capture_identity" and kind not in ("management", "capture_identity"):
+        problems.append(
+            f"the {kind} process may not run as CATALYST_PROCESS_ROLE=capture_identity"
+        )
+    if kind == "capture_identity" and role != "capture_identity":
+        problems.append(
+            "the identity capture producer runs only as CATALYST_PROCESS_ROLE=capture_identity"
+        )
     proxy = str(getattr(settings, "CATALYST_EVIDENCE_PROXY", "") or "")
     if proxy and not re.fullmatch(r"[a-z0-9.-]+:\d{1,5}", proxy):
         problems.append("CATALYST_EVIDENCE_PROXY must be host:port")
@@ -1665,9 +1696,13 @@ def process_role_problems(settings, kind: str) -> list[str]:
             "a fetcher outside test and development needs CATALYST_EVIDENCE_PROXY (the egress proxy)"
         )
     key = getattr(settings, "CATALYST_VERIFICATION_KEY", None)
-    if role not in ("fetcher", "source") and key is not None and not key:
+    if (
+        role not in ("fetcher", "source", "capture_identity")
+        and key is not None
+        and not key
+    ):
         problems.append(
-            "CATALYST_VERIFICATION_KEY may be empty only for the fetcher and the source observer"
+            "CATALYST_VERIFICATION_KEY may be empty only for the fetcher, the source observer and the identity capture producer"
         )
     return problems
 
@@ -1690,7 +1725,7 @@ def erasure_key_problems(settings, kind: str) -> list[str]:
 # 9kg.34: the process roles that may never hold the custody wrapping key (the fetcher reaches applicant-supplied
 # addresses; the post-restore step reads the restored tables and the Sent folder only; the source observer, dy7.9.2,
 # reads the database only). The backup and erasure commands refuse it themselves (config.backup, erasure's command).
-CUSTODY_KEY_DENIED_ROLES = ("fetcher", "reconcile", "source")
+CUSTODY_KEY_DENIED_ROLES = ("fetcher", "reconcile", "source", "capture_identity")
 
 
 def _inside(path, other) -> bool:

@@ -317,6 +317,37 @@ def test_every_stage_and_every_refusal_code_has_a_rehearsed_fault():
     }
 
 
+def _declared_role_keys():
+    """The role keys the target image declares: the keys of the settings' own role map."""
+    from django.conf import settings
+
+    return set(settings.CATALYST_DB_ROLES)
+
+
+def test_dy793_the_rollout_checks_and_the_rehearsal_name_exactly_the_roles_the_settings_declare():
+    """A role added to CATALYST_DB_ROLES that the pre-fence and post-migration checks (or the rehearsal's fixtures) do
+    not know would be refused after the fence, or never judged: the three lists cannot drift."""
+    source = (ROOT / "deploy" / "production" / "check-rollout").read_text()
+    declared = ast.literal_eval(re.search(r"^ROLE_KEYS = (\{.*\})$", source, re.M)[1])
+    assert declared == _declared_role_keys()
+    assert set(rehearsal.ROLES) == _declared_role_keys()
+    reads = ast.literal_eval(
+        re.search(r"^READ_ONLY_ROLES = (\{.*\})$", source, re.M)[1]
+    )
+    assert set(reads) <= declared
+    # The judgement here and the readback's computation cover the same read-only roles.
+    from config import release_readback
+
+    assert set(reads) == set(release_readback.READ_ONLY_ROLE_KEYS)
+    # Each read-only role has its own rehearsed refusal, and both the pre-fence and the migrated judgement use the one
+    # existence check.
+    assert set(reads.values()) <= {f.code for f in rehearsal.FAULTS.values() if f.code}
+    assert source.count("roles_exist(") == 3  # the definition and the two stages
+    # The staging check counts the roles provisioning reports ready by the same number.
+    staging = (ROOT / "scripts" / "staging_check.sh").read_text()
+    assert f"'{len(declared)} roles ready'" in staging
+
+
 def test_the_guarded_rollout_has_no_old_restart_path_and_runs_the_readback_at_all_five_stages():
     script = (ROOT / "deploy" / "production" / "guarded-rollout.sh").read_text()
     for stage in ("preflight", "fenced", "migrated", "before-start", "serving"):
