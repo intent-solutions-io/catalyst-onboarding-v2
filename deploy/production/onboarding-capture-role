@@ -1,0 +1,8 @@
+#!/bin/sh
+# Fixed producer roles only. All paths, inputs and the producer's own configuration are operator-provisioned.
+set -eu
+case "$1" in
+    identity)
+        exec /opt/catalyst/onboarding-python/bin/python /opt/catalyst/onboarding-source/manage.py catalyst_onboarding_capture identity --config "/etc/catalyst/onboarding-source/identity-capture.json" ;;
+    *) exit 2 ;;
+esac

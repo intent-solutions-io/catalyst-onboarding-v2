@@ -80,7 +80,7 @@ EVIDENCE_MAX_IDS = {
     "credential_setup": 10,
 }
 EVIDENCE_SOURCES = (*EVIDENCE_MAX_IDS, "ledger_in_flight", "ledger_running_live")
-ROLES = ("owner", "app", "retention", "backup", "fetcher", "source")
+ROLES = ("owner", "app", "retention", "backup", "fetcher", "source", "capture_identity")
 CONTRACT = (
     "app_not_owner_member", "app_not_retention_member", "app_no_schema_create", "retention_reads_review_facts",
     "app_cannot_read_review_facts", "retention_cannot_update_review_facts", "app_reads_erasure_scope",

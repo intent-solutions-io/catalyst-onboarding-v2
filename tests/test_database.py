@@ -221,6 +221,10 @@ APPROVED_MIGRATIONS = {
         "workflow",
         "0011_source_waits",
     ),  # dy7.10.1: the ledger's source-evidence wait counters
+    (
+        "workflow",
+        "0012_capture_identity_role_grants",
+    ),  # dy7.9.3: the identity capture producer's SELECT-only role
     ("correspondence", "0029_agent_reply"),
     ("correspondence", "0030_address_change"),
     ("correspondence", "0031_mail_erasure_scope"),

@@ -1,0 +1,20 @@
+[Unit]
+Description=Catalyst onboarding source capture producer %i
+
+[Service]
+Type=oneshot
+# dy7.9.3: the producer is the custodian identity of its own source (docs 141 section 2: the capture uid), never the
+# publisher's identity, so a publisher can read a capture and cannot write one.
+User=catalyst-cust-%i
+Group=catalyst-capture-%i
+WorkingDirectory=/opt/catalyst/onboarding-source
+ExecStart=/usr/local/libexec/catalyst/onboarding-capture-role %i
+Environment=PYTHONDONTWRITEBYTECODE=1
+UMask=0027
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+TimeoutStartSec=45s
+# Each producer's drop-in supplies its own database login, its credentials, its read-only inputs and the two places it
+# writes (its pins and captures directories). Keep the producer and the publisher of one source separate.

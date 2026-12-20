@@ -614,6 +614,22 @@ the Django secret key loaded as systemd credentials from
 other login, process role or held secret. Provision the role before migrating: workflow
 migration 0009 grants to it and fails if it is missing. Set compiler output to the
 existing read-only web/worker bind. Keep capture roots outside both runtime containers.
+
+The identity source also has its own capture producer (dy7.9.3), so its pin and capture no longer come from a
+hand-placed file. `catalyst-onboarding-capture@identity.service` (one template plus
+`catalyst-onboarding-capture@identity.service.d/capture-role.conf`, started by `onboarding-source-cycle` after discover
+and before the publishers) runs `manage.py catalyst_onboarding_capture identity` as the custodian identity
+`catalyst-cust-identity` and as the SELECT-only `catalyst_capture_identity` login, a different principal from
+`catalyst_source` (provisioned from `capture_identity_password`; workflow migration 0012 grants it exactly the columns its
+projection reads and fails if the role is missing). It writes only
+`/srv/catalyst/onboarding-capture/identity/{pins,captures}`. It requires two custodian documents in
+`/srv/catalyst/onboarding-capture/identity/inputs` (`firstgen_addresses.json`, the archive's complete address listing, and
+`provider_proof.json`, the provider's complete mailbox and forwarder listing; the contract and freshness rules are the
+module docstring of `workflow/onboarding_identity_capture.py`), each owned by the custodian identity, mode 0640, one link;
+without either, fresh, the producer refuses and writes no pin. Its configuration is
+`/etc/catalyst/onboarding-source/identity-capture.json` (`root:catalyst-cust-identity`, 0640): `capture_uid`, `pins`,
+`captures`, `inputs`, `batch_directory`, `dataset` (`identity-projection-1`) and `retirement_receipt`. The producer
+prints the `query_sha256` it pins; the identity publisher's own `identity.json` must carry that same value.
 Record effective Unix and database identities plus test reads and refused writes before
 requesting activation. On the isolated host, run one cycle and inspect each role:
 

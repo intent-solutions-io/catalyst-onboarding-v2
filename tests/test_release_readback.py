@@ -874,7 +874,7 @@ def test_dy7161_roles_reports_the_effective_matrix_including_the_source_role(set
         data["source"]["writable_tables"] == 0
         and data["source"]["schema_create"] is False
     )
-    assert not any(data["roles"][key][flag] for key in ("app", "retention", "backup", "fetcher", "source")
+    assert not any(data["roles"][key][flag] for key in ("app", "retention", "backup", "fetcher", "source", "capture_identity")
                    for flag in readback.ROLE_FLAGS)  # fmt: skip
     assert not any(
         data["member_of"].get(key) for key in data["roles"] if key != "owner"

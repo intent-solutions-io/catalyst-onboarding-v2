@@ -1,0 +1,89 @@
+"""dy7.9.3: capture one external source's evidence for the discovery batch, as that source's own producer.
+
+`catalyst_onboarding_capture identity --config <file>` derives the identity source's capture and pin for each request
+of the current batch (`workflow.onboarding_capture`, `workflow.onboarding_identity_capture`) and writes them to the
+identity custodian's protected `captures` and `pins` directories, where the identity publisher
+(`python -m workflow.onboarding_sources identity`) reads them. It never queries, writes or resolves anything else.
+
+It is independent of the Django-history observer and of the runtime: it runs only with
+CATALYST_PROCESS_ROLE=capture_identity, declares the `capture_identity` kind before any query, re-runs the start-up
+guards for that kind (they ran at start-up as `management`, so a held secret is refused here) and opens its first
+connection at once: config.runtime refuses it unless it is exactly the SELECT-only identity capture login, and never
+the source login. Its derivation runs in one REPEATABLE READ, READ ONLY snapshot. Its only writes are its own files.
+
+Output is one JSON line of counts and fixed codes. The command exits non-zero when any request was refused, so a cycle
+that produced nothing is never read as a success.
+"""
+
+import json
+import logging
+import os
+from pathlib import Path
+
+from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
+from django.core.management.base import BaseCommand, CommandError
+from django.db import DatabaseError, connection, connections, transaction
+
+from config import guards, runtime
+from workflow import onboarding_capture as capture
+from workflow import onboarding_identity_capture as identity
+from workflow import onboarding_sources as sources
+
+logger = logging.getLogger(__name__)
+# One deriver per dataset. A later producer registers its own deriver, its own role key and its own kind here.
+DERIVERS = {"identity": identity.DERIVER}
+
+
+def declare_capture(dataset):
+    kind = f"capture_{dataset}"
+    if settings.CATALYST_PROCESS_ROLE != kind:
+        raise CommandError(
+            f"the {dataset} capture producer runs only as CATALYST_PROCESS_ROLE={kind}"
+        )
+    runtime.declare_process(kind)
+    connections.close_all()  # nothing opened before the declaration is reused unchecked
+    problems = guards.all_problems(settings, os.environ)
+    if problems:
+        raise CommandError(
+            "the capture producer refuses to start: " + "; ".join(problems)
+        )
+    try:
+        connection.ensure_connection()
+    except ImproperlyConfigured as exc:
+        raise CommandError(str(exc)) from None
+
+
+class Command(BaseCommand):
+    help = __doc__
+
+    def add_arguments(self, parser):
+        parser.add_argument("dataset", choices=sorted(DERIVERS))
+        parser.add_argument("--config", type=Path, required=True)
+
+    def handle(self, dataset, config, **options):
+        declare_capture(dataset)
+        try:
+            conf = sources.read_config(config)
+            with transaction.atomic():
+                with connection.cursor() as cursor:
+                    cursor.execute(
+                        "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
+                    )
+                    cursor.execute("SELECT transaction_timestamp()")
+                result = capture.run(DERIVERS[dataset], conf)
+        except (
+            OSError,
+            ValueError,
+            KeyError,
+            TypeError,
+            RecursionError,
+            DatabaseError,
+        ) as exc:
+            # Fail closed: no request was pinned by this pass beyond what `run` itself wrote. The cause is a fixed
+            # class name, never a value, a path or a person.
+            logger.warning("capture %s refused: %s", dataset, type(exc).__name__)
+            raise CommandError("capture configuration or batch unavailable") from None
+        self.stdout.write(json.dumps(result, sort_keys=True))
+        if result["refused"]:
+            raise CommandError("one or more scopes were refused")

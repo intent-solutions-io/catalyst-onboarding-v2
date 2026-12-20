@@ -182,7 +182,7 @@ TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z")
 JOURNAL_ID = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 LABEL = re.compile(r"[a-z_]+(\.[a-z_]+)?")
 ROLE_FLAGS = ("rolsuper", "rolcreaterole", "rolcreatedb", "rolbypassrls", "rolreplication")
-ROLE_KEYS = {"owner", "app", "retention", "backup", "fetcher", "source"}
+ROLE_KEYS = {"owner", "app", "retention", "backup", "fetcher", "source", "capture_identity"}
 CONTRACT = {
     "app_not_owner_member", "app_not_retention_member", "app_no_schema_create", "retention_reads_review_facts",
     "app_cannot_read_review_facts", "retention_cannot_update_review_facts", "app_reads_erasure_scope",
