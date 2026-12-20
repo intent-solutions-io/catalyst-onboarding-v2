@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,7 @@ import pytest
 from config import personal_data_scan as scan
 from tests import support
 from tests.test_acceptance import VALID
+from tests.test_or04_rollout import guard_list
 
 ROOT = Path(__file__).resolve().parent.parent
 ADAPTERS = ROOT / "deploy" / "staging" / "adapters"
@@ -453,19 +455,32 @@ def test_9kg40_the_host_receipt_step_blocks_on_a_hit_and_keeps_no_receipt(tmp_pa
 # --- 0es.3: the receipt step never hides why the smoke failed ---------------------------------------------------------
 
 
-def adapters_copy(tmp_path, name, smoke=True, smoke_text=None):
-    """A copy of the adapters in the layout lib.sh expects (the repository's config/ two levels up from deploy/), with
-    smoke.sh left out or replaced by `smoke_text`."""
-    base = tmp_path / name
+def adapters_copy(tmp_path, smoke=True, smoke_text=None, smoke_mode=None):
+    """A tree shaped like the guard's private tree (guarded-rollout.sh): only the files its ADAPTERS and CONFIG lists name
+    (read from the guard's own text), under deploy/staging/adapters/ and config/, shell files 0500 and the rest 0400 as
+    the guard writes them. smoke.sh can be left out, replaced by `smoke_text` or given another mode. A smoke that needed a
+    file outside the lists would fail the passing control."""
+    guard = (ROOT / "deploy" / "production" / "guarded-rollout.sh").read_text()
+    base = Path(tempfile.mkdtemp(dir=tmp_path, prefix="tree-"))
     target = base / "deploy" / "staging" / "adapters"
     target.mkdir(parents=True)
-    for item in ADAPTERS.iterdir():
-        if item.is_file() and not (item.name == "smoke.sh" and not smoke):
-            (target / item.name).write_bytes(item.read_bytes())
-            (target / item.name).chmod(0o755)
-    if smoke and smoke_text is not None:
-        (target / "smoke.sh").write_text(smoke_text)
-    (base / "config").symlink_to(ROOT / "config", target_is_directory=True)
+    (base / "config").mkdir()
+
+    def put(path, data, mode):
+        path.write_bytes(data)
+        path.chmod(mode)
+
+    for name in guard_list(guard, "ADAPTERS"):
+        if name == "smoke.sh" and not smoke:
+            continue
+        data = (ADAPTERS / name).read_bytes()
+        if name == "smoke.sh" and smoke_text is not None:
+            data = smoke_text.encode()
+        put(target / name, data, 0o500 if name.endswith(".sh") else 0o400)
+    for name in guard_list(guard, "CONFIG"):
+        put(base / "config" / name, (ROOT / "config" / name).read_bytes(), 0o400)
+    if smoke and smoke_mode is not None:
+        (target / "smoke.sh").chmod(smoke_mode)
     return target
 
 
@@ -474,53 +489,62 @@ def written_receipt(state, receipts):
     return json.loads((state / "receipts" / receipts[0]).read_text())
 
 
+def guarded(tmp_path, facts=FACTS, **kwargs):
+    """The real receipt.sh from a tree shaped like the guard's, with docker stubbed (run_receipt's keywords)."""
+    tree = adapters_copy(tmp_path, **kwargs.pop("tree", {}))
+    return run_receipt(tmp_path, facts, CLEAN_BACKUP, adapters=tree, **kwargs)
+
+
 def test_0es3_a_receipt_step_without_smoke_beside_it_refuses_plainly_and_writes_no_receipt(
     tmp_path,
 ):
-    result, receipts, state, _ = run_receipt(
-        tmp_path,
-        FACTS,
-        CLEAN_BACKUP,
-        adapters=adapters_copy(tmp_path, "bare", smoke=False),
-    )
+    result, receipts, state, _ = guarded(tmp_path, tree={"smoke": False})
     assert result.returncode == 1 and receipts == [], result.stderr
     assert (
         "catalyst-deploy: receipt refused: smoke.sh is missing beside receipt.sh"
         in result.stderr
     )
     assert "receipt mismatch" not in result.stderr and not (state / "receipts").exists()
-    # The control: the same copy with smoke.sh in it is the whole step and passes.
-    result, receipts, state, _ = run_receipt(
-        tmp_path, FACTS, CLEAN_BACKUP, adapters=adapters_copy(tmp_path, "whole")
-    )
+    # The control: the same tree with smoke.sh in it is the whole step and passes.
+    result, receipts, state, _ = guarded(tmp_path)
     assert result.returncode == 0, result.stderr
     assert written_receipt(state, receipts)["smoke_readback"] == "pass"
-    # A smoke.sh that is there but not executable is the same packaging defect.
-    flat = adapters_copy(tmp_path, "flat")
-    (flat / "smoke.sh").chmod(0o644)
-    result, receipts, _, _ = run_receipt(tmp_path, FACTS, CLEAN_BACKUP, adapters=flat)
+
+
+def test_0es3_a_smoke_without_an_execute_bit_still_runs_because_it_is_run_through_bash(
+    tmp_path,
+):
+    """/run, where the guard's private tree lives, may be mounted noexec: a direct execution fails with status 126
+    there whatever the mode says. A file with no execute bit models it (exec needs one, even for root), so the step has
+    to run the smoke through bash, as the guard runs every program of its tree."""
+    for mode in (0o400, 0o600):
+        result, receipts, state, _ = guarded(tmp_path, tree={"smoke_mode": mode})
+        assert result.returncode == 0, (oct(mode), result.stderr)
+        assert written_receipt(state, receipts)["smoke_readback"] == "pass"
+    # And a failing smoke in such a tree still says why, rather than "126".
+    result, receipts, state, _ = guarded(
+        tmp_path, heartbeat_age="45", tree={"smoke_mode": 0o400}
+    )
+    assert result.returncode == 1
     assert (
-        result.returncode == 1
-        and receipts == []
-        and "smoke.sh is missing beside receipt.sh" in result.stderr
+        written_receipt(state, receipts)["smoke_readback"]
+        == "fail: worker has no fresh heartbeat (45)"
     )
 
 
 def test_0es3_a_passing_smoke_records_exactly_pass(tmp_path):
-    result, receipts, state, _ = run_receipt(tmp_path, FACTS, CLEAN_BACKUP)
+    result, receipts, state, _ = guarded(tmp_path)
     assert result.returncode == 0, result.stderr
     assert written_receipt(state, receipts)["smoke_readback"] == "pass"
-    assert not (
-        state / ".receipt-smoke.err"
-    ).exists()  # the captured stderr is not left behind
+    assert (
+        list(state.glob(".receipt-smoke*")) == []
+    )  # the captured stderr is not left behind
 
 
 def test_0es3_a_failing_smoke_keeps_its_failing_line_in_the_receipt_and_the_message(
     tmp_path,
 ):
-    result, receipts, state, _ = run_receipt(
-        tmp_path, FACTS, CLEAN_BACKUP, heartbeat_age="45"
-    )
+    result, receipts, state, _ = guarded(tmp_path, heartbeat_age="45")
     line = "fail: worker has no fresh heartbeat (45)"
     assert result.returncode == 1, result.stderr
     written = written_receipt(
@@ -531,9 +555,10 @@ def test_0es3_a_failing_smoke_keeps_its_failing_line_in_the_receipt_and_the_mess
     assert (
         "catalyst-deploy: catalyst-deploy:" not in result.stderr
     )  # the prefix is not doubled
+    assert list(state.glob(".receipt-smoke*")) == []
     # Another check, another line: a service on another image names the service and the state it was in.
-    result, receipts, state, _ = run_receipt(
-        tmp_path, FACTS, CLEAN_BACKUP, container_state=b"sha256:other true true 3"
+    result, receipts, state, _ = guarded(
+        tmp_path, container_state=b"sha256:other true true 3"
     )
     assert result.returncode == 1
     assert written_receipt(state, receipts)["smoke_readback"] == (
@@ -541,14 +566,34 @@ def test_0es3_a_failing_smoke_keeps_its_failing_line_in_the_receipt_and_the_mess
     )
 
 
+def test_0es3_the_kept_line_names_the_specific_release_fact_that_did_not_read_back(
+    tmp_path,
+):
+    """smoke.sh's judgement is unchanged; its failure line now says which fact, in fixed words."""
+    for facts, named in (
+        ({**FACTS, "migrations_pending": 1}, "migrations pending"),
+        (
+            {**FACTS, "commit": "0" * 40},
+            "the image's commit differs from its label",
+        ),
+        (
+            {**FACTS, "migrations_pending": 2, "commit": "0" * 40},
+            "migrations pending; the image's commit differs from its label",
+        ),
+    ):
+        result, receipts, state, _ = guarded(tmp_path, facts)
+        assert result.returncode == 1, result.stderr
+        assert written_receipt(state, receipts)["smoke_readback"] == (
+            f"fail: the release facts do not read back as intended: {named}"
+        )
+
+
 def test_0es3_a_smoke_that_fails_without_a_failing_line_still_fails_the_step_with_its_status(
     tmp_path,
 ):
-    silent = adapters_copy(
-        tmp_path, "silent", smoke_text="#!/usr/bin/env bash\necho noise >&2\nexit 3\n"
-    )
-    result, receipts, state, _ = run_receipt(
-        tmp_path, FACTS, CLEAN_BACKUP, adapters=silent
+    result, receipts, state, _ = guarded(
+        tmp_path,
+        tree={"smoke_text": "#!/usr/bin/env bash\necho noise >&2\nexit 3\n"},
     )
     assert result.returncode == 1
     assert (
@@ -561,9 +606,7 @@ def test_0es3_the_kept_failing_line_is_one_bounded_printable_line(tmp_path):
     hostile = (
         "overlong words " * 40
     ).encode() + b"\x01\x1b[31m caf\xc3\xa9\nsecond line"
-    result, receipts, state, _ = run_receipt(
-        tmp_path, FACTS, CLEAN_BACKUP, container_state=hostile
-    )
+    result, receipts, state, _ = guarded(tmp_path, container_state=hostile)
     assert result.returncode == 1, result.stderr
     kept = written_receipt(state, receipts)["smoke_readback"]
     assert kept.startswith(
@@ -576,9 +619,7 @@ def test_0es3_the_kept_failing_line_is_one_bounded_printable_line(tmp_path):
     )
     # The personal-data scan still runs over the receipt, the kept line included: an address in it withholds the receipt.
     leaking = f"{SENTINELS['email']}".encode()
-    result, receipts, _, _ = run_receipt(
-        tmp_path, FACTS, CLEAN_BACKUP, container_state=leaking
-    )
+    result, receipts, _, _ = guarded(tmp_path, container_state=leaking)
     assert (
         result.returncode == 1
         and receipts == []
@@ -587,14 +628,16 @@ def test_0es3_the_kept_failing_line_is_one_bounded_printable_line(tmp_path):
     assert SENTINELS["email"] not in result.stdout + result.stderr
 
 
-def test_0es3_the_receipt_step_still_passes_only_the_exact_value_pass():
-    text = (ADAPTERS / "receipt.sh").read_text()
-    assert '[ "$ready" = pass ] || problems+=(' in text
-    assert (
-        text.index("receipt refused: smoke.sh is missing")
-        < text.index("catalyst_release receipt")
-        < text.index('"$smoke" >/dev/null')
-    )
+def test_0es3_the_receipt_step_passes_only_the_exact_value_pass(tmp_path):
+    """Whatever a smoke prints, only exit status 0 records `pass`; a failing line that spells `pass` is still a failure."""
+    spelled = "#!/usr/bin/env bash\necho 'catalyst-deploy: pass' >&2\nexit 1\n"
+    result, receipts, state, _ = guarded(tmp_path, tree={"smoke_text": spelled})
+    assert result.returncode == 1
+    assert written_receipt(state, receipts)["smoke_readback"] == "fail: pass"
+    quiet = "#!/usr/bin/env bash\necho 'catalyst-deploy: not an error' >&2\nexit 0\n"
+    result, receipts, state, _ = guarded(tmp_path, tree={"smoke_text": quiet})
+    assert result.returncode == 0
+    assert written_receipt(state, receipts)["smoke_readback"] == "pass"
 
 
 def test_9kg40_the_receipt_step_scans_before_the_receipt_counts():
@@ -607,8 +650,10 @@ def test_9kg40_the_receipt_step_scans_before_the_receipt_counts():
     assert 'rm -f "$pending"' in text and "receipt withheld" in text
     assert (
         text.index("trap 'rm -f \"$pending\"' EXIT")
-        == text.index("mktemp") + text[text.index("mktemp") :].index("\n") + 1
-    )  # right after mktemp
+        == text.index('pending="$(mktemp')
+        + text[text.index('pending="$(mktemp') :].index("\n")
+        + 1
+    )  # right after the pending receipt's mktemp
     assert text.index('chmod 0640 "$pending"') < text.index('mv -f "$pending" "$out"')
     assert (
         '"$pending" ${bound:+"$bound"}' in text

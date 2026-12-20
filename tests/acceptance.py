@@ -3985,8 +3985,9 @@ P6_SUPPORTING = {
         "test_live_safety::test_9kg124_the_report_carries_purposes_and_states_only",
         "test_live_safety::test_9kg124_the_health_report_and_the_release_readback_carry_the_part",
     ],
-    "0es.3 the guarded rollout's verified private tree carries the smoke adapter the receipt step runs beside itself (every sibling program any adapter of the guard's list runs or sources is itself in that list, derived from their text, and the check is shown to fail on the tuple as it was), the rehearsal proves the tree holds an executable smoke.sh beside receipt.sh at the receipt phase and that this control can fire, and the receipt step never hides why the smoke failed: it refuses plainly when smoke.sh is missing or not executable before writing a receipt, otherwise records pass or fail with the smoke's last failing line (one bounded printable line, scanned for personal data like the rest of the receipt) in the receipt and the mismatch message while a failed smoke still fails the step and only the exact value pass passes": [
+    "0es.3 the guarded rollout's verified private tree carries the smoke adapter the receipt step runs beside itself (every sibling program any adapter of the guard's list runs or sources is itself in that list, derived from their text, and the check is shown to fail on the tuple as it was), the rehearsal proves the tree holds an executable smoke.sh beside receipt.sh at the receipt phase and that this control can fire, and the receipt step never hides why the smoke failed: it refuses plainly when smoke.sh is missing before writing a receipt, runs it through bash (the private tree's /run may be noexec) and records pass or fail with the smoke's last failing line (one bounded printable line, scanned for personal data like the rest of the receipt) in the receipt and the mismatch message while a failed smoke still fails the step and only the exact value pass passes": [
         "test_or04_rollout::test_0es3_every_sibling_program_an_adapter_runs_is_in_the_guards_verified_tree",
+        "test_or04_rollout::test_0es3_the_derivation_reads_each_way_an_adapter_can_name_a_sibling",
         "test_or04_rollout::test_0es3_the_same_derivation_fails_on_the_guard_as_it_was_before_the_fix",
         "test_or04_rollout::test_0es3_the_guarded_rehearsal_builds_a_private_tree_with_smoke_beside_receipt",
         "test_or04_rollout::test_0es3_the_rehearsal_reports_a_private_tree_that_lacks_smoke",
@@ -3995,7 +3996,9 @@ P6_SUPPORTING = {
         "test_personal_data_scan::test_0es3_a_failing_smoke_keeps_its_failing_line_in_the_receipt_and_the_message",
         "test_personal_data_scan::test_0es3_a_smoke_that_fails_without_a_failing_line_still_fails_the_step_with_its_status",
         "test_personal_data_scan::test_0es3_the_kept_failing_line_is_one_bounded_printable_line",
-        "test_personal_data_scan::test_0es3_the_receipt_step_still_passes_only_the_exact_value_pass",
+        "test_personal_data_scan::test_0es3_a_smoke_without_an_execute_bit_still_runs_because_it_is_run_through_bash",
+        "test_personal_data_scan::test_0es3_the_kept_line_names_the_specific_release_fact_that_did_not_read_back",
+        "test_personal_data_scan::test_0es3_the_receipt_step_passes_only_the_exact_value_pass",
         "test_release_package::test_0es3_the_package_carries_the_receipt_adapters_smoke_apart_from_the_release_smoke",
     ],
 }

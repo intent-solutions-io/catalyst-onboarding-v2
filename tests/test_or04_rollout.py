@@ -444,18 +444,33 @@ def test_the_drill_rehearses_a_fault_and_the_control_on_a_clean_dev_box(tmp_path
 
 
 ADAPTER_DIR = ROOT / "deploy" / "staging" / "adapters"
-# A program run or sourced from the directory of the adapter that names it: "$(dirname "$0")/X" or
-# "$(dirname "${BASH_SOURCE[0]}")/X". (lib.sh's `/../../..` repository root is a directory, not a program.)
+# A program run or sourced from the directory of the adapter that names it: "$(dirname "$0")/X",
+# "$(dirname -- "$0")/X", "$(dirname "${BASH_SOURCE[0]}")/X" or "${0%/*}/X". (lib.sh's `/../../..` repository root is a
+# directory, not a program.)
+_PROGRAM = r"([A-Za-z0-9_][A-Za-z0-9_.-]*\.(?:sh|py))\b"
 SIBLING = re.compile(
-    r"""dirname\s+"(?:\$0|\$\{BASH_SOURCE\[0\]\})"\)/([A-Za-z0-9_][A-Za-z0-9_.-]*\.(?:sh|py))\b"""
+    r"""dirname\s+(?:--\s+)?"(?:\$0|\$\{BASH_SOURCE\[0\]\})"\)/"""
+    + _PROGRAM
+    + r"""|\$\{(?:0|BASH_SOURCE\[0\])%/\*\}/"""
+    + _PROGRAM
 )
 GUARD_RUNS = re.compile(r"\$adapters/([A-Za-z0-9_][A-Za-z0-9_.-]*\.(?:sh|py))\b")
 
 
+def guard_list(script, name):
+    """One of the guard's file lists (ADAPTERS, CONFIG ...), read from the text of its manifest program."""
+    (line,) = re.findall(rf"^{name} = (.+)$", script, flags=re.M)
+    return ast.literal_eval(line)
+
+
 def guard_adapters(script):
     """The ADAPTERS tuple of the guard's manifest program, read from its text."""
-    (line,) = re.findall(r"^ADAPTERS = (.+)$", script, flags=re.M)
-    return ast.literal_eval(line)
+    return guard_list(script, "ADAPTERS")
+
+
+def siblings_named(text):
+    """The programs one adapter's text runs or sources from its own directory (either alternative of SIBLING)."""
+    return {a or b for a, b in SIBLING.findall(text)}
 
 
 def missing_siblings(script, adapters_dir=ADAPTER_DIR):
@@ -466,7 +481,7 @@ def missing_siblings(script, adapters_dir=ADAPTER_DIR):
     wanted = {("guarded-rollout.sh", name) for name in GUARD_RUNS.findall(script)}
     for name in listed:
         text = (adapters_dir / name).read_text()
-        wanted |= {(name, sibling) for sibling in SIBLING.findall(text)}
+        wanted |= {(name, sibling) for sibling in siblings_named(text)}
     return {(who, name) for who, name in wanted if name not in listed}
 
 
@@ -482,7 +497,7 @@ def test_0es3_every_sibling_program_an_adapter_runs_is_in_the_guards_verified_tr
     for name in guard_adapters(script):
         seen |= {
             (name, sibling)
-            for sibling in SIBLING.findall((ADAPTER_DIR / name).read_text())
+            for sibling in siblings_named((ADAPTER_DIR / name).read_text())
         }
     assert {
         ("receipt.sh", "smoke.sh"),
@@ -490,6 +505,18 @@ def test_0es3_every_sibling_program_an_adapter_runs_is_in_the_guards_verified_tr
         ("smoke.sh", "lib.sh"),
         ("lib.sh", "stack.sh"),
     } <= seen
+
+
+def test_0es3_the_derivation_reads_each_way_an_adapter_can_name_a_sibling():
+    for text in (
+        'source "$(dirname "$0")/lib.sh"',
+        'x="$(dirname -- "$0")/lib.sh"',
+        'source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"',
+        'bash "${0%/*}/lib.sh"',
+        'bash "${BASH_SOURCE[0]%/*}/lib.sh"',
+    ):
+        assert siblings_named(text) == {"lib.sh"}, text
+    assert siblings_named('REPO="$(cd "$(dirname "$0")/../../.." && pwd)"') == set()
 
 
 def test_0es3_the_same_derivation_fails_on_the_guard_as_it_was_before_the_fix():
@@ -545,10 +572,8 @@ def test_the_guard_sources_and_executes_nothing_before_it_has_authenticated_ever
     after = script[verified:]
     assert "$CATALYST_RELEASE_DIR/" not in after and "dirname" not in after
     assert 'bash "$release/' in after and 'bash "$adapters/' in after
-    # Every sourced or executed adapter and reviewed module is a manifest entry: the guard's own list, and (0es.3) every
-    # sibling those adapters run or source, derived from their text below, not named here.
-    for name in guard_adapters(script):
-        assert f'"{name}"' in script.split("PYTHON")[1]
+    # Every sourced or executed adapter and reviewed module is a manifest entry (0es.3: every sibling those adapters
+    # run or source is derived from their text, in the test of that name below).
     assert {
         "lib.sh",
         "stack.sh",

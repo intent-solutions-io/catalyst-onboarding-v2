@@ -9,9 +9,11 @@
 source "$(dirname "$0")/lib.sh"
 : "${CATALYST_DEPLOY_ID:?the id of the deploy operation}"
 # The readback below runs the smoke beside this file. A tree that lacks it (the guard's verified private tree once did,
-# 0es.3) is a packaging defect, not a drift of the release: refuse plainly, before any receipt is written.
+# 0es.3) is a packaging defect, not a drift of the release: refuse plainly, before any receipt is written. It is run
+# through bash, never executed directly: the guard's private tree lives under /run, which a host may mount noexec
+# (as check-rollout and the other programs are run), so the execute bit proves nothing there.
 smoke="$(dirname "$0")/smoke.sh"
-{ [ -f "$smoke" ] && [ -x "$smoke" ]; } || fail "receipt refused: smoke.sh is missing beside receipt.sh"
+[ -f "$smoke" ] || fail "receipt refused: smoke.sh is missing beside receipt.sh"
 image="$(<"$POINTER")"
 label="$(image_label "$image")"
 op="$(operation show)" || fail "cannot read deploy $CATALYST_DEPLOY_ID"
@@ -28,8 +30,9 @@ ids="$(compose exec -T web python manage.py check --deploy --fail-level WARNING 
 # seconds, image ids and status codes and no personal data. It is cut to one printable ASCII line of at most 200
 # characters, so nothing unexpected can reach the receipt, and the scan below still runs over the whole receipt. Only the
 # exact value `pass` counts; a smoke that failed without such a line still fails, with its exit status.
-smoke_err="$CATALYST_DEPLOY_STATE/.receipt-smoke.err"
-if "$smoke" >/dev/null 2>"$smoke_err"; then
+smoke_err="$(mktemp "$CATALYST_DEPLOY_STATE/.receipt-smoke.XXXXXX")"
+trap 'rm -f "$smoke_err"' EXIT  # a killed run leaves nothing; the pending receipt's own trap below replaces this one
+if bash "$smoke" >/dev/null 2>"$smoke_err"; then
   ready=pass
 else
   status=$?
