@@ -199,6 +199,59 @@ Expected, per role: the effective user and groups are the unit's; a write into a
 
 **Rollback.** Remove the files the custodian placed and the six configuration files. The publishers then fail hard on the missing configuration (status 2) and publish nothing, which is the safe state.
 
+### Step 8a: the identity source's capture producer (added 2026-12-20, bead `catalyst-v2-dy7.9.3`)
+
+For the identity source, step 8's hand-placed pin and capture are replaced by a producer in the repository:
+`manage.py catalyst_onboarding_capture identity`, started by `onboarding-source-cycle` after discover and before the
+publishers. The other five external sources still follow step 8 until their producers exist. Nothing in this step is
+needed for a release; it is a separate host change with its own authorization.
+
+**Before the release that carries migration `0012`** (host and secret changes, each needing the owner's go):
+
+1. Read-only: the serving pointer and the six existing roles, catalog facts only, as in step 2.
+2. Create the secret file `capture_identity_password` beside `source_password`, same owner and mode. Never print it.
+3. Add the secret mapping to the host's reviewed compose definition (a re-render from the release commit) and record
+   the new `compose_sha256` for the rollout evidence.
+4. Run role provisioning with the **target** image (the serving image does not know the seventh role). Expect
+   `7 roles ready`.
+5. Read-only: `catalyst_capture_identity` can log in, has no other attribute, inherits nothing, is a member of
+   nothing, defaults to read-only transactions and holds no table privilege yet.
+6. Read-only, with the target image: `catalyst_release readback roles` shows the role; the applied and known
+   migrations differ by exactly `workflow.0012_capture_identity_role_grants`.
+
+The guard's preflight now refuses `database_role_missing` before the fence if step 4 was skipped. After the release
+the migrated-stage readback requires the role to read at least one table and write none
+(`capture_role_grants_differ`).
+
+**Commissioning the producer** (after that release):
+
+- **Identities.** Three different UIDs: the producer `catalyst-cust-identity` (`capture_uid`), the input supplier
+  (`inputs_uid`; the README's `catalyst-supply-identity` is a suggested name) and the identity publisher
+  (`publisher_uid`). No other process may run as the producer's identity.
+- **Directories.** `pins` and `captures` as in section 2. `inputs` is owned by the supplier, group
+  `catalyst-capture-identity`, `0750`; files `0640`, one link. The producer reads `inputs` and cannot write it.
+- **Inputs.** `firstgen_addresses.json` (at most 86400 seconds old) and `provider_proof.json` (at most 180 seconds
+  old, so its supplier must refresh it every cycle). Both carry digests only and the `canary` digest that proves the
+  supplier normalizes addresses as the producer does; the contract is the module docstring of
+  `workflow/onboarding_identity_capture.py`. The first needs access to the retired first-generation archive; the
+  second needs a read-only provider listing. Neither supplier exists yet.
+- **Configuration.** `/etc/catalyst/onboarding-source/identity-capture.json` with the keys the README lists. The
+  identity publisher's own `identity.json` must name dataset `identity-projection-1` and the `query_sha256` the
+  producer prints, or it refuses the pin.
+- **Units.** Install the `catalyst-onboarding-capture@.service` template, the identity drop-in, the launcher and an
+  enrollment drop-in with the database host and name, **then** reinstall `onboarding-source-cycle`. The reverse order
+  makes every cycle report failure.
+- **Verify.** With no inputs the producer exits non-zero, writes no pin and withdraws any it finds; the identity
+  publisher reports `held_no_pin`. With synthetic inputs under the hold, one request round-trips to a receipt.
+
+**Open before activation:** network confinement of the unit to the database (the `django_history` unit has the same
+gap); a health part for the producer; retention and erasure treatment of the capture, pin and input files, and
+whether the address digests may stay unkeyed (owner decisions).
+
+**Rollback.** Reinstall the previous cycle script first, then remove the unit, drop-in and launcher, restore the
+previous `identity.json`, and set the role `NOLOGIN` (do not drop it). A code revert must keep migration `0012`: the
+guard refuses any image that does not know an applied migration.
+
 ### Step 9: the first all-seven cycle under hold, a sandboxed synthetic positive and the trials
 
 **Do (a: the live cycle, evidence kept).** With the hold in place and the timer still disabled, create the retained evidence directory (`root:root 0700`, outside the history tree) and run one cycle by hand. Every unit prints one JSON line (`role`, `generation`, `requested`, `held`, `reasons`, and `swept` for assemble); keep each line in the evidence directory with a SHA-256 of the file.
