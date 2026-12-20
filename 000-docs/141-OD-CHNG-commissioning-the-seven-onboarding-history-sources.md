@@ -5,7 +5,7 @@ Apply the [material evidence requirements](009-DR-STND-developer-workflow-and-qu
 | Field | Value |
 |---|---|
 | Document | `141-OD-CHNG-commissioning-the-seven-onboarding-history-sources` |
-| Version | 0.1.1 (2026-12-10): custodian identities renamed `catalyst-cust-<ext>` (the host limits user names to 32 characters and `catalyst-custodian-correspondence` is 33); the CPython 3.14.10 install for step 4 |
+| Version | 0.2.0 (2026-12-20): step 8a covers the identity and correspondence capture producers (migrations `0012`, `0013`). 0.1.1 (2026-12-10): custodian identities renamed `catalyst-cust-<ext>` (the host limits user names to 32 characters and `catalyst-custodian-correspondence` is 33); the CPython 3.14.10 install for step 4 |
 | Status | **PROPOSED.** Ten host steps, in order, each with commands, verification and rollback. Writing this request authorizes nothing. Each step runs only under the recorded host authority for the release (`039` section 9); none sends a message, an agreement or a credential, and no step enables an automatic effect. |
 | Owner | Jeremy Longshore |
 | Beads | `dy7.21` (the per-role unit definitions and this request); related: `dy7.9.2` (the django_history source role), `dy7.10.1` (bounded source waits), `dy7.10.2` (the scheduled cycle), `dy7.11.8` (staff clearance through the worker) |
@@ -251,8 +251,9 @@ by both roles; the readback file says which). Build the release with `scripts/bu
   seconds old). The first needs access to the retired first-generation archive; the second a read-only provider
   listing.
 - **Correspondence input.** `sent_listing.json` (at most 180 seconds old): every mail in the service mailbox's Sent
-  folder, as digests, including mail without a usable Message-ID. It needs read-only access to that folder, which the
-  producer must never hold.
+  folder, as digests, including mail without a usable Message-ID. It lists the To recipients only (a Cc or Bcc
+  recipient is not listed), and a file larger than 8 MiB is refused, not truncated. It needs read-only access to that
+  folder, which the producer must never hold.
 - **Inputs, both.** Digests only, `complete`, a count, and the canaries that prove the supplier's tool normalizes as
   the producer does (they prove the tool, not each record). The contracts are the module docstrings of
   `workflow/onboarding_identity_capture.py` and `workflow/onboarding_correspondence_capture.py`. A supplier must
@@ -274,8 +275,10 @@ gap); a health part for the producers; retention and erasure treatment of captur
 address and Message-ID digests may stay unkeyed (owner decisions); who runs each supplier and under which identity.
 
 **Rollback.** Reinstall the previous cycle script first, then remove the units, drop-ins and launcher, restore each
-publisher's previous configuration, and set both roles `NOLOGIN` (do not drop them). A code revert must keep
-migrations `0012` and `0013`: the guard refuses any image that does not know an applied migration.
+publisher's previous configuration, and set both roles `NOLOGIN` (do not drop them). Removing only one producer also needs a
+cycle script without it; the repository keeps only the script that starts both. `0012` and `0013` are not
+forward-only, so a code revert to an image without them is allowed; it leaves both roles and their grants in place,
+unused once the units are gone.
 
 ### Step 9: the first all-seven cycle under hold, a sandboxed synthetic positive and the trials
 
@@ -284,13 +287,14 @@ migrations `0012` and `0013`: the guard refuses any image that does not know an 
 ```sh
 ev=/var/lib/catalyst/onboarding-history-evidence/step9-$(date -u +%Y%m%dT%H%M%SZ); install -d -o root -g root -m 0700 "$ev"
 systemctl start catalyst-onboarding-source-cycle.service
-for r in discover flask_history django_history identity membership mailbox agreements correspondence assemble; do
-  systemctl show "catalyst-onboarding-source@$r.service" -p Result -p ExecMainStatus
-  journalctl -u "catalyst-onboarding-source@$r.service" --since "-5min" --no-pager | tail -n 1
+for u in capture@identity capture@correspondence source@discover source@flask_history source@django_history \
+         source@identity source@membership source@mailbox source@agreements source@correspondence source@assemble; do
+  systemctl show "catalyst-onboarding-$u.service" -p Result -p ExecMainStatus
+  journalctl -u "catalyst-onboarding-$u.service" --since "-5min" --no-pager | tail -n 1
 done | tee "$ev/live-cycle.txt"; sha256sum "$ev/live-cycle.txt" | tee "$ev/live-cycle.sha256"
 ```
 
-**Verify (a).** `held` equal to `requested` is **not** a success, and neither is `Result=success` alone: a cycle that publishes nothing can look the same. For each role read `reasons` and compare it with the reasons recorded **in advance** for that role in step 8 (which custodian has supplied which pins). Only these are acceptable, and only for the roles and obligations named in advance:
+**Verify (a).** `held` equal to `requested` is **not** a success, and neither is `Result=success` alone: a cycle that publishes nothing can look the same. For each role read `reasons` and compare it with the reasons recorded **in advance** for that role in step 8 (which custodian has supplied which pins). Record in advance that the correspondence source refuses `send_signing_link` as `not_derivable`: it is held, never cleared, until a derivation for it exists. Only these are acceptable, and only for the roles and obligations named in advance:
 
 | Reason | Means | Acceptable |
 |---|---|---|
