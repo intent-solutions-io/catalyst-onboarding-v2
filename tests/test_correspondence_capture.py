@@ -25,6 +25,13 @@ from django.core.management.base import CommandError
 from django.db import connection, transaction
 from psycopg import errors
 
+from agreements.models import (
+    AgreementInstance,
+    AgreementRecipient,
+    AgreementTemplateVersion,
+    AgreementType,
+    ProviderObservation,
+)
 from applications.models import Application, ApplicationEvent
 from config import guards, runtime
 from correspondence.models import (
@@ -32,6 +39,8 @@ from correspondence.models import (
     ApprovedMessage,
     ApprovedMessageQuestion,
     InboundMessage,
+    MessageTemplate,
+    MessageTemplateVersion,
     OutboundMessage,
     Question,
 )
@@ -66,12 +75,17 @@ from workflow.onboarding_identity_capture import CANARY_DIGEST, address_digest
 MIGRATION = importlib.import_module(
     "workflow.migrations.0013_capture_correspondence_role_grants"
 )
+MIGRATION_SIGNING = importlib.import_module(
+    "workflow.migrations.0014_capture_correspondence_signing_link_grants"
+)
+# What the role may read: 0013's grants and the signing-link derivation's (0014), together.
+GRANTED_COLUMNS = {**MIGRATION.COLUMNS, **MIGRATION_SIGNING.COLUMNS}
 DANGLING = 2_000_000_000  # an id no row has: foreign keys are deferred, and these rows are never committed
 UNITS = ROOT / "deploy" / "production"
 # A frozen value: the producer's own query identity. It changes only when what the projection reads, or a rule that
 # changes what a capture says (including the table of what each effect holds on), changes, and then this line is the
 # review that says so.
-QUERY_SHA256_FROZEN = "367b90f05caca428d2e646d827e7ce41876a2f65347313e9e02d3588752db8da"
+QUERY_SHA256_FROZEN = "2c72c951fb8a11333d4f6ba0ee639586ae05178cc527649963a5e649671db3ba"
 # The message canary every supplier document carries: the digest of the key of one fixed Message-ID.
 CANARY_MESSAGE_ID_FROZEN = "  <Canary.Msg+1.Id@Example.TEST>  "
 CANARY_MESSAGE_KEY_FROZEN = "Canary.Msg+1.Id@Example.TEST"
@@ -79,6 +93,8 @@ MESSAGE_CANARY_FROZEN = (
     "1045dc491ad73df88f965695eee3fa4882646ab6532a72da84376011db25048e"
 )
 
+SIGNING_URL = "https://sign.example.test"  # the producer's own configuration of the signing origin
+LINK_NOTICE = "agreement_link_nda"
 DRAFTS = itertools.count(1)  # a draft reference no row has, one for each staff message
 DROP = object()  # a field a test leaves out of a document
 NOW_MESSAGE = "<sent-1@example.test>"
@@ -91,16 +107,18 @@ def key_digest(address):
 # --- the estate: one real submission, the real batch, the real supplier listing -----------------------------------
 
 
-def build(estate, tmp_path, client):
+def build(estate, tmp_path, client, *, app=None, request=None):
+    """The producer's estate for one case: a fresh submission by default, or the caller's own case and request."""
     cfg = estate.configs["correspondence"]
     cfg.update(dataset=corr.DATASET, query_sha256=corr.QUERY_SHA256)
     uid = cfg["capture_uid"]
     # The supplier of the listing is a third identity: neither the producer nor the correspondence publisher.
     supplier = estate.owner + 5000
     inputs = estate.private(tmp_path / "correspondence-inputs", supplier)
-    assert post(client).status_code == 302
-    app = Application.objects.get()
-    request = cycle._request(PendingAction.objects.get(kind=sources.VERIFY))
+    if app is None:
+        assert post(client).status_code == 302
+        app = Application.objects.get()
+        request = cycle._request(PendingAction.objects.get(kind=sources.VERIFY))
     config = {
         "capture_uid": uid,
         "inputs_uid": supplier,
@@ -110,6 +128,7 @@ def build(estate, tmp_path, client):
         "inputs": inputs,
         "batch_directory": estate.queue,
         "dataset": corr.DATASET,
+        "signing_base_url": SIGNING_URL,
     }
     cap = SimpleNamespace(
         estate=estate,
@@ -351,6 +370,128 @@ def credential(cap, *, state="completed", series=0, events=1, kind=None):
     return setup
 
 
+def link_wording(*, status="approved", synthetic=False):
+    """A version of the NDA signing-link notice above the seeded draft, as the owner would leave it (or a placeholder)."""
+    template, _ = MessageTemplate.objects.get_or_create(
+        key=LINK_NOTICE, defaults={"purpose": "Synthetic", "secret_bearing": True}
+    )
+    top = (
+        template.versions.order_by("-version").values_list("version", flat=True).first()
+        or 0
+    )
+    version = MessageTemplateVersion.objects.create(
+        template=template,
+        version=top + 1,
+        subject="Synthetic subject",
+        body_text="Synthetic $display_name, sign at $link.",
+        variables=["display_name", "link"],
+        secret_bearing=True,
+        content_sha256=receipts.digest(["wording", uuid.uuid4().hex]),
+        synthetic=synthetic,
+    )
+    # A version is inserted as a draft and then approved (and later retired) by an update, as the owner's screen does.
+    if status != "draft":
+        MessageTemplateVersion.objects.filter(pk=version.pk).update(
+            status="approved", approved_by="owner:synthetic", approved_at=_now()
+        )
+    if status == "retired":
+        MessageTemplateVersion.objects.filter(pk=version.pk).update(status="retired")
+    version.refresh_from_db()
+    return version
+
+
+def agreement(
+    cap, kind="nda", *, envelope=None, applicant=None, owner=None, first="applicant"
+):
+    """An issued agreement instance of the case (or `owner`) with its two recipients, as native issuing leaves it."""
+    agreement_type, _ = AgreementType.objects.get_or_create(
+        key=kind, defaults={"order": 1 if kind == "nda" else 2}
+    )
+    template = AgreementTemplateVersion.objects.filter(
+        agreement_type=agreement_type, status="approved"
+    ).first()
+    if template is None:
+        template = AgreementTemplateVersion.objects.create(
+            agreement_type=agreement_type,
+            version=91,
+            provider_template_ref="synthetic-template",
+            provider_template_number=91,
+            recipient_slots={"SIGNER:1": 1, "SIGNER:2": 2},
+            pdf_sha256="0" * 64,
+        )
+        AgreementTemplateVersion.objects.filter(pk=template.pk).update(
+            status="approved", approved_by="user:synthetic", approved_at=_now()
+        )
+    instance = AgreementInstance.objects.create(
+        application=owner or cap.app,
+        agreement_type=agreement_type,
+        template_version=template,
+        external_key=f"ag_{uuid.uuid4().hex}",
+    )  # a new instance starts held and uncreated; the state is set as the issuing services would leave it
+    for who, order, email, name in (
+        (first, 1, applicant or cap.app.email, "Synthetic Signer"),
+        ("staff", 2, "company@example.test", "Synthetic Company"),
+    ):
+        AgreementRecipient.objects.create(
+            instance=instance,
+            role="SIGNER",
+            signing_order=order,
+            required=True,
+            who=who,
+            name=name,
+            email=email,
+        )
+    AgreementInstance.objects.filter(pk=instance.pk).update(
+        issue_status="issued",
+        envelope_id=f"env-{uuid.uuid4().hex}" if envelope is None else envelope,
+    )
+    instance.refresh_from_db()
+    return instance
+
+
+def signing_binding(instance, wording=None, *, origin=SIGNING_URL, **changes):
+    """The `provider` binding `onboarding_nda.provider_binding` puts on the request, for the fields this source reads."""
+    wording = (
+        wording
+        or MessageTemplateVersion.objects.filter(
+            template__key=LINK_NOTICE, status="approved"
+        )
+        .order_by("-version")
+        .first()
+    )
+    rows = list(
+        instance.recipients.order_by("signing_order").values(
+            "who", "role", "signing_order", "required", "email", "name"
+        )
+    )
+    return {
+        "envelope": receipts.digest(instance.envelope_id),
+        "participants": receipts.digest(rows),
+        "signing_origin": receipts.digest(origin.rstrip("/")),
+        "wording": {
+            "status": "approved",
+            "synthetic": False,
+            "version": wording.version,
+            "sha256": wording.content_sha256,
+        },
+        **changes,
+    }
+
+
+def link_extra(instance, **changes):
+    """What a request for the first signing link of `instance` carries beyond the case's own: its input and binding."""
+    return {
+        "input": str(instance.public_id),
+        "provider": signing_binding(instance, **changes),
+    }
+
+
+def ready(cap, **kwargs):
+    """The owner's approved real wording and an issued NDA of the case: what a first signing link is derived from."""
+    wording = link_wording()
+    return agreement(cap, **kwargs), wording
+
+
 def listing_entry(message_id, address, age=100):
     return {
         "message": corr.message_digest(message_id),
@@ -453,10 +594,12 @@ def test_dy797_a_held_capture_is_published_as_a_hold_and_the_guard_gets_no_recei
     )
 
 
-def test_dy797_the_table_names_every_effect_the_source_qualifies_and_the_one_it_cannot_derive():
-    assert corr.NOT_DERIVED == {"send_signing_link"}
-    assert set(corr.PASSED) | corr.NOT_DERIVED == sources.EFFECTS
-    assert not set(corr.PASSED) & corr.NOT_DERIVED
+def test_dy797_the_table_names_every_effect_the_source_qualifies():
+    # dy7.9.12: the signing link is derived now, so no discovered effect is refused as underivable by name.
+    assert set(corr.PASSED) == sources.EFFECTS
+    assert not hasattr(corr, "NOT_DERIVED")
+    assert corr.PASSED["send_signing_link"] == corr.AFTER_QUESTION
+    assert corr.SIGNING in corr.PASSED["send_signing_link"]
     # No effect holds on the purpose that is an ordinary predecessor of its own journey stage.
     assert corr.VERIFICATION not in corr.PASSED[sources.RECEIPT]
     assert corr.VERIFICATION not in corr.PASSED[sources.QUESTION]
@@ -470,7 +613,7 @@ def test_dy797_the_table_names_every_effect_the_source_qualifies_and_the_one_it_
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("effect", sorted(corr.PASSED))
+@pytest.mark.parametrize("effect", sorted(set(corr.PASSED) - {"send_signing_link"}))
 def test_dy797_a_case_with_no_history_is_clear_for_every_effect_with_no_frozen_message(
     cap, effect
 ):
@@ -499,13 +642,397 @@ def test_dy797_a_case_with_no_history_is_clear_for_every_effect_with_no_frozen_m
         sources.qualify("correspondence", ask(cap, effect, **extra), document)
 
 
+# --- the NDA signing link (dy7.9.12) -------------------------------------------------------------------------------
+
+
+def frozen_link(cap, instance, wording):
+    return {
+        "case": cap.request["case"],
+        "input": str(instance.public_id),
+        "envelope": receipts.digest(instance.envelope_id),
+        "identities": cap.request["identities"],
+        "participants": signing_binding(instance, wording)["participants"],
+        "wording": wording.content_sha256,
+        "signing_origin": receipts.digest(SIGNING_URL),
+        "series": 0,
+    }
+
+
+def refused_link(cap, request, code, listing=True):
+    cap.write_batch(request)
+    if listing:
+        cap.write_listing()
+    result = cap.run()
+    assert (result["captured"], result["refused"]) == (0, 1), result
+    assert result["reasons"] == {code: 1}
+    assert cap.pins() == []
+
+
 @pytest.mark.django_db
-def test_dy797_the_signing_link_is_refused_and_pins_nothing(cap):
-    cap.write_batch(ask(cap, "send_signing_link"))
+def test_dy7912_an_ndas_first_signing_link_is_derived_from_the_records_and_qualifies(
+    cap,
+):
+    instance, wording = ready(cap)
+    streams = clear(cap, "send_signing_link", **link_extra(instance))
+    assert streams["frozen"] == [frozen_link(cap, instance, wording)]
+    assert not any(rows for name, rows in streams.items() if name != "frozen")
+    # Digests only: nothing a person could read reaches the capture.
+    raw = json.dumps(cap.captured()[1])
+    for clear_text in (
+        cap.app.email,
+        "Synthetic Signer",
+        "company@example.test",
+        instance.envelope_id,
+        SIGNING_URL,
+    ):
+        assert clear_text not in raw
+
+
+@pytest.mark.django_db
+def test_dy7912_a_signing_origin_with_a_trailing_slash_digests_as_the_binding_does(cap):
+    instance, wording = ready(cap)
+    cap.config["signing_base_url"] = SIGNING_URL + "/"
+    streams = clear(cap, "send_signing_link", **link_extra(instance))
+    assert streams["frozen"] == [frozen_link(cap, instance, wording)]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("kind", ["missing", "draft", "synthetic", "retired"])
+def test_dy7912_wording_that_is_not_approved_real_and_current_is_refused(cap, kind):
+    instance = agreement(cap)
+    if kind == "draft":
+        link_wording(status="draft", synthetic=False)
+    elif kind == "synthetic":
+        link_wording(synthetic=True)
+    elif kind == "retired":
+        link_wording(status="retired")
+    # The request's binding says approved either way: the refusal is the producer's own reading of the notice.
+    claimed = SimpleNamespace(version=9, content_sha256=receipts.digest("claimed"))
+    binding = signing_binding(instance, claimed)
+    refused_link(
+        cap,
+        ask(cap, "send_signing_link", input=str(instance.public_id), provider=binding),
+        "wording_unapproved",
+    )
+
+
+@pytest.mark.django_db
+def test_dy7912_wording_newer_than_the_one_the_request_names_is_a_mismatch_never_a_clear(
+    cap,
+):
+    instance, first = ready(cap)
+    extra = link_extra(instance)
+    link_wording()  # the owner approved newer wording after the request was built
+    refused_link(cap, ask(cap, "send_signing_link", **extra), "binding_mismatch")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "field", ["envelope", "participants", "signing_origin", "wording"]
+)
+def test_dy7912_a_binding_that_differs_from_the_records_is_refused(cap, field):
+    instance, _ = ready(cap)
+    extra = link_extra(instance)
+    other = receipts.digest(["another", field])
+    if field == "wording":
+        extra["provider"]["wording"]["sha256"] = other
+    else:
+        extra["provider"][field] = other
+    refused_link(cap, ask(cap, "send_signing_link", **extra), "binding_mismatch")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "claim", [{"status": "draft"}, {"synthetic": True}, {"status": "missing"}]
+)
+def test_dy7912_a_request_whose_wording_is_not_approved_is_refused_even_if_the_records_are(
+    cap, claim
+):
+    instance, _ = ready(cap)
+    extra = link_extra(instance)
+    extra["provider"]["wording"].update(claim)
+    refused_link(cap, ask(cap, "send_signing_link", **extra), "binding_mismatch")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("provider", [DROP, None, "text", {}])
+def test_dy7912_a_request_without_a_binding_is_refused(cap, provider):
+    instance, _ = ready(cap)
+    asked = ask(cap, "send_signing_link", input=str(instance.public_id))
+    if provider is not DROP:
+        asked["provider"] = provider
+    refused_link(cap, asked, "binding_mismatch")
+
+
+@pytest.mark.django_db
+def test_dy7912_without_the_producers_own_signing_origin_the_link_is_refused_and_nothing_else(
+    cap,
+):
+    instance, _ = ready(cap)
+    del cap.config["signing_base_url"]
+    cap.write_batch(
+        ask(cap, "send_signing_link", **link_extra(instance)),
+        {
+            **ask(cap, "send_receipt"),
+            "scope": receipts.digest(["scope", "another request"]),
+            "action": cap.request["action"] + 1,
+        },
+    )
     cap.write_listing()
     result = cap.run()
-    assert (result["captured"], result["refused"]) == (0, 1)
-    assert result["reasons"] == {"not_derivable": 1} and cap.pins() == []
+    # The receipt is derived (a pass commissioned before the key existed keeps serving every other obligation).
+    assert (result["captured"], result["refused"]) == (1, 1)
+    assert result["reasons"] == {"signing_origin_unconfigured": 1}
+
+
+@pytest.mark.django_db
+def test_dy7912_a_different_signing_origin_in_the_configuration_is_a_mismatch(cap):
+    instance, _ = ready(cap)
+    cap.config["signing_base_url"] = "https://elsewhere.example.test"
+    refused_link(
+        cap,
+        ask(cap, "send_signing_link", **link_extra(instance)),
+        "binding_mismatch",
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        "   ",
+        "http://sign.example.test",
+        "https://sign.example.test/path",
+        "https://sign.example.test?x=1",
+        "https://user@sign.example.test",
+        "https://sign.example.test:99999999",
+        "sign.example.test",
+        None,
+        5,
+        ["https://sign.example.test"],
+    ],
+)
+def test_dy7912_a_malformed_signing_origin_in_the_configuration_is_a_configuration_fault(
+    cap, value
+):
+    cap.write_batch()
+    cap.write_listing()
+    cap.estate.put(cap.cfg["pins"], cap.request["scope"] + ".json", b"{}", cap.uid)
+    cap.config["signing_base_url"] = value
+    with pytest.raises(ValueError):
+        cap.run()
+    assert cap.pins() == []
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("earlier", ["signing_link", "credential", "welcome"])
+def test_dy7912_a_link_credential_or_welcome_already_sent_holds_the_link(cap, earlier):
+    instance, _ = ready(cap)
+    if earlier == "signing_link":
+        sent(cap, "send_signing_link", message_id="<link-1@example.test>")
+    elif earlier == "credential":
+        credential(cap)
+    else:
+        sent(
+            cap,
+            "send_message",
+            message=approved(cap, "welcome"),
+            message_id="<welcome-1@example.test>",
+        )
+    streams = held(cap, "send_signing_link", **link_extra(instance))
+    assert streams["frozen"], (
+        "the record is derived and truthfully reported; the guard holds"
+    )
+    assert streams["outbound"] or streams["smtp"]
+
+
+@pytest.mark.django_db
+def test_dy7912_a_link_the_mailbox_sent_that_v2_cannot_place_holds_the_link(cap):
+    instance, _ = ready(cap)
+    cap.write_listing([listing_entry("<unplaced-1@example.test>", cap.address)])
+    streams = held(cap, "send_signing_link", **link_extra(instance))
+    assert [r["kind"] for r in streams["sent"]] == ["unmatched_sent"]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("state", ["sending", "unknown", "transport_blocked"])
+def test_dy7912_a_link_attempt_left_uncertain_holds_the_link(cap, state):
+    instance, _ = ready(cap)
+    sent(cap, "send_signing_link", status=state, accepted=False)
+    streams = held(cap, "send_signing_link", **link_extra(instance))
+    assert [r["kind"] for r in streams["uncertain"]] == ["signing_link"]
+
+
+@pytest.mark.django_db
+def test_dy7912_a_response_the_applicant_is_owed_holds_the_link(cap):
+    instance, _ = ready(cap)
+    InboundMessage.objects.create(
+        mailbox_ref="synthetic-mailbox",
+        original_sha256="3" * 64,
+        application=cap.app,
+        classification="human",
+        status="received",
+        trust_decision="trusted",
+    )
+    streams = held(cap, "send_signing_link", **link_extra(instance))
+    assert [r["kind"] for r in streams["suppression"]] == ["reply_awaiting"]
+
+
+@pytest.mark.django_db
+def test_dy7912_a_withdrawn_case_holds_the_link(cap):
+    instance, _ = ready(cap)
+    Application.objects.filter(pk=cap.app.pk).update(stage="withdrawn")
+    streams = held(cap, "send_signing_link", **link_extra(instance))
+    assert [r["kind"] for r in streams["suppression"]] == ["withdrawn"]
+
+
+@pytest.mark.django_db
+def test_dy7912_only_an_ndas_link_is_derived_and_a_user_agreement_never_clears(cap):
+    from django.db.utils import ProgrammingError
+
+    link_wording()
+    nda = agreement(cap)
+    # The sequence is enforced below this producer too (D-15): no User Agreement before the NDA is executed.
+    with pytest.raises(ProgrammingError, match="D-15"), transaction.atomic():
+        agreement(cap, "user_agreement")
+    # The NDA is executed: a fresh read of the completed envelope, recorded in the same transaction as the status.
+    ProviderObservation.objects.create(
+        instance=nda,
+        application=cap.app,
+        source="read",
+        envelope_status="COMPLETED",
+        identity_match=True,
+        recipients_match=True,
+        all_required_signed=True,
+        content_sha256=receipts.digest("completed"),
+    )
+    AgreementInstance.objects.filter(pk=nda.pk).update(
+        signing_status="signing_complete_verified"
+    )
+    later = agreement(cap, "user_agreement")
+    # The same case and the same binding shape for the User Agreement: no evidence from this producer, ever.
+    refused_link(
+        cap,
+        ask(cap, "send_signing_link", **link_extra(later, kind="user_agreement")),
+        "not_derivable",
+    )
+    # An NDA's link (series 0) is held once any link was sent: the User Agreement's is never the first link of a case.
+    sent(cap, "send_signing_link", message_id="<link-2@example.test>")
+    assert held(cap, "send_signing_link", **link_extra(nda))["outbound"]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "how", ["no_instance", "another_case", "no_envelope", "unparsable"]
+)
+def test_dy7912_an_instance_that_is_not_the_cases_own_issued_nda_is_not_derivable(
+    cap, how
+):
+    link_wording()
+    instance = agreement(cap, envelope="" if how == "no_envelope" else None)
+    extra = link_extra(instance)
+    if how == "no_instance":
+        extra["input"] = str(uuid.uuid4())
+    elif how == "unparsable":
+        extra["input"] = "not-an-instance"
+    elif how == "another_case":
+        stranger = Application.objects.create(
+            email="stranger@example.test",
+            email_key="stranger@example.test",
+            display_name="Synthetic Stranger",
+        )
+        other = agreement(cap, owner=stranger, applicant="stranger@example.test")
+        extra = link_extra(other)
+    refused_link(cap, ask(cap, "send_signing_link", **extra), "not_derivable")
+
+
+@pytest.mark.django_db
+def test_dy7912_an_applicant_slot_that_is_not_the_cases_address_is_refused(cap):
+    link_wording()
+    instance = agreement(cap, applicant="someone-else@example.test")
+    refused_link(
+        cap,
+        ask(cap, "send_signing_link", **link_extra(instance)),
+        "identity_mismatch",
+    )
+
+
+@pytest.mark.django_db
+def test_dy7912_an_instance_with_no_applicant_slot_is_not_derivable(cap):
+    link_wording()
+    instance = agreement(cap, first="staff")
+    refused_link(
+        cap, ask(cap, "send_signing_link", **link_extra(instance)), "not_derivable"
+    )
+
+
+@pytest.mark.django_db
+def test_dy7912_an_erased_subject_is_refused_for_the_link_too(cap):
+    instance, _ = ready(cap)
+    extra = link_extra(instance)
+    erased = Application.objects.create(
+        email="erased-link@example.test",
+        email_key="erased:00000000-0000-4000-8000-000000000001",
+        display_name="Erased Example",
+        stage="withdrawn",
+    )
+    refused_link(
+        cap,
+        {**ask(cap, "send_signing_link", **extra), "case": str(erased.public_ref)},
+        "subject_erased",
+    )
+
+
+@pytest.mark.django_db
+def test_dy7912_the_derivation_reads_only_and_a_database_error_refuses_the_request(
+    cap, monkeypatch
+):
+    from django.db import DatabaseError
+
+    instance, _ = ready(cap)
+
+    def boom(*args, **kwargs):
+        raise DatabaseError("synthetic")
+
+    monkeypatch.setattr(corr.CorrespondenceDeriver, "_signing_link", boom)
+    refused_link(
+        cap, ask(cap, "send_signing_link", **link_extra(instance)), "not_derivable"
+    )
+
+
+@pytest.mark.django_db
+def test_dy7912_the_producer_changes_no_agreement_or_notice_record(cap):
+    instance, _ = ready(cap)
+
+    def snapshot():
+        return (
+            list(AgreementInstance.objects.order_by("pk").values()),
+            list(AgreementRecipient.objects.order_by("pk").values()),
+            list(MessageTemplateVersion.objects.order_by("pk").values()),
+        )
+
+    before = snapshot()
+    assert clear(cap, "send_signing_link", **link_extra(instance))["frozen"]
+    assert snapshot() == before
+
+
+@pytest.mark.django_db
+def test_dy7912_the_signing_link_qualifies_only_for_the_binding_it_was_derived_for(cap):
+    instance, wording = ready(cap)
+    streams, asked = cap.derive("send_signing_link", **link_extra(instance))
+    document = cap.captured()[1]
+    sources.qualify("correspondence", asked, document)
+    # The same capture is no evidence for another instance, another envelope or another case's identity.
+    for change in (
+        {"input": str(uuid.uuid4())},
+        {"identities": receipts.digest(["another@example.test"])},
+        {"case": str(uuid.uuid4())},
+        {"provider": {**asked["provider"], "envelope": receipts.digest("another")}},
+        {"provider": {**asked["provider"], "signing_origin": receipts.digest("x")}},
+    ):
+        with pytest.raises(ValueError):
+            sources.qualify("correspondence", {**asked, **change}, document)
 
 
 # --- the frozen message --------------------------------------------------------------------------------------------
@@ -2517,7 +3044,7 @@ def test_dy797_the_query_identity_is_stable_and_is_not_the_identity_producers():
     assert corr.QUERY_SHA256 != identity.QUERY_SHA256
     assert corr.DATASET != identity.DATASET
     assert (
-        corr.READS == MIGRATION.COLUMNS
+        corr.READS == GRANTED_COLUMNS
     )  # what the projection reads is exactly what the role is granted
 
 
@@ -2660,7 +3187,7 @@ def test_dy797_the_capture_role_holds_select_on_exactly_the_migrations_columns()
         )
         membership = cursor.fetchone()
     readable = {(table, column) for table, column, select, _ in rows if select}
-    assert readable == {(t, c) for t, cols in MIGRATION.COLUMNS.items() for c in cols}
+    assert readable == {(t, c) for t, cols in GRANTED_COLUMNS.items() for c in cols}
     assert not any(write for *_, write in rows)
     assert whole_tables == 0 and sequences == 0
     assert attributes == (False, False, False, False, False, False, True)
@@ -2680,6 +3207,14 @@ def test_dy797_the_capture_role_holds_select_on_exactly_the_migrations_columns()
         ("applications_application", "display_name"),
         ("applications_application", "email"),
         ("workflow_pendingaction", "status"),
+        # dy7.9.12: the signing-link derivation reads digests' inputs, never the wording or the provider's own key.
+        ("correspondence_messagetemplateversion", "body_text"),
+        ("correspondence_messagetemplateversion", "body_html"),
+        ("correspondence_messagetemplateversion", "subject"),
+        ("correspondence_messagetemplateversion", "approved_by"),
+        ("agreements_agreementinstance", "external_key"),
+        ("agreements_agreementinstance", "issue_status"),
+        ("agreements_agreementtemplateversion", "pdf_sha256"),
     ):
         assert (table, column) not in readable
 
@@ -2734,17 +3269,23 @@ def test_dy797_the_columns_the_producer_reads_are_exactly_the_columns_the_migrat
         state="pending",
         expires_at=_now(),
     )
+    instance, _ = ready(cap)
     cap.write_batch(
         ask(
             cap,
             sources.QUESTION,
             input=str(message.send_ref),
             content=message.content_sha256,
-        )
+        ),
+        {
+            **ask(cap, "send_signing_link", **link_extra(instance)),
+            "scope": receipts.digest(["scope", "the signing link"]),
+            "action": cap.request["action"] + 1,
+        },
     )
     cap.write_listing()
     with CaptureQueriesContext(db_connection) as queries:
-        assert cap.run()["captured"] == 1
+        assert cap.run()["captured"] == 2
     referenced = set()
     statements = [q["sql"] for q in queries.captured_queries]
     assert statements, "the producer issued no query"
@@ -2764,7 +3305,7 @@ def test_dy797_the_columns_the_producer_reads_are_exactly_the_columns_the_migrat
         # A subquery or a self-join reads through an unquoted alias (T3.column, U0.column) the extraction cannot see.
         assert not re.search(r"\b[A-Z]\d+\b", bare), sql[:80]
         assert not re.search(r'\bAS\s+"?[A-Za-z]\d+', bare), sql[:80]
-    granted = {(t, c) for t, cols in MIGRATION.COLUMNS.items() for c in cols}
+    granted = {(t, c) for t, cols in GRANTED_COLUMNS.items() for c in cols}
     assert referenced == granted, referenced ^ granted
     assert {(t, c) for t, cols in corr.READS.items() for c in cols} == referenced
 
@@ -2786,7 +3327,7 @@ def test_dy797_every_table_and_column_the_producer_names_is_selected_not_assumed
             cap.run()
         for q in queries.captured_queries:
             referenced |= set(re.findall(r'"([a-z0-9_]+)"\."([a-z0-9_]+)"', q["sql"]))
-    granted = {(t, c) for t, cols in MIGRATION.COLUMNS.items() for c in cols}
+    granted = {(t, c) for t, cols in GRANTED_COLUMNS.items() for c in cols}
     assert referenced <= granted, referenced - granted
 
 
@@ -2835,7 +3376,9 @@ def test_dy797_provisioning_reads_back_the_capture_role_like_the_other_read_only
             admin.execute(f'ALTER ROLE "{name}" SET default_transaction_read_only = on')
 
 
-def test_dy797_migration_0013_grants_exactly_its_columns_and_reverses_cleanly(connect):
+def test_dy797_migrations_0013_and_0014_grant_exactly_their_columns_and_reverse_cleanly(
+    connect,
+):
     owner = connect("owner", autocommit=True)
 
     def readable():
@@ -2850,9 +3393,14 @@ def test_dy797_migration_0013_grants_exactly_its_columns_and_reverses_cleanly(co
             ).fetchall()
         }
 
-    granted = {(t, c) for t, cols in MIGRATION.COLUMNS.items() for c in cols}
+    granted = {(t, c) for t, cols in GRANTED_COLUMNS.items() for c in cols}
+    first = {(t, c) for t, cols in MIGRATION.COLUMNS.items() for c in cols}
+    assert not set(MIGRATION.COLUMNS) & set(MIGRATION_SIGNING.COLUMNS)
     assert readable() == granted
     try:
+        # 0014 reverses to exactly 0013's grants (the signing-link reads only), and 0013 to nothing.
+        manage_as_owner("migrate", "workflow", "0013", "--verbosity", "0")
+        assert readable() == first
         manage_as_owner("migrate", "workflow", "0012", "--verbosity", "0")
         assert readable() == set()
     finally:
@@ -2861,7 +3409,9 @@ def test_dy797_migration_0013_grants_exactly_its_columns_and_reverses_cleanly(co
 
 
 @pytest.mark.django_db
-def test_dy797_migration_0013_refuses_when_the_capture_role_is_missing(settings):
+def test_dy797_migrations_0013_and_0014_refuse_when_the_capture_role_is_missing(
+    settings,
+):
     settings.CATALYST_DB_ROLES = {
         **ROLES,
         "capture_correspondence": "catalyst_no_such_capture_role",
@@ -2872,6 +3422,8 @@ def test_dy797_migration_0013_refuses_when_the_capture_role_is_missing(settings)
 
     with pytest.raises(RuntimeError, match="does not exist"):
         MIGRATION.forward(None, Editor)
+    with pytest.raises(RuntimeError, match="does not exist"):
+        MIGRATION_SIGNING.forward(None, Editor)
 
 
 # --- process role, login and secrets ---------------------------------------------------------------------------------
@@ -3101,6 +3653,25 @@ def test_dy797_the_command_captures_for_the_batch_as_its_own_read_only_login(
     assert len(streams["sent"]) == 1 and [r["state"] for r in streams["filing"]] == [
         "failed"
     ]
+
+
+def test_dy7912_the_command_derives_the_signing_link_as_its_own_read_only_login(
+    committed, settings, tmp_path
+):
+    """The agreement and notice columns the derivation reads are granted to the login: a denied read would refuse the
+    request as not derivable."""
+    cap = committed
+    instance, _ = ready(cap)
+    request = ask(cap, "send_signing_link", **link_extra(instance))
+    cap.write_batch(request)
+    cap.write_listing()
+    out = StringIO()
+    _call(cap, settings, _command_conf(cap, tmp_path), out)
+    result = json.loads(out.getvalue())
+    assert (result["captured"], result["refused"], result["reasons"]) == (1, 0, {})
+    for clear_text in (cap.address, instance.envelope_id, "Synthetic Signer", "@"):
+        assert clear_text not in out.getvalue()
+    sources.qualify("correspondence", request, cap.captured()[1])
 
 
 def test_dy797_the_command_exits_non_zero_and_prints_codes_when_the_listing_is_missing(
@@ -3433,15 +4004,16 @@ def test_dy797_every_denial_list_in_the_guards_refuses_every_capture_role():
         assert capture <= set(denied)
 
 
-def test_dy797_the_readme_states_the_unit_the_supplier_contract_and_the_signing_link_hold():
+def test_dy797_the_readme_states_the_unit_the_supplier_contract_and_the_signing_origin_key():
     readme = " ".join((UNITS / "README.md").read_text().split())
     for phrase in (
         "catalyst-onboarding-capture@correspondence.service",
         "catalyst_capture_correspondence",
         "capture_correspondence_password",
         "sent_listing.json",
-        "workflow migration 0013",
-        "`send_signing_link` is not derived",
+        "workflow migrations 0013 and 0014",
+        "signing_base_url",
+        "signing_origin_unconfigured",
         "sent_max_age_seconds",
         "correspondence-projection-1",
         "catalyst-cust-correspondence",

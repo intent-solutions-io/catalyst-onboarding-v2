@@ -108,7 +108,7 @@ SERVING_LEAVES: dict[str, str] = {
     "erasure": "0011_retention_review_facts",
     "firstgen": "0002_protection",
     "provisioning": "0012_sealed_expiry_index",
-    "workflow": "0013_capture_correspondence_role_grants",
+    "workflow": "0014_capture_correspondence_signing_link_grants",
 }
 # Later migrations that contracting() flags but a reviewer found safe for the previous image, with the reason.
 EXPAND_SAFE: dict[str, str] = {

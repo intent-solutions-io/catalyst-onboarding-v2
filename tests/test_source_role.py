@@ -1023,12 +1023,12 @@ def test_dy792_estate_first_credential_under_source_grants(
 
 
 def test_dy792_estate_original_nda_under_source_grants(
-    otp, settings, monkeypatch, publisher_estate, source_grants
+    otp, settings, monkeypatch, publisher_estate, source_grants, tmp_path
 ):
     from tests import test_onboarding_outcomes as outcomes
 
     outcomes.test_original_nda_published_created_distributed_and_mailed_once(
-        otp, settings, monkeypatch, publisher_estate
+        otp, settings, monkeypatch, publisher_estate, tmp_path
     )
     _estate("original_nda", source_grants)
 

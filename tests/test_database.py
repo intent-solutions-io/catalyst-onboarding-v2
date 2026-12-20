@@ -229,6 +229,10 @@ APPROVED_MIGRATIONS = {
         "workflow",
         "0013_capture_correspondence_role_grants",
     ),  # dy7.9.7: the correspondence capture producer's SELECT-only role
+    (
+        "workflow",
+        "0014_capture_correspondence_signing_link_grants",
+    ),  # dy7.9.12: the same role's reads for the NDA signing-link derivation
     ("correspondence", "0029_agent_reply"),
     ("correspondence", "0030_address_change"),
     ("correspondence", "0031_mail_erasure_scope"),

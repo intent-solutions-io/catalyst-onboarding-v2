@@ -5,7 +5,7 @@ Apply the [material evidence requirements](009-DR-STND-developer-workflow-and-qu
 | Field | Value |
 |---|---|
 | Document | `141-OD-CHNG-commissioning-the-seven-onboarding-history-sources` |
-| Version | 0.2.0 (2026-12-20): step 8a covers the identity and correspondence capture producers (migrations `0012`, `0013`). 0.1.1 (2026-12-10): custodian identities renamed `catalyst-cust-<ext>` (the host limits user names to 32 characters and `catalyst-custodian-correspondence` is 33); the CPython 3.14.10 install for step 4 |
+| Version | 0.2.1 (2026-12-20): the correspondence producer derives the NDA signing link (bead `dy7.9.12`): migration `0014`, the `signing_base_url` configuration key, and the signing link is no longer recorded as an expected `not_derivable`. 0.2.0 (2026-12-20): step 8a covers the identity and correspondence capture producers (migrations `0012`, `0013`). 0.1.1 (2026-12-10): custodian identities renamed `catalyst-cust-<ext>` (the host limits user names to 32 characters and `catalyst-custodian-correspondence` is 33); the CPython 3.14.10 install for step 4 |
 | Status | **PROPOSED.** Ten host steps, in order, each with commands, verification and rollback. Writing this request authorizes nothing. Each step runs only under the recorded host authority for the release (`039` section 9); none sends a message, an agreement or a credential, and no step enables an automatic effect. |
 | Owner | Jeremy Longshore |
 | Beads | `dy7.21` (the per-role unit definitions and this request); related: `dy7.9.2` (the django_history source role), `dy7.10.1` (bounded source waits), `dy7.10.2` (the scheduled cycle), `dy7.11.8` (staff clearance through the worker) |
@@ -208,7 +208,7 @@ history, membership, mailbox, agreements) still follow step 8 until their produc
 needed for the release; commissioning the producers is a separate host change with its own authorization. Commission
 both producers together: the cycle script starts both, so a missing unit makes every cycle report failure.
 
-**Before the release that carries migrations `0012` and `0013`** (host and secret changes, each needing the owner's
+**Before the release that carries migrations `0012`, `0013` and `0014`** (host and secret changes, each needing the owner's
 go):
 
 1. Read-only: the serving pointer and the six existing roles, catalog facts only, as in step 2. Load the target
@@ -223,8 +223,9 @@ go):
    attribute, inherits nothing, is a member of nothing, defaults to read-only transactions, holds no table privilege
    yet, and is a different login from the other.
 6. Read-only, with the target image: `catalyst_release readback roles` shows both roles; the applied and known
-   migrations differ by exactly `workflow.0012_capture_identity_role_grants` and
-   `workflow.0013_capture_correspondence_role_grants` (check against the migrations between the serving commit and the
+   migrations differ by exactly `workflow.0012_capture_identity_role_grants`,
+   `workflow.0013_capture_correspondence_role_grants` and
+   `workflow.0014_capture_correspondence_signing_link_grants` (check against the migrations between the serving commit and the
    release commit; if others exist, list them too).
 
 The guard's preflight refuses `database_role_missing` before the fence if item 4 was skipped. Nothing is stopped, but
@@ -259,7 +260,12 @@ by both roles; the readback file says which). Build the release with `scripts/bu
   `workflow/onboarding_identity_capture.py` and `workflow/onboarding_correspondence_capture.py`. A supplier must
   refresh a 180-second input at least once per cycle. No supplier exists yet for any of the three inputs.
 - **Configuration.** `/etc/catalyst/onboarding-source/<source>-capture.json`, `root:catalyst-cust-<source>`, `0640`,
-  with the keys the README lists. Each publisher's own configuration must name the producer's dataset
+  with the keys the README lists. The correspondence file also carries `signing_base_url` (added by `dy7.9.12`): the
+  origin the agreement service signs at, the same value as the application's `CATALYST_AGREEMENT_SIGNING_BASE_URL`
+  (https, a host and nothing else). The producer digests it itself and compares it with the request's binding, and
+  never reads the application's settings for it. Without the key the producer still serves every other obligation and
+  refuses each NDA signing link (`signing_origin_unconfigured`), so that link is held; a key whose value differs from the
+  application's makes the link `binding_mismatch`, held. Each publisher's own configuration must name the producer's dataset
   (`identity-projection-1`, `correspondence-projection-1`) and the `query_sha256` the producer prints, or it refuses
   the pin. Refresh it whenever a release changes the producer's rules.
 - **Units.** Install the `catalyst-onboarding-capture@.service` template, both drop-ins, the launcher and an
@@ -294,7 +300,7 @@ for u in capture@identity capture@correspondence source@discover source@flask_hi
 done | tee "$ev/live-cycle.txt"; sha256sum "$ev/live-cycle.txt" | tee "$ev/live-cycle.sha256"
 ```
 
-**Verify (a).** `held` equal to `requested` is **not** a success, and neither is `Result=success` alone: a cycle that publishes nothing can look the same. For each role read `reasons` and compare it with the reasons recorded **in advance** for that role in step 8 (which custodian has supplied which pins). Record in advance that the correspondence source refuses `send_signing_link` as `not_derivable`: it is held, never cleared, until a derivation for it exists. Only these are acceptable, and only for the roles and obligations named in advance:
+**Verify (a).** `held` equal to `requested` is **not** a success, and neither is `Result=success` alone: a cycle that publishes nothing can look the same. For each role read `reasons` and compare it with the reasons recorded **in advance** for that role in step 8 (which custodian has supplied which pins). Record in advance, for the correspondence source, which `send_signing_link` refusals are expected: with the producer configured (`signing_base_url`) an NDA's first signing link is derived from the agreement and notice records and qualifies only while its wording is approved and not synthetic and no earlier link, credential or welcome exists; any other agreement kind is refused `not_derivable`, and a missing key is refused `signing_origin_unconfigured`, each held, never cleared. Only these are acceptable, and only for the roles and obligations named in advance:
 
 | Reason | Means | Acceptable |
 |---|---|---|
