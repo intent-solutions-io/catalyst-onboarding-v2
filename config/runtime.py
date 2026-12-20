@@ -65,12 +65,14 @@ def role_problems(cursor, kind: str, roles) -> list[str]:
     if is_superuser:
         problems.append(f"connects as superuser {user!r}")
     if kind in ENFORCED_KINDS:
+        # A later `capture_<dataset>` kind is named from its own key, so adding one needs no edit here.
         name = {
             "source": "the source role",
-            "capture_identity": "the identity capture role",
             "fetcher": "the fetcher role",
             "app": "the application role",
-        }[expected_key]
+        }.get(expected_key) or (
+            f"the {expected_key.removeprefix('capture_').replace('_', ' ')} capture role"
+        )
         if user != roles[expected_key]:
             problems.append(
                 f"{kind} process connects as {user!r}, not {name} {roles[expected_key]!r}"

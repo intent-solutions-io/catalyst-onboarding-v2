@@ -12,7 +12,12 @@ connection at once: config.runtime refuses it unless it is exactly the SELECT-on
 the source login. Its derivation runs in one REPEATABLE READ, READ ONLY snapshot. Its only writes are its own files.
 
 Output is one JSON line of counts and fixed codes. The command exits non-zero when any request was refused, so a cycle
-that produced nothing is never read as a success.
+that produced nothing is never read as a success. It also exits non-zero, after withdrawing every pin it can, when the
+pass cannot run at all (an unreadable configuration or batch, a database that cannot be reached); it withdraws nothing
+only when another producer holds the directory.
+
+Its timeouts fit inside the unit's own 20 seconds (deploy/production/catalyst-onboarding-capture@.service): five seconds
+to connect, and three to run any one statement or wait for any one lock.
 """
 
 import json
@@ -23,7 +28,8 @@ from pathlib import Path
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from django.core.management.base import BaseCommand, CommandError
-from django.db import DatabaseError, connection, connections, transaction
+from django.db import Error as DatabaseFault
+from django.db import connection, connections, transaction
 
 from config import guards, runtime
 from workflow import onboarding_capture as capture
@@ -31,6 +37,9 @@ from workflow import onboarding_identity_capture as identity
 from workflow import onboarding_sources as sources
 
 logger = logging.getLogger(__name__)
+CONNECT_TIMEOUT_SECONDS = 5
+STATEMENT_TIMEOUT_MS = 3000
+LOCK_TIMEOUT_MS = 2000
 # One deriver per dataset. A later producer registers its own deriver, its own role key and its own kind here.
 DERIVERS = {"identity": identity.DERIVER}
 
@@ -48,6 +57,9 @@ def declare_capture(dataset):
         raise CommandError(
             "the capture producer refuses to start: " + "; ".join(problems)
         )
+    connection.settings_dict.setdefault("OPTIONS", {})["connect_timeout"] = (
+        CONNECT_TIMEOUT_SECONDS
+    )
     try:
         connection.ensure_connection()
     except ImproperlyConfigured as exc:
@@ -62,7 +74,14 @@ class Command(BaseCommand):
         parser.add_argument("--config", type=Path, required=True)
 
     def handle(self, dataset, config, **options):
-        declare_capture(dataset)
+        conf = None
+        try:
+            declare_capture(dataset)
+        except DatabaseFault as exc:
+            # The database could not be reached: nothing new can be attested, so no old attestation stays.
+            self._withdraw(config)
+            logger.warning("capture %s refused: %s", dataset, type(exc).__name__)
+            raise CommandError("capture database unavailable") from None
         try:
             conf = sources.read_config(config)
             with transaction.atomic():
@@ -70,20 +89,37 @@ class Command(BaseCommand):
                     cursor.execute(
                         "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
                     )
+                    cursor.execute(
+                        "SELECT set_config('statement_timeout', %s, true),"
+                        " set_config('lock_timeout', %s, true)",
+                        [str(STATEMENT_TIMEOUT_MS), str(LOCK_TIMEOUT_MS)],
+                    )
                     cursor.execute("SELECT transaction_timestamp()")
                 result = capture.run(DERIVERS[dataset], conf)
+        except capture.Busy:
+            logger.warning("capture %s refused: Busy", dataset)
+            raise CommandError("another producer holds the capture directory") from None
         except (
             OSError,
             ValueError,
             KeyError,
             TypeError,
             RecursionError,
-            DatabaseError,
+            DatabaseFault,
         ) as exc:
-            # Fail closed: no request was pinned by this pass beyond what `run` itself wrote. The cause is a fixed
-            # class name, never a value, a path or a person.
+            # Fail closed: `run` has withdrawn every pin it could; this covers a failure before or after it. The cause
+            # is a fixed class name, never a value, a path or a person.
+            if conf is not None:
+                capture.withdraw_everything(conf)
             logger.warning("capture %s refused: %s", dataset, type(exc).__name__)
             raise CommandError("capture configuration or batch unavailable") from None
         self.stdout.write(json.dumps(result, sort_keys=True))
         if result["refused"]:
             raise CommandError("one or more scopes were refused")
+
+    @staticmethod
+    def _withdraw(config):
+        try:
+            capture.withdraw_everything(sources.read_config(config))
+        except Exception:
+            pass

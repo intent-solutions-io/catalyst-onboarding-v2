@@ -17,8 +17,15 @@ What the kit guarantees, whatever the deriver:
   capture that is not there.
 - No pin on any refusal. A refusal (a missing, stale or malformed input, an identity digest that differs from the
   request's, an unreadable capture, an unwritable directory) writes no pin for that request and withdraws any pin an
-  earlier run left for the same scope, so an earlier positive never outlives the evidence that now fails. Nothing is
-  ever resolved here: a deriver that finds a conflict captures it truthfully and the publisher (`qualify`) holds it.
+  earlier run left for the same scope, so an earlier positive never outlives the evidence that now fails. The same holds
+  for a failure that aborts the whole run (an expired batch, a configuration fault, a deriver that raises, a database
+  that cannot be reached): every pin in the directory is withdrawn, best effort, before the run ends non-zero. A run that
+  completes also withdraws the pins of scopes that are no longer in the batch. The one exception is a run that cannot
+  take the directory's lock: another producer is running and its pins are its own. Nothing is ever resolved here: a
+  deriver that finds a conflict captures it truthfully and the publisher (`qualify`) holds it.
+- The supplier of the inputs is another identity from the producer (`inputs_uid`): it can mislead a deriver but cannot
+  write a pin, and the producer cannot write its own inputs.
+- Housekeeping, bounded: an orphaned temporary file, and a capture no pin names, older than a day are removed.
 - A pin's life never exceeds what `observe` enforces (900 seconds from `observed_at`; this kit uses 180, the
   Django-history observation's own), the batch's own expiry, or the life the deriver reports for its least durable
   input.
@@ -34,6 +41,7 @@ import fcntl
 import hashlib
 import json
 import os
+import stat
 import time
 
 from . import onboarding_receipts as receipts
@@ -42,6 +50,10 @@ from . import onboarding_sources as sources
 LIFE = 180  # a pin's own life, seconds; `observe` allows up to 900 and this is the Django-history observation's life
 CAPTURE_LIMIT = 262144  # the most `observe` reads of one capture
 INPUT_LIMIT = 8 * 1024 * 1024
+HOUSEKEEPING_AGE = (
+    24 * 3600
+)  # an orphaned temporary file or an unnamed capture is removed once this old
+HOUSEKEEPING_BOUND = 256  # entries looked at per directory per run
 # The closed set of reasons a request may be refused with. Counts are reported by these names, never by value.
 CODES = frozenset(
     {
@@ -52,6 +64,7 @@ CODES = frozenset(
         "input_stale",
         "subject_unknown",
         "subject_erased",
+        "subject_key_invalid",
         "identity_mismatch",
         "not_derivable",
         "capture_too_large",
@@ -71,6 +84,10 @@ class Refusal(ValueError):
         self.code = code
 
 
+class Busy(ValueError):
+    """Another producer holds the capture directory. Its pins are its own: nothing is withdrawn for this refusal."""
+
+
 class Derived(dict):
     """One request's derivation: `identities` (the digest the pin binds; the kit requires it to equal the request's),
     `streams` (every stream name of the source, each a list), and optionally `capture_extra` and `pin_extra` (extra
@@ -86,13 +103,14 @@ def encode(value):
 def read_input(config, name, *, limit=INPUT_LIMIT):
     """One custodian-supplied input document, parsed, from the protected `inputs` directory.
 
-    The file and its directory must be owned by the capture uid with no group-write or other bits and one link, exactly
-    as the publisher requires of a pin. Missing is `input_missing`; unreadable or untrusted (a link, another owner, a
-    wide mode, too large) is `input_untrusted`; not JSON, or JSON with a repeated field, is `input_malformed`.
+    The file and its directory must be owned by the supplier (`inputs_uid`, never the producer) with no group-write or
+    other bits and one link, as the publisher requires of a pin. Missing is `input_missing`; unreadable or untrusted (a
+    link, another owner, a wide mode, too large) is `input_untrusted`; not JSON, or JSON with a repeated field, is
+    `input_malformed`.
     """
     try:
         raw = sources.read_protected(
-            config["inputs"], name, limit, config["capture_uid"]
+            config["inputs"], name, limit, config["inputs_uid"]
         )
     except FileNotFoundError:
         raise Refusal("input_missing") from None
@@ -114,26 +132,121 @@ def require_fresh(observed_at, now, max_age):
 
 def _check_config(deriver, config):
     sources.require(isinstance(config, dict))
-    uid = config["capture_uid"]
+    uid, supplier, publisher = (
+        config["capture_uid"],
+        config["inputs_uid"],
+        config["publisher_uid"],
+    )
     # The publisher refuses an authority equal to its own uid; the producer is the opposite: it IS the capture uid.
-    sources.require(type(uid) is int and uid > 0 and uid == os.geteuid())
+    sources.require(all(type(u) is int and u > 0 for u in (uid, supplier, publisher)))
+    sources.require(uid == os.geteuid())
+    # Three identities, three roles: the supplier of the inputs is neither the producer nor the publisher.
+    sources.require(len({uid, supplier, publisher}) == 3)
     sources.require(config["dataset"] == deriver.dataset)
     sources.require(sources.hex_digest(deriver.query_sha256))
     for key in ("pins", "captures", "inputs", "batch_directory"):
         sources.require(config.get(key) not in (None, ""))
-    # A distinct directory for each role: a capture and a pin never share one, and an input is never writable here.
-    paths = [os.fspath(config[k]) for k in ("pins", "captures", "inputs")]
+    # A distinct directory for each role, compared as they resolve: a capture and a pin never share one, and an input
+    # is never writable here.
+    paths = [
+        os.path.realpath(os.fspath(config[k])) for k in ("pins", "captures", "inputs")
+    ]
     sources.require(len(set(paths)) == 3)
+    check = getattr(deriver, "check_config", None)
+    if check is not None:
+        check(config)
+
+
+def _pins_named(pins, keep=frozenset()):
+    """The pin files in the directory (by their exact name pattern) whose scope is not in `keep`."""
+    return [
+        name
+        for name in os.listdir(pins)
+        if receipts.RECEIPT_NAME.fullmatch(name) and name[: -len(".json")] not in keep
+    ]
+
+
+def _withdraw_pins(pins, keep=frozenset()):
+    """Remove every pin whose scope is not in `keep`. Best effort by design: a pin that cannot be removed still ends
+    with its own life (at most `LIFE` seconds), and the refusal that asked for this is reported either way."""
+    try:
+        names = _pins_named(pins, keep)
+    except OSError:
+        return
+    for name in names:
+        try:
+            os.unlink(name, dir_fd=pins)
+        except OSError:
+            pass
+    try:
+        os.fsync(pins)
+    except OSError:
+        pass
+
+
+def withdraw_everything(config):
+    """Withdraw every pin of a configured producer, whatever went wrong. Never raises: it runs while a failure is
+    already being reported."""
+    try:
+        with receipts.open_directory(config["pins"], uid=config["capture_uid"]) as pins:
+            _withdraw_pins(pins)
+    except Exception:
+        pass
 
 
 def _withdraw(pins, scope):
-    """Remove the pin an earlier run left for this scope. Best effort by design: a pin that cannot be removed still
-    ends with its own life (at most `LIFE` seconds), and the refusal is counted either way."""
+    """Remove the pin an earlier run left for this scope."""
     try:
         os.unlink(scope + ".json", dir_fd=pins)
         os.fsync(pins)
     except OSError:
         pass
+
+
+def _old(directory, name, now):
+    """Whether a regular file of this name is older than the housekeeping age (never follows a link)."""
+    meta = os.stat(name, dir_fd=directory, follow_symlinks=False)
+    return stat.S_ISREG(meta.st_mode) and now - meta.st_mtime > HOUSEKEEPING_AGE
+
+
+def _housekeeping(pins, captures, now, uid):
+    """Remove, bounded and by exact name pattern only, what a crash or a refusal left behind: orphaned temporary files,
+    and captures no pin names, once they are a day old. If any pin cannot be read, no capture is judged unnamed."""
+    named = set()
+    readable = True
+    try:
+        pin_names = sorted(_pins_named(pins))
+        readable = (
+            len(pin_names) <= HOUSEKEEPING_BOUND
+        )  # a fuller directory is not judged in one run
+        for name in pin_names[:HOUSEKEEPING_BOUND]:
+            try:
+                pin = sources._json(receipts._read_file(pins, name, 8192, uid))
+                named.add(pin["capture_sha256"])
+            except OSError, ValueError, KeyError, TypeError, RecursionError:
+                readable = False
+    except OSError:
+        readable = False
+    for directory, pattern in ((pins, None), (captures, receipts.RECEIPT_NAME)):
+        try:
+            names = sorted(os.listdir(directory))[: 4 * HOUSEKEEPING_BOUND]
+        except OSError:
+            continue
+        for name in names:
+            orphan = receipts.TEMPORARY_NAME.fullmatch(name) is not None
+            unnamed = (
+                pattern is not None
+                and readable
+                and pattern.fullmatch(name) is not None
+                and name[: -len(".json")] not in named
+            )
+            if not (orphan or unnamed):
+                continue
+            try:
+                if _old(directory, name, now):
+                    os.unlink(name, dir_fd=directory)
+            except OSError:
+                pass
 
 
 def capture_one(deriver, config, batch, request, state, now, *, pins, captures):
@@ -196,7 +309,20 @@ def capture_one(deriver, config, batch, request, state, now, *, pins, captures):
 
 
 def run(deriver, config, *, now=None):
-    """One producer pass over the current discovery batch. Returns counts and codes only; never a value."""
+    """One producer pass over the current discovery batch. Returns counts and codes only; never a value.
+
+    A failure that aborts the pass withdraws every pin (best effort) and is raised; a pass that cannot take the lock
+    raises `Busy` and touches nothing."""
+    try:
+        return _run(deriver, config, now)
+    except Busy:
+        raise
+    except Exception:
+        withdraw_everything(config)
+        raise
+
+
+def _run(deriver, config, now):
     _check_config(deriver, config)
     batch = sources.load_batch(config)
     now = int(time.time()) if now is None else now
@@ -210,7 +336,9 @@ def run(deriver, config, *, now=None):
         try:
             fcntl.flock(pins, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise ValueError("another producer holds the capture directory") from None
+            raise Busy("another producer holds the capture directory") from None
+        # A pin for a scope the current batch does not name is not this pass's evidence.
+        _withdraw_pins(pins, {request["scope"] for request in batch["requests"]})
         try:
             state, failure = deriver.prepare(config, now), None
         except Refusal as exc:
@@ -239,6 +367,7 @@ def run(deriver, config, *, now=None):
                     code = "not_derivable"
                 refused[code] = refused.get(code, 0) + 1
                 _withdraw(pins, request["scope"])
+        _housekeeping(pins, captures, now, uid)
     return {
         "role": "capture",
         "source": deriver.source,

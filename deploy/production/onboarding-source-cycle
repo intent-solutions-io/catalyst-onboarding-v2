@@ -4,7 +4,8 @@ set -eu
 systemctl start catalyst-onboarding-source@discover.service
 status=0
 # dy7.9.3: the identity source's own producer writes its capture and pin for this batch before any publisher reads them.
-# A refusal there leaves no pin, so the identity publisher holds the obligation; it never stops the cycle.
+# A producer failure does not stop the other units: a refusal leaves no pin, so the identity publisher holds the
+# obligation and the assembler still runs, and the cycle as a whole still reports failure.
 systemctl start catalyst-onboarding-capture@identity.service || status=1
 for role in flask_history django_history identity membership mailbox agreements correspondence
 do

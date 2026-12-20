@@ -170,7 +170,12 @@ elif args[0] == "compose":
         elif what == "readback":
             section = rest[rest.index("readback") + 1]
             served = host / f"readback-{section}.serving.json"
-            show(served.name if rest[0] == "exec" and served.exists() else f"readback-{section}.json")
+            before = host / f"readback-{section}.preflight.json"  # what the database says before the first migration
+            migrated = "predeploy" in Path(os.environ["EVENTS"]).read_text().split()
+            if rest[0] == "exec" and served.exists():
+                show(served.name)
+            else:
+                show(before.name if before.exists() and not migrated else f"readback-{section}.json")
         else:
             sys.exit(73)
     else:
@@ -486,11 +491,22 @@ fi
                 },
             },
         })  # fmt: skip
+        existing = {k: {"exists": True, "rolsuper": False, "rolcreaterole": False, "rolcreatedb": False,
+                        "rolbypassrls": False, "rolreplication": False} for k in ROLES}  # fmt: skip
         self.write_json("readback-roles.json", {
-            "roles": {k: {"exists": True, "rolsuper": False, "rolcreaterole": False, "rolcreatedb": False,
-                          "rolbypassrls": False, "rolreplication": False} for k in ROLES},
+            "roles": existing,
             "contract": {k: True for k in CONTRACT},
             "source": {"readable_tables": 12, "writable_tables": 0, "schema_create": False},
+            "capture_identity": {"readable_tables": 3, "writable_tables": 0, "schema_create": False},
+            "member_of": {}, "current_user_is_app": True,
+        })  # fmt: skip
+        # The same readback before the first migration (the old schema): every role exists, and the grants that only the
+        # migration creates are not there yet. The preflight asks only for existence, so none of this may refuse it.
+        self.write_json("readback-roles.preflight.json", {
+            "roles": json.loads(json.dumps(existing)),
+            "contract": {k: False for k in CONTRACT},
+            "source": {"readable_tables": 0, "writable_tables": 0, "schema_create": False},
+            "capture_identity": {"readable_tables": 0, "writable_tables": 0, "schema_create": False},
             "member_of": {}, "current_user_is_app": True,
         })  # fmt: skip
         self.write_json("readback-custody.json", {
@@ -1157,6 +1173,30 @@ FAULTS = {
             "readback-roles.json", lambda r: r["source"].update(writable_tables=1)
         ),
     ),
+    "capture_role_writable": Fault(
+        "migrate",
+        "capture_role_grants_differ",
+        _readback(
+            "readback-roles.json",
+            lambda r: r["capture_identity"].update(writable_tables=1),
+        ),
+    ),
+    "capture_role_can_create": Fault(
+        "migrate",
+        "capture_role_grants_differ",
+        _readback(
+            "readback-roles.json",
+            lambda r: r["capture_identity"].update(schema_create=True),
+        ),
+    ),
+    "capture_role_has_no_grants": Fault(
+        "migrate",
+        "capture_role_grants_differ",
+        _readback(
+            "readback-roles.json",
+            lambda r: r["capture_identity"].update(readable_tables=0),
+        ),
+    ),
     "role_attribute": Fault(
         "migrate",
         "database_role_has_an_elevated_attribute",
@@ -1169,6 +1209,24 @@ FAULTS = {
         "database_role_missing",
         _readback(
             "readback-roles.json", lambda r: r["roles"]["source"].update(exists=False)
+        ),
+    ),
+    # preflight (dy7.9.3 review): a role the target image declares and the database lacks is refused before anything is
+    # stopped, not by the migration after the fence
+    "database_role_missing_before_the_fence": Fault(
+        "preflight",
+        "database_role_missing",
+        _readback(
+            "readback-roles.preflight.json",
+            lambda r: r["roles"]["capture_identity"].update(exists=False),
+        ),
+    ),
+    "database_role_undeclared_before_the_fence": Fault(
+        "preflight",
+        "database_role_missing",
+        _readback(
+            "readback-roles.preflight.json",
+            lambda r: r["roles"].pop("capture_identity"),
         ),
     ),
     "database_role_inherits": Fault(

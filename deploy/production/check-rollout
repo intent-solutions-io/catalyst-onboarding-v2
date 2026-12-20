@@ -122,6 +122,7 @@ case "$stage" in
     python3 -I "$CATALYST_ROLLOUT_ADAPTERS/health_receipts.py" drill "$CATALYST_DRILL_RECEIPTS" && echo 1 > "$obs/drill_ok" || echo 0 > "$obs/drill_ok"
     readback_run fence
     readback_run publication
+    readback_run roles  # existence only is judged here: the grants that follow the migration are judged after it
     ;;
   fenced)
     observe_fence
@@ -183,6 +184,8 @@ JOURNAL_ID = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 LABEL = re.compile(r"[a-z_]+(\.[a-z_]+)?")
 ROLE_FLAGS = ("rolsuper", "rolcreaterole", "rolcreatedb", "rolbypassrls", "rolreplication")
 ROLE_KEYS = {"owner", "app", "retention", "backup", "fetcher", "source", "capture_identity"}
+# The roles that only read, by column grant, and the refusal code for each one whose grants differ after migrate.
+READ_ONLY_ROLES = {"source": "source_role_grants_differ", "capture_identity": "capture_role_grants_differ"}
 CONTRACT = {
     "app_not_owner_member", "app_not_retention_member", "app_no_schema_create", "retention_reads_review_facts",
     "app_cannot_read_review_facts", "retention_cannot_update_review_facts", "app_reads_erasure_scope",
@@ -248,6 +251,13 @@ def text(name):
 
 def number(value):
     return type(value) is int and value >= 0
+
+
+def roles_exist(roles):
+    """Every database role the target image declares exists (and it declares exactly the ones this release knows)."""
+    found = roles.get("roles", {})
+    return isinstance(found, dict) and set(found) == ROLE_KEYS and all(
+        isinstance(v, dict) and v.get("exists") is True for v in found.values())
 
 
 def parse_time(value):
@@ -641,6 +651,10 @@ if stage == "preflight":
         bad("compose_definition_differs")
     judge_fence(ev, load("readback-fence.json"))
     judge_publication(ev, load("config.json"), load("readback-publication.json"))
+    # Before anything is stopped: a role the target image declares that the database does not have would fail its own
+    # migration after the fence (services stopped, estate HOLD). Only existence is asked; grants exist only after migrate.
+    if not roles_exist(load("readback-roles.json")):
+        bad("database_role_missing")
     if not problems:
         if exception_to_record:
             record_exception_use(*exception_to_record)
@@ -691,7 +705,7 @@ elif stage == "fenced":
 elif stage == "migrated":
     roles = load("readback-roles.json")
     found = roles.get("roles", {})
-    if set(found) != ROLE_KEYS or not all(isinstance(v, dict) and v.get("exists") is True for v in found.values()):
+    if not roles_exist(roles):
         bad("database_role_missing")
     else:
         for key, value in found.items():
@@ -704,10 +718,11 @@ elif stage == "migrated":
             bad("runtime_or_retention_grants_differ")
         if roles.get("current_user_is_app") is not True:
             bad("readback_not_run_as_the_runtime_role")
-        source = roles.get("source", {})
-        if not (number(source.get("readable_tables")) and source["readable_tables"] > 0
-                and source.get("writable_tables") == 0 and source.get("schema_create") is False):
-            bad("source_role_grants_differ")
+        for key, code in READ_ONLY_ROLES.items():
+            grants = roles.get(key, {})
+            if not (number(grants.get("readable_tables")) and grants["readable_tables"] > 0
+                    and grants.get("writable_tables") == 0 and grants.get("schema_create") is False):
+                bad(code)
     custody = load("readback-custody.json")
     allow = set(ev.get("anomaly_allow_list") if isinstance(ev.get("anomaly_allow_list"), list) else [])
     if not isinstance(custody.get("anomalies"), list) or set(custody["anomalies"]) - allow:

@@ -19,23 +19,40 @@ What `onboarding_sources.qualify` requires of the identity capture, and so what 
   every address that has been superseded. `qualify` accepts none, so any one of them holds the obligation for review.
 
 Inputs (the two custodian documents are required; with either absent, stale or malformed the producer refuses and
-writes no pin). Both live in `config["inputs"]`, owned by the capture uid like a pin. An address is always its digest,
-`receipts.digest(applications.identity.email_key(address))` (the SHA-256 of the key's JSON string), never the address.
+writes no pin). Both live in `config["inputs"]`, owned by the supplier (`config["inputs_uid"]`), a third identity beside
+the producer and the publisher: the supplier can mislead this deriver but cannot write a pin, and the producer cannot
+write its own inputs. An address is always its digest, `address_digest(address)`, which is
+`receipts.digest(applications.identity.email_key(address))` (the SHA-256 of the JSON string of the identity key), never
+the address. So that a custodian proves it digests addresses the way this producer compares them (NFKC, case folding,
+IDNA, as `email_key` does), each document carries a `canary`: the digest of one fixed synthetic address,
+
+    CANARY_ADDRESS = "Ｃanary.Ünï+ß@Exämple.TEST"   (a fullwidth capital, mixed case, a sharp s, an IDN domain)
+    key            = "canary.ünï+ss@xn--exmple-cua.test"
+    CANARY_DIGEST  = 056bbdd6740c022808d31f7cc23010b530eb220f39beded5e000ffa48096cac7
+
+which the producer recomputes. A document whose canary differs was digested another way, and is refused (`input_malformed`).
 
 `firstgen_addresses.json` (the archive custodian's complete listing, at most `FIRSTGEN_MAX_AGE` seconds old):
     {"version": 1, "kind": "firstgen_addresses", "retirement_receipt": <64 hex, the same value as the flask_history
-     source's>, "observed_at": <unix seconds>, "complete": true, "count": <n>,
+     source's>, "canary": <CANARY_DIGEST>, "observed_at": <unix seconds>, "complete": true, "count": <n>,
      "records": [{"subject": <64 hex, opaque and stable per person>, "original": <64 hex>, "confirmed": <64 hex or "">}]}
 
 `provider_proof.json` (the provider custodian's complete listing of the company mailboxes and forwarders as of
 `observed_at`, at most `PROVIDER_MAX_AGE` seconds old; a pin never outlives it):
-    {"version": 1, "kind": "provider_proof", "observed_at": <unix seconds>, "complete": true,
+    {"version": 1, "kind": "provider_proof", "canary": <CANARY_DIGEST>, "observed_at": <unix seconds>, "complete": true,
      "counts": {"mailboxes": <n>, "forwarders": <n>}, "mailboxes": [<64 hex>...], "forwarders": [<64 hex>...]}
 
 The V2 projection reads exactly the columns in `READS` (workflow migration 0012 grants the producer's role exactly
 those): the case's key, public reference and verification time; the application and address of each answered challenge;
 the address and state of each address change; and the public references of other applications on the same key. It reads
 no name, no address as typed, no stage and no submitted value, and it writes nothing.
+
+Another case's address change to this case's address is a competing claim only while it is `pending` or `confirmed`: a
+terminal `conflict` change (denied, expired) on another case no longer holds this one (owner decision recorded on the
+bead, 2026-12-20; `RULES` 2). A case's own `conflict` change still holds that case.
+
+Configuration may only tighten the freshness bounds: `firstgen_max_age_seconds` and `provider_max_age_seconds` must be
+integers above zero and no larger than the defaults.
 """
 
 import logging
@@ -80,7 +97,7 @@ READS = {
     "correspondence_addresschange": ("application_id", "new_address", "state"),
 }
 # Bumped whenever a rule below changes what a capture says, so a pin from before the change is never accepted after it.
-RULES = 1
+RULES = 2
 QUERY_SHA256 = receipts.digest({"dataset": DATASET, "reads": READS, "rules": RULES})
 PENDING, CONFIRMED, UNPROVEN = (
     "pending_first_challenge",
@@ -103,11 +120,23 @@ ALIAS_KINDS = {"v2_confirmed_change", "firstgen_original", "firstgen_confirmed"}
 REVOCATION_KINDS = {"v2_superseded_address", "firstgen_superseded"}
 
 
+CANARY_ADDRESS = "Ｃanary.Ünï+ß@Exämple.TEST"
+
+
+def address_digest(address):
+    """The digest of one address as this producer compares it: the identity key's, never the address. Pure; raises
+    ValueError for anything that is not an address. A custodian's files must carry exactly this."""
+    return receipts.digest(email_key(address))
+
+
+CANARY_DIGEST = address_digest(CANARY_ADDRESS)
+
+
 def _address(value):
     """The digest of one address's identity key; an address that has no key is digested as typed, never dropped, so a
     malformed claim still appears as a claim."""
     try:
-        return receipts.digest(email_key(value))
+        return address_digest(value)
     except ValueError, AttributeError:
         return receipts.digest(["unkeyed", str(value)])
 
@@ -132,6 +161,7 @@ def _firstgen(config, now):
                 "version",
                 "kind",
                 "retirement_receipt",
+                "canary",
                 "observed_at",
                 "complete",
                 "count",
@@ -139,6 +169,7 @@ def _firstgen(config, now):
             }
             and doc["version"] == 1
             and doc["kind"] == "firstgen_addresses"
+            and doc["canary"] == CANARY_DIGEST
             and doc["complete"] is True
             and sources.hex_digest(doc["retirement_receipt"])
             and doc["retirement_receipt"] == config["retirement_receipt"]
@@ -165,7 +196,7 @@ def _firstgen(config, now):
     require_fresh(
         doc["observed_at"],
         now,
-        config.get("firstgen_max_age_seconds", FIRSTGEN_MAX_AGE),
+        _limit(config, "firstgen_max_age_seconds", FIRSTGEN_MAX_AGE),
     )
     return by_address
 
@@ -179,6 +210,7 @@ def _provider(config, now):
             == {
                 "version",
                 "kind",
+                "canary",
                 "observed_at",
                 "complete",
                 "counts",
@@ -187,6 +219,7 @@ def _provider(config, now):
             }
             and doc["version"] == 1
             and doc["kind"] == "provider_proof"
+            and doc["canary"] == CANARY_DIGEST
             and doc["complete"] is True
             and isinstance(doc["counts"], dict)
             and set(doc["counts"]) == {"mailboxes", "forwarders"}
@@ -199,9 +232,16 @@ def _provider(config, now):
         )
     except ValueError:
         raise Refusal("input_malformed") from None
-    max_age = config.get("provider_max_age_seconds", PROVIDER_MAX_AGE)
+    max_age = _limit(config, "provider_max_age_seconds", PROVIDER_MAX_AGE)
     require_fresh(doc["observed_at"], now, max_age)
     return set(mailboxes), set(forwarders), doc["observed_at"] + max_age
+
+
+def _limit(config, name, default):
+    """A freshness bound: the default, or a configured one that can only tighten it."""
+    value = config.get(name, default)
+    sources.require(type(value) is int and 0 < value <= default)
+    return value
 
 
 def _record(case, kind, address="", ref=""):
@@ -217,6 +257,11 @@ class IdentityDeriver:
     source = "identity"
     dataset = DATASET
     query_sha256 = QUERY_SHA256
+
+    def check_config(self, config):
+        """The bounds are checked with the rest of the configuration, before anything is read."""
+        _limit(config, "firstgen_max_age_seconds", FIRSTGEN_MAX_AGE)
+        _limit(config, "provider_max_age_seconds", PROVIDER_MAX_AGE)
 
     def prepare(self, config, now):
         """Both custodian documents, checked once. Either one failing refuses every request of the pass."""
@@ -255,9 +300,17 @@ class IdentityDeriver:
         if app is None:
             raise Refusal("subject_unknown")
         key = app["email_key"]
+        if key.startswith("erased:"):
+            raise Refusal(
+                "subject_erased"
+            )  # an erased subject's tombstone key (erasure.catalog)
         if "@" not in key:
-            raise Refusal("subject_erased")  # an erased subject's tombstone key
-        mine = receipts.digest(key)
+            raise Refusal(
+                "subject_key_invalid"
+            )  # neither an address key nor a tombstone: a corrupt row
+        mine = _address(
+            key
+        )  # the digest a custodian computes for this address; the key is already normalized
         # The very digest the guard binds into the scope: the sorted alias set of the case's one intake key.
         identities = receipts.digest(sorted({key}))
         if identities != request["identities"]:
@@ -304,8 +357,12 @@ class IdentityDeriver:
             conflicts.append(
                 _record(case, "shared_address", mine, receipts.digest(str(other)))
             )
+        # Only a claim still in play competes: a terminal `conflict` change of another case (denied, expired) does not.
         for other in (
-            AddressChange.objects.filter(new_address__iexact=key)
+            AddressChange.objects.filter(
+                new_address__iexact=key,
+                state__in=[AddressChange.State.PENDING, AddressChange.State.CONFIRMED],
+            )
             .exclude(application_id=app["id"])
             .values_list("application_id", flat=True)
         ):

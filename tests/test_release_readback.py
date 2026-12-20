@@ -869,10 +869,15 @@ def test_dy7161_roles_reports_the_effective_matrix_including_the_source_role(set
     assert all(value["exists"] for value in data["roles"].values())
     assert data["current_user_is_app"] is True
     assert data["contract"] and all(data["contract"].values()), data["contract"]
-    assert data["source"]["readable_tables"] > 0
+    # The read-only roles (source, and the identity capture producer's own) are read back by the same facts.
+    assert set(readback.READ_ONLY_ROLE_KEYS) == {"source", "capture_identity"}
+    for key in readback.READ_ONLY_ROLE_KEYS:
+        assert data[key]["readable_tables"] > 0, key
+        assert data[key]["writable_tables"] == 0 and data[key]["schema_create"] is False
+    # The capture role reads only the three tables its projection names; the source role reads more of them.
+    assert data["capture_identity"]["readable_tables"] == 3
     assert (
-        data["source"]["writable_tables"] == 0
-        and data["source"]["schema_create"] is False
+        data["source"]["readable_tables"] > data["capture_identity"]["readable_tables"]
     )
     assert not any(data["roles"][key][flag] for key in ("app", "retention", "backup", "fetcher", "source", "capture_identity")
                    for flag in readback.ROLE_FLAGS)  # fmt: skip
@@ -885,6 +890,7 @@ def test_dy7161_roles_reports_the_effective_matrix_including_the_source_role(set
 
 @pytest.mark.django_db
 def test_dy7161_roles_reports_a_missing_role_and_asks_no_grants_of_it(settings):
+    declared = dict(settings.CATALYST_DB_ROLES)
     settings.CATALYST_DB_ROLES = {
         **settings.CATALYST_DB_ROLES,
         "source": "catalyst_source_absent",
@@ -892,6 +898,19 @@ def test_dy7161_roles_reports_a_missing_role_and_asks_no_grants_of_it(settings):
     data, _ = facts("roles")
     assert data["roles"]["source"]["exists"] is False
     assert data["contract"] == {} and data["source"] == {}
+    assert data["capture_identity"] == {}
+    settings.CATALYST_DB_ROLES = {
+        **declared,
+        "capture_identity": "catalyst_capture_identity_absent",
+    }
+    data, _ = facts("roles")
+    assert data["roles"]["capture_identity"]["exists"] is False
+    assert data["roles"]["source"]["exists"] is True
+    assert (
+        data["contract"] == {}
+        and data["source"] == {}
+        and data["capture_identity"] == {}
+    )
 
 
 @pytest.mark.django_db

@@ -624,11 +624,18 @@ and before the publishers) runs `manage.py catalyst_onboarding_capture identity`
 projection reads and fails if the role is missing). It writes only
 `/srv/catalyst/onboarding-capture/identity/{pins,captures}`. It requires two custodian documents in
 `/srv/catalyst/onboarding-capture/identity/inputs` (`firstgen_addresses.json`, the archive's complete address listing, and
-`provider_proof.json`, the provider's complete mailbox and forwarder listing; the contract and freshness rules are the
-module docstring of `workflow/onboarding_identity_capture.py`), each owned by the custodian identity, mode 0640, one link;
-without either, fresh, the producer refuses and writes no pin. Its configuration is
-`/etc/catalyst/onboarding-source/identity-capture.json` (`root:catalyst-cust-identity`, 0640): `capture_uid`, `pins`,
-`captures`, `inputs`, `batch_directory`, `dataset` (`identity-projection-1`) and `retirement_receipt`. The producer
+`provider_proof.json`, the provider's complete mailbox and forwarder listing; the contract, the `canary` each document
+must carry (the digest of one fixed synthetic address, which proves the custodian normalizes addresses as the producer
+does) and the freshness rules are the module docstring of `workflow/onboarding_identity_capture.py`). The supplier of
+those documents is a third identity, `catalyst-supply-identity` (`inputs_uid`), different from the producer and from
+the publisher: it owns the `inputs` directory (0750, group `catalyst-capture-identity`, so the producer reads and cannot
+write it) and each file in it (0640, one link). The producer never owns its inputs and the supplier can never write a pin
+or a capture. Without both documents, fresh, the producer refuses, withdraws every pin it wrote and exits non-zero. Its
+configuration is `/etc/catalyst/onboarding-source/identity-capture.json` (`root:catalyst-cust-identity`, 0640):
+`capture_uid`, `inputs_uid`, `publisher_uid` (three different uids), `pins`, `captures`, `inputs`, `batch_directory`,
+`dataset` (`identity-projection-1`) and `retirement_receipt`, and optionally `firstgen_max_age_seconds` and
+`provider_max_age_seconds` (integers that can only shorten the defaults). The unit's own timeout is 20 seconds, so the
+cycle's 135 seconds hold with the seven publishers. The producer
 prints the `query_sha256` it pins; the identity publisher's own `identity.json` must carry that same value.
 Record effective Unix and database identities plus test reads and refused writes before
 requesting activation. On the isolated host, run one cycle and inspect each role:

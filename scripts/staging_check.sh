@@ -235,7 +235,7 @@ check "TEST-P6-02 check --deploy is clean under $stack settings" \
 check "TEST-P6-05 migrate is idempotent (a second run applies nothing)" \
   bash -c "\"\$@\" | grep -q 'No migrations to apply'" _ "${compose[@]}" run --rm --no-deps -T migrate python manage.py migrate --noinput
 check "TEST-P6-06 role provisioning is idempotent and reads its roles back" \
-  bash -c "\"\$@\" | grep -q '5 roles ready'" _ "${compose[@]}" --profile provision run --rm -T provision-roles
+  bash -c "\"\$@\" | grep -q '7 roles ready'" _ "${compose[@]}" --profile provision run --rm -T provision-roles
 
 # TEST-P6-07: liveness needs no database; readiness fails while it is down and recovers after.
 "${compose[@]}" stop db >/dev/null 2>&1

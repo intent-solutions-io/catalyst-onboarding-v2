@@ -15,6 +15,7 @@ import json
 import os
 import re
 import time
+import unicodedata
 from io import StringIO
 from types import SimpleNamespace
 
@@ -25,6 +26,7 @@ from django.db import connection, transaction
 from django.utils import timezone
 from psycopg import errors
 
+from applications.identity import email_key
 from applications.models import Application, ContactChallenge
 from config import guards, runtime
 from correspondence.models import AddressChange
@@ -45,6 +47,7 @@ from workflow import onboarding_guard as guard
 from workflow import onboarding_identity_capture as identity
 from workflow import onboarding_receipts as receipts
 from workflow import onboarding_sources as sources
+from workflow.management.commands import catalyst_onboarding_capture as command
 from workflow.management.commands import catalyst_onboarding_cycle as cycle
 from workflow.models import PendingAction
 
@@ -56,7 +59,17 @@ DANGLING = 2_000_000_000  # an id no row has: foreign keys are deferred, and the
 UNITS = ROOT / "deploy" / "production"
 # A frozen value: the producer's own query identity. It changes only when what the projection reads, or a rule that
 # changes what a capture says, changes, and then this line is the review that says so.
-QUERY_SHA256_FROZEN = "b79e2b307a5a2cd9e37506c123e575bb6f6b88939f32f844b34300c250c144bc"
+QUERY_SHA256_FROZEN = "f3ca7feb788f2c5fdfdc3e863a418b121029fccd566c28998c6741bccfc1b54e"
+# The canary every custodian document carries: the digest of one fixed synthetic address, normalized as the producer
+# compares addresses (fullwidth capital, case, a sharp s and an IDN domain). Frozen here and in the module docstring.
+CANARY_ADDRESS_FROZEN = "Ｃanary.Ünï+ß@Exämple.TEST"
+CANARY_KEY_FROZEN = "canary.ünï+ss@xn--exmple-cua.test"
+CANARY_DIGEST_FROZEN = (
+    "056bbdd6740c022808d31f7cc23010b530eb220f39beded5e000ffa48096cac7"
+)
+
+
+DROP = object()  # a field a test leaves out of a document
 
 
 def key_digest(address):
@@ -71,12 +84,16 @@ def build(estate, tmp_path, client):
     # The publisher and the producer agree on the dataset and on the producer's own query identity.
     cfg.update(dataset=identity.DATASET, query_sha256=identity.QUERY_SHA256)
     uid = cfg["capture_uid"]
-    inputs = estate.private(tmp_path / "identity-inputs", uid)
+    # The supplier of the inputs is a third identity: neither the producer nor the identity publisher.
+    supplier = estate.owner + 5000
+    inputs = estate.private(tmp_path / "identity-inputs", supplier)
     assert post(client).status_code == 302
     app = Application.objects.get()
     request = cycle._request(PendingAction.objects.get(kind=sources.VERIFY))
     config = {
         "capture_uid": uid,
+        "inputs_uid": supplier,
+        "publisher_uid": estate.uids["identity"],
         "pins": cfg["pins"],
         "captures": cfg["captures"],
         "inputs": inputs,
@@ -92,6 +109,7 @@ def build(estate, tmp_path, client):
         request=request,
         config=config,
         uid=uid,
+        supplier=supplier,
         inputs=inputs,
         cfg=cfg,
     )
@@ -121,23 +139,27 @@ def build(estate, tmp_path, client):
             "version": 1,
             "kind": "firstgen_addresses",
             "retirement_receipt": RETIRED,
+            "canary": identity.CANARY_DIGEST,
             "observed_at": now - 30,
             "complete": True,
             "records": rows,
             **(firstgen or {}),
         }
+        first = {k: v for k, v in first.items() if v is not DROP}
         first.setdefault("count", len(first["records"]))
         boxes = [key_digest("company-box@example.test")]
         forwards = [key_digest("company-forward@example.test")]
         proof = {
             "version": 1,
             "kind": "provider_proof",
+            "canary": identity.CANARY_DIGEST,
             "observed_at": now - 10,
             "complete": True,
             "mailboxes": boxes,
             "forwarders": forwards,
             **(provider or {}),
         }
+        proof = {k: v for k, v in proof.items() if v is not DROP}
         proof.setdefault(
             "counts",
             {
@@ -145,8 +167,8 @@ def build(estate, tmp_path, client):
                 "forwarders": len(proof["forwarders"]),
             },
         )
-        estate.put(inputs, identity.FIRSTGEN_FILE, estate.encode(first), uid)
-        estate.put(inputs, identity.PROVIDER_FILE, estate.encode(proof), uid)
+        estate.put(inputs, identity.FIRSTGEN_FILE, estate.encode(first), supplier)
+        estate.put(inputs, identity.PROVIDER_FILE, estate.encode(proof), supplier)
 
     def run(**kwargs):
         estate.reader[0] = uid
@@ -167,7 +189,16 @@ def build(estate, tmp_path, client):
         )
         return pin, document
 
+    def run_with(**changes):
+        """A pass under a changed configuration (the kit's own check refuses it, or honours it)."""
+        estate.reader[0] = uid
+        try:
+            return kit.run(identity.DERIVER, {**config, **changes})
+        finally:
+            estate.reader[0] = estate.owner
+
     cap.write_batch, cap.write_inputs, cap.run = write_batch, write_inputs, run
+    cap.run_with = run_with
     cap.pins, cap.captured = pins, captured_streams
     return cap
 
@@ -183,6 +214,14 @@ def cap(publisher_estate, tmp_path, client, db):  # noqa: F811
 @pytest.fixture
 def committed(publisher_estate, tmp_path, client, privileged_reset):  # noqa: F811
     return build(publisher_estate, tmp_path, client)
+
+
+def leave_pins(cap, *scopes):
+    """Pins an earlier pass (or a stale batch) left behind: the producer's own files, in its pins directory."""
+    scopes = scopes or (cap.request["scope"], receipts.digest("a scope no batch names"))
+    for scope in scopes:
+        cap.estate.put(cap.cfg["pins"], scope + ".json", b"{}", cap.uid)
+    return scopes
 
 
 def publish(cap):
@@ -431,7 +470,7 @@ def test_dy793_every_claim_is_captured_and_the_publisher_holds_it(cap, name):
 
 
 @pytest.mark.django_db
-def test_dy793_a_capture_never_carries_an_address_a_name_or_a_case_reference_in_clear(
+def test_dy793_a_capture_carries_no_address_and_no_name_in_clear_only_the_case_reference_by_contract(
     cap,
 ):
     shared_address(cap)
@@ -443,6 +482,9 @@ def test_dy793_a_capture_never_carries_an_address_a_name_or_a_case_reference_in_
     text += (cap.cfg["pins"] / (cap.request["scope"] + ".json")).read_text()
     assert cap.address not in text and "Other Example" not in text and "Ada" not in text
     assert "@" not in text
+    # The case reference is carried by contract: `qualify` binds the capture's record to the request's own case.
+    assert cap.request["case"] in text
+    assert str(cap.app.public_ref) == cap.request["case"]
 
 
 # --- each refusal writes no pin ------------------------------------------------------------------------------------
@@ -452,6 +494,7 @@ def test_dy793_a_capture_never_carries_an_address_a_name_or_a_case_reference_in_
 def test_dy793_an_expired_batch_is_refused_whole_and_writes_nothing(cap):
     now = int(time.time())
     cap.write_inputs()
+    leave_pins(cap)  # an earlier pass's positives
     cap.write_batch(issued=now - 400, expires=now - 100)
     with pytest.raises(ValueError):
         cap.run()
@@ -554,7 +597,7 @@ def stale_provider(cap):
 
 
 def put_raw(name, data):
-    return lambda cap: cap.estate.put(cap.inputs, name, data, cap.uid)
+    return lambda cap: cap.estate.put(cap.inputs, name, data, cap.supplier)
 
 
 INPUT_FAULTS = {
@@ -600,6 +643,40 @@ INPUT_FAULTS = {
         lambda cap: cap.write_inputs(firstgen={"verdict": "clear"}),
         "input_malformed",
     ),
+    "firstgen_canary_missing": (
+        lambda cap: cap.write_inputs(firstgen={"canary": DROP}),
+        "input_malformed",
+    ),
+    "firstgen_canary_wrong": (
+        lambda cap: cap.write_inputs(firstgen={"canary": receipts.digest("other")}),
+        "input_malformed",
+    ),
+    "firstgen_canary_digested_as_typed": (
+        lambda cap: cap.write_inputs(
+            firstgen={"canary": receipts.digest(CANARY_ADDRESS_FROZEN)}
+        ),
+        "input_malformed",
+    ),
+    "firstgen_canary_digested_without_nfkc": (
+        lambda cap: cap.write_inputs(
+            firstgen={"canary": receipts.digest(CANARY_ADDRESS_FROZEN.casefold())}
+        ),
+        "input_malformed",
+    ),
+    "provider_canary_missing": (
+        lambda cap: cap.write_inputs(provider={"canary": DROP}),
+        "input_malformed",
+    ),
+    "provider_canary_wrong": (
+        lambda cap: cap.write_inputs(provider={"canary": receipts.digest("other")}),
+        "input_malformed",
+    ),
+    "provider_canary_digested_as_typed": (
+        lambda cap: cap.write_inputs(
+            provider={"canary": receipts.digest(CANARY_ADDRESS_FROZEN)}
+        ),
+        "input_malformed",
+    ),
     "provider_missing": (drop(identity.PROVIDER_FILE), "input_missing"),
     "provider_stale": (stale_provider, "input_stale"),
     "provider_not_json": (put_raw(identity.PROVIDER_FILE, b"[]["), "input_malformed"),
@@ -641,19 +718,35 @@ def test_dy793_a_missing_stale_or_malformed_input_refuses_every_request_and_writ
 
 
 @pytest.mark.django_db
-def test_dy793_an_input_the_producer_does_not_own_is_refused(cap):
-    """The inputs are the custodians' documents: a file another identity owns, a link or a wide mode is not one."""
+def test_dy793_an_input_the_supplier_does_not_own_is_refused(cap):
+    """The inputs are the supplier's documents: a file another identity owns (the producer's own, the publisher's, the
+    estate's), a link or a wide mode is not one."""
     cap.write_batch()
     cap.write_inputs()
     path = cap.inputs / identity.PROVIDER_FILE
-    cap.estate.put(
-        cap.inputs, identity.PROVIDER_FILE, path.read_bytes(), cap.estate.owner
-    )
+    data = path.read_bytes()
+    for other in (cap.uid, cap.estate.owner, cap.estate.uids["identity"]):
+        cap.estate.put(cap.inputs, identity.PROVIDER_FILE, data, other)
+        assert cap.run()["reasons"] == {"input_untrusted": 1}
+    cap.write_inputs()
+    path.chmod(0o660)  # group-writable
     assert cap.run()["reasons"] == {"input_untrusted": 1}
     cap.write_inputs()
-    (cap.inputs / "elsewhere").write_bytes(path.read_bytes())
-    (cap.inputs / identity.PROVIDER_FILE).unlink()
-    (cap.inputs / identity.PROVIDER_FILE).symlink_to("elsewhere")
+    (cap.inputs / "elsewhere").write_bytes(data)
+    path.unlink()
+    path.symlink_to("elsewhere")
+    assert cap.run()["reasons"] == {"input_untrusted": 1}
+    assert cap.pins() == []
+
+
+@pytest.mark.django_db
+def test_dy793_an_inputs_directory_the_producer_owns_is_refused(cap):
+    """The producer cannot write its own inputs: a directory it owns is not the supplier's, whatever the files say."""
+    cap.write_batch()
+    cap.write_inputs()
+    cap.estate.mark(cap.inputs, cap.uid)
+    for name in (identity.FIRSTGEN_FILE, identity.PROVIDER_FILE):
+        cap.estate.mark(cap.inputs / name, cap.uid)
     assert cap.run()["reasons"] == {"input_untrusted": 1}
     assert cap.pins() == []
 
@@ -729,11 +822,13 @@ def test_dy793_one_producer_runs_at_a_time(cap):
 
     cap.write_batch()
     cap.write_inputs()
+    (kept,) = leave_pins(cap, receipts.digest("another producer's pin"))
     with receipts.open_directory(cap.config["pins"], uid=cap.uid) as held:
         fcntl.flock(held, fcntl.LOCK_EX)
-        with pytest.raises(ValueError, match="another producer"):
+        with pytest.raises(kit.Busy, match="another producer"):
             cap.run()
-    assert cap.pins() == []
+    # That producer's pins are its own: a run that cannot take the lock withdraws nothing.
+    assert cap.pins() == [kept + ".json"]
 
 
 @pytest.mark.django_db
@@ -776,9 +871,11 @@ def test_dy793_a_second_dataset_plugs_into_the_kit_and_the_publisher_accepts_it(
     cfg.update(dataset=Correspondence.dataset, query_sha256=Correspondence.query_sha256)
     config = {
         "capture_uid": cfg["capture_uid"],
+        "inputs_uid": cap.supplier,
+        "publisher_uid": estate.uids["correspondence"],
         "pins": cfg["pins"],
         "captures": cfg["captures"],
-        "inputs": estate.private(cap.inputs.parent / "toy-inputs", cfg["capture_uid"]),
+        "inputs": estate.private(cap.inputs.parent / "toy-inputs", cap.supplier),
         "batch_directory": estate.queue,
         "dataset": Correspondence.dataset,
     }
@@ -789,14 +886,43 @@ def test_dy793_a_second_dataset_plugs_into_the_kit_and_the_publisher_accepts_it(
     assert result["captured"] == 1
     assert sources.run_role("correspondence", cfg)["held"] == 0
     estate.reader[0] = estate.owner
-    # A deriver that returns a stream set the source does not define is refused, with no pin.
-    Correspondence.derive = lambda self, s, r, n: kit.Derived(
-        identities=r["identities"], streams={"frozen": []}
-    )
+    scope = cap.request["scope"]
+
+    # A deriver's own extras are carried: `capture_extra` into the capture, `pin_extra` into the pin, and the pin never
+    # outlives `lives_until`.
+    class Extras(Correspondence):
+        def derive(self, state, request, now):
+            return kit.Derived(
+                identities=request["identities"],
+                streams={name: [] for name in sources.STREAMS["correspondence"]},
+                capture_extra={"tenant": receipts.digest("toy tenant")},
+                pin_extra={"tenant": receipts.digest("toy tenant"), "marker": 1},
+                lives_until=now + 60,
+            )
+
+    now = int(time.time())
     estate.reader[0] = cfg["capture_uid"]
-    assert kit.run(Correspondence(), config)["reasons"] == {"not_derivable": 1}
+    assert kit.run(Extras(), config, now=now)["captured"] == 1
     estate.reader[0] = estate.owner
-    assert not (cfg["pins"] / (cap.request["scope"] + ".json")).exists()
+    pin = json.loads((cfg["pins"] / (scope + ".json")).read_bytes())
+    document = json.loads(
+        (cfg["captures"] / (pin["capture_sha256"] + ".json")).read_bytes()
+    )
+    assert document["tenant"] == receipts.digest("toy tenant")
+    assert pin["tenant"] == document["tenant"] and pin["marker"] == 1
+    assert (
+        pin["expires_at"] == now + 60
+    )  # `lives_until`, shorter than the 180 s life and the batch's own bound
+
+    # A deriver that returns a stream set the source does not define is refused, with no pin.
+    class Wrong(Correspondence):
+        def derive(self, state, request, now):
+            return kit.Derived(identities=request["identities"], streams={"frozen": []})
+
+    estate.reader[0] = cfg["capture_uid"]
+    assert kit.run(Wrong(), config)["reasons"] == {"not_derivable": 1}
+    estate.reader[0] = estate.owner
+    assert not (cfg["pins"] / (scope + ".json")).exists()
 
 
 def test_dy793_the_kit_and_the_identity_deriver_perform_no_provider_call_or_effect():
@@ -1260,6 +1386,683 @@ def test_dy793_the_command_exits_non_zero_and_prints_codes_when_an_input_is_miss
         )
 
 
+# --- review fix-ups (B2): no pin survives a pass that could not run ----------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_dy793_a_pass_that_completes_withdraws_the_pins_of_scopes_the_batch_no_longer_names(
+    cap,
+):
+    cap.write_batch()
+    cap.write_inputs()
+    (stale,) = leave_pins(cap, receipts.digest("a scope no batch names"))
+    assert cap.run()["captured"] == 1
+    assert cap.pins() == [cap.request["scope"] + ".json"]
+    assert stale + ".json" not in cap.pins()
+
+
+@pytest.mark.django_db
+def test_dy793_a_deriver_that_raises_while_preparing_withdraws_every_pin(
+    cap, monkeypatch
+):
+    cap.write_batch()
+    cap.write_inputs()
+    leave_pins(cap)
+
+    def prepare(self, config, now):
+        raise RuntimeError("synthetic")
+
+    monkeypatch.setattr(identity.IdentityDeriver, "prepare", prepare)
+    with pytest.raises(RuntimeError):
+        cap.run()
+    assert cap.pins() == []
+
+
+@pytest.mark.django_db
+def test_dy793_a_database_that_cannot_be_reached_withdraws_every_pin(cap, monkeypatch):
+    from django.db import InterfaceError, OperationalError
+
+    cap.write_batch()
+    cap.write_inputs()
+    leave_pins(cap)
+
+    def gone(self, state, request):
+        raise InterfaceError("synthetic: connection already closed")
+
+    monkeypatch.setattr(identity.IdentityDeriver, "_derive", gone)
+    with pytest.raises(InterfaceError):  # it ends the pass, loudly
+        cap.run()
+    assert cap.pins() == []
+    # A database error is the request's own refusal (not derivable) and withdraws that request's pin the same way.
+    leave_pins(cap)
+
+    def broken(self, state, request):
+        raise OperationalError("synthetic")
+
+    monkeypatch.setattr(identity.IdentityDeriver, "_derive", broken)
+    assert cap.run()["reasons"] == {"not_derivable": 1}
+    assert cap.pins() == []
+
+
+@pytest.mark.django_db
+def test_dy793_a_configuration_fault_withdraws_every_pin(cap):
+    cap.write_batch()
+    cap.write_inputs()
+    leave_pins(cap)
+    with pytest.raises(ValueError):
+        cap.run_with(dataset="another-dataset")
+    assert cap.pins() == []
+
+
+# --- review fix-ups (B3, B6): who may supply what, and what configuration may loosen -------------------------------
+
+
+def _config_faults(cap):
+    publisher = cap.estate.uids["identity"]
+    return {
+        "supplier_is_the_producer": {"inputs_uid": cap.uid},
+        "supplier_is_the_publisher": {"inputs_uid": publisher},
+        "publisher_is_the_producer": {"publisher_uid": cap.uid},
+        "supplier_is_not_an_int": {"inputs_uid": True},
+        "supplier_is_root": {"inputs_uid": 0},
+        "supplier_is_a_string": {"inputs_uid": str(cap.supplier)},
+        "inputs_is_the_pins_directory": {"inputs": cap.cfg["pins"]},
+        "inputs_is_the_captures_directory": {"inputs": cap.cfg["captures"]},
+        "captures_is_the_pins_directory": {"captures": cap.cfg["pins"]},
+    }
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "name",
+    [
+        "supplier_is_the_producer",
+        "supplier_is_the_publisher",
+        "publisher_is_the_producer",
+        "supplier_is_not_an_int",
+        "supplier_is_root",
+        "supplier_is_a_string",
+        "inputs_is_the_pins_directory",
+        "inputs_is_the_captures_directory",
+        "captures_is_the_pins_directory",
+    ],
+)
+def test_dy793_the_configuration_keeps_the_producer_the_publisher_and_the_supplier_apart(
+    cap, name
+):
+    cap.write_batch()
+    cap.write_inputs()
+    leave_pins(cap)
+    with pytest.raises(ValueError):
+        cap.run_with(**_config_faults(cap)[name])
+    assert cap.pins() == []
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("missing", ["inputs_uid", "publisher_uid"])
+def test_dy793_a_configuration_without_its_supplier_or_publisher_is_refused(
+    cap, missing
+):
+    cap.write_batch()
+    cap.write_inputs()
+    config = {k: v for k, v in cap.config.items() if k != missing}
+    cap.estate.reader[0] = cap.uid
+    try:
+        with pytest.raises(KeyError):
+            kit.run(identity.DERIVER, config)
+    finally:
+        cap.estate.reader[0] = cap.estate.owner
+    assert cap.pins() == []
+
+
+@pytest.mark.django_db
+def test_dy793_directories_are_compared_as_they_resolve(cap, tmp_path):
+    alias = tmp_path / "alias-of-the-pins"
+    alias.symlink_to(cap.cfg["pins"])
+    cap.write_batch()
+    cap.write_inputs()
+    with pytest.raises(ValueError):
+        cap.run_with(inputs=alias)
+    assert cap.pins() == []
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"firstgen_max_age_seconds": 0},
+        {"firstgen_max_age_seconds": -5},
+        {"firstgen_max_age_seconds": True},
+        {"firstgen_max_age_seconds": 3600.0},
+        {"firstgen_max_age_seconds": "3600"},
+        {"firstgen_max_age_seconds": identity.FIRSTGEN_MAX_AGE + 1},
+        {"provider_max_age_seconds": 0},
+        {"provider_max_age_seconds": False},
+        {"provider_max_age_seconds": 60.5},
+        {"provider_max_age_seconds": identity.PROVIDER_MAX_AGE + 1},
+        {"provider_max_age_seconds": None},
+    ],
+)
+def test_dy793_configuration_can_only_tighten_the_freshness_bounds(cap, override):
+    cap.write_batch()
+    cap.write_inputs()
+    leave_pins(cap)
+    with pytest.raises(ValueError):
+        cap.run_with(
+            **override
+        )  # refused with the configuration, before an input is read
+    assert cap.pins() == []
+
+
+@pytest.mark.django_db
+def test_dy793_a_tightened_bound_is_honoured(cap):
+    cap.write_batch()
+    cap.write_inputs()  # the provider proof is 10 s old, the archive listing 30 s old
+    assert (
+        cap.run_with(provider_max_age_seconds=60, firstgen_max_age_seconds=3600)[
+            "captured"
+        ]
+        == 1
+    )
+    pin, _ = cap.captured()
+    assert pin["expires_at"] <= pin["observed_at"] + 60
+    assert cap.run_with(provider_max_age_seconds=5)["reasons"] == {"input_stale": 1}
+    assert cap.run_with(firstgen_max_age_seconds=5)["reasons"] == {"input_stale": 1}
+    assert cap.pins() == []
+
+
+# --- review fix-ups (B4): the custodians digest addresses the way the producer compares them -----------------------
+
+
+def test_dy793_the_canary_and_its_digest_are_frozen():
+    assert identity.CANARY_ADDRESS == CANARY_ADDRESS_FROZEN
+    assert email_key(CANARY_ADDRESS_FROZEN) == CANARY_KEY_FROZEN
+    assert identity.address_digest(CANARY_ADDRESS_FROZEN) == CANARY_DIGEST_FROZEN
+    assert identity.CANARY_DIGEST == CANARY_DIGEST_FROZEN
+    assert receipts.digest(CANARY_KEY_FROZEN) == CANARY_DIGEST_FROZEN
+    # What a custodian that digests without the identity key's normalization gets: not the canary.
+    for wrong in (
+        CANARY_ADDRESS_FROZEN,
+        CANARY_ADDRESS_FROZEN.casefold(),
+        CANARY_ADDRESS_FROZEN.lower(),
+        unicodedata.normalize("NFKC", CANARY_ADDRESS_FROZEN),
+        CANARY_KEY_FROZEN.upper(),
+    ):
+        assert receipts.digest(wrong) != CANARY_DIGEST_FROZEN
+    # The module's own documentation carries the very same vector.
+    text = (ROOT / "workflow" / "onboarding_identity_capture.py").read_text()
+    assert (
+        CANARY_DIGEST_FROZEN in text
+        and CANARY_KEY_FROZEN in text
+        and CANARY_ADDRESS_FROZEN in text
+    )
+
+
+FORMS = [
+    "ada.example@example.test",
+    "Ada.Example@EXAMPLE.test",
+    "  ada.example@example.test  ",
+    "ＡＤＡ.example@example.test",  # fullwidth capitals
+    "ada@bücher.example.test",
+    "ADA@BÜCHER.EXAMPLE.TEST",
+    "ada@bu\u0308cher.example.test",  # the same domain, decomposed
+    "ada@xn--bcher-kva.example.test",
+]
+
+
+def test_dy793_every_form_of_an_address_has_the_digest_the_producer_compares():
+    by_key = {}
+    for form in FORMS:
+        by_key.setdefault(email_key(form), set()).add(identity.address_digest(form))
+    # Two addresses (the local part differs), one digest each, however they are typed.
+    assert len(by_key) == 2
+    assert all(len(digests) == 1 for digests in by_key.values())
+    assert identity.address_digest(
+        "ADA@BÜCHER.EXAMPLE.TEST"
+    ) == identity.address_digest("ada@xn--bcher-kva.example.test")
+    assert identity.address_digest(
+        "Ada.Example@EXAMPLE.test"
+    ) == identity.address_digest("ada.example@example.test")
+    # Plus-addressing is not folded: a different identity, a different digest.
+    assert identity.address_digest("ada+x@example.test") != identity.address_digest(
+        "ada@example.test"
+    )
+    for bad in ("", "no-at-sign", "@example.test", "ada@"):
+        with pytest.raises(ValueError):
+            identity.address_digest(bad)
+
+
+def test_dy793_the_identity_key_is_idempotent_for_what_the_producer_digests():
+    """The case's own key is already normalized; digesting it again (as the custodians digest an address) changes nothing."""
+    for form in (*FORMS, CANARY_ADDRESS_FROZEN):
+        key = email_key(form)
+        assert email_key(key) == key
+        assert identity._address(key) == identity.address_digest(form)
+
+
+@pytest.mark.django_db
+def test_dy793_a_first_generation_address_typed_in_another_case_is_still_the_same_claim(
+    cap,
+):
+    cap.write_batch()
+    # The case holds the normalized key; the archive typed the same address in capitals.
+    cap.write_inputs(
+        firstgen={
+            "records": [
+                {
+                    "subject": receipts.digest("subject-forms"),
+                    "original": identity.address_digest(cap.address.upper()),
+                    "confirmed": "",
+                }
+            ]
+        }
+    )
+    assert cap.run()["captured"] == 1
+    assert "firstgen_prior_claim" in conflicts_of(cap)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "archived",
+    [
+        "ADA@BÜCHER.EXAMPLE.TEST",
+        "ada@bu\u0308cher.example.test",
+        "ada@xn--bcher-kva.example.test",
+    ],
+)
+def test_dy793_an_idn_address_in_any_form_matches_the_archive_and_is_held(
+    cap, archived
+):
+    idn = Application.objects.create(
+        email="ada@bücher.example.test",
+        email_key=email_key("ada@bücher.example.test"),
+        display_name="Idn Example",
+        stage="submitted",
+    )
+    request = {
+        **cap.request,
+        "case": str(idn.public_ref),
+        "identities": receipts.digest(sorted({idn.email_key})),
+    }
+    cap.write_batch(request)
+    cap.write_inputs(
+        firstgen={
+            "records": [
+                {
+                    "subject": receipts.digest("subject-idn"),
+                    "original": identity.address_digest(archived),
+                    "confirmed": "",
+                }
+            ]
+        }
+    )
+    assert cap.run()["captured"] == 1
+    _, document = cap.captured()
+    assert "firstgen_prior_claim" in {
+        r["kind"] for r in document["streams"]["conflicts"]
+    }
+    with pytest.raises(ValueError):
+        sources.qualify("identity", request, document)
+
+
+# --- review fix-ups (B5): bounded housekeeping ----------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_dy793_housekeeping_removes_only_old_orphans_by_exact_name(cap):
+    cap.write_batch()
+    cap.write_inputs()
+    assert cap.run()["captured"] == 1
+    pin, _ = cap.captured()
+    live = pin["capture_sha256"] + ".json"
+    pins, captures = cap.cfg["pins"], cap.cfg["captures"]
+    now = time.time()
+    old, fresh = now - 2 * 86400, now - 600
+
+    def place(directory, name, when):
+        cap.estate.put(directory, name, b"{}", cap.uid)
+        os.utime(directory / name, (when, when))
+        return directory / name
+
+    temp = ".observation-" + "a" * 32
+    orphan_capture = receipts.digest("an orphan capture") + ".json"
+    gone = [
+        place(pins, temp, old),
+        place(captures, temp, old),
+        place(captures, orphan_capture, old),
+    ]
+    kept = [
+        place(pins, ".observation-" + "b" * 32, fresh),  # a producer may be writing it
+        place(captures, receipts.digest("a recent capture") + ".json", fresh),
+        place(captures, "notes.txt", old),  # not a name this producer ever writes
+        place(captures, ".observation-" + "c" * 31, old),  # not the exact pattern
+        place(pins, "not-a-pin.json", old),
+    ]
+    os.utime(captures / live, (old, old))  # an old capture that a live pin names stays
+    kept.append(captures / live)
+    link = captures / (receipts.digest("a link") + ".json")
+    link.symlink_to("notes.txt")
+    kept.append(link)
+    assert cap.run()["captured"] == 1
+    assert [path.exists() or path.is_symlink() for path in gone] == [False] * len(gone)
+    assert all(path.exists() or path.is_symlink() for path in kept), [
+        p.name for p in kept if not (p.exists() or p.is_symlink())
+    ]
+
+
+@pytest.mark.django_db
+def test_dy793_housekeeping_judges_no_capture_when_a_pin_cannot_be_read(cap):
+    cap.write_batch()
+    cap.write_inputs()
+    assert cap.run()["captured"] == 1
+    captures = cap.cfg["captures"]
+    orphan = captures / (receipts.digest("an orphan capture") + ".json")
+    cap.estate.put(captures, orphan.name, b"{}", cap.uid)
+    os.utime(orphan, (time.time() - 2 * 86400,) * 2)
+    scope_pin = cap.cfg["pins"] / (cap.request["scope"] + ".json")
+    real = kit.receipts._read_file
+
+    def unreadable(directory, name, limit, uid=None):
+        if name == scope_pin.name:
+            raise OSError("synthetic")
+        return real(directory, name, limit, uid)
+
+    import unittest.mock as mock
+
+    with mock.patch.object(kit.receipts, "_read_file", unreadable):
+        cap.run()
+    assert (
+        orphan.exists()
+    )  # liveness could not be established: nothing is judged unnamed
+    cap.run()
+    assert not orphan.exists()
+
+
+# --- review fix-ups (C1, C4): what holds a case --------------------------------------------------------------------
+
+
+def other_change(cap, state):
+    other = other_application(cap, "other@example.test")
+    extra = {"resolved_at": timezone.now()} if state != "pending" else {}
+    if state == "conflict":
+        extra["conflict_reason"] = "denied"
+    make_change(other, cap.address, state=state, slot=1, **extra)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("state", ["pending", "confirmed"])
+def test_dy793_another_cases_change_to_my_address_competes_while_it_is_in_play(
+    cap, state
+):
+    cap.write_batch()
+    cap.write_inputs()
+    other_change(cap, state)
+    assert cap.run()["captured"] == 1
+    assert "competing_change" in conflicts_of(cap)
+    _, document = cap.captured()
+    with pytest.raises(ValueError):
+        sources.qualify("identity", cap.request, document)
+
+
+@pytest.mark.django_db
+def test_dy793_another_cases_terminal_conflict_change_no_longer_holds_my_case(cap):
+    cap.write_batch()
+    cap.write_inputs()
+    other_change(cap, "conflict")  # denied or expired on another case
+    assert cap.run()["captured"] == 1
+    assert "competing_change" not in conflicts_of(cap)
+    # That other case still shares nothing here (a different key), so the capture is clear and the publisher accepts it.
+    _, document = cap.captured()
+    sources.qualify("identity", cap.request, document)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("state", "kind", "stream"),
+    [
+        ("pending", "v2_change_pending", "conflicts"),
+        (
+            "conflict",
+            "v2_change_refused",
+            "conflicts",
+        ),  # fail closed: a clearing path is a follow-up
+        ("confirmed", "v2_confirmed_change", "aliases"),
+    ],
+)
+def test_dy793_a_cases_own_change_in_any_state_holds_that_case(
+    cap, state, kind, stream
+):
+    cap.write_batch()
+    cap.write_inputs()
+    extra = {} if state == "pending" else {"resolved_at": timezone.now()}
+    if state == "conflict":
+        extra["conflict_reason"] = "denied"
+    make_change(cap.app, "new@example.test", state=state, **extra)
+    assert cap.run()["captured"] == 1
+    _, document = cap.captured()
+    assert kind in {r["kind"] for r in document["streams"][stream]}
+    with pytest.raises(ValueError):
+        sources.qualify("identity", cap.request, document)
+
+
+def test_dy793_the_query_identity_changed_with_the_rule_it_changed():
+    assert identity.RULES == 2
+    assert (
+        receipts.digest(
+            {"dataset": identity.DATASET, "reads": identity.READS, "rules": 1}
+        )
+        != identity.QUERY_SHA256
+    )
+
+
+@pytest.mark.django_db
+def test_dy793_a_corrupt_key_is_not_an_erased_one(cap):
+    """The guard's own tombstone label is `erased:`; a key with neither that prefix nor an address is a corrupt row, and is
+    refused under its own code so an operator reads the difference."""
+    corrupt = Application.objects.create(
+        email="corrupt@example.test",
+        email_key="no-at-sign-and-not-a-tombstone",
+        display_name="Corrupt Example",
+        stage="withdrawn",
+    )
+    cap.write_inputs()
+    cap.write_batch({**cap.request, "case": str(corrupt.public_ref)})
+    assert cap.run()["reasons"] == {"subject_key_invalid": 1}
+    assert cap.pins() == []
+
+
+# --- review fix-ups (C2): what the grant covers is what is read -----------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_dy793_the_columns_the_producer_reads_are_exactly_the_columns_the_migration_grants(
+    cap,
+):
+    from django.db import connection as db_connection
+    from django.test.utils import CaptureQueriesContext
+
+    ContactChallenge.objects.filter(application=cap.app).update(used_at=timezone.now())
+    shared_address(cap)
+    competing_change(cap)
+    own_confirmed_change(cap)
+    make_change(cap.app, "other-new@example.test", slot=3)
+    cap.write_batch()
+    cap.write_inputs()
+    with CaptureQueriesContext(db_connection) as queries:
+        assert cap.run()["captured"] == 1
+    referenced = set()
+    statements = [q["sql"] for q in queries.captured_queries]
+    assert statements, "the producer issued no query"
+    for sql in statements:
+        assert sql.lstrip().upper().startswith("SELECT"), sql[:40]
+        referenced |= set(re.findall(r'"([a-z_]+)"\."([a-z_]+)"', sql))
+    granted = {(t, c) for t, cols in MIGRATION.COLUMNS.items() for c in cols}
+    assert referenced == granted
+    # A column added to both hand-kept lists but read by no query fails here, and so does a read that is not granted.
+    assert {(t, c) for t, cols in identity.READS.items() for c in cols} == referenced
+
+
+# --- review fix-ups (C3): one snapshot for the whole pass -----------------------------------------------------------
+
+
+def test_dy793_every_request_is_derived_from_one_repeatable_read_snapshot(
+    committed, settings, tmp_path, privileged_reset, monkeypatch, client
+):
+    cap = committed
+    estate = cap.estate
+    assert post(client, email="second.case@example.test").status_code == 302
+    second_action = PendingAction.objects.filter(kind=sources.VERIFY).order_by("id")[1]
+    second = cycle._request(second_action)
+    second_app = Application.objects.get(public_ref=second["case"])
+    later = Application.objects.create(
+        email="later@example.test",
+        email_key="later@example.test",
+        display_name="Later Example",
+        stage="withdrawn",
+    )
+    cap.write_batch(cap.request, second)
+    cap.write_inputs()
+    seen = {}
+    committed_once = []
+
+    class Observing:
+        source, dataset, query_sha256 = (
+            identity.DERIVER.source,
+            identity.DERIVER.dataset,
+            identity.DERIVER.query_sha256,
+        )
+
+        def check_config(self, config):
+            identity.DERIVER.check_config(config)
+
+        def prepare(self, config, now):
+            return identity.DERIVER.prepare(config, now)
+
+        def derive(self, state, request, now):
+            out = identity.DERIVER.derive(state, request, now)
+            if not committed_once:
+                committed_once.append(request["case"])
+                with connection.cursor() as cursor:
+                    for setting in (
+                        "transaction_isolation",
+                        "transaction_read_only",
+                        "statement_timeout",
+                        "lock_timeout",
+                    ):
+                        cursor.execute(f"SHOW {setting}")
+                        seen[setting] = cursor.fetchone()[0]
+                # A second connection commits a row that shares the second case's address, between the two derivations.
+                other = privileged_reset.connect("owner", autocommit=True)
+                other.execute(
+                    "UPDATE applications_application SET email_key = %s WHERE id = %s",
+                    [second_app.email_key, later.pk],
+                )
+            return out
+
+    monkeypatch.setattr(command, "DERIVERS", {"identity": Observing()})
+    conf_dir = estate.private(tmp_path / "capture-config", estate.owner)
+    conf = {k: str(v) if hasattr(v, "is_dir") else v for k, v in cap.config.items()}
+    estate.put(conf_dir, "identity-capture.json", estate.encode(conf), estate.owner)
+
+    def run_pass():
+        estate.reader[0] = cap.uid
+        try:
+            with as_source(
+                settings, role_key="capture_identity", process_role="capture_identity"
+            ):
+                call_command(
+                    "catalyst_onboarding_capture",
+                    "identity",
+                    "--config",
+                    str(conf_dir / "identity-capture.json"),
+                    stdout=StringIO(),
+                )
+        finally:
+            estate.reader[0] = estate.owner
+
+    run_pass()
+    assert committed_once == [cap.request["case"]]
+    assert seen == {
+        "transaction_isolation": "repeatable read",
+        "transaction_read_only": "on",
+        "statement_timeout": "3s",
+        "lock_timeout": "2s",
+    }
+    # The row committed between the two derivations is not in the second case's capture ...
+    _, document = cap.captured(second["scope"])
+    assert "shared_address" not in {r["kind"] for r in document["streams"]["conflicts"]}
+    # ... though it is committed: the next pass (a new snapshot) sees it and holds the case.
+    run_pass()
+    _, document = cap.captured(second["scope"])
+    assert "shared_address" in {r["kind"] for r in document["streams"]["conflicts"]}
+
+
+# --- review fix-ups (B2, command level) -----------------------------------------------------------------------------
+
+
+def _command_conf(cap, tmp_path):
+    conf_dir = cap.estate.private(tmp_path / "capture-config", cap.estate.owner)
+    conf = {k: str(v) if hasattr(v, "is_dir") else v for k, v in cap.config.items()}
+    cap.estate.put(
+        conf_dir, "identity-capture.json", cap.estate.encode(conf), cap.estate.owner
+    )
+    return str(conf_dir / "identity-capture.json")
+
+
+def test_dy793_a_database_that_cannot_be_reached_ends_the_command_with_every_pin_withdrawn(
+    committed, tmp_path, monkeypatch
+):
+    from django.db import InterfaceError
+
+    cap = committed
+    cap.write_batch()
+    cap.write_inputs()
+    leave_pins(cap)
+
+    def unreachable(dataset):
+        raise InterfaceError("synthetic")
+
+    monkeypatch.setattr(command, "declare_capture", unreachable)
+    with pytest.raises(CommandError, match="database unavailable"):
+        call_command(
+            "catalyst_onboarding_capture",
+            "identity",
+            "--config",
+            _command_conf(cap, tmp_path),
+        )
+    assert cap.pins() == []
+
+
+def test_dy793_a_run_that_cannot_happen_ends_the_command_with_every_pin_withdrawn_unless_another_producer_runs(
+    committed, tmp_path, monkeypatch
+):
+    cap = committed
+    cap.write_batch()
+    cap.write_inputs()
+    monkeypatch.setattr(command, "declare_capture", lambda dataset: None)
+    conf = _command_conf(cap, tmp_path)
+    leave_pins(cap)
+
+    def failing(deriver, config, **kwargs):
+        raise OSError("synthetic")
+
+    real = command.capture.run
+    monkeypatch.setattr(command.capture, "run", failing)
+    with pytest.raises(CommandError, match="unavailable"):
+        call_command("catalyst_onboarding_capture", "identity", "--config", conf)
+    assert cap.pins() == []  # the command withdrew them though `run` itself never did
+    kept = leave_pins(cap, receipts.digest("another producer's pin"))
+
+    def busy(deriver, config, **kwargs):
+        raise kit.Busy("another producer holds the capture directory")
+
+    monkeypatch.setattr(command.capture, "run", busy)
+    with pytest.raises(CommandError, match="another producer"):
+        call_command("catalyst_onboarding_capture", "identity", "--config", conf)
+    assert cap.pins() == [kept[0] + ".json"]
+    monkeypatch.setattr(command.capture, "run", real)
+
+
 # --- the deployed definition --------------------------------------------------------------------------------------
 
 
@@ -1373,3 +2176,31 @@ def test_dy793_the_cycle_starts_the_producer_after_discovery_and_before_the_publ
     # A refusal never stops the cycle: the assembler still runs, and the producer's failure is the cycle's status.
     assert "catalyst-onboarding-capture@identity.service || status=1" in script
     assert "set -eu" in script
+
+
+def _timeout(name):
+    text = (UNITS / name).read_text()
+    return int(re.search(r"^TimeoutStartSec=(\d+)s$", text, re.M)[1])
+
+
+def test_dy793_the_producers_timeouts_fit_inside_the_cycles_own():
+    """Discovery, the producer, one publisher per source and the assembler each get their own start timeout, and all of
+    them together must fit the cycle's: 12 + 20 + 7 x 12 + 12 = 128 of 135 seconds."""
+    producer = _timeout("catalyst-onboarding-capture@.service")
+    unit = _timeout("catalyst-onboarding-source@.service")
+    cycle_total = _timeout("catalyst-onboarding-source-cycle.service")
+    assert producer == 20
+    assert unit + producer + len(sources.STREAMS) * unit + unit <= cycle_total
+    # The command's own waits fit inside the producer's: connecting, then any one statement or lock wait.
+    waits = (
+        command.CONNECT_TIMEOUT_SECONDS * 1000
+        + command.STATEMENT_TIMEOUT_MS
+        + command.LOCK_TIMEOUT_MS
+    )
+    assert 0 < waits < producer * 1000
+
+
+def test_dy793_the_cycle_says_a_producer_failure_does_not_stop_the_others_and_is_reported():
+    script = (UNITS / "onboarding-source-cycle").read_text()
+    assert "A producer failure does not stop the other units" in script
+    assert "still reports failure" in script
