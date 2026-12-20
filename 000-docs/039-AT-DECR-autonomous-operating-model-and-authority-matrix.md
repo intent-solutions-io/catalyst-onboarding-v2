@@ -229,6 +229,8 @@ when this version was written; the beads are the state.
 
 > **Dated snapshot, 2026-12-19T21:17Z and 22:04Z, for the release serving `0fd358d`** (image `sha256:cece04d7…`,
 > promoted 2026-12-19T21:28Z; the earlier snapshots for `cedaaf7` and `78b3cf5` are in this file's history).
+> Release `46ed92c` (promoted 2026-12-20T03:05Z, bead `catalyst-v2-9kg.126`) changed no setting: its fence
+> readback with the target image at 02:57Z equals the activations, modes and switches below.
 > A read-only receipt of named, non-secret settings: the release readback in the running worker, and the same
 > readback made with the new image before the release (bead `catalyst-v2-9kg.123`). The release changed no
 > setting, so the rows below are those read at 16:59Z in the worker and web service of `78b3cf5`; that earlier
