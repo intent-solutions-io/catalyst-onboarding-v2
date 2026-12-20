@@ -165,7 +165,7 @@ owner it names (a case with any Intent Solutions item counts as waiting on Inten
   request timeout against a 480 s worker lease; seven purposes (assessment, interpretation, clarification draft and
   check, agent interpretation, knowledge-answer draft and check) approved for MiniMax-M3 (records 21, 31, 35 to
   39); last 14 days: 41 successful runs on M3, 32 refused before any call, 1 invalid output.
-- **The M4 discrepancy (Recorded from vendor documentation retrieved 2026-12-20, platform.minimax.io models and
+- **The M4 discrepancy (External: vendor documentation retrieved 2026-12-20, platform.minimax.io models and
   release-notes pages; not re-verified here):** MiniMax's official documentation lists MiniMax-M4 (released 2026-12-03) and labels M3
   "Legacy" on its models page. Catalyst neither configures nor approves M4. Switching would make every approval
   stale until the owner re-records them.
@@ -224,7 +224,7 @@ model use; production runs advisory assessment on real applicants and the select
 
 - **If nothing more ships:** from 2027-01-16 every discovered onboarding effect (verification, questions, NDA,
   credentials, continuations, staff service replies) is held for every applicant, immediately because the receipt
-  mount is absent.
+  mount is absent (Inferred, see section 7).
 - **Outside the producers:** the receipt mount and signed mode (dy7.21.4); the host checkout and units (dy7.21.5);
   supplier identities and read-only provider access, including the age-encrypted first-generation archive whose
   restore is unproven (dy7.21.6); the cycle time budget (dy7.21.7); the Sent supplier (dy7.9.13); the signing-link
@@ -259,7 +259,7 @@ the host's hand-maintained compose definition could not mount `source_password`.
 
 ## 18. Business outcome measurements (Observed, outcomes report, intake 2026-11-11 to 2026-12-20)
 
-- Native cohort 116 (applications made in v2 since 2026-11-11; the 107 active members in 006 also include members
+- Native cohort 116 (applications made in v2 since 2026-11-11; Inferred scope note: the 107 active members in 006 also include members
   carried over from the first generation; the census's 11 lapsed includes older lapsed cases outside this window): 60 active, 19 at agreements, 18 awaiting answers, 7 lapsed, 4 awaiting decision, 3
   provisioning, 2 withdrawn, 2 closed, 1 agreements complete.
 - Median time from application to completed onboarding 13.8 hours (59 cases); intake to contact verification 79
@@ -290,11 +290,12 @@ the host's hand-maintained compose definition could not mount `source_password`.
 2. Model continuity: key posture and routes, M3 or M4 as preferred, data terms per new provider, a spend ceiling
    (9dx.1).
 
-The owner replied on 2026-12-20 that the January 15 decision comes on December 23, and that headless Grok and
-headless Codex are available. Both are installed on the development box. They are recorded on 9dx.1 and 9dx.7 as
-candidate model routes, to be qualified on synthetic data. On dy7.21.3 they are recorded as possible extra builders
-under plan A. Neither is an approval for applicant data. Parallel branches still need the owner's exception to the
-one-branch rule.
+   The owner replied on 2026-12-20 that the January 15 decision comes on December 23 and that headless Grok and
+   headless Codex are available. Engineering observation: both are installed on the development box. They are
+   recorded on 9dx.1 and 9dx.7 as candidate model routes to qualify on synthetic data, and on dy7.21.3 as possible
+   extra builders under plan A. Neither is an approval for applicant data. Parallel branches still need the
+   owner's exception to the one-branch rule.
+
 3. From report 149, unchanged: hold-notice wording, one member's administrative approval in the external
    organization, community credentials, four qualification decisions, one Tier 3 item.
 4. The selection-quality gate conflict (section 13) and the audit items A18 to A21.
