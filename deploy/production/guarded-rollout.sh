@@ -34,7 +34,7 @@ from pathlib import Path
 
 release_arg, script_arg, want, private_arg = sys.argv[1:5]
 RELEASE_FILES = ("check-rollout", "apply.sh", "smoke.sh", "deploy-wrapper.sh", "rollout-evidence.json")
-ADAPTERS = ("lib.sh", "stack.sh", "predeploy.sh", "capture.sh", "receipt.sh", "health_receipts.py")
+ADAPTERS = ("lib.sh", "stack.sh", "predeploy.sh", "capture.sh", "receipt.sh", "smoke.sh", "health_receipts.py")
 CONFIG = ("__init__.py", "release.py", "personal_data_scan.py")
 EXECUTABLE = {"check-rollout", "apply.sh", "smoke.sh", "deploy-wrapper.sh"}
 
