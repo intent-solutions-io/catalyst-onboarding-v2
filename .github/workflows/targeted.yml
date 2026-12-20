@@ -60,6 +60,7 @@ jobs:
       CATALYST_DB_FETCHER_PASSWORD: synthetic-ci-fetcher-only
       CATALYST_DB_SOURCE_PASSWORD: synthetic-ci-source-only
       CATALYST_DB_CAPTURE_IDENTITY_PASSWORD: synthetic-ci-capture-identity-only
+      CATALYST_DB_CAPTURE_CORRESPONDENCE_PASSWORD: synthetic-ci-capture-correspondence-only
       # The dispatcher's text reaches pytest only through this variable, split by xargs (quotes honoured), never through
       # a shell script body or eval (the release workflow's rule, PR #41 review). It is checked before anything else runs.
       PYTEST_SELECTION: ${{ inputs.selection }}

@@ -107,6 +107,10 @@
         {
           "source": "capture_identity_password",
           "target": "capture_identity_password"
+        },
+        {
+          "source": "capture_correspondence_password",
+          "target": "capture_correspondence_password"
         }
       ],
       "command": [
@@ -991,6 +995,9 @@
     },
     "capture_identity_password": {
       "file": "${CATALYST_PRODUCTION_SECRETS:?}/capture_identity_password"
+    },
+    "capture_correspondence_password": {
+      "file": "${CATALYST_PRODUCTION_SECRETS:?}/capture_correspondence_password"
     },
     "mail_password": {
       "file": "${CATALYST_PRODUCTION_SECRETS:?}/mail_password"

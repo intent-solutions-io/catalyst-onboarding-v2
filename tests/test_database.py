@@ -225,6 +225,10 @@ APPROVED_MIGRATIONS = {
         "workflow",
         "0012_capture_identity_role_grants",
     ),  # dy7.9.3: the identity capture producer's SELECT-only role
+    (
+        "workflow",
+        "0013_capture_correspondence_role_grants",
+    ),  # dy7.9.7: the correspondence capture producer's SELECT-only role
     ("correspondence", "0029_agent_reply"),
     ("correspondence", "0030_address_change"),
     ("correspondence", "0031_mail_erasure_scope"),

@@ -3,9 +3,9 @@ connection-time guard.
 
 Each entry point declares what kind of process it is: config/wsgi.py declares "web" unconditionally,
 before Django loads, so no environment value can exempt the web path; the worker (S1-T5) will declare
-"worker"; the django_history source observer declares "source" (dy7.9.2) and the identity capture producer
-"capture_identity" (dy7.9.3); anything undeclared (management commands, tests) is "management". For "web", "worker",
-"source" and "capture_identity",
+"worker"; the django_history source observer declares "source" (dy7.9.2) and each capture producer
+"capture_<dataset>" (dy7.9.3 identity, dy7.9.7 correspondence); anything undeclared (management commands, tests) is
+"management". For "web", "worker", "source" and every capture kind,
 CatalystConfig.ready() connects a receiver to connection_created, so every new database connection is
 checked before any application query runs on it. ready() itself runs no query (Django advises against
 it). A refused connection, or one whose check itself fails, is closed before the error propagates;
@@ -15,9 +15,10 @@ worker command) must call declare_process: an undeclared process is "management"
 
 # `source` (dy7.9.2): the django_history observer of the onboarding cycle, a SELECT-only login independent of the
 # runtime principal; enforced like web and worker, so it runs as exactly the source role or not at all.
-# `capture_identity` (dy7.9.3): the identity source's independent producer (workflow.onboarding_capture), likewise its own
-# SELECT-only login, distinct from the source role; a kind is bound to the role of the same name.
-CAPTURE_KINDS = frozenset({"capture_identity"})
+# `capture_identity` (dy7.9.3) and `capture_correspondence` (dy7.9.7): each source's independent producer
+# (workflow.onboarding_capture), likewise its own SELECT-only login, distinct from the source role and from each other;
+# a kind is bound to the role of the same name.
+CAPTURE_KINDS = frozenset({"capture_identity", "capture_correspondence"})
 ENFORCED_KINDS = frozenset({"web", "worker", "source"}) | CAPTURE_KINDS
 # `reconcile` (9kg.49, RD-1): the owner-run post-restore step, declared in code by its command; it may read the
 # mailbox's Sent folder and nothing else of the mail host, and is never role-enforced (it connects as the owner).

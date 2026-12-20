@@ -599,6 +599,7 @@ def protection_state(conn):
                 roles["fetcher"],
                 roles["source"],
                 roles["capture_identity"],
+                roles["capture_correspondence"],
             ]
         ],
     ).fetchall()

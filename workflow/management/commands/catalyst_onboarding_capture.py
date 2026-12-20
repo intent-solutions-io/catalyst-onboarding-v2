@@ -1,15 +1,17 @@
-"""dy7.9.3: capture one external source's evidence for the discovery batch, as that source's own producer.
+"""dy7.9.3, dy7.9.7: capture one external source's evidence for the discovery batch, as that source's own producer.
 
 `catalyst_onboarding_capture identity --config <file>` derives the identity source's capture and pin for each request
 of the current batch (`workflow.onboarding_capture`, `workflow.onboarding_identity_capture`) and writes them to the
 identity custodian's protected `captures` and `pins` directories, where the identity publisher
-(`python -m workflow.onboarding_sources identity`) reads them. It never queries, writes or resolves anything else.
+(`python -m workflow.onboarding_sources identity`) reads them. `catalyst_onboarding_capture correspondence` does the same
+for the correspondence source (`workflow.onboarding_correspondence_capture`). It never queries, writes or resolves
+anything else, never sends and never resends.
 
 It is independent of the Django-history observer and of the runtime: it runs only with
-CATALYST_PROCESS_ROLE=capture_identity, declares the `capture_identity` kind before any query, re-runs the start-up
+CATALYST_PROCESS_ROLE=capture_<dataset>, declares the `capture_<dataset>` kind before any query, re-runs the start-up
 guards for that kind (they ran at start-up as `management`, so a held secret is refused here) and opens its first
-connection at once: config.runtime refuses it unless it is exactly the SELECT-only identity capture login, and never
-the source login. Its derivation runs in one REPEATABLE READ, READ ONLY snapshot. Its only writes are its own files.
+connection at once: config.runtime refuses it unless it is exactly the SELECT-only capture login of that dataset, and
+never the source login or another producer's. Its derivation runs in one REPEATABLE READ, READ ONLY snapshot. Its only writes are its own files.
 
 Output is one JSON line of counts and fixed codes. The command exits non-zero when any request was refused, so a cycle
 that produced nothing is never read as a success. It also exits non-zero, after withdrawing every pin it can, when the
@@ -36,6 +38,7 @@ from django.db import connection, connections, transaction
 
 from config import guards, runtime
 from workflow import onboarding_capture as capture
+from workflow import onboarding_correspondence_capture as correspondence
 from workflow import onboarding_identity_capture as identity
 from workflow import onboarding_sources as sources
 
@@ -44,7 +47,7 @@ CONNECT_TIMEOUT_SECONDS = 5
 STATEMENT_TIMEOUT_MS = 3000
 LOCK_TIMEOUT_MS = 2000
 # One deriver per dataset. A later producer registers its own deriver, its own role key and its own kind here.
-DERIVERS = {"identity": identity.DERIVER}
+DERIVERS = {"identity": identity.DERIVER, "correspondence": correspondence.DERIVER}
 
 
 def declare_capture(dataset):

@@ -59,6 +59,7 @@ services:
       CATALYST_DB_FETCHER_PASSWORD: synthetic-fetcher-only
       CATALYST_DB_SOURCE_PASSWORD: synthetic-source-only
       CATALYST_DB_CAPTURE_IDENTITY_PASSWORD: synthetic-capture-identity-only
+      CATALYST_DB_CAPTURE_CORRESPONDENCE_PASSWORD: synthetic-capture-correspondence-only
       CATALYST_RUN_COMMIT: "${CATALYST_RUN_COMMIT:-unrecorded}"  # 9kg.64: stamped by scripts/test.sh from git
     command: >-
       sh -c "python -m venv /tmp/venv

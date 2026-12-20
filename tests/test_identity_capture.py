@@ -1259,13 +1259,17 @@ def test_dy793_provisioning_reads_back_the_capture_role_like_the_source_role(
     spec.loader.exec_module(provision)
     assert provision.DEFAULT_NAMES["capture_identity"] == ROLES["capture_identity"]
     assert (
-        {"source", "capture_identity"}
+        {"source", "capture_identity", "capture_correspondence"}
         == set(provision.NOINHERIT)
         == set(provision.READ_ONLY)
     )
     user, password = superuser_login()
     names = list(ROLES.values())
-    both = (ROLES["source"], ROLES["capture_identity"])
+    both = (
+        ROLES["source"],
+        ROLES["capture_identity"],
+        ROLES["capture_correspondence"],
+    )
     with psycopg.connect(
         host=connection.settings_dict["HOST"],
         port=connection.settings_dict["PORT"],
@@ -2280,11 +2284,17 @@ def test_dy793_the_producer_is_a_different_unit_user_and_login_from_every_publis
 def test_dy793_the_cycle_starts_the_producer_after_discovery_and_before_the_publishers():
     script = (UNITS / "onboarding-source-cycle").read_text()
     discover = script.index("catalyst-onboarding-source@discover.service")
-    produce = script.index("catalyst-onboarding-capture@identity.service")
+    produce = script.index("catalyst-onboarding-capture@")
     publishers = script.index("for role in")
     assert discover < produce < publishers
-    # A refusal never stops the cycle: the assembler still runs, and the producer's failure is the cycle's status.
-    assert "catalyst-onboarding-capture@identity.service || status=1" in script
+    # Both producers (dy7.9.7) start together and the cycle waits for each before any publisher runs. A refusal never
+    # stops the cycle: the assembler still runs, and a producer's failure is the cycle's status.
+    assert "for producer in identity correspondence" in script
+    assert (
+        'systemctl start "catalyst-onboarding-capture@${producer}.service" &' in script
+    )
+    assert 'wait "$pid" || status=1' in script
+    assert script.index('wait "$pid"') < publishers
     assert "set -eu" in script
 
 
@@ -2294,8 +2304,9 @@ def _timeout(name):
 
 
 def test_dy793_the_producers_timeouts_fit_inside_the_cycles_own():
-    """Discovery, the producer, one publisher per source and the assembler each get their own start timeout, and all of
-    them together must fit the cycle's: 12 + 20 + 7 x 12 + 12 = 128 of 135 seconds."""
+    """Discovery, the producers (concurrent: the slowest counts once), one publisher per source and the assembler each get
+    their own start timeout, and all of them together must fit the cycle's: 12 + 20 + 7 x 12 + 12 = 128 of 135 seconds.
+    Run one after the other, two producers would not fit (148), which is why the cycle starts them together."""
     producer = _timeout("catalyst-onboarding-capture@.service")
     unit = _timeout("catalyst-onboarding-source@.service")
     cycle_total = _timeout("catalyst-onboarding-source-cycle.service")
