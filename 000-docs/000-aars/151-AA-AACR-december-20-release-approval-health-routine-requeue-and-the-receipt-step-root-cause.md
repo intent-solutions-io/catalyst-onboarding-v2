@@ -156,16 +156,24 @@ worker beats before every action and completed a row about once a second up to f
 steady state both heartbeats are at most five seconds old. Errors in the worker or fetcher: none logged in the
 two minutes before the stop.
 
-**Fix (this report's PR).** The guard's verified adapters and the release package carry `smoke.sh`. `receipt.sh`
-refuses plainly when its smoke program is missing and keeps the smoke's failing line in the receipt and in its
-message. A test derives the programs each verified adapter calls and requires each to be in the verified list.
-The gate's judgements and what stops services are unchanged.
+**A second fault behind the first (Observed, found in review).** The guard's private tree is under `/run`, which
+the host mounts `noexec`. The guard therefore starts every program in that tree through `bash`. The receipt step
+started its smoke by direct execution. With the missing file restored and nothing else changed, the step would
+have failed again, with "permission denied", and stopped a third release. The independent review raised it from
+the code; a read-only `findmnt` on the host confirmed the mount option. The discarded output had hidden both.
 
-**Residual risk.** Low. The host's promotion smoke already runs the same adapter program, from the host's
-repository checkout, in the guard's environment, and it passed on both releases seconds before the receipt step.
-With the fix the receipt step runs the verified copy of that program about twenty seconds later. If it fails
-there, the receipt now says why. One thing this showed and this PR does not change: the promotion smoke takes the
-adapter from the host checkout, not from the guard's verified copy (recorded on bead `catalyst-v2-0es.3`).
+**Fix (this report's PR).** The guard's verified adapters and the release package carry `smoke.sh`. `receipt.sh`
+refuses plainly when its smoke program is missing, starts it through `bash`, and keeps the smoke's failing line
+in the receipt and in its message. A test derives the programs each verified adapter calls and requires each to
+be in the verified list. The receipt tests run the real step from a tree built from the guard's own lists, with
+no execute bit on the smoke. The gate's judgements and what stops services are unchanged.
+
+**Residual risk.** The receipt step's smoke has never passed under the guard on the host; the next release is its
+first real run. Three things differ from the host's promotion smoke, which runs the same adapter and passed on
+both releases: the copy is the guard's verified one, it lives under `/run`, and it runs about twenty seconds
+later. No test here can reproduce the host's mount. If the step fails, the receipt now says why. One thing this
+showed and this PR does not change: the promotion smoke takes the adapter from the host checkout, not from the
+guard's verified copy (recorded on bead `catalyst-v2-0es.3`).
 
 ### 5.2 A watcher that could not fire
 
@@ -197,7 +205,10 @@ operation.
 
 - When a step fails the same way twice, read the step's code before theorizing about timing. Two timing theories
   were recorded on the bead and one mitigation was tried in production before the code was read.
-- A check that discards the output of the program it runs will hide its own packaging defect.
+- A check that discards the output of the program it runs will hide its own packaging defect, and whatever
+  second defect sits behind it.
+- An independent review of a release-path fix is worth its twenty minutes. The author's fix was correct and
+  would still have stopped the next release.
 - A rehearsal that replaces a step with a stand-in proves nothing about that step. The step needs its own test of
   what it requires at run time.
 - A list of "files this program needs" should be derived from the program, not written beside it.
