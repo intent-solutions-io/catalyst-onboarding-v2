@@ -5,7 +5,7 @@ Apply the [material evidence requirements](009-DR-STND-developer-workflow-and-qu
 | Field | Value |
 |---|---|
 | Document | `141-OD-CHNG-commissioning-the-seven-onboarding-history-sources` |
-| Version | 0.3.0 (2026-12-20): step 8a covers the correspondence source's Sent-folder supplier (bead `dy7.9.13`): its identity, unit, configuration and credential, and the one item only the owner can supply. 0.2.1 (2026-12-20): the correspondence producer derives the NDA signing link (bead `dy7.9.12`): migration `0014`, the `signing_base_url` configuration key, and the signing link is no longer recorded as an expected `not_derivable`. 0.2.0 (2026-12-20): step 8a covers the identity and correspondence capture producers (migrations `0012`, `0013`). 0.1.1 (2026-12-10): custodian identities renamed `catalyst-cust-<ext>` (the host limits user names to 32 characters and `catalyst-custodian-correspondence` is 33); the CPython 3.14.10 install for step 4 |
+| Version | 0.3.1 (2026-12-20): review fixes to the supplier (bead `dy7.9.13`): complete-or-refused listing, the login rate, its own configuration directory, the unit's rollback and prerequisites. 0.3.0 (2026-12-20): step 8a covers the correspondence source's Sent-folder supplier (bead `dy7.9.13`): its identity, unit, configuration and credential, and the one item only the owner can supply. 0.2.1 (2026-12-20): the correspondence producer derives the NDA signing link (bead `dy7.9.12`): migration `0014`, the `signing_base_url` configuration key, and the signing link is no longer recorded as an expected `not_derivable`. 0.2.0 (2026-12-20): step 8a covers the identity and correspondence capture producers (migrations `0012`, `0013`). 0.1.1 (2026-12-10): custodian identities renamed `catalyst-cust-<ext>` (the host limits user names to 32 characters and `catalyst-custodian-correspondence` is 33); the CPython 3.14.10 install for step 4 |
 | Status | **PROPOSED.** Ten host steps, in order, each with commands, verification and rollback. Writing this request authorizes nothing. Each step runs only under the recorded host authority for the release (`039` section 9); none sends a message, an agreement or a credential, and no step enables an automatic effect. |
 | Owner | Jeremy Longshore |
 | Beads | `dy7.21` (the per-role unit definitions and this request); related: `dy7.9.2` (the django_history source role), `dy7.10.1` (bounded source waits), `dy7.10.2` (the scheduled cycle), `dy7.11.8` (staff clearance through the worker) |
@@ -239,8 +239,8 @@ by both roles; the readback file says which). Build the release with `scripts/bu
 - **Identities.** Per producer, three different UIDs: the producer `catalyst-cust-<source>` (`capture_uid`), its input
   supplier (`inputs_uid`) and the source's publisher (`publisher_uid`). No other process may run as a producer's
   identity. The README names suggested supplier identities; the correspondence supplier is `catalyst-supply-correspondence`
-  (see "The Sent-listing supplier" below), a member of `catalyst-capture-correspondence` and of no other group but
-  `catalyst-onboarding-config`.
+  (see "The Sent-listing supplier" below), a member of `catalyst-capture-correspondence` and of its own group
+  `catalyst-supply-correspondence`, and deliberately not of `catalyst-onboarding-config`.
 - **Secrets.** A second copy of each password at `/etc/catalyst/onboarding-source/secrets/<name>`, `root`, `0600`, for
   the unit's `LoadCredential`. Step 3's two files become four: `secret_key`, `source_password`,
   `capture_identity_password`, `capture_correspondence_password`. The correspondence supplier's credential is a fifth,
@@ -275,9 +275,12 @@ by both roles; the readback file says which). Build the release with `scripts/bu
 - **Units.** Install the `catalyst-onboarding-capture@.service` template, both drop-ins, the launcher and an
   enrollment drop-in per producer with the database host and name; for the correspondence supplier the template
   `catalyst-onboarding-supply@.service`, the drop-in `catalyst-onboarding-supply@correspondence.service.d/supply-role.conf` and
-  the launcher `onboarding-supply-role` (`root:root 0755`, beside the other launchers); **then** reinstall
-  `onboarding-source-cycle` last. The cycle script now also starts the supplier, so a missing supplier unit makes every cycle
-  report failure and leaves the correspondence source held (the producer refuses a listing older than 180 seconds).
+  the launcher `onboarding-supply-role` (`root:root 0755`, beside the other launchers). **Before** reinstalling
+  `onboarding-source-cycle`, which is last: the supplier's prerequisites (below) exist, and
+  `systemctl start catalyst-onboarding-supply@correspondence.service` has been run once by hand, by the operator, and has
+  written a listing the producer accepts (see the supplier's Verify). Only then reinstall the cycle script. It now also
+  starts the supplier, so a missing supplier unit, user, secret or configuration makes every cycle report failure and leaves the
+  correspondence source held (the producer refuses a listing older than 180 seconds).
 - **Verify.** For each unit, the native-role proof step 7 runs for the publishers: it starts under its own identity
   with its sandbox directives (some that the `django_history` unit lacks) and reaches the database and nothing else.
   With no inputs a producer exits non-zero, writes no pin and withdraws any it finds; its publisher reports
@@ -293,16 +296,49 @@ producer's `inputs` directory (`/srv/catalyst/onboarding-capture/correspondence/
 README states the exact commands and the refusals), opens no database connection, imports no model and reads none of the
 application's settings or secrets, so the producer still holds no mailbox credential and the supplier holds no database login.
 
-- **Configuration.** `/etc/catalyst/onboarding-source/correspondence-supply.json`, `root:catalyst-supply-correspondence`, 0640,
-  with `environment`, `host`, `user`, `password_file`, `folder` and `inputs`, and optionally `imap_port`, `allowed_hosts`,
-  `user_sha256`, `denied_user_sha256`, `takeover`, `ca_file` and `test_host` (module docstring of
-  `workflow/onboarding_sent_supplier.py`). `environment`, `host`, `user`, the allow-list, the login pin, the first-generation
-  denial and any swap value are the application's own for the same mailbox and are judged by the same rules; `password_file` is
-  `/run/credentials/catalyst-onboarding-supply@correspondence.service/imap_password`. The file is read as the publishers' are
-  (owned by `root`, no group-write, no other access).
-- **Secret.** `/etc/catalyst/onboarding-source/secrets/supply_correspondence_password`, `root`, 0600, loaded only by this unit.
-  Never printed; the supplier refuses a credential file that is not its own, that is group- or world-readable or that has
-  more than one link.
+- **Prerequisites (all four exist before anything is started, the cycle script included).** (1) The group and user:
+  `groupadd --system catalyst-supply-correspondence`, then
+  `useradd --system --no-create-home --shell /usr/sbin/nologin --gid catalyst-supply-correspondence --groups catalyst-capture-correspondence catalyst-supply-correspondence`;
+  the user's UID is the producer's `inputs_uid`. (2) The `inputs` directory of the correspondence producer exists, owned by
+  that user, group `catalyst-capture-correspondence`, `0750` (step 1 and section 2). (3) The configuration, below. (4) The
+  secret, below, which is the one item the owner supplies.
+- **Configuration.** `/etc/catalyst/onboarding-supply/correspondence.json`, `root:catalyst-supply-correspondence`, `0640`, in a
+  directory of its own, `/etc/catalyst/onboarding-supply`, `root:catalyst-supply-correspondence`, `0750`: the supplier is not
+  in `catalyst-onboarding-config` and cannot read the publishers' configuration. Keys: `environment`, `host`, `user`,
+  `password_file`, `folder` and `inputs`, and optionally `imap_port`, `allowed_hosts`, `user_sha256`, `denied_user_sha256`,
+  `takeover`, `ca_file` and `test_host` (module docstring of `workflow/onboarding_sent_supplier.py`). `environment`, `host`,
+  `user`, the allow-list, the login pin, the first-generation denial and any swap value are the application's own for the same
+  mailbox and are judged by the same rules; `password_file` is
+  `/run/credentials/catalyst-onboarding-supply@correspondence.service/imap_password`. The production launcher refuses a
+  configuration whose `environment` is not `production`. The configuration file and its directory are read as the
+  publishers' are: both must be owned by `root`, with no group-write and no other access beyond the supplier's own group.
+  (The unit could bind only that one file instead of reading a directory; the own directory gives the same narrowing with
+  the group and mode checks the other roles already pass, and a bind of a single file has no precedent in this unit set and
+  cannot be proved here.)
+- **Secret.** `/etc/catalyst/onboarding-source/secrets/supply_correspondence_password`, `root`, 0600, loaded only by this unit
+  as a systemd credential (the unit lists the secrets directory as inaccessible, because the service manager reads the
+  credential before the unit's own view is built; the first start proves it, see Verify). Never printed; at run time the
+  supplier refuses a credential file that is not its own, that is group- or world-readable or that has more than one link.
+- **The login rate.** After a refused login the supplier does not log in again until a cool-down has passed: 5 minutes,
+  doubling with each further refused login up to 1 hour. A host that cannot be reached or trusted waits a fixed 60 seconds.
+  Inside a cool-down a run exits non-zero with `auth_backoff` (or `network_backoff`) without connecting, so the cycle's
+  output and the health report show it; one small state file, `sent_supplier_backoff.json`, in the supplier's own `inputs`
+  directory records it, and a written listing clears it. MXroute's own login and rate limits are not known; this keeps a
+  wrong or rotated credential from being tried every cycle against the provider, and the owner reviews the periods once
+  the provider's limits are known. After fixing a credential, remove the state file to retry at once.
+- **Completeness and timing.** A listing is complete or refused: the supplier searches the folder twice around its fetch
+  and refuses (`listing_incomplete`) when a message either search named did not come back, and when the folder was counted
+  non-empty and the search returned none. One pass is bounded at 6 seconds (checked before each command, as the
+  socket's own timeout for each wait and while digesting) with one more connection wait of 5 seconds inside the unit's 12: the margin is **1
+  second**, and the unit's own timeout is the backstop for the connection and login waits. On the in-process synthetic server of the test suite, a folder of 20,000 messages is listed in about 5.4 seconds
+  (2.1 of them digesting, in batches of 500, 40 FETCH commands): inside the bound with little margin, so a real folder much
+  larger than that is refused (`deadline_exceeded`), never partly written, and the live figure for the real folder is to be
+  recorded in the first manual run (`elapsed_ms` in the status line); a folder that cannot be listed in 6 seconds is refused, not truncated.
+- **Digests are pseudonymous.** The recipient digests are unsalted SHA-256 of normalized addresses: pseudonymous, not
+  anonymous, and reversible by a dictionary of addresses. Keyed digests are an owner decision (bead `dy7.21.1`); until it is
+  made the file's mode and group, and the supplier's and the producer's isolation, are its protection.
+- **Secret handling.** The credential is a second copy of the service mailbox's credential (or the alternative the owner
+  decides, below); it is never printed, never logged and held by this unit only.
 - **Schedule.** No timer of its own. `onboarding-source-cycle` starts the supplier beside discovery and waits for it before the
   producers (the supplier takes discovery's own 12-second slot, so the cycle stays at 128 of 135 seconds; after discovery it
   would take 140). A pin may rest on the listing until 180 seconds after its `observed_at`, so a listing refreshed on a separate
@@ -324,11 +360,21 @@ application's settings or secrets, so the producer still holds no mailbox creden
   group `catalyst-capture-correspondence`, 0640, one link) whose `count` is the service mailbox's Sent entries as digests, and the
   correspondence producer accepts it (no `input_stale`, `input_untrusted` or `input_malformed`); with the credential removed
   or wrong, the unit exits non-zero with a code, no new file appears and the producer refuses the old one after 180
-  seconds. Run one cycle by hand and record its elapsed time against 135 seconds.
+  seconds. Start the unit by hand once before the cycle script is reinstalled and keep the status line it prints (codes,
+  counts, `elapsed_ms`; no identifier). Run one cycle by hand and record its elapsed time against 135 seconds.
+- **Rollback of the supplier.** Stop and remove the unit, drop-in and launcher; remove the supplier's copy of the credential
+  (`shred -u /etc/catalyst/onboarding-source/secrets/supply_correspondence_password`), `/etc/catalyst/onboarding-supply/correspondence.json`
+  (and its directory) and `sent_listing.json` with the backoff state file from the producer's `inputs` directory; set the
+  `catalyst-supply-correspondence` user `NOLOGIN` and, once nothing refers to it, delete it with its group. Reinstall the
+  previous cycle script **first** so no cycle starts a removed unit. What cannot be undone: digests the supplier already wrote
+  (and any pin the producer built on them, which expire on their own within 180 seconds), and the logins already made to the
+  mail host and whatever the provider logged for them.
 
 **Open before activation:** network confinement of both producers, and of the Sent-listing supplier to the mail host's
-addresses, to the database and the mail host respectively (the `django_history` unit has the same gap); a health part for
-the producers and the supplier; retention and erasure treatment of capture, pin and input files, and whether address and
+addresses, to the database and the mail host respectively. The supplier's network is **not IP-restricted yet**: the unit only
+limits address families, and the allow-listed host and the peer check in the client are what keep the credential from any
+other server (the `django_history` unit has the same gap); a health part for the producers (the health report names the
+supplier's unit as `onboarding.supply_correspondence_failed` and `_stale`); retention and erasure treatment of capture, pin and input files, and whether address and
 Message-ID digests may stay unkeyed (owner decisions); the credential the correspondence supplier reads (above); and who
 runs each of the two identity suppliers and under which identity.
 

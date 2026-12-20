@@ -11,6 +11,7 @@ Nothing here logs addresses, content or credentials, and imaplib's debug output 
 import imaplib
 import re
 import ssl
+import time
 
 from django.conf import settings
 
@@ -49,7 +50,7 @@ _RESPONSE_START = re.compile(rb"\s*\d+ \(")
 # dy7.9.13: what the supplier of the Sent listing asks for, and nothing more: the internal date and the Message-ID and To
 # header fields. BODY.PEEK never sets a flag and never returns a body.
 LISTING_ITEMS = "(INTERNALDATE BODY.PEEK[HEADER.FIELDS (MESSAGE-ID TO)])"
-LISTING_BATCH = 100  # UIDs asked for in one FETCH
+LISTING_BATCH = 500  # UIDs asked for in one FETCH (about 100 bytes of header fields each: a 20,000-mail folder is 40 commands)
 
 
 def _uid_set(uids: list[int]) -> str:
@@ -134,6 +135,24 @@ class MailboxClient:
         if validity is None or uidnext is None:
             raise MailboxError("protocol_error")
         return int(validity), int(uidnext)
+
+    def examine_counted(self, folder: str) -> tuple[int, int, int]:
+        """dy7.9.13: `examine`, and the EXISTS count the server reported with it: (UIDVALIDITY, UIDNEXT, EXISTS). A server
+        that reports none is a protocol error, never a folder assumed empty."""
+        validity, uidnext = self.examine(folder)
+        exists = self.imap.untagged_responses.get("EXISTS", [None])[-1]
+        if (
+            exists is None
+            or not str(
+                exists.decode() if isinstance(exists, bytes) else exists
+            ).isdigit()
+        ):
+            raise MailboxError("protocol_error")
+        return (
+            validity,
+            uidnext,
+            int(exists.decode() if isinstance(exists, bytes) else exists),
+        )
 
     def uids_after(self, last_uid: int) -> list[int]:
         """UIDs strictly greater than `last_uid`, ascending. The server's answer to `n:*` is re-filtered here,
@@ -262,9 +281,9 @@ class MailboxClient:
 
 class ReadOnlyMailbox:
     """9kg.49 (security review): the Sent reader's view of the client, read-only by construction: no `append`, no
-    STORE, no writable SELECT. Commands available: EXAMINE, UID SEARCH, UID FETCH (sizes, dates, BODY.PEEK, and for the
-    Sent listing's supplier, dy7.9.13, only the internal date and the Message-ID and To header fields) and LOGOUT, after
-    the client's own CAPABILITY and LOGIN."""
+    STORE, no writable SELECT. Commands available: EXAMINE, UID SEARCH, UID FETCH (sizes, dates, BODY.PEEK) and LOGOUT,
+    after the client's own CAPABILITY and LOGIN. The Sent listing's supplier (dy7.9.13) has a narrower view of its own,
+    `SentListingMailbox`."""
 
     def __init__(self, timeout: float):
         self._client = MailboxClient(timeout=timeout)
@@ -293,5 +312,67 @@ class ReadOnlyMailbox:
     def fetch(self, uid: int):
         return self._client.fetch(uid)
 
-    def fetch_listing(self, uids):
-        return self._client.fetch_listing(uids)
+
+class SentListingMailbox:
+    """dy7.9.13: the Sent-listing supplier's view of the client, narrower than `ReadOnlyMailbox`: only EXAMINE (with its
+    EXISTS count), one UID SEARCH of every UID, and UID FETCH of the internal date and the Message-ID and To header fields
+    (BODY.PEEK). No body fetch, no size or date search, no store, append or expunge, and no public attribute that reaches
+    the client (it is name-mangled and slotted: a reader cannot ask it for anything but these three).
+
+    Every network wait is bounded by one monotonic `deadline` (read from `clock`): before each command the socket's own
+    timeout is set to the smaller of `io_timeout` and what is left, so a server that stalls cannot hold a pass past it,
+    and a command that returns after it is refused as `deadline_exceeded`, never accepted late. The connection and login
+    waits are bounded by `io_timeout` each (the unit's own timeout is the backstop for those)."""
+
+    __slots__ = ("__client", "__io", "__deadline", "__clock", "__bound")
+
+    def __init__(self, io_timeout: float, deadline: float, clock=time.monotonic):
+        self.__io, self.__deadline, self.__clock, self.__bound = (
+            io_timeout,
+            deadline,
+            clock,
+            False,
+        )
+        self.__client = MailboxClient(timeout=io_timeout)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.__client.close()
+
+    def __run(self, call, *args):
+        remaining = self.__deadline - self.__clock()
+        if remaining <= 0:
+            raise MailboxError("deadline_exceeded")
+        self.__bound = remaining < self.__io
+        try:
+            self.__client.imap.sock.settimeout(min(self.__io, remaining))
+            result = call(*args)
+        except OSError, imaplib.IMAP4.error:
+            if self.__bound and self.__clock() >= self.__deadline - 0.05:
+                raise MailboxError("deadline_exceeded") from None
+            raise
+        if self.__clock() > self.__deadline:
+            raise MailboxError("deadline_exceeded")
+        return result
+
+    def examine(self, folder: str) -> tuple[int, int, int]:
+        """(UIDVALIDITY, UIDNEXT, EXISTS) of the folder, selected read-only."""
+        return self.__run(self.__client.examine_counted, folder)
+
+    def search_all(self) -> list[int]:
+        """Every UID of the selected folder, ascending."""
+        return self.__run(self.__client.uids_after, 0)
+
+    def fetch_listing(self, uids: list[int]) -> dict[int, tuple[str, bytes]]:
+        """`{uid: (INTERNALDATE, header fields)}` for `uids`, one FETCH per batch of `LISTING_BATCH`."""
+        found: dict[int, tuple[str, bytes]] = {}
+        ordered = sorted(set(uids))
+        for start in range(0, len(ordered), LISTING_BATCH):
+            found.update(
+                self.__run(
+                    self.__client.fetch_listing, ordered[start : start + LISTING_BATCH]
+                )
+            )
+        return found

@@ -114,8 +114,10 @@ The listing is every mail in the Sent folder, none left out, and covers the To h
 listed, so mail copied to the person is not seen here). The file is at most 8 MiB (`workflow.onboarding_capture.INPUT_LIMIT`);
 a larger one is refused, never truncated. An entry is one (message, recipient) pair: `message` is `message_digest` of the
 Message-ID header, `recipient` is `address_digest` of one address of the To header
-(`workflow.onboarding_digests.address_digest`, the digest of the identity key), and `date` is the server's internal
-date, not after `observed_at`. A mail with no Message-ID header, or one `message_key` cannot read, is still listed, with
+(`workflow.onboarding_digests.address_digest`, the digest of the identity key; a To element that is no address, or a
+malformed header, is listed by an unkeyed digest of its text, `["unkeyed", <text>]`, as `_address` digests a stored one), and
+`date` is the server's internal date, not after `observed_at`. A mail with no Message-ID header, more than one Message-ID
+header, or one `message_key` cannot read, is still listed, with
 `message` = `receipts.digest(["unkeyed", <a value the supplier defines, stable for that entry>])`; no record of ours can
 match it, so it holds as `unmatched_sent`. A repeated pair is one pair (the later date stands), not a refusal; a Sent entry
 is accounted for by an attempt only with the same message and the same recipient digest. Two canaries prove the

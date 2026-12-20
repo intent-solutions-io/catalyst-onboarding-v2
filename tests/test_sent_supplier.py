@@ -1,6 +1,6 @@
 """dy7.9.13: the correspondence source's Sent-folder listing supplier, under its own read-only identity.
 
-`workflow.onboarding_sent_supplier` lists the service mailbox's Sent folder read-only (`correspondence.imap.ReadOnlyMailbox`:
+`workflow.onboarding_sent_supplier` lists the service mailbox's Sent folder read-only (`correspondence.imap.SentListingMailbox`:
 EXAMINE, UID SEARCH, UID FETCH of the internal date and the Message-ID and To header fields with BODY.PEEK) and writes the one
 document, `sent_listing.json`, the correspondence capture producer reads. These tests drive the real supplier against the
 scripted synthetic IMAP server of tests/imap_server.py (TLS, run-time certificates, loopback) and feed what it writes to the
@@ -26,7 +26,12 @@ from django.test import override_settings
 from config import guards, runtime
 from correspondence import imap as imap_module
 from correspondence import transport
-from correspondence.imap import MailboxClient, MailboxError, ReadOnlyMailbox
+from correspondence.imap import (
+    MailboxClient,
+    MailboxError,
+    ReadOnlyMailbox,
+    SentListingMailbox,
+)
 from tests.imap_server import ScriptedIMAP
 from tests.support import ROOT
 from tests.test_correspondence_capture import cap  # noqa: F401  (fixture)
@@ -121,12 +126,15 @@ def unkeyed(est, uid):
 
 
 def at(monkeypatch, now=NOW):
-    """The supplier's own clock, frozen: only this module's `time`, never the global one."""
+    """The supplier's own clock, frozen: only this module's `time`, never the global one. Returns the clock, whose `now`
+    a test may move."""
+    clock = SimpleNamespace(now=now)
     monkeypatch.setattr(
         supplier,
         "time",
-        SimpleNamespace(time=lambda: float(now), monotonic=time.monotonic),
+        SimpleNamespace(time=lambda: float(clock.now), monotonic=time.monotonic),
     )
+    return clock
 
 
 def config_for(tmp_path, tls, imap, **changes):
@@ -464,6 +472,7 @@ def test_dy7913_an_empty_sent_folder_is_a_complete_empty_listing(est, monkeypatc
 
 def test_dy7913_a_large_folder_is_read_in_batches_and_listed_whole(est, monkeypatch):
     at(monkeypatch)
+    monkeypatch.setattr(imap_module, "LISTING_BATCH", 100)
     total = 250
     for number in range(total):
         put(
@@ -522,6 +531,7 @@ def test_dy7913_it_only_examines_searches_and_peeks_two_header_fields_and_never_
 
 
 def test_dy7913_the_view_it_uses_cannot_write_and_the_new_read_is_classified_as_a_read():
+    """The supplier's own view has three operations: no body fetch, no size or date search, no write, no client to reach."""
     for name in (
         "append",
         "select",
@@ -529,10 +539,47 @@ def test_dy7913_the_view_it_uses_cannot_write_and_the_new_read_is_classified_as_
         "require_scoped_expunge",
         "uids_between",
         "contains_uid",
+        "fetch",
+        "fetch_headers",
+        "meta",
+        "uids_since",
+        "uids_after",
+        "search_message_id",
     ):
-        assert not hasattr(ReadOnlyMailbox, name), name
-    assert hasattr(ReadOnlyMailbox, "fetch_listing")
+        assert not hasattr(SentListingMailbox, name), name
+    public = {name for name in dir(SentListingMailbox) if not name.startswith("_")}
+    assert public == {"examine", "search_all", "fetch_listing"}
+    assert not hasattr(ReadOnlyMailbox, "fetch_listing")  # the shared view is unchanged
     assert "fetch_listing" in IMAP_READS and "fetch_listing" not in IMAP_WRITES
+    tree = ast.parse((ROOT / "workflow" / "onboarding_sent_supplier.py").read_text())
+    imported = {
+        alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom)
+        for alias in node.names
+    }
+    assert "SentListingMailbox" in imported
+    assert not imported & {"ReadOnlyMailbox", "MailboxClient"}
+
+
+def test_dy7913_the_narrow_view_holds_no_public_way_to_the_client(est):
+    with SentListingMailbox(5, time.monotonic() + 30) as box:
+        assert not [
+            name
+            for name in dir(box)
+            if not name.startswith("_")
+            and name not in ("examine", "search_all", "fetch_listing")
+        ]
+        assert not any(
+            isinstance(getattr(box, name, None), MailboxClient)
+            for name in dir(box)
+            if not name.startswith("_")
+        )
+        assert not hasattr(
+            box, "__dict__"
+        )  # slotted: nothing can be attached or read off by name
+        assert box.examine("Sent")[2] == 0
+    assert est.imap.commands.count("LOGOUT") == 1
 
 
 # --- a failure writes nothing ------------------------------------------------------------------------------------------
@@ -820,6 +867,14 @@ def test_dy7913_the_settings_come_from_the_configuration_alone(est, monkeypatch)
     }
 
 
+def status(text):
+    """One status line as a dict, without its elapsed time (which must be a whole number of milliseconds)."""
+    line = json.loads(text)
+    if "elapsed_ms" in line:
+        assert type(line.pop("elapsed_ms")) is int
+    return line
+
+
 def run_child(est, *, config=None):
     """The supplier as its own process: a bare environment (no CATALYST_*, no DJANGO_SETTINGS_MODULE), real settings."""
     code = (
@@ -880,7 +935,7 @@ def test_dy7913_run_as_its_own_process_an_unreadable_credential_or_configuration
 ):
     os.chmod(est.conf["password_file"], 0o640)  # another user could read it: refused
     done = run_child(est)
-    assert done.returncode == 2 and json.loads(done.stdout.splitlines()[0]) == {
+    assert done.returncode == 2 and status(done.stdout.splitlines()[0]) == {
         "reason": "not_configured",
         "result": "refused",
         "role": "sent_supplier",
@@ -916,7 +971,7 @@ def test_dy7913_the_command_exits_0_on_a_listing_1_on_a_refusal_and_2_on_a_bad_c
     )
     est.imap.login_reply = "NO"
     assert command() == 1
-    assert json.loads(capsys.readouterr().out) == {
+    assert status(capsys.readouterr().out) == {
         "reason": "auth_failed",
         "result": "refused",
         "role": "sent_supplier",
@@ -931,7 +986,7 @@ def test_dy7913_the_command_exits_0_on_a_listing_1_on_a_refusal_and_2_on_a_bad_c
 def test_dy7913_an_unforeseen_failure_is_a_code_and_never_its_text(
     est, command, monkeypatch, capsys, caplog
 ):
-    def explode(folder):
+    def explode(*args):
         raise RuntimeError("marker-secret-text " + MARKERS[0])
 
     monkeypatch.setattr(supplier, "read_listing", explode)
@@ -1125,9 +1180,9 @@ def test_dy7913_the_fetch_parser_reads_the_date_before_or_after_the_literal_and_
 
 def test_dy7913_the_fetch_asks_for_runs_of_uids_in_batches_and_for_nothing_but_the_listing_items():
     client = client_with([])
-    assert client.fetch_listing(list(range(1, 251)) + [400, 402]) == {}
+    assert client.fetch_listing(list(range(1, 1201)) + [1400, 1402]) == {}
     asked = client.imap.asked
-    assert [call[1] for call in asked] == ["1:100", "101:200", "201:250,400,402"]
+    assert [call[1] for call in asked] == ["1:500", "501:1000", "1001:1200,1400,1402"]
     assert {call[0] for call in asked} == {"FETCH"} and {call[2] for call in asked} == {
         imap_module.LISTING_ITEMS
     }
@@ -1179,6 +1234,19 @@ def test_dy7913_the_unit_runs_the_supplier_as_its_own_user_with_one_credential_a
         "User=catalyst-supply-correspondence" in lines
         and "Group=catalyst-capture-correspondence" in lines
     )
+    inaccessible = {
+        path
+        for line in lines
+        if line.startswith("InaccessiblePaths=")
+        for path in line.split("=", 1)[1].split()
+    }
+    assert (
+        "-/etc/catalyst/onboarding-source/secrets" in inaccessible
+    )  # the only secret it can read is its credential
+    groups = [line for line in lines if line.startswith("SupplementaryGroups=")]
+    assert groups == [
+        "SupplementaryGroups=catalyst-supply-correspondence"
+    ]  # not the publishers' configuration group
     credentials = [line for line in lines if line.startswith("LoadCredential=")]
     assert credentials == [
         "LoadCredential=imap_password:/etc/catalyst/onboarding-source/secrets/supply_correspondence_password"
@@ -1249,7 +1317,8 @@ def test_dy7913_the_supplier_is_a_third_identity_beside_the_producer_and_the_pub
     launcher = (UNITS / "onboarding-supply-role").read_text()
     assert (
         "workflow.onboarding_sent_supplier" in launcher
-        and "correspondence-supply.json" in launcher
+        and "/etc/catalyst/onboarding-supply/correspondence.json" in launcher
+        and "--require-environment production" in launcher
         and "exit 2" in launcher
     )
     assert os.access(UNITS / "onboarding-supply-role", os.X_OK)
@@ -1430,10 +1499,716 @@ def test_dy7913_the_readme_and_the_runbook_state_the_supplier_its_identity_and_t
             "catalyst-onboarding-supply@correspondence.service",
             "catalyst-supply-correspondence",
             "workflow.onboarding_sent_supplier",
-            "correspondence-supply.json",
+            "/etc/catalyst/onboarding-supply/correspondence.json",
             "supply_correspondence_password",
             "read-only credential for the service mailbox's Sent folder",
         ):
             assert phrase in text, phrase
     assert "no tool for it is shipped with this producer" not in readme
     assert "No supplier exists yet for any of the three inputs" not in runbook
+
+
+# --- review: a listing that claims to be complete is complete or refused ----------------------------------------------------
+
+
+def test_dy7913_a_short_fetch_is_refused_and_never_accepted_as_complete(
+    est, monkeypatch
+):
+    at(monkeypatch)
+    uids = [
+        put(est, mail(f"p{n}@example.test", message_id=f"<short-{n}@example.test>"))
+        for n in range(5)
+    ]
+    (est.inputs / supplier.SENT_FILE).write_text('{"previous": true}')
+    est.imap.fetch_omit = {
+        uids[2]
+    }  # the server answers for four of the five UIDs it just searched
+    refused(est, "listing_incomplete")
+    assert (est.inputs / supplier.SENT_FILE).read_text() == '{"previous": true}'
+    est.imap.fetch_omit = set(uids)  # an empty answer is a short one
+    refused(est, "listing_incomplete")
+    est.imap.fetch_omit = set()
+    supplier.supply(est.conf)
+    assert listing(est)["count"] == 5
+
+
+def test_dy7913_a_search_that_finds_nothing_in_a_folder_examine_counted_mail_in_is_refused(
+    est, monkeypatch
+):
+    at(monkeypatch)
+    put(est, mail("a@example.test", message_id="<one@example.test>"))
+    est.imap.search_empty = True
+    refused(est, "listing_incomplete")
+    est.imap.search_empty = False
+    supplier.supply(est.conf)
+    assert listing(est)["count"] == 1
+    # An empty folder is still a whole listing: no mail counted, none found.
+    est.imap.folders["Sent"].messages.clear()
+    est.imap.search_empty = True
+    supplier.supply(est.conf)
+    assert listing(est)["entries"] == []
+
+
+def test_dy7913_a_mail_that_arrives_during_the_listing_is_listed_or_the_pass_refuses(
+    est, monkeypatch
+):
+    at(monkeypatch)
+    put(est, mail("first@example.test", message_id="<first@example.test>"))
+    arrived = []
+
+    def deliver(server):
+        if not arrived:  # once, as the first answer to the fetch has gone out
+            arrived.append(
+                put(est, mail("late@example.test", message_id="<late@example.test>"))
+            )
+
+    est.imap.after_fetch = deliver
+    before = {p.name: p.read_bytes() for p in est.inputs.iterdir()}
+    with pytest.raises(supplier.Refused) as exc:
+        supplier.supply(est.conf)
+    assert exc.value.code == "listing_incomplete"
+    assert {
+        p.name: p.read_bytes() for p in est.inputs.iterdir()
+    } == before  # nothing written
+    # The next pass sees it from the start and lists both.
+    est.imap.after_fetch = None
+    supplier.supply(est.conf)
+    assert {e["message"] for e in listing(est)["entries"]} == {
+        digests.message_digest("<first@example.test>"),
+        digests.message_digest("<late@example.test>"),
+    }
+    # A mail delivered before the first search is listed, not refused.
+    assert arrived
+
+
+def test_dy7913_a_folder_count_the_server_does_not_report_is_a_protocol_error():
+    client = object.__new__(MailboxClient)
+    client.imap = SimpleNamespace(
+        select=lambda *a, **k: ("OK", [b"1"]),
+        untagged_responses={"UIDVALIDITY": [b"7"], "UIDNEXT": [b"3"]},
+    )
+    with pytest.raises(MailboxError) as exc:
+        client.examine_counted("Sent")
+    assert exc.value.code == "protocol_error"
+    client.imap.untagged_responses["EXISTS"] = [b"12"]
+    assert client.examine_counted("Sent") == (7, 3, 12)
+
+
+# --- review: a To header never loses a recipient ------------------------------------------------------------------------
+
+
+def test_dy7913_the_to_header_is_parsed_as_written_and_strict_parsing_would_have_dropped_valid_recipients():
+    from email.utils import getaddresses
+
+    text = "good@example.test; other@example.test"
+    # What this Python's strict default does with a header that has one malformed part: nothing usable at all.
+    assert getaddresses([text]) == [("", "")]
+    found = supplier.to_recipients([text])
+    assert {
+        digests.address_digest("good@example.test"),
+        digests.address_digest("other@example.test"),
+    } <= found
+
+
+def test_dy7913_groups_encoded_words_and_two_to_headers_all_list_their_recipients(
+    est, monkeypatch
+):
+    at(monkeypatch)
+    put(
+        est,
+        mail(
+            "Team: a@example.test, B@Example.TEST;",
+            message_id="<group@example.test>",
+            extra=(
+                "To: =?utf-8?q?Jos=C3=A9_Q?= <jose@example.test>",
+                "To: =?utf-8?b?w6k=?= <e@example.test>, c@example.test",
+            ),
+        ),
+    )
+    supplier.supply(est.conf)
+    recipients = {e["recipient"] for e in listing(est)["entries"]}
+    assert recipients == {
+        digests.address_digest(a)
+        for a in (
+            "a@example.test",
+            "b@example.test",
+            "jose@example.test",
+            "e@example.test",
+            "c@example.test",
+        )
+    }
+
+
+def test_dy7913_a_malformed_element_beside_valid_ones_lists_every_valid_one_and_the_malformed_claim(
+    est, monkeypatch
+):
+    at(monkeypatch)
+    put(
+        est,
+        mail(
+            "good@example.test, broken <<, other@example.test",
+            message_id="<bad@example.test>",
+        ),
+    )
+    supplier.supply(est.conf)
+    recipients = {e["recipient"] for e in listing(est)["entries"]}
+    assert {
+        digests.address_digest("good@example.test"),
+        digests.address_digest("other@example.test"),
+    } <= recipients
+    # The malformed element is a stable unkeyed digest of its text, and so is the header, as the producer digests as typed.
+    assert corr._address("broken") in recipients
+    assert (
+        receipts.digest(["unkeyed", "good@example.test, broken <<, other@example.test"])
+        in recipients
+    )
+    again = listing(est)
+    supplier.supply(est.conf)
+    assert listing(est) == again
+
+
+def test_dy7913_a_claim_to_the_cases_address_in_a_mangled_header_still_holds(cap, est):
+    at_real = int(time.time())
+    put(
+        est,
+        mail(
+            f"{cap.app.email} second@example.test", message_id="<mangled@example.test>"
+        ),
+        at_real - 100,
+    )
+    supplier.supply(est.conf)
+    cap.estate.put(
+        cap.inputs,
+        corr.SENT_FILE,
+        (est.inputs / supplier.SENT_FILE).read_bytes(),
+        cap.supplier,
+    )
+    assert [r["kind"] for r in held(cap)["sent"]] == ["unmatched_sent"]
+
+
+def test_dy7913_a_to_header_with_no_address_at_all_is_listed_as_text_and_an_empty_one_claims_nobody(
+    est, monkeypatch
+):
+    at(monkeypatch)
+    put(est, mail("not an address at all", message_id="<noaddr@example.test>"))
+    put(est, mail("undisclosed-recipients:;", message_id="<undisclosed@example.test>"))
+    put(est, mail("", message_id="<empty@example.test>"))
+    put(est, mail("   ", message_id="<blank@example.test>"))
+    result = supplier.supply(est.conf)
+    by_message = {}
+    for e in listing(est)["entries"]:
+        by_message.setdefault(e["message"], set()).add(e["recipient"])
+    assert (
+        receipts.digest(["unkeyed", "not an address at all"])
+        in by_message[digests.message_digest("<noaddr@example.test>")]
+    )
+    assert (
+        receipts.digest(["unkeyed", "undisclosed-recipients:;"])
+        in by_message[digests.message_digest("<undisclosed@example.test>")]
+    )
+    assert digests.message_digest("<empty@example.test>") not in by_message
+    assert digests.message_digest("<blank@example.test>") not in by_message
+    assert result["mails"] == 4 and result["no_recipient"] == 2
+
+
+# --- review: time, scale and the status line ----------------------------------------------------------------------------
+
+
+def test_dy7913_every_network_wait_is_bounded_by_the_pass_deadline_not_only_the_gaps_between_batches(
+    est, monkeypatch
+):
+    at(monkeypatch)
+    put(est, mail("a@example.test", message_id="<slow@example.test>"))
+    monkeypatch.setattr(supplier, "PASS_DEADLINE", 0.4)
+    assert (
+        supplier.IO_TIMEOUT > 1.5
+    )  # the per-wait timeout alone would have waited out the slow answer
+    est.imap.fetch_delay = 1.5
+    refused(est, "deadline_exceeded")
+
+
+def test_dy7913_the_pass_reports_elapsed_milliseconds_clamped_dates_and_the_uid_a_bad_mail_is(
+    est, command, monkeypatch, capsys
+):
+    at(monkeypatch)
+    put(est, mail("a@example.test", message_id="<one@example.test>"))
+    put(est, mail("b@example.test", message_id="<future@example.test>"), NOW + 7200)
+    assert command() == 0
+    out = json.loads(capsys.readouterr().out)
+    assert (
+        out["clamped"] == 1
+        and out["entries"] == 2
+        and type(out["elapsed_ms"]) is int
+        and out["elapsed_ms"] >= 0
+    )
+    bad = est.imap.folders["Sent"].add(
+        mail("c@example.test"), internaldate='"not a date"'
+    )
+    assert command() == 1
+    out = json.loads(capsys.readouterr().out)
+    assert (
+        out["reason"] == "unreadable_entry"
+        and out["uid"] == bad
+        and type(out["elapsed_ms"]) is int
+    )
+    assert "@" not in json.dumps(out)
+
+
+def test_dy7913_a_twenty_thousand_message_folder_is_listed_whole_in_batches_and_its_time_reported(
+    est, command, monkeypatch, capsys
+):
+    at(monkeypatch)
+    monkeypatch.setattr(
+        supplier, "PASS_DEADLINE", 120
+    )  # the production bound is for the real folder; this measures the fake
+    total = 20_000
+    sent = est.imap.folders["Sent"]
+    for number in range(total):
+        sent.add(
+            mail(
+                f"person{number}@example.test",
+                message_id=f"<scale-{number}@example.test>",
+            ),
+            internaldate=idate(OLDER + number % 3600),
+        )
+    spent = {}
+    real_build = supplier.build_document
+
+    def timed(*args, **kwargs):
+        began = time.perf_counter()
+        try:
+            return real_build(*args, **kwargs)
+        finally:
+            spent["build_ms"] = int((time.perf_counter() - began) * 1000)
+
+    monkeypatch.setattr(supplier, "build_document", timed)
+    assert command() == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["entries"] == out["mails"] == total
+    assert (
+        est.imap.commands.count("UID FETCH") == total // imap_module.LISTING_BATCH == 40
+    )
+    assert est.imap.commands.count("UID SEARCH") == 2
+    print(
+        f"scale: {total} messages listed in {out['elapsed_ms']} ms (digesting {spent['build_ms']} ms), {out['bytes']} bytes"
+    )  # reported with -s
+
+
+# --- review: the login rate and the supplier's own files ------------------------------------------------------------------
+
+
+def state_of(est):
+    path = est.inputs / supplier.STATE_FILE
+    return json.loads(path.read_text()) if path.exists() else None
+
+
+def test_dy7913_the_cooldown_starts_at_five_minutes_doubles_and_stops_at_an_hour():
+    assert [supplier.cooldown("auth_failed", n) for n in range(1, 9)] == [
+        300,
+        600,
+        1200,
+        2400,
+        3600,
+        3600,
+        3600,
+        3600,
+    ]
+    assert supplier.cooldown("auth_failed", 10**9) == 3600
+    for code in ("unreachable", "tls_refused", "peer_refused"):
+        assert supplier.cooldown(code, 1) == supplier.cooldown(code, 7) == 60
+
+
+def test_dy7913_a_refused_login_backs_off_without_connecting_and_the_wait_doubles(
+    est, monkeypatch
+):
+    clock = at(monkeypatch)
+    est.imap.login_reply = "NO"
+    with pytest.raises(supplier.Refused) as exc:
+        supplier.run(est.conf)
+    assert exc.value.code == "auth_failed" and est.imap.logins == 1
+    assert state_of(est) == {"version": 1, "code": "auth_failed", "count": 1, "at": NOW}
+    commands = list(est.imap.commands)
+    for waited in (
+        1,
+        100,
+        299,
+    ):  # inside the five minutes: no connection at all, and the state is left as it was
+        clock.now = NOW + waited
+        with pytest.raises(supplier.Refused) as exc:
+            supplier.run(est.conf)
+        assert exc.value.code == "auth_backoff"
+    assert (
+        est.imap.logins == 1
+        and est.imap.commands == commands
+        and state_of(est)["at"] == NOW
+    )
+    clock.now = (
+        NOW + 300
+    )  # the cool-down is over: it tries, is refused again, and the next wait is ten minutes
+    with pytest.raises(supplier.Refused) as exc:
+        supplier.run(est.conf)
+    assert exc.value.code == "auth_failed" and est.imap.logins == 2
+    assert state_of(est) == {
+        "version": 1,
+        "code": "auth_failed",
+        "count": 2,
+        "at": NOW + 300,
+    }
+    clock.now = NOW + 300 + 599
+    with pytest.raises(supplier.Refused) as exc:
+        supplier.run(est.conf)
+    assert exc.value.code == "auth_backoff" and est.imap.logins == 2
+    # Nothing but the state file is written, and the producer's listing is never touched.
+    assert [p.name for p in est.inputs.iterdir()] == [supplier.STATE_FILE]
+
+
+def test_dy7913_a_successful_pass_resets_the_cooldown(est, monkeypatch):
+    clock = at(monkeypatch)
+    put(est, mail("a@example.test", message_id="<one@example.test>"))
+    est.imap.login_reply = "NO"
+    with pytest.raises(supplier.Refused):
+        supplier.run(est.conf)
+    clock.now = NOW + 301
+    with pytest.raises(supplier.Refused):
+        supplier.run(est.conf)
+    assert state_of(est)["count"] == 2
+    est.imap.login_reply = "OK"
+    clock.now = NOW + 301 + 601
+    result = supplier.run(est.conf)
+    assert result["entries"] == 1 and state_of(est) is None
+    assert [p.name for p in est.inputs.iterdir()] == [supplier.SENT_FILE]
+    est.imap.login_reply = "NO"  # the next refusal starts again at the first wait
+    clock.now += 10
+    with pytest.raises(supplier.Refused):
+        supplier.run(est.conf)
+    assert state_of(est)["count"] == 1
+    clock.now += 299
+    with pytest.raises(supplier.Refused) as exc:
+        supplier.run(est.conf)
+    assert exc.value.code == "auth_backoff"
+
+
+def test_dy7913_an_unreachable_or_untrusted_host_waits_a_fixed_minute(
+    est, monkeypatch, tls
+):
+    clock = at(monkeypatch)
+    est.imap.stop()
+    with pytest.raises(supplier.Refused) as exc:
+        supplier.run(est.conf)
+    assert exc.value.code == "unreachable"
+    assert state_of(est) == {"version": 1, "code": "unreachable", "count": 1, "at": NOW}
+    clock.now = NOW + 59
+    with pytest.raises(supplier.Refused) as exc:
+        supplier.run(est.conf)
+    assert exc.value.code == "network_backoff"
+    clock.now = (
+        NOW + 60
+    )  # tries again, still unreachable: the wait stays a minute, it does not grow
+    with pytest.raises(supplier.Refused) as exc:
+        supplier.run(est.conf)
+    assert (
+        exc.value.code == "unreachable"
+        and state_of(est)["at"] == NOW + 60
+        and state_of(est)["count"] == 1
+    )
+    wrong = ScriptedIMAP(tls=tls.untrusted).start()
+    try:
+        with override_settings(CATALYST_MAIL_IMAP_PORT=wrong.port):
+            clock.now = NOW + 200
+            with pytest.raises(supplier.Refused) as exc:
+                supplier.run(est.conf)
+            assert (
+                exc.value.code == "tls_refused"
+                and state_of(est)["code"] == "tls_refused"
+            )
+    finally:
+        wrong.stop()
+
+
+def test_dy7913_a_failure_after_the_login_clears_a_cooldown_and_a_missing_or_foreign_state_file_does_nothing(
+    est, monkeypatch
+):
+    clock = at(monkeypatch)
+    est.imap.login_reply = "NO"
+    with pytest.raises(supplier.Refused):
+        supplier.run(est.conf)
+    est.imap.login_reply = "OK"
+    clock.now = NOW + 400
+    with pytest.raises(supplier.Refused) as exc:
+        supplier.run(
+            {**est.conf, "folder": "Nowhere"}
+        )  # the login worked; the folder is missing
+    assert exc.value.code == "folder_missing" and state_of(est) is None
+    # A state file that is not exactly what the supplier wrote is ignored, never a reason to stay away from the mailbox.
+    for text in (
+        "not json",
+        "[]",
+        '{"version":1}',
+        '{"version":1,"code":"x","count":1,"at":1}',
+        '{"version":1,"code":"auth_failed","count":-1,"at":1}',
+    ):
+        (est.inputs / supplier.STATE_FILE).write_text(text)
+        logins = est.imap.logins
+        put(est, mail("a@example.test", message_id=f"<n{len(text)}@example.test>"))
+        supplier.run(est.conf)
+        assert est.imap.logins == logins + 1, text
+    # A state from the future (a clock set back) never holds the supplier off.
+    write_future = {
+        "version": 1,
+        "code": "auth_failed",
+        "count": 5,
+        "at": clock.now + 10**6,
+    }
+    (est.inputs / supplier.STATE_FILE).write_text(json.dumps(write_future))
+    supplier.run(est.conf)
+
+
+def test_dy7913_the_command_reports_a_cooldown_as_a_code_without_connecting(
+    est, command, monkeypatch, capsys
+):
+    at(monkeypatch)
+    est.imap.login_reply = "NO"
+    assert command() == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "auth_failed"
+    assert command() == 1
+    out = json.loads(capsys.readouterr().out)
+    assert (
+        out["reason"] == "auth_backoff"
+        and out["result"] == "refused"
+        and "uid" not in out
+    )
+    assert est.imap.logins == 1
+
+
+def test_dy7913_stale_temporary_files_the_supplier_left_are_swept_and_nothing_else(
+    est, monkeypatch
+):
+    clock = at(monkeypatch, int(time.time()))
+    put(
+        est,
+        mail("a@example.test", message_id="<one@example.test>"),
+        int(time.time()) - 60,
+    )
+    old = est.inputs / (".observation-" + "a" * 32)
+    young = est.inputs / (".observation-" + "b" * 32)
+    other = est.inputs / ".observation-not-ours"
+    elsewhere = est.inputs / "pin-kept.json"
+    for path in (old, young, other, elsewhere):
+        path.write_text("x")
+    long_ago = time.time() - 3600
+    for path in (old, other, elsewhere):
+        os.utime(path, (long_ago, long_ago))
+    link = est.inputs / (".observation-" + "c" * 32)
+    link.symlink_to(elsewhere)
+    os.utime(link, (long_ago, long_ago), follow_symlinks=False)
+    directory = est.inputs / (".observation-" + "d" * 32)
+    directory.mkdir()
+    os.utime(directory, (long_ago, long_ago))
+    result = supplier.run(est.conf)
+    assert result["swept"] == 1
+    assert not old.exists() and young.exists() and other.exists() and elsewhere.exists()
+    assert link.is_symlink() and directory.is_dir() and elsewhere.read_text() == "x"
+    assert clock  # the clock was ours
+
+
+# --- review: the command's guards -----------------------------------------------------------------------------------------
+
+
+def test_dy7913_the_production_launcher_refuses_any_other_environment(
+    est, monkeypatch, capsys
+):
+    monkeypatch.setattr(supplier, "apply_settings", lambda values: None)
+    assert (
+        supplier.main(
+            ["--config", str(est.path), "--require-environment", "production"]
+        )
+        == 2
+    )
+    out = json.loads(capsys.readouterr().out)
+    assert (
+        out["reason"] == "not_configured"
+        and est.imap.logins == 0
+        and list(est.inputs.iterdir()) == []
+    )
+    at(monkeypatch)
+    assert (
+        supplier.main(["--config", str(est.path), "--require-environment", "test"]) == 0
+    )
+
+
+def test_dy7913_settings_and_the_declared_kind_are_set_inside_the_guard_so_no_traceback_escapes(
+    est, monkeypatch, capsys, caplog
+):
+    def explode(values):
+        raise RuntimeError("marker-secret-text " + PASSWORD)
+
+    monkeypatch.setattr(supplier, "apply_settings", explode)
+    assert supplier.main(["--config", str(est.path)]) == 1
+    seen = capsys.readouterr()
+    assert (
+        json.loads(seen.out)["reason"] == "unexpected" and "Traceback" not in seen.err
+    )
+    assert (
+        "marker-secret-text" not in seen.out + caplog.text
+        and PASSWORD not in seen.out + caplog.text
+    )
+    monkeypatch.setattr(supplier, "apply_settings", lambda values: None)
+
+    def refuse_kind(kind):
+        raise ValueError("marker-secret-text")
+
+    monkeypatch.setattr(supplier.runtime, "declare_process", refuse_kind)
+    assert supplier.main(["--config", str(est.path)]) == 1
+    seen = capsys.readouterr()
+    assert (
+        json.loads(seen.out)["reason"] == "unexpected"
+        and "marker" not in seen.out + seen.err + caplog.text
+    )
+
+
+def test_dy7913_a_bad_argument_is_never_echoed(capsys):
+    for argv in (
+        ["--bogus", "/marker/private/path"],
+        ["--config"],
+        [],
+        ["--config", "x", "/marker/private/path"],
+    ):
+        with pytest.raises(SystemExit) as exc:
+            supplier.main(argv)
+        assert exc.value.code == 2
+        seen = capsys.readouterr()
+        assert json.loads(seen.out) == {
+            "reason": "not_configured",
+            "result": "refused",
+            "role": "sent_supplier",
+        }
+        assert "marker" not in seen.out + seen.err and seen.err == ""
+
+
+def test_dy7913_the_health_report_names_the_suppliers_unit_the_way_it_names_the_source_units(
+    tmp_path,
+):
+    health = (UNITS / "app-health-report.sh").read_text()
+    assert "catalyst-onboarding-supply@correspondence.service" in health
+    for code in (
+        "onboarding.supply_correspondence_failed",
+        "onboarding.supply_correspondence_stale",
+    ):
+        assert code in health
+    block = health[health.index("catalyst-onboarding-supply@correspondence.service") :]
+    for needed in (
+        "LoadState",
+        "--property Result",
+        "ExecMainExitTimestampMonotonic",
+        "> 180",
+    ):
+        assert needed in block, needed
+    # It sits inside the same switch as the source units, so it is monitored only when they are.
+    assert health.index("CATALYST_MONITOR_ONBOARDING_SOURCES") < health.index(
+        "catalyst-onboarding-supply@correspondence.service"
+    )
+    assert health.index(
+        "catalyst-onboarding-supply@correspondence.service"
+    ) < health.index("*) exit 2 ;;")
+    done = subprocess.run(
+        ["bash", "-n", str(UNITS / "app-health-report.sh")],
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stderr
+
+
+def test_dy7913_the_producers_contract_names_a_second_message_id_as_unkeyed():
+    contract = " ".join(corr.__doc__.split())
+    assert "more than one Message-ID header" in contract
+    assert "unkeyed digest of its text" in contract
+    own = " ".join(supplier.__doc__.split())
+    assert "pseudonymous, not anonymous" in own and "dy7.21.1" in own
+
+
+def test_dy7913_the_fast_readers_agree_with_the_standard_ones_on_every_shape_they_take(
+    est,
+):
+    from datetime import datetime
+    from email.utils import getaddresses
+
+    def reference(text):
+        try:
+            moment = datetime.strptime(
+                text.strip().strip('"').strip(), "%d-%b-%Y %H:%M:%S %z"
+            )
+        except ValueError:
+            return None
+        return int(moment.astimezone(UTC).timestamp())
+
+    for text in (
+        '"13-Oct-2026 10:00:00 +0000"',
+        '" 5-Oct-2026 10:00:00 +0200"',
+        '"05-Oct-2026 23:59:59 -0530"',
+        '"13-oct-2026 10:00:00 +0000"',
+        "13-Oct-2026 10:00:00 +0000",
+        '"31-Feb-2026 10:00:00 +0000"',
+        '"13-Oct-2026 10:00:60 +0000"',
+        '"13-Oct-2026 10:00:00 +2500"',
+        '"13-Xxx-2026 10:00:00 +0000"',
+        '"garbage"',
+    ):
+        assert supplier.parse_internal_date(text) == reference(text), text
+    assert supplier.parse_internal_date(None) is None
+    # A plain address, bare or with a plain display name, is exactly the one address `getaddresses` finds in it.
+    for value in (
+        "a@example.test",
+        "John Smith <a@example.test>",
+        "J. Smith <a@example.test>",
+        "<a@example.test>",
+        "O'Neil <o@example.test>",
+        "Name <a@example.test> junk",
+        "a@example.test, b@example.test",
+        '"Q, R" <q@example.test>',
+        "a@b c@d",
+        "x <a@b@c>",
+    ):
+        slow = {
+            supplier._recipient(a) for _, a in getaddresses([value], strict=False) if a
+        }
+        fast = supplier.to_recipients([value])
+        assert slow <= fast, value
+        if supplier._SIMPLE.fullmatch(value):
+            assert fast == slow, value
+
+
+def test_dy7913_a_folded_message_id_header_is_keyed_like_a_plain_one(est, monkeypatch):
+    at(monkeypatch)
+    uid = est.imap.folders["Sent"].add(
+        b"From: x\r\nTo: a@example.test\r\nMessage-ID:\r\n <folded@example.test>\r\nSubject: Marker subject line\r\n\r\nbody\r\n",
+        internaldate=idate(OLDER),
+    )
+    supplier.supply(est.conf)
+    assert listing(est)["entries"] == [
+        entry("<folded@example.test>", "a@example.test", OLDER)
+    ]
+    assert uid
+
+
+def test_dy7913_digesting_a_large_folder_past_the_pass_deadline_is_refused_not_left_to_the_units_kill(
+    est, monkeypatch
+):
+    at(monkeypatch)
+    fetched = {
+        n: (
+            '"13-Oct-2026 10:00:00 +0000"',
+            b"To: a@example.test\r\nMessage-ID: <x@example.test>\r\n\r\n",
+        )
+        for n in range(1, 600)
+    }
+    ticks = iter(
+        [0.0] + [100.0] * 100
+    )  # the first check passes, the next (256 mails on) is past the deadline
+    monkeypatch.setattr(
+        supplier,
+        "time",
+        SimpleNamespace(time=lambda: float(NOW), monotonic=lambda: next(ticks)),
+    )
+    with pytest.raises(supplier.Refused) as exc:
+        supplier.build_document(fetched, 1, NOW, deadline=6.0)
+    assert exc.value.code == "deadline_exceeded"

@@ -671,14 +671,15 @@ The correspondence source's supplier is in the repository too (dy7.9.13): `workf
 `catalyst-onboarding-supply@correspondence.service.d/supply-role.conf` and the launcher `onboarding-supply-role`) as its own
 user `catalyst-supply-correspondence`, the producer's `inputs_uid` and a member of `catalyst-capture-correspondence`, so it is
 a third identity beside the producer (`catalyst-cust-correspondence`) and the publisher (`catalyst-source-correspondence`).
-It lists the service mailbox's Sent folder read-only (EXAMINE, UID SEARCH, and a UID FETCH with BODY.PEEK of the internal
-date and the Message-ID and To header fields; never a body) and writes `sent_listing.json` atomically (a temporary file in
+It lists the service mailbox's Sent folder read-only through a view of the mail client with only EXAMINE, UID SEARCH and a
+UID FETCH with BODY.PEEK of the internal date and the Message-ID and To header fields (never a body, and no way to reach the
+client's other commands), searching twice around the fetch and refusing a listing that is not whole, and writes `sent_listing.json` atomically (a temporary file in
 the same directory, fsynced, mode 0640, one link, `os.replace`) in the producer's `inputs` directory, the one place it can
 write. It digests with `workflow.onboarding_digests`, the same functions the producer imports, and refuses, writing nothing,
 on any mailbox failure, a document over 8 MiB (never truncated), a read that does not finish in 6 seconds or a mail whose date
 it cannot read. It opens no database connection, imports no model and reads none of the application's `CATALYST_*` settings
-or secrets: its configuration is `/etc/catalyst/onboarding-source/correspondence-supply.json` (`root:catalyst-supply-correspondence`,
-0640) with `environment`, `host`, `user`, `password_file`, `folder` (the Sent folder's name) and `inputs`, and optionally
+or secrets: its configuration is `/etc/catalyst/onboarding-supply/correspondence.json` (`root:catalyst-supply-correspondence`,
+0640, in a directory of its own, 0750, so it is not in the publishers' configuration group) with `environment`, `host`, `user`, `password_file`, `folder` (the Sent folder's name) and `inputs`, and optionally
 `imap_port`, `allowed_hosts`, `user_sha256`, `denied_user_sha256`, `takeover`, `ca_file` and `test_host`, which mean what the
 application's `CATALYST_ENV`, `CATALYST_MAIL_ALLOWED_HOSTS`, `CATALYST_MAIL_USER_SHA256`, `CATALYST_MAIL_DENIED_USER_SHA256`,
 `CATALYST_MAIL_TAKEOVER` and `CATALYST_MAIL_CA_FILE` mean and are judged by the same rules, and the same client checks apply
@@ -691,6 +692,12 @@ still hold (12 + 20 + 7 x 12 + 12 = 128: the supplier takes discovery's own 12-s
 A supplier that fails is named in the cycle's output and the cycle carries on: the producer refuses the stale listing and the
 correspondence publisher holds. There is deliberately no timer of its own (one scheduler, the cycle's), because a listing refreshed
 on a separate schedule is older when the producer reads it and the pin may rest on it for 180 seconds from its `observed_at`.
+After a refused login the supplier backs off (5 minutes doubling to 1 hour; a fixed minute for an unreachable or untrusted host;
+a state file in its own directory; a success clears it) and ends `auth_backoff` or `network_backoff` without connecting;
+MXroute's limits are not known. The production launcher passes `--require-environment production`. The recipient digests are
+pseudonymous, not anonymous (unsalted SHA-256; keyed digests are an owner decision, bead `dy7.21.1`), and the supplier's
+network is not IP-restricted yet (an open host item). `app-health-report.sh` reports the supplier's unit as
+`onboarding.supply_correspondence_failed` or `_stale` when source monitoring is on.
 The one item the owner must supply is a read-only credential for the service mailbox's Sent folder: see docs 141 step 8a.
 
 Record effective Unix and database identities plus test reads and refused writes before

@@ -16,6 +16,7 @@ import re
 import socketserver
 import ssl
 import threading
+import time
 from datetime import datetime
 
 # serve_forever checks for shutdown every poll_interval (0.5 s by default), and stop() waits for it: a
@@ -74,6 +75,13 @@ class ScriptedIMAP:
         self.commands = []
         self.fetches = []  # (uid, requested items, body bytes returned): the client/server boundary for TEST-P2-15
         self.logins = 0
+        # dy7.9.13: faults a test scripts. `fetch_omit`: UIDs a FETCH never returns (a short answer); `search_empty`: every
+        # SEARCH answers with no UID; `after_fetch`: called (with this server) once each FETCH has been answered, e.g. to
+        # deliver a mail while a listing is being read; `fetch_delay`: seconds each FETCH is slow to answer.
+        self.fetch_omit = set()
+        self.search_empty = False
+        self.after_fetch = None
+        self.fetch_delay = 0.0
         self._lock = threading.Lock()
         outer = self
 
@@ -190,6 +198,8 @@ class ScriptedIMAP:
                             for u, data, _ in folder.messages
                             if needle in data.lower()
                         ]
+                    if outer.search_empty:
+                        uids = []
                     self.send(
                         ("* SEARCH " + " ".join(str(u) for u in uids)).strip().encode()
                     )
@@ -197,10 +207,13 @@ class ScriptedIMAP:
                 elif verb == "UID FETCH":
                     folder = outer.folders[self.selected]
                     uid_text, _, items = args.partition(" ")
+                    asked = uid_set(uid_text) - outer.fetch_omit
+                    if outer.fetch_delay:
+                        time.sleep(outer.fetch_delay)
                     found = [
                         (i + 1, u, d, date)
                         for i, (u, d, date) in enumerate(folder.messages)
-                        if u in uid_set(uid_text)
+                        if u in asked
                     ]
                     for seq, uid, data, date in found:
                         upper = items.upper()
@@ -241,6 +254,8 @@ class ScriptedIMAP:
                         with outer._lock:
                             outer.fetches.append((uid, upper.strip(), returned))
                     self.ok(tag)
+                    if outer.after_fetch is not None:
+                        outer.after_fetch(outer)
                 elif verb == "APPEND":
                     match = re.match(r'"?([^"\s]+)"?.*\{(\d+)\}$', args)
                     if not match or match.group(1) not in outer.folders:

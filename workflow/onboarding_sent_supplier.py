@@ -5,7 +5,7 @@ supplier document, `sent_listing.json` (its contract is that module's docstring:
 `observed_at`, `complete`, `count` and entries of a message digest, a recipient digest and a date). Without a fresh
 document the producer refuses and every request the correspondence source holds stays held. This is that supplier:
 
-    python -m workflow.onboarding_sent_supplier --config /etc/catalyst/onboarding-source/correspondence-supply.json
+    python -m workflow.onboarding_sent_supplier --config /etc/catalyst/onboarding-supply/correspondence.json
 
 Its own identity. It runs as `catalyst-supply-correspondence` (the producer's `inputs_uid`), a third identity beside the
 producer (`catalyst-cust-correspondence`) and the publisher (`catalyst-source-correspondence`). It owns the producer's
@@ -23,35 +23,56 @@ host, mailbox login, credential file and directories are in the configuration fi
 `CATALYST_ENV`, `CATALYST_MAIL_ALLOWED_HOSTS`, `CATALYST_MAIL_USER_SHA256`, `CATALYST_MAIL_DENIED_USER_SHA256` and
 `CATALYST_MAIL_TAKEOVER`, and are judged by the same rules (`config.guards.mail_allow_list_problems`): in the production
 environment the host must be listed and the login must hash to the pin. The mailbox itself is reached by
-`correspondence.imap.ReadOnlyMailbox`, so the checks the application's client applies hold here unchanged: implicit TLS
-with a verifying context (`ca_file` replaces the trust store for a synthetic server only, never disables verification), the
+`correspondence.imap.SentListingMailbox`, a narrow view over the application's own client, so the checks the application's
+client applies hold here unchanged: implicit TLS with a verifying context (`ca_file` replaces the trust store for a synthetic server only, never disables verification), the
 host judged by `config.guards.mail_host_allowed` for the declared kind (`supply_correspondence`, which may read the Sent
 folder and send nothing) and the connected peer checked before the login. The password is read from `password_file`
 (a systemd credential, a regular file of the supplier's own with no group or other access).
 
-What it does. EXAMINE the Sent folder (read-only selection), UID SEARCH all, then UID FETCH of the internal date and of the
-Message-ID and To header fields with BODY.PEEK, in batches. It never fetches a body, never stores or flags a message, never
-appends and never expunges. For each mail, one entry for each distinct address of the To header (a Cc or Bcc recipient is
-not listed; a mail with no To address has no entry): `message` is `message_digest` of the Message-ID header and `recipient`
-is `address_digest` of the address, both from `workflow.onboarding_digests`, the module the producer imports as well, so
-the two cannot drift; an address with no identity key is digested the way the producer digests a stored one it cannot key
-(`["unkeyed", <address>]`). A mail with no Message-ID, more than one, or one `message_key` cannot read is still listed, with
-`message` = `receipts.digest(["unkeyed", "<UIDVALIDITY>:<UID>"])`, stable for that entry and matched by no record of
-ours, so it holds as an unmatched Sent entry. A repeated (message, recipient) pair is one entry and the later date stands.
-`date` is the server's internal date; `observed_at` is the time just before the search, so a date after it (a mail that
-arrived during the read, or a server clock ahead of ours) is lowered to `observed_at` (counted), never left to make the
-whole document malformed (the producer refuses a date after `observed_at`).
+What it does. EXAMINE the Sent folder (read-only selection, keeping the EXISTS count), UID SEARCH all, UID FETCH of the
+internal date and of the Message-ID and To header fields with BODY.PEEK in batches of 500, then UID SEARCH all again. It does
+this through `correspondence.imap.SentListingMailbox`, a view of the client with only those three operations: no body fetch,
+no store, no append, no expunge, and no public attribute that reaches the client. For each mail, one entry for each distinct
+recipient of the To headers (a Cc or Bcc recipient is not listed; a mail whose To headers hold no text has no entry):
+`message` is `message_digest` of the Message-ID header and `recipient` is `address_digest` of the address, both from
+`workflow.onboarding_digests`, the module the producer imports as well, so the two cannot drift. The To headers are parsed as
+written with `getaddresses(strict=False)` and no recipient is dropped: an element with no address, or a header with a
+malformed part, is listed by a stable unkeyed digest of its text (`["unkeyed", <text>]`, the way the producer digests a
+stored address it cannot key), and a malformed header is also listed by every address-looking token in it, so a mangled claim
+to the case's own address still holds. An address with no identity key is digested the same unkeyed way. A mail with no
+Message-ID, more than one, or one `message_key` cannot read is still listed, with `message` =
+`receipts.digest(["unkeyed", "<UIDVALIDITY>:<UID>"])`, stable for that entry and matched by no record of ours, so it holds
+as an unmatched Sent entry. A repeated (message, recipient) pair is one entry and the later date stands. `date` is the
+server's internal date; `observed_at` is the time just before the first search, so a date after it (a server clock ahead of
+ours) is lowered to `observed_at` (counted as `clamped`), never left to make the whole document malformed (the producer
+refuses a date after `observed_at`).
+
+The digests are pseudonymous, not anonymous: an unsalted SHA-256 of an address can be reversed by a dictionary of addresses.
+Keyed digests are an owner decision (bead dy7.21.1); until it is made, the file's mode and group are its protection.
 
 What it refuses, writing nothing (a previous file is left to age out, which makes the producer refuse it as stale after
 180 seconds; nothing is truncated, and nothing is ever withdrawn or deleted):
 - any failure of the mailbox: not configured, TLS refused, unreachable, peer refused, login refused, folder missing,
   protocol error;
+- a listing that is not whole (`listing_incomplete`): EXAMINE counted mail and the search returned none, or a UID either
+  search named did not come back from the fetch (a short or empty answer, a mail expunged during the read, a mail that
+  arrived during it);
 - a document over 8 MiB (`workflow.onboarding_capture.INPUT_LIMIT`), `listing_too_large`;
-- a read that is not whole in time (`deadline_exceeded`, 6 seconds of the unit's 12, with one more network wait of 5
-  inside it), or a mail whose internal date it cannot read (`unreadable_entry`): a listing with a mail missing would
-  claim to be complete.
-It exits 0 after writing the file, 1 after a refusal and 2 when its configuration or credential is unreadable. It prints one
-JSON line of counts and a fixed code, and logs the same: never an address, a Message-ID, a subject or a credential.
+- a read that is not whole in time (`deadline_exceeded`: 6 seconds in all, enforced before each command, as the socket's
+  own timeout for each wait and while digesting, with one more connection wait of 5 inside the unit's 12), or a mail whose internal date it
+  cannot read (`unreadable_entry`, naming the message's UID in the status line): a listing with a mail missing would claim
+  to be complete.
+It exits 0 after writing the file, 1 after a refusal and 2 when its configuration, credential or arguments are unreadable (a
+bad `--config` value is never echoed). `--require-environment production`, which the production launcher passes, refuses any
+other `environment`. It prints one JSON line of counts, a fixed code and `elapsed_ms`, and logs the same: never an address, a
+Message-ID, a subject or a credential.
+
+The login rate. After a refused login the next runs, inside a cool-down, end `auth_backoff` without connecting: 5 minutes,
+doubling with each further refused login up to 1 hour, recorded as a time in one small file (`sent_supplier_backoff.json`)
+in the supplier's own directory. A host that cannot be reached or trusted waits a fixed minute (`network_backoff`). A written
+listing clears the cool-down. The provider's own limits are not known; this keeps a wrong or rotated credential from being
+tried every cycle. At each run the supplier also removes its own stale `.observation-*` temporary files (older than a
+minute, regular files of its own uid, in its own directory) that a killed run left behind.
 
 The file is written as the producer's `read_protected` requires: a temporary file in the same directory, flushed and
 fsynced, mode 0640, in the directory's group, then `os.replace`d (`workflow.onboarding_receipts.replace_json`, the writer of
@@ -62,11 +83,12 @@ import argparse
 import json
 import logging
 import os
+import re
 import stat
 import time
 from datetime import UTC, datetime
 from email import policy
-from email.parser import BytesHeaderParser
+from email.parser import Parser
 from email.utils import getaddresses
 from pathlib import Path
 from types import SimpleNamespace
@@ -74,7 +96,12 @@ from types import SimpleNamespace
 from django.conf import settings
 
 from config import guards, runtime
-from correspondence.imap import NETWORK_ERRORS, MailboxError, ReadOnlyMailbox, classify
+from correspondence.imap import (
+    NETWORK_ERRORS,
+    MailboxError,
+    SentListingMailbox,
+    classify,
+)
 
 from . import onboarding_receipts as receipts
 from . import onboarding_sources as sources
@@ -94,8 +121,17 @@ SENT_FILE = (
 )
 IO_TIMEOUT = 5  # seconds for one network wait; the unit's own timeout is 12 and the whole read is bounded below
 PASS_DEADLINE = 6  # seconds, monotonic, for the whole read: with one more network wait (IO_TIMEOUT) inside the unit's 12
-FETCH_BATCH = 100
 CREDENTIAL_LIMIT = 4096
+# The login rate (dy7.9.13, acting CTO decision): after a refused login the supplier does not try again until a cool-down
+# has passed, starting at AUTH_BASE seconds and doubling for each further refused login up to AUTH_CAP, so a wrong or
+# rotated credential is not tried every cycle against the provider (whose own limits are not known). A failure to reach
+# the host at all, or to trust it, waits FIXED_COOLDOWN. The state is one small file in the supplier's own directory.
+STATE_FILE = "sent_supplier_backoff.json"
+AUTH_BASE = 300
+AUTH_CAP = 3600
+FIXED_COOLDOWN = 60
+COOLDOWN_CODES = frozenset({"unreachable", "tls_refused", "peer_refused"})
+SWEEP_AGE = 60  # seconds: a temporary file this old is one a killed run left behind (runs of one unit never overlap)
 REQUIRED = frozenset(
     {"environment", "host", "user", "password_file", "folder", "inputs"}
 )
@@ -123,19 +159,32 @@ REASONS = frozenset(
         "deadline_exceeded",
         "unreadable_entry",
         "listing_too_large",
+        "listing_incomplete",
         "output_unwritable",
+        "auth_backoff",
+        "network_backoff",
         "unexpected",
     }
 )
-_PARSER = BytesHeaderParser(policy=policy.default)
+# The headers as written, parsed once: no policy decides what an address or an id is, and the compat32 parser is several
+# times faster than the default policy's, which matters for a folder of tens of thousands of mails.
+_RAW = Parser(policy=policy.compat32)
+# One plain address, bare or with a plain display name: the only pair `getaddresses` can return for it is that address.
+_PLAIN = r"[^\s<>,;:\"()\[\]\\@]+@[^\s<>,;:\"()\[\]\\@]+"
+_SIMPLE = re.compile(
+    rf"(?:[\w .'-]*?\s*<({_PLAIN})>|({_PLAIN}))", re.ASCII | re.IGNORECASE
+)
+_ADDRESS_LIKE = re.compile(r"[^\s<>,;:\"()\[\]\\]+@[^\s<>,;:\"()\[\]\\]+")
 
 
 class Refused(Exception):
-    """The listing could not be made whole: nothing is written. `code` is one of `REASONS`."""
+    """The listing could not be made whole: nothing is written. `code` is one of `REASONS`; `uid` (not sensitive) is the
+    message a refusal is about, when there is one."""
 
-    def __init__(self, code):
+    def __init__(self, code, uid=None):
         super().__init__(code)
         self.code = code if code in REASONS else "protocol_error"
+        self.uid = uid if isinstance(uid, int) else None
 
 
 # --- configuration -------------------------------------------------------------------------------------------------
@@ -230,13 +279,48 @@ def read_credential(path):
 # --- the listing ---------------------------------------------------------------------------------------------------
 
 
+_INTERNAL_DATE = re.compile(
+    r'\s*"?\s*(\d{1,2})-([A-Za-z]{3})-(\d{4}) (\d{2}):(\d{2}):(\d{2}) ([+-])(\d{2})(\d{2})\s*"?\s*'
+)
+_MONTHS = {
+    name: number
+    for number, name in enumerate(
+        "jan feb mar apr may jun jul aug sep oct nov dec".split(), start=1
+    )
+}
+
+
 def parse_internal_date(text):
-    """An IMAP INTERNALDATE (`"13-Oct-2026 10:00:00 +0000"`) as unix seconds, or None when unreadable."""
+    """An IMAP INTERNALDATE (`"13-Oct-2026 10:00:00 +0000"`) as unix seconds, or None when unreadable. The server's form is
+    read directly (this runs once per mail); anything else is left to `strptime`, which is the reference for what it means."""
     try:
+        found = _INTERNAL_DATE.fullmatch(text)
+        if (
+            found
+            and found[2].lower() in _MONTHS
+            and int(found[8]) < 24
+            and int(found[9]) < 60
+        ):
+            day, month, year, hour, minute, second, sign, zone_h, zone_m = (
+                found.groups()
+            )
+            moment = datetime(
+                int(year),
+                _MONTHS[month.lower()],
+                int(day),
+                int(hour),
+                int(minute),
+                int(second),
+                tzinfo=UTC,
+            )
+            offset = (int(zone_h) * 3600 + int(zone_m) * 60) * (
+                1 if sign == "+" else -1
+            )
+            return int(moment.timestamp()) - offset
         moment = datetime.strptime(
             text.strip().strip('"').strip(), "%d-%b-%Y %H:%M:%S %z"
         )
-    except ValueError, AttributeError:
+    except ValueError, AttributeError, TypeError, OverflowError:
         return None
     return int(moment.astimezone(UTC).timestamp())
 
@@ -254,38 +338,78 @@ def _recipient(address):
         return receipts.digest(["unkeyed", str(address)])
 
 
+def _text_digest(text):
+    """The digest of text that is no address: the producer's own digest of a stored address it cannot key, as typed."""
+    return receipts.digest(["unkeyed", str(text)])
+
+
+def to_recipients(values):
+    """The digests of every recipient the To header values claim, never fewer. The header is parsed as written (compat32)
+    with `getaddresses(strict=False)`: on Python 3.14 the strict default returns one empty pair for a whole header that
+    has a single malformed part (a missing comma, a semicolon), which would drop its valid recipients too, where
+    `strict=False` keeps the valid ones and yields the broken part as an element with no address. A broken element is
+    listed by a stable unkeyed digest of its text; a header that is malformed anywhere is also listed by the digest of its
+    whole text and by every address-looking token in it (so `a@example.test b@example.test` still claims both). A header
+    with no text claims nobody."""
+    found = set()
+    for value in values:
+        text = " ".join(str(value).split())
+        if not text:
+            continue
+        simple = _SIMPLE.fullmatch(text)
+        if simple:
+            found.add(_recipient(simple[1] or simple[2]))
+            continue
+        malformed = False
+        for name, address in getaddresses([text], strict=False):
+            if address:
+                found.add(_recipient(address))
+                malformed |= "@" not in address
+            else:
+                malformed = True
+                if name:
+                    found.add(_text_digest(name))
+        if malformed:
+            found.add(_text_digest(text))
+            found |= {_recipient(token) for token in _ADDRESS_LIKE.findall(text)}
+    return found
+
+
 def mail_entries(raw, validity, uid):
     """`(message digest, [recipient digests], keyed)` of one mail's Message-ID and To header fields. No body is ever here."""
     try:
-        parsed = _PARSER.parsebytes(raw)
-        ids = parsed.get_all("Message-ID", [])
-        recipients = getaddresses([str(h) for h in parsed.get_all("To", [])])
+        headers = _RAW.parsestr(raw.decode("utf-8", errors="replace"), headersonly=True)
+        ids = headers.get_all("Message-ID", [])
+        recipients = to_recipients(headers.get_all("To", []))
     except Exception:
-        # The parser records a defect rather than raise, so this is not expected; a mail that cannot be read at all would be
-        # a gap in a listing that claims to be whole, so it refuses the pass instead.
-        raise Refused("unreadable_entry") from None
+        # The parsers record a defect rather than raise, so this is not expected; a mail that cannot be read at all would be
+        # a gap in a listing that claims to be whole, so it refuses the pass instead (naming the message, never its text).
+        raise Refused("unreadable_entry", uid) from None
     message, keyed = _unkeyed(validity, uid), False
     if len(ids) == 1:
         try:
             message, keyed = message_digest(str(ids[0])), True
         except ValueError, TypeError:
             pass
-    return (
-        message,
-        sorted({_recipient(address) for _, address in recipients if address}),
-        keyed,
-    )
+    return message, sorted(recipients), keyed
 
 
-def build_document(fetched, validity, observed_at):
-    """`(document, counts)` for the fetched mails: `{uid: (INTERNALDATE text, header fields)}`."""
+def build_document(fetched, validity, observed_at, deadline=None):
+    """`(document, counts)` for the fetched mails: `{uid: (INTERNALDATE text, header fields)}`. Past `deadline` (monotonic)
+    the pass is refused, not left to the unit's kill."""
     pairs = {}
     counts = {"mails": 0, "unkeyed": 0, "no_recipient": 0, "clamped": 0}
     for uid in sorted(fetched):
+        if (
+            deadline is not None
+            and counts["mails"] % 256 == 0
+            and time.monotonic() > deadline
+        ):
+            raise Refused("deadline_exceeded")
         date_text, raw = fetched[uid]
         date = parse_internal_date(date_text)
         if date is None or date < 1:
-            raise Refused("unreadable_entry")
+            raise Refused("unreadable_entry", uid)
         if date > observed_at:
             date, counts["clamped"] = observed_at, counts["clamped"] + 1
         message, recipients, keyed = mail_entries(raw, validity, uid)
@@ -313,20 +437,30 @@ def build_document(fetched, validity, observed_at):
     return document, counts
 
 
-def read_listing(folder):
-    """`(fetched, validity, observed_at)` of the whole Sent folder, through the read-only mailbox view, or Refused."""
-    deadline = time.monotonic() + PASS_DEADLINE
+def read_listing(folder, deadline=None):
+    """`(fetched, validity, observed_at)` of the whole Sent folder, through the supplier's narrow mailbox view, or Refused.
+
+    The listing claims to be complete, so it is complete or it is refused: a folder EXAMINE counted mail in that the search
+    then returned none of is refused; and after the fetch the folder is searched again, and every UID either search named
+    must have come back from the fetch (a short or empty FETCH, a mail expunged during the read and a mail that arrived
+    during it all end the pass with `listing_incomplete`, never in a document that is silently missing a mail)."""
+    deadline = deadline if deadline is not None else time.monotonic() + PASS_DEADLINE
     try:
-        with ReadOnlyMailbox(timeout=IO_TIMEOUT) as mailbox:
-            validity, _ = mailbox.examine(folder)
+        with SentListingMailbox(
+            io_timeout=IO_TIMEOUT,
+            deadline=deadline,
+            clock=lambda: time.monotonic(),
+        ) as mailbox:
+            validity, _, exists = mailbox.examine(folder)
             # The time just before the search: a mail that arrives during the read is dated after it and lowered to it.
             observed_at = int(time.time())
-            uids = mailbox.uids_after(0)
-            fetched = {}
-            for start in range(0, len(uids), FETCH_BATCH):
-                if time.monotonic() > deadline:
-                    raise Refused("deadline_exceeded")
-                fetched.update(mailbox.fetch_listing(uids[start : start + FETCH_BATCH]))
+            first = mailbox.search_all()
+            if exists > 0 and not first:
+                raise Refused("listing_incomplete")
+            fetched = mailbox.fetch_listing(first)
+            second = mailbox.search_all()
+            if not (set(first) | set(second)) <= set(fetched):
+                raise Refused("listing_incomplete")
     except Refused:
         raise
     except MailboxError as exc:
@@ -352,10 +486,132 @@ def write_document(directory, document):
 def supply(conf):
     """One listing pass under the settings already applied (`settings_values`) and the kind already declared. Returns the
     counts of what was written; raises Refused, having written nothing."""
-    fetched, validity, observed_at = read_listing(conf["folder"])
-    document, counts = build_document(fetched, validity, observed_at)
+    deadline = (
+        time.monotonic() + PASS_DEADLINE
+    )  # the whole pass: the read and the digesting both
+    fetched, validity, observed_at = read_listing(conf["folder"], deadline)
+    document, counts = build_document(fetched, validity, observed_at, deadline)
     size = write_document(conf["inputs"], document)
     return {**counts, "entries": document["count"], "bytes": size}
+
+
+# --- the login rate, and the supplier's own temporary files -----------------------------------------------------------
+
+
+def cooldown(code, count):
+    """Seconds to wait after the `count`th failure in a row with `code`: 5 minutes doubling to 1 hour for a refused login,
+    a fixed minute for a host that cannot be reached or trusted."""
+    if code == "auth_failed":
+        return min(AUTH_BASE * 2 ** (min(count, 16) - 1), AUTH_CAP)
+    return FIXED_COOLDOWN
+
+
+def read_state(directory):
+    """`(code, count, at)` of the last cooled-down failure, or None: no file, or one that is not exactly what this wrote."""
+    try:
+        with receipts.open_directory(directory, uid=os.geteuid()) as fd:
+            descriptor = os.open(
+                STATE_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd
+            )
+            try:
+                meta = os.fstat(descriptor)
+                if (
+                    not stat.S_ISREG(meta.st_mode)
+                    or meta.st_uid != os.geteuid()
+                    or meta.st_size > 1024
+                ):
+                    return None
+                state = json.loads(os.read(descriptor, 1025))
+            finally:
+                os.close(descriptor)
+    except OSError, ValueError:
+        return None
+    if (
+        not isinstance(state, dict)
+        or set(state) != {"version", "code", "count", "at"}
+        or state["version"] != 1
+        or state["code"] not in COOLDOWN_CODES | {"auth_failed"}
+        or type(state["count"]) is not int
+        or not 0 < state["count"] <= 1_000_000
+        or type(state["at"]) is not int
+    ):
+        return None
+    return state["code"], state["count"], state["at"]
+
+
+def write_state(directory, code, count, now):
+    try:
+        with receipts.open_directory(directory, uid=os.geteuid()) as fd:
+            receipts.replace_json(
+                fd,
+                STATE_FILE,
+                {"version": 1, "code": code, "count": count, "at": now},
+            )
+    except OSError, ValueError:
+        logger.warning("sent supplier: backoff state not written")
+
+
+def clear_state(directory):
+    try:
+        with receipts.open_directory(directory, uid=os.geteuid()) as fd:
+            os.unlink(STATE_FILE, dir_fd=fd)
+    except OSError, ValueError:
+        pass  # none to clear (or a directory the write will refuse anyway)
+
+
+def sweep_temporaries(directory):
+    """Removes the supplier's own `.observation-*` files left by a run that was killed between creating one and renaming
+    it: regular files of its own uid, older than `SWEEP_AGE`, in its own directory and nowhere else. Returns the count."""
+    swept = 0
+    try:
+        with receipts.open_directory(directory, uid=os.geteuid()) as fd:
+            for name in os.listdir(fd):
+                if not receipts.TEMPORARY_NAME.fullmatch(name):
+                    continue
+                try:
+                    meta = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                    if (
+                        stat.S_ISREG(meta.st_mode)
+                        and meta.st_uid == os.geteuid()
+                        and time.time() - meta.st_mtime > SWEEP_AGE
+                    ):
+                        os.unlink(name, dir_fd=fd)
+                        swept += 1
+                except OSError:
+                    continue
+    except OSError, ValueError:
+        return 0
+    return swept
+
+
+def run(conf):
+    """`supply` under the login rate: a pass inside a cool-down ends `auth_backoff` or `network_backoff` without connecting
+    (and without changing the state, so the doubling counts only real attempts); a refused login starts or doubles the
+    cool-down; a failure to reach or trust the host sets the fixed one; a pass that gets as far as the login and then
+    refuses for another reason clears it; a written listing clears it."""
+    directory, now = conf["inputs"], int(time.time())
+    state = read_state(directory)
+    if state is not None:
+        code, count, at = state
+        if 0 <= now - at < cooldown(code, count):
+            raise Refused(
+                "auth_backoff" if code == "auth_failed" else "network_backoff"
+            )
+    swept = sweep_temporaries(directory)
+    try:
+        counts = supply(conf)
+    except Refused as exc:
+        if exc.code == "auth_failed":
+            repeated = state is not None and state[0] == "auth_failed"
+            write_state(directory, "auth_failed", state[1] + 1 if repeated else 1, now)
+        elif exc.code in COOLDOWN_CODES:
+            write_state(directory, exc.code, 1, now)
+        elif exc.code != "not_configured" and state is not None:
+            clear_state(directory)
+        raise
+    if state is not None:
+        clear_state(directory)
+    return {**counts, "swept": swept}
 
 
 # --- the command ---------------------------------------------------------------------------------------------------
@@ -368,43 +624,68 @@ def _say(result, code=None, **counts):
     print(json.dumps(line, sort_keys=True))
 
 
+class _Parser(argparse.ArgumentParser):
+    allow_abbrev = False
+
+    def error(self, message):
+        # argparse would echo the offending argument, which could be a path or a value: say a fixed thing instead.
+        _say("refused", "not_configured")
+        raise SystemExit(2)
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    started = time.monotonic()
+
+    def elapsed():
+        return {"elapsed_ms": int((time.monotonic() - started) * 1000)}
+
+    parser = _Parser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument(
+        "--require-environment",
+        default=None,
+        help="refuse a configuration whose `environment` is another (the production launcher passes `production`)",
+    )
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     try:
         conf = load_config(args.config)
+        sources.require(
+            args.require_environment is None
+            or conf["environment"] == args.require_environment
+        )
         password = read_credential(conf["password_file"])
-    except (ValueError, KeyError, TypeError, OSError, RecursionError) as exc:
+    except Exception as exc:
         # A fixed class name only: never a path, a value or a credential.
         logger.warning("sent supplier refused: configuration (%s)", type(exc).__name__)
-        _say("refused", "not_configured")
+        _say("refused", "not_configured", **elapsed())
         return 2
-    apply_settings(settings_values(conf, password))
-    runtime.declare_process(KIND)
     try:
-        counts = supply(conf)
+        apply_settings(settings_values(conf, password))
+        runtime.declare_process(KIND)
+        counts = run(conf)
     except Refused as exc:
-        logger.warning("sent supplier refused: %s", exc.code)
-        _say("refused", exc.code)
+        about = {} if exc.uid is None else {"uid": exc.uid}
+        logger.warning("sent supplier refused: %s %s", exc.code, about or "")
+        _say("refused", exc.code, **about, **elapsed())
         return 1
     except (
         Exception
     ) as exc:  # fail closed on anything unforeseen; the type only, never its text
         logger.warning("sent supplier refused: unexpected (%s)", type(exc).__name__)
-        _say("refused", "unexpected")
+        _say("refused", "unexpected", **elapsed())
         return 1
     logger.info(
-        "sent listing written: entries=%d mails=%d unkeyed=%d no_recipient=%d clamped=%d bytes=%d",
+        "sent listing written: entries=%d mails=%d unkeyed=%d no_recipient=%d clamped=%d swept=%d bytes=%d",
         counts["entries"],
         counts["mails"],
         counts["unkeyed"],
         counts["no_recipient"],
         counts["clamped"],
+        counts["swept"],
         counts["bytes"],
     )
-    _say("written", **counts)
+    _say("written", **counts, **elapsed())
     return 0
 
 

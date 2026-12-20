@@ -1,8 +1,9 @@
 #!/bin/sh
 # Fixed supplier roles only. All paths, credentials and the supplier's own configuration are operator-provisioned.
+# This launcher is the production one: the supplier refuses any configuration whose `environment` is not `production`.
 set -eu
 case "$1" in
     correspondence)
-        exec /opt/catalyst/onboarding-python/bin/python -m workflow.onboarding_sent_supplier --config "/etc/catalyst/onboarding-source/correspondence-supply.json" ;;
+        exec /opt/catalyst/onboarding-python/bin/python -m workflow.onboarding_sent_supplier --config "/etc/catalyst/onboarding-supply/correspondence.json" --require-environment production ;;
     *) exit 2 ;;
 esac

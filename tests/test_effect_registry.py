@@ -130,6 +130,7 @@ OUTWARD = {
     "workflow/journal.py": "the effect journal",
     "workflow/onboarding_receipts.py": "atomic protected source manifest and scoped receipt publication, including withdrawal",
     "workflow/onboarding_capture.py": "the custodian capture kit: a producer's own capture and pin files, the withdrawal of its own pins and the removal of its own old orphans; reads a read-only projection, no provider or network access (dy7.9.3)",
+    "workflow/onboarding_sent_supplier.py": "the Sent-listing supplier's own directory only: the producer's `sent_listing.json` (written through onboarding_receipts), its small login back-off state file and the removal of its own stale temporary files; the mailbox is read-only through a three-operation view, no provider write, no database (dy7.9.13)",
     "workflow/journal_segments.py": "closed journal segments and retained archives; no deletion of journal history",
     "workflow/journal_usage.py": "derived per-day request-count cache and checkpoint; never a quota",
     "workflow/journal_pull.py": "the journal transfer lock, staged exports and receiver receipts; no provider or network access",
