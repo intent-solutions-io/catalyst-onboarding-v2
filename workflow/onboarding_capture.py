@@ -81,6 +81,7 @@ CODES = frozenset(
         "binding_mismatch",
         "wording_unapproved",
         "signing_origin_unconfigured",
+        "signing_origin_invalid",
         "capture_too_large",
         "capture_mismatch",
         "unwritable",

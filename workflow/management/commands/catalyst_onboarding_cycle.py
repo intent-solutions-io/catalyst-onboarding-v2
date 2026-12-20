@@ -207,6 +207,9 @@ def _request(action):
     if effect in sources.NDA_STEPS:
         sources.require("provider" in scope)
         extra["provider"] = scope["provider"]
+        if effect == "send_signing_link":
+            # dy7.9.12: the correspondence producer holds a link unless the case is in the stage it is sent in.
+            extra["stage"] = app.stage
     if effect == sources.NDA:
         sources.require(sources.hex_digest(scope["template"]))
         extra["template"] = scope["template"]

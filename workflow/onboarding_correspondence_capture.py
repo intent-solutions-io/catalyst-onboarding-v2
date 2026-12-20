@@ -46,14 +46,23 @@ reads and compares, and a difference is refused (`binding_mismatch`, no pin), ne
   approved and not synthetic (`wording_unapproved`: a draft, a missing, a retired or a placeholder wording is refused).
 - `signing_origin`: not read from application settings. The producer's own configuration carries `signing_base_url` (the
   origin the agreement service signs at, as `CATALYST_AGREEMENT_SIGNING_BASE_URL`), digested as the binding digests it
-  (`receipts.digest` of the value without trailing slashes). A configuration without it refuses only these requests
-  (`signing_origin_unconfigured`), so a producer commissioned before this key existed still serves every other effect.
+  (`receipts.digest` of the value without trailing slashes). A configuration without it, or with a value that is not an
+  https origin (a host and nothing else), refuses only these requests (`signing_origin_unconfigured`,
+  `signing_origin_invalid`; the value is never logged), so neither a producer commissioned before this key existed nor a
+  mistyped value holds any other obligation of any applicant.
+- Stage: a link is attested only for a case whose stored stage is `agreements` and equals the stage the request carries;
+  otherwise a `suppression` row `{kind: "stage", state: <stage>}` is reported (a lapsed, declined, closed or active case,
+  or one that moved), which `qualify` holds, with the reason recorded rather than a refusal.
+- Series: only the first send (series 0) has a binding. `first_provider_action` gives a series above 0 (a signing
+  reminder) and a reissue no `provider` binding, so such a request carries none and is refused (`binding_mismatch`); and a
+  link already sent to the case, on whatever instance (a replaced one included), is a prior link and holds.
 Only an NDA's link is derived: any other agreement kind is `not_derivable`, so no User Agreement link is attested here and
 the NDA is always the first signing link a case is sent. A signing link, a credential or a welcome already sent to the case
 or to one of its addresses is an earlier equivalent send (`PASSED` below, the same set a clarification question holds on), so
 the capture reports it and the guard holds; the link is never resent from here.
 
-Streams (every row is digests, codes and counts; no address, no message id, no text):
+Streams (every row is digests, codes and counts, plus the case and the input, which are opaque public UUIDs; no address, no
+message id, no text):
 - `frozen`: the approved message `input` names, only while it is active, bound to the case's own address, and (a question)
   with every linked question approved and open, (a staff reply) human-approved with its draft, (a welcome) the system's.
   Otherwise empty, which `qualify` refuses.
@@ -310,6 +319,7 @@ FROZEN_KIND = {
 }
 SIGNING_NOTICE = "agreement_link_"  # the signing-link notice's template key is this and the agreement type's key
 NDA_KIND = "nda"
+LINK_STAGE = "agreements"  # the one stage a first signing link is sent in
 ORIGIN_KEY = "signing_base_url"  # the producer's own configuration for the origin the agreement service signs at
 # The ledger kind that sent an attempt, and for a message kind the approved message's kind, give the attempt's purpose.
 PURPOSE = {
@@ -463,29 +473,34 @@ def purpose(pending_kind, message_kind):
 
 
 def _origin(config):
-    """The digest of the signing origin the producer's own configuration names, or None when it names none.
+    """`(digest, problem)` of the signing origin the producer's own configuration names.
 
-    A value that is present must be an origin the signing link can be built on, with the rule the start-up guard applies to
-    the application's own setting: https, a host and nothing else. A malformed one is a configuration fault for the whole
-    pass, like a bad freshness bound; an absent one refuses only the signing-link requests."""
+    `problem` is None for a usable origin, `signing_origin_unconfigured` when the key is absent and `signing_origin_invalid`
+    when it is not an origin the signing link can be built on (the rule the start-up guard applies to the application's own
+    setting: https, a host and nothing else). Either problem refuses only the signing-link requests, never the pass: a
+    configuration fault here must not hold every other obligation of every applicant. Nothing of the value is logged."""
     if ORIGIN_KEY not in config:
-        return None
+        return None, "signing_origin_unconfigured"
     value = config[ORIGIN_KEY]
-    sources.require(isinstance(value, str) and 0 < len(value) <= 2048)
-    try:
-        parts = urlsplit(value)
-        sources.require(
-            parts.scheme == "https"
-            and parts.hostname
-            and parts.path in ("", "/")
-            and not parts.query
-            and not parts.fragment
-            and not parts.username
-            and parts.port is None
-        )
-    except ValueError:
-        sources.require(False)
-    return receipts.digest(value.rstrip("/"))
+    usable = isinstance(value, str) and 0 < len(value) <= 2048
+    if usable:
+        try:
+            parts = urlsplit(value)
+            usable = (
+                parts.scheme == "https"
+                and bool(parts.hostname)
+                and parts.path in ("", "/")
+                and not parts.query
+                and not parts.fragment
+                and not parts.username
+                and parts.port is None
+            )
+        except ValueError:
+            usable = False
+    if not usable:
+        logger.info("correspondence capture signing origin refused: malformed")
+        return None, "signing_origin_invalid"
+    return receipts.digest(value.rstrip("/")), None
 
 
 def _ordered(rows):
@@ -501,11 +516,16 @@ class CorrespondenceDeriver:
     def check_config(self, config):
         """The bounds are checked with the rest of the configuration, before anything is read."""
         _limit(config, "sent_max_age_seconds", SENT_MAX_AGE)
-        _origin(config)
 
     def prepare(self, config, now):
         by_recipient, until = _sent(config, now)
-        return {"sent": by_recipient, "until": until, "origin": _origin(config)}
+        origin, problem = _origin(config)
+        return {
+            "sent": by_recipient,
+            "until": until,
+            "origin": origin,
+            "origin_problem": problem,
+        }
 
     def derive(self, state, request, now):
         try:
@@ -636,7 +656,9 @@ class CorrespondenceDeriver:
                     ]
                     + uncertain_credentials
                 ),
-                "suppression": _ordered(self._suppression(case, app, keys, effect)),
+                "suppression": _ordered(
+                    self._suppression(case, app, keys, effect, request)
+                ),
             },
         )
 
@@ -695,7 +717,7 @@ class CorrespondenceDeriver:
         ):
             raise Refusal("wording_unapproved")
         if state["origin"] is None:
-            raise Refusal("signing_origin_unconfigured")
+            raise Refusal(state["origin_problem"])
         native = request.get("provider")
         wording = native.get("wording") if isinstance(native, dict) else None
         own = {
@@ -1023,10 +1045,17 @@ class CorrespondenceDeriver:
             record("", -1, "supersede_unplaceable")
         return delivered, uncertain
 
-    def _suppression(self, case, app, keys, effect):
+    def _suppression(self, case, app, keys, effect, request):
         rows = []
         if app["stage"] == "withdrawn":
             rows.append({"case": case, "kind": "withdrawn", "state": "stage"})
+        if effect == SIGNING_LINK and (
+            app["stage"] != LINK_STAGE or request.get("stage") != app["stage"]
+        ):
+            # A link is sent to a case in the agreements stage only (`onboarding_nda.provider_evidence`). A lapsed, declined,
+            # closed or active case, or one that moved since the request was built, must never be attested for one; the row
+            # records why, so `qualify` holds it with the reason in the capture.
+            rows.append({"case": case, "kind": "stage", "state": str(app["stage"])})
         rows += [
             {"case": case, "kind": "withdrawal_request", "state": state}
             for state in WithdrawalConfirmation.objects.filter(

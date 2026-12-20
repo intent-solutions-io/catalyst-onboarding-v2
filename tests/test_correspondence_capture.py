@@ -422,6 +422,9 @@ def agreement(
         AgreementTemplateVersion.objects.filter(pk=template.pk).update(
             status="approved", approved_by="user:synthetic", approved_at=_now()
         )
+    if owner is None:
+        # An NDA's link is sent in the agreements stage.
+        Application.objects.filter(pk=cap.app.pk).update(stage="agreements")
     instance = AgreementInstance.objects.create(
         application=owner or cap.app,
         agreement_type=agreement_type,
@@ -483,6 +486,7 @@ def link_extra(instance, **changes):
     return {
         "input": str(instance.public_id),
         "provider": signing_binding(instance, **changes),
+        "stage": "agreements",  # the stage the discovery cycle saw the case in
     }
 
 
@@ -813,16 +817,30 @@ def test_dy7912_a_different_signing_origin_in_the_configuration_is_a_mismatch(ca
         ["https://sign.example.test"],
     ],
 )
-def test_dy7912_a_malformed_signing_origin_in_the_configuration_is_a_configuration_fault(
-    cap, value
+def test_dy7912_a_malformed_signing_origin_refuses_only_the_link_and_never_the_pass(
+    cap, value, caplog
 ):
-    cap.write_batch()
-    cap.write_listing()
-    cap.estate.put(cap.cfg["pins"], cap.request["scope"] + ".json", b"{}", cap.uid)
+    instance, _ = ready(cap)
     cap.config["signing_base_url"] = value
-    with pytest.raises(ValueError):
-        cap.run()
-    assert cap.pins() == []
+    cap.write_batch(
+        ask(cap, "send_signing_link", **link_extra(instance)),
+        {
+            **ask(cap, "send_receipt"),
+            "scope": receipts.digest(["scope", "another request"]),
+            "action": cap.request["action"] + 1,
+        },
+    )
+    cap.write_listing()
+    with caplog.at_level("INFO"):
+        result = cap.run()
+    # The pass still serves every other obligation: a mistyped origin must never hold an applicant's other step.
+    assert (result["captured"], result["refused"]) == (1, 1)
+    assert result["reasons"] == {"signing_origin_invalid": 1}
+    assert not [
+        r
+        for r in caplog.records
+        if "sign.example" in r.getMessage() or "user@" in r.getMessage()
+    ]
 
 
 @pytest.mark.django_db
@@ -884,7 +902,8 @@ def test_dy7912_a_withdrawn_case_holds_the_link(cap):
     instance, _ = ready(cap)
     Application.objects.filter(pk=cap.app.pk).update(stage="withdrawn")
     streams = held(cap, "send_signing_link", **link_extra(instance))
-    assert [r["kind"] for r in streams["suppression"]] == ["withdrawn"]
+    # Withdrawn is also not the stage a link is sent in, so the stage is recorded beside the withdrawal.
+    assert sorted(r["kind"] for r in streams["suppression"]) == ["stage", "withdrawn"]
 
 
 @pytest.mark.django_db
@@ -982,6 +1001,191 @@ def test_dy7912_an_erased_subject_is_refused_for_the_link_too(cap):
         {**ask(cap, "send_signing_link", **extra), "case": str(erased.public_ref)},
         "subject_erased",
     )
+
+
+# --- the stage, the series and the earlier mail a link must hold on (dy7.9.12 review) ---------------------------------
+
+
+@pytest.mark.django_db
+def test_dy7912_the_agreements_stage_with_the_stage_the_request_saw_is_the_only_one_that_qualifies(
+    cap,
+):
+    instance, _ = ready(cap)
+    streams = clear(cap, "send_signing_link", **link_extra(instance))
+    assert streams["suppression"] == []
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("stage", ["lapsed", "declined", "closed", "active"])
+def test_dy7912_a_case_that_should_never_be_sent_a_link_is_held_with_its_stage_recorded(
+    cap, stage
+):
+    instance, _ = ready(cap)
+    extra = link_extra(instance)
+    Application.objects.filter(pk=cap.app.pk).update(stage=stage)
+    # No earlier mail at all: the stage alone holds it, and the capture says which stage.
+    for request_stage in ("agreements", stage):
+        streams = held(cap, "send_signing_link", **{**extra, "stage": request_stage})
+        assert streams["suppression"] == [
+            {"case": cap.request["case"], "kind": "stage", "state": stage}
+        ]
+        assert not any(
+            rows
+            for name, rows in streams.items()
+            if name not in ("frozen", "suppression")
+        )
+
+
+@pytest.mark.django_db
+def test_dy7912_a_case_that_moved_since_the_request_was_built_is_held(cap):
+    instance, _ = ready(cap)
+    extra = {**link_extra(instance), "stage": "admitted"}
+    streams = held(cap, "send_signing_link", **extra)
+    assert streams["suppression"] == [
+        {"case": cap.request["case"], "kind": "stage", "state": "agreements"}
+    ]
+    # A request that carries no stage at all is no evidence of the stage either.
+    streams = held(cap, "send_signing_link", **{**link_extra(instance), "stage": None})
+    assert [r["kind"] for r in streams["suppression"]] == ["stage"]
+
+
+@pytest.mark.django_db
+def test_dy7912_only_the_signing_link_is_gated_by_the_stage(cap):
+    Application.objects.filter(pk=cap.app.pk).update(stage="closed")
+    streams = cap.derive(sources.RECEIPT)[0]
+    assert not any(r["kind"] == "stage" for r in streams["suppression"])
+
+
+@pytest.mark.django_db
+def test_dy7912_a_series_above_zero_has_no_binding_so_its_request_is_refused(
+    cap, settings
+):
+    """`first_provider_action` is what stops a reminder (series 1) from getting a `provider` binding (the key of the
+    action must be the series-0 key); with none, the request carries none and the producer refuses it."""
+    from workflow import onboarding_nda
+
+    settings.CATALYST_AGREEMENT_DISTRIBUTION = "service"
+    instance, _ = ready(cap)
+    ref = str(instance.public_id)
+    reminder = PendingAction.objects.create(
+        kind="send_signing_link",
+        subject_type="application",
+        subject_id=cap.app.public_ref,
+        input_ref=ref,
+        idempotency_key=f"send_signing_link:{ref}:1",
+    )
+    assert not onboarding_nda.first_provider_action(
+        instance, "send_signing_link", reminder.pk
+    )
+    assert (
+        onboarding_nda.provider_binding(cap.app, "send_signing_link", ref, reminder.pk)
+        is None
+    )
+    asked = ask(cap, "send_signing_link", input=ref, stage="agreements")
+    refused_link(cap, asked, "binding_mismatch")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("sent_on", ["replaced", "live"])
+def test_dy7912_a_reissued_nda_is_held_when_a_link_went_out_on_the_earlier_instance(
+    cap, sent_on
+):
+    """A reissue after expiry: the link already sent for the case holds the new instance's first link."""
+    link_wording()
+    first = agreement(cap)
+    sent(cap, "send_signing_link", message_id="<link-expired@example.test>")
+    if sent_on == "replaced":
+        AgreementInstance.objects.filter(pk=first.pk).update(
+            replaced_at=_now(), replacement_reason="integrity_replaced"
+        )
+        second = agreement(cap)
+    else:
+        second = first
+    streams = held(cap, "send_signing_link", **link_extra(second))
+    assert [r["kind"] for r in streams["outbound"]] == ["signing_link"]
+    assert streams["frozen"]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("filing", ["pending", "filed", "failed"])
+def test_dy7912_a_filed_copy_state_of_an_earlier_link_is_a_record_and_holds(
+    cap, filing
+):
+    instance, _ = ready(cap)
+    sent(cap, "send_signing_link", filed=filing, message_id="<link-filed@example.test>")
+    streams = held(cap, "send_signing_link", **link_extra(instance))
+    assert [r["state"] for r in streams["filing"]] == [filing]
+
+
+@pytest.mark.django_db
+def test_dy7912_an_earlier_link_that_evidence_settled_is_an_acceptance_and_holds(cap):
+    instance, _ = ready(cap)
+    message = approved(cap, "question", disposition="accepted_by_evidence")
+    sent(
+        cap,
+        "send_signing_link",
+        message=message,
+        status="unknown",
+        accepted=False,
+        message_id="<link-evidence@example.test>",
+    )
+    streams = held(cap, "send_signing_link", **link_extra(instance))
+    assert [r["kind"] for r in streams["smtp"]] == ["signing_link"]
+    assert streams["uncertain"] == []
+    assert [r["status"] for r in streams["outbound"]] == ["unknown"]
+
+
+@pytest.mark.django_db
+def test_dy7912_a_link_sent_to_the_same_address_from_another_case_holds(cap):
+    instance, _ = ready(cap)
+    other = Application.objects.create(
+        email="another-case@example.test",
+        email_key="another-case@example.test",
+        display_name="Other Example",
+    )
+    sent(
+        cap,
+        "send_signing_link",
+        owner=other,
+        recipient=cap.app.email.upper(),
+        message_id="<link-other-case@example.test>",
+    )
+    streams = held(cap, "send_signing_link", **link_extra(instance))
+    assert [(r["kind"], r["own"]) for r in streams["outbound"]] == [
+        ("signing_link", False)
+    ]
+
+
+@pytest.mark.django_db
+def test_dy7912_a_link_sent_to_an_address_the_case_asked_to_change_to_holds(cap):
+    instance, _ = ready(cap)
+    AddressChange.objects.create(
+        application=cap.app,
+        held_message_id=DANGLING,
+        verified_request_id=DANGLING,
+        new_address_challenge_id=DANGLING,
+        new_address="New.Address@Example.test",
+        state="pending",
+        expires_at=_now(),
+    )
+    other = Application.objects.create(
+        email="elsewhere-case@example.test",
+        email_key="elsewhere-case@example.test",
+        display_name="Other Example",
+    )
+    sent(
+        cap,
+        "send_signing_link",
+        owner=other,
+        recipient="new.address@example.test",
+        message_id="<link-new-address@example.test>",
+    )
+    cap.write_listing(
+        [listing_entry("<outside-link@example.test>", "new.address@example.test")]
+    )
+    streams = held(cap, "send_signing_link", **link_extra(instance))
+    assert [r["kind"] for r in streams["outbound"]] == ["signing_link"]
+    assert [r["kind"] for r in streams["sent"]] == ["unmatched_sent"]
 
 
 @pytest.mark.django_db

@@ -12,8 +12,11 @@ What is read, and what leaves the producer (nothing but digests):
   envelope id, which is digested for comparison and never copied into a capture;
 - `agreements_agreementrecipient` (`instance_id`, `who`, `role`, `signing_order`, `required`, `email`, `name`): the
   participants, digested exactly as the request's binding digests them, and the applicant slot's address compared to the
-  case's own. `email` and `name` are the signers' own address and name: they are read for that digest and comparison only
-  and never reach a capture, a log or an error;
+  case's own. **This newly grants the role the signers' display names (`name`) and addresses (`email`) for every
+  agreement recipient row of every case, table-wide: a column grant cannot be limited to one case's rows, and 0013 granted
+  the role no such column.** They are read for that digest and comparison only and never reach a capture, a log or an
+  error; the role is SELECT-only, its process runs under the capture unit's sandbox, and the same columns are already
+  readable by the application role;
 - `correspondence_messagetemplate` (`id`, `key`) and `correspondence_messagetemplateversion` (`template_id`, `version`,
   `status`, `synthetic`, `content_sha256`): the status, the synthetic flag and the stored digest of the signing-link
   wording. The wording's subject and body are never granted.
