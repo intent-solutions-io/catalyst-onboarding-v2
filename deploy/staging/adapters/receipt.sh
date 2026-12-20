@@ -8,6 +8,12 @@
 # receipt (nothing is kept) and fails the step.
 source "$(dirname "$0")/lib.sh"
 : "${CATALYST_DEPLOY_ID:?the id of the deploy operation}"
+# The readback below runs the smoke beside this file. A tree that lacks it (the guard's verified private tree once did,
+# 0es.3) is a packaging defect, not a drift of the release: refuse plainly, before any receipt is written. It is run
+# through bash, never executed directly: the guard's private tree lives under /run, which a host may mount noexec
+# (as check-rollout and the other programs are run), so the execute bit proves nothing there.
+smoke="$(dirname "$0")/smoke.sh"
+[ -f "$smoke" ] || fail "receipt refused: smoke.sh is missing beside receipt.sh"
 image="$(<"$POINTER")"
 label="$(image_label "$image")"
 op="$(operation show)" || fail "cannot read deploy $CATALYST_DEPLOY_ID"
@@ -20,7 +26,20 @@ facts="$(compose exec -T web python manage.py catalyst_release receipt)" || fail
 check=pass
 ids="$(compose exec -T web python manage.py check --deploy --fail-level WARNING 2>&1)" || \
   check="fail: $(grep -oE '\(([a-z_]+\.[A-Z][0-9]+)\)' <<<"$ids" | tr -d '()' | sort -u | tr '\n' ' ' || true)"
-"$(dirname "$0")/smoke.sh" >/dev/null 2>&1 && ready=pass || ready=fail
+# The readback keeps the smoke's last failing line (0es.3): "catalyst-deploy: <what failed>", which names services, ages in
+# seconds, image ids and status codes and no personal data. It is cut to one printable ASCII line of at most 200
+# characters, so nothing unexpected can reach the receipt, and the scan below still runs over the whole receipt. Only the
+# exact value `pass` counts; a smoke that failed without such a line still fails, with its exit status.
+smoke_err="$(mktemp "$CATALYST_DEPLOY_STATE/.receipt-smoke.XXXXXX")"
+trap 'rm -f "$smoke_err"' EXIT  # a killed run leaves nothing; the pending receipt's own trap below replaces this one
+if bash "$smoke" >/dev/null 2>"$smoke_err"; then
+  ready=pass
+else
+  status=$?
+  why="$(sed -n 's/^catalyst-deploy: //p' "$smoke_err" | tail -n 1 | LC_ALL=C tr -cd ' -~' | cut -c1-200 || true)"
+  ready="fail: ${why:-the smoke ended with status $status and no failing line}"
+fi
+rm -f "$smoke_err"
 mkdir -p "$CATALYST_DEPLOY_STATE/receipts"
 out="$CATALYST_DEPLOY_STATE/receipts/$(date -u +%Y%m%dT%H%M%SZ).json"
 pending="$(mktemp "$CATALYST_DEPLOY_STATE/receipts/.pending.XXXXXX")"
@@ -51,6 +70,6 @@ mv -f "$pending" "$out"
 problems=()
 [ "$role" = deploy ] || [ "$role" = revert ] || problems+=("$role")
 [ "$check" = pass ] || problems+=("check --deploy $check")
-[ "$ready" = pass ] || problems+=("the smoke failed at readback")
+[ "$ready" = pass ] || problems+=("the smoke failed at readback ($ready)")
 echo "$out"
 [ "${#problems[@]}" = 0 ] || fail "receipt mismatch: ${problems[*]}"

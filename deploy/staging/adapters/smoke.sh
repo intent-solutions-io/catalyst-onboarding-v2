@@ -36,14 +36,16 @@ if [ -n "${CATALYST_DEPLOY_ID:-}" ] && op="$(operation show 2>/dev/null)"; then
   intended="$(python3 -c 'import json,sys;o=json.loads(sys.argv[1]);print((o["expected_commit"] or "") if o["target"] == sys.argv[2] else "")' "$op" "$expected")"
   [ -z "$intended" ] || [ "$label" = "$intended" ] || fail "not the intended commit"
 fi
-python3 - "$facts" "$label" <<'PY' || fail "the release facts do not read back as intended"
+# The problems it names are fixed words; they go into the failure line, so a receipt that records the failure says which.
+problems="$(python3 - "$facts" "$label" <<'PY'
 import json, sys
 facts, label = json.loads(sys.argv[1]), sys.argv[2]
 problems = [p for p, bad in (("migrations pending", facts["migrations_pending"] != 0),
                              ("the image's commit differs from its label", facts["commit"] != label)) if bad]
-print("; ".join(problems), file=sys.stderr)
+print("; ".join(problems))
 sys.exit(1 if problems else 0)
 PY
+)" || fail "the release facts do not read back as intended${problems:+: $problems}"
 compose exec -T web python manage.py check --deploy --fail-level WARNING >/dev/null 2>&1 || fail "check --deploy is not clean"
 if [ -n "${CATALYST_SMOKE_URL:-}" ]; then
   code="$("${PROBE_ENV[@]}" curl "${PROBE_TLS[@]}" -s -o /dev/null -w '%{http_code}' --max-time 10 ${CATALYST_SMOKE_RESOLVE:+--resolve "$CATALYST_SMOKE_RESOLVE"} "$CATALYST_SMOKE_URL" || true)"

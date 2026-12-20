@@ -246,6 +246,27 @@ def test_dy7166_the_package_is_the_guards_layout_and_nothing_else(built):
     assert "not-listed.sh" not in " ".join(tree_of(out))
 
 
+def test_0es3_the_package_carries_the_receipt_adapters_smoke_apart_from_the_release_smoke(
+    built,
+):
+    """The receipt step runs the adapter smoke beside itself, so the package holds both programs under their own names:
+    `adapters/smoke.sh` (this repository's, from the commit) and `smoke.sh` (the estate's promotion smoke)."""
+    out, commit, install_map = built
+    seal(out, commit)
+    adapter = out / "base" / "deploy" / "staging" / "adapters" / "smoke.sh"
+    assert (
+        adapter.read_bytes() == (ROOT / builder.ADAPTER_DIR / "smoke.sh").read_bytes()
+    )
+    assert (out / "release" / "smoke.sh").read_bytes() != adapter.read_bytes()
+    modes = {entry["path"]: entry["mode"] for entry in install_map["files"]}
+    assert modes["deploy/staging/adapters/smoke.sh"] == modes["smoke.sh"] == "0755"
+    named = {
+        line.split("  ", 1)[1]
+        for line in (out / "release" / "MANIFEST.sha256").read_text().splitlines()
+    }
+    assert {"smoke.sh", "adapters/smoke.sh"} <= named
+
+
 def test_dy7166_the_file_lists_are_the_guards_own_and_the_rehearsals(built):
     """One source of truth: the builder reads RELEASE_FILES, ADAPTERS, CONFIG and EXECUTABLE from the guard, and the
     rehearsal harness (which the guard's manifest check is rehearsed through) names the same inputs."""

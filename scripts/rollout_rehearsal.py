@@ -55,6 +55,7 @@ ADAPTER_INPUTS = (
     "predeploy.sh",
     "capture.sh",
     "receipt.sh",
+    "smoke.sh",
     "health_receipts.py",
 )
 CONFIG_INPUTS = (
@@ -257,7 +258,13 @@ class World:
         source = REPO / "deploy"
         for name in ("guarded-rollout.sh", "check-rollout"):
             shutil.copy2(source / "production" / name, self.production / name)
-        for name in ("lib.sh", "stack.sh", "capture.sh", "health_receipts.py"):
+        for name in (
+            "lib.sh",
+            "stack.sh",
+            "capture.sh",
+            "smoke.sh",
+            "health_receipts.py",
+        ):
             shutil.copy2(source / "staging" / "adapters" / name, self.adapters / name)
         for name in (
             CONFIG_INPUTS
@@ -325,7 +332,18 @@ case "$FAULT" in
 esac
 """,
         )
-        _script(self.adapters / "receipt.sh", 'echo receipt >> "$EVENTS"')
+        # A stand-in, but it records what the real receipt.sh needs beside it in the guard's private tree (0es.3: the real
+        # one runs "$(dirname "$0")/smoke.sh", which the tree once did not carry, so the receipt read `fail` on a healthy
+        # release).
+        _script(
+            self.adapters / "receipt.sh",
+            r"""
+echo receipt >> "$EVENTS"
+if [[ -f "$(dirname "$0")/smoke.sh" && -x "$(dirname "$0")/smoke.sh" ]]; then beside=smoke_beside_receipt
+else beside=smoke_missing_beside_receipt; fi
+echo "$beside" >> "$ROLLOUT_HOST/receipt-sibling"
+""",
+        )
         _script(
             self.release / "apply.sh",
             r"""
@@ -1815,6 +1833,11 @@ def control(world, variant="none"):
         problems.append("the private tree was made where TMPDIR points")
     if "observed completed since the fence" not in result.stdout:
         problems.append("the per-kind deltas were not reported")
+    sibling = world.host / "receipt-sibling"
+    if not sibling.exists() or sibling.read_text().split() != ["smoke_beside_receipt"]:
+        problems.append(
+            "the private tree did not carry an executable smoke.sh beside receipt.sh at the receipt phase"
+        )
     return problems, result
 
 

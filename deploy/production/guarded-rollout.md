@@ -32,7 +32,9 @@ these inputs, and no others:
   `deploy-wrapper.sh` and the operator's `rollout-evidence.json`;
 - `guarded-rollout.sh` itself;
 - the adapters the guard sources or runs, as `adapters/lib.sh`, `adapters/stack.sh`,
-  `adapters/predeploy.sh`, `adapters/capture.sh`, `adapters/receipt.sh` and
+  `adapters/predeploy.sh`, `adapters/capture.sh`, `adapters/receipt.sh`,
+  `adapters/smoke.sh` (the program `receipt.sh` runs beside itself for its readback; it is
+  not the release's `smoke.sh`, which is the estate promotion smoke) and
   `adapters/health_receipts.py`, read from `deploy/staging/adapters/` of the checkout
   beside this script;
 - the reviewed code those adapters run, as `config/__init__.py`, `config/release.py` and

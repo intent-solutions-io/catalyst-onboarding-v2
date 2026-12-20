@@ -6,6 +6,7 @@ apply and smoke programs, answering from fixture JSON in the shape of `catalyst_
 fact; the rollout must stop, keep its HOLD and pending record, never start the previous image and refuse the next run.
 """
 
+import ast
 import importlib.util
 import json
 import os
@@ -442,6 +443,123 @@ def test_the_drill_rehearses_a_fault_and_the_control_on_a_clean_dev_box(tmp_path
     )
 
 
+ADAPTER_DIR = ROOT / "deploy" / "staging" / "adapters"
+# A program run or sourced from the directory of the adapter that names it: "$(dirname "$0")/X",
+# "$(dirname -- "$0")/X", "$(dirname "${BASH_SOURCE[0]}")/X" or "${0%/*}/X". (lib.sh's `/../../..` repository root is a
+# directory, not a program.)
+_PROGRAM = r"([A-Za-z0-9_][A-Za-z0-9_.-]*\.(?:sh|py))\b"
+SIBLING = re.compile(
+    r"""dirname\s+(?:--\s+)?"(?:\$0|\$\{BASH_SOURCE\[0\]\})"\)/"""
+    + _PROGRAM
+    + r"""|\$\{(?:0|BASH_SOURCE\[0\])%/\*\}/"""
+    + _PROGRAM
+)
+GUARD_RUNS = re.compile(r"\$adapters/([A-Za-z0-9_][A-Za-z0-9_.-]*\.(?:sh|py))\b")
+
+
+def guard_list(script, name):
+    """One of the guard's file lists (ADAPTERS, CONFIG ...), read from the text of its manifest program."""
+    (line,) = re.findall(rf"^{name} = (.+)$", script, flags=re.M)
+    return ast.literal_eval(line)
+
+
+def guard_adapters(script):
+    """The ADAPTERS tuple of the guard's manifest program, read from its text."""
+    return guard_list(script, "ADAPTERS")
+
+
+def siblings_named(text):
+    """The programs one adapter's text runs or sources from its own directory (either alternative of SIBLING)."""
+    return {a or b for a, b in SIBLING.findall(text)}
+
+
+def missing_siblings(script, adapters_dir=ADAPTER_DIR):
+    """{(adapter, program)}: every program an adapter of the guard's tuple runs or sources from its own directory, and the
+    adapters the guard itself runs (`"$adapters/X"`), that is not itself in the tuple and so is not in the private
+    verified tree."""
+    listed = set(guard_adapters(script))
+    wanted = {("guarded-rollout.sh", name) for name in GUARD_RUNS.findall(script)}
+    for name in listed:
+        text = (adapters_dir / name).read_text()
+        wanted |= {(name, sibling) for sibling in siblings_named(text)}
+    return {(who, name) for who, name in wanted if name not in listed}
+
+
+def test_0es3_every_sibling_program_an_adapter_runs_is_in_the_guards_verified_tree():
+    """The receipt step ran `smoke.sh` beside itself, which the guard's private tree did not carry: the shell's 127 was
+    discarded and the receipt read `fail` on a healthy release (two guarded releases stopped). Derived from the adapters'
+    own text, so a sibling added to any of them tomorrow is caught the same way."""
+    script = (ROOT / "deploy" / "production" / "guarded-rollout.sh").read_text()
+    assert missing_siblings(script) == set()
+    # The derivation sees what it must: receipt.sh runs the smoke and lib.sh, lib.sh sources stack.sh, and the guard runs
+    # the receipt, so the check is not an empty loop.
+    seen = set()
+    for name in guard_adapters(script):
+        seen |= {
+            (name, sibling)
+            for sibling in siblings_named((ADAPTER_DIR / name).read_text())
+        }
+    assert {
+        ("receipt.sh", "smoke.sh"),
+        ("receipt.sh", "lib.sh"),
+        ("smoke.sh", "lib.sh"),
+        ("lib.sh", "stack.sh"),
+    } <= seen
+
+
+def test_0es3_the_derivation_reads_each_way_an_adapter_can_name_a_sibling():
+    for text in (
+        'source "$(dirname "$0")/lib.sh"',
+        'x="$(dirname -- "$0")/lib.sh"',
+        'source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"',
+        'bash "${0%/*}/lib.sh"',
+        'bash "${BASH_SOURCE[0]%/*}/lib.sh"',
+    ):
+        assert siblings_named(text) == {"lib.sh"}, text
+    assert siblings_named('REPO="$(cd "$(dirname "$0")/../../.." && pwd)"') == set()
+
+
+def test_0es3_the_same_derivation_fails_on_the_guard_as_it_was_before_the_fix():
+    """The control that shows the check can fire: the tuple as origin/main had it (no `smoke.sh`) leaves exactly the one
+    program the receipt step needs outside the verified tree."""
+    script = (ROOT / "deploy" / "production" / "guarded-rollout.sh").read_text()
+    before = script.replace('"receipt.sh", "smoke.sh", ', '"receipt.sh", ')
+    assert before != script
+    # smoke.sh is still read from the checkout here (the old tuple does not list it, so its own siblings are not read).
+    assert missing_siblings(before) == {("receipt.sh", "smoke.sh")}
+
+
+def test_0es3_the_guarded_rehearsal_builds_a_private_tree_with_smoke_beside_receipt(
+    world,
+):
+    """At the receipt phase the receipt step's own directory, the private tree the guard built from the manifest, holds an
+    executable smoke.sh. The rehearsal's receipt is a stand-in that records exactly that."""
+    problems, _ = rehearsal.control(world)
+    assert problems == [], problems
+    recorded = (world.host / "receipt-sibling").read_text().split()
+    assert recorded == ["smoke_beside_receipt"]
+    assert "smoke.sh" in rehearsal.ADAPTER_INPUTS
+
+
+def test_0es3_the_rehearsal_reports_a_private_tree_that_lacks_smoke(world, monkeypatch):
+    """The control can fire: a guard (and a manifest) without smoke.sh builds a tree the receipt stand-in finds empty, and
+    the positive control says so."""
+    monkeypatch.setattr(
+        rehearsal,
+        "ADAPTER_INPUTS",
+        tuple(n for n in rehearsal.ADAPTER_INPUTS if n != "smoke.sh"),
+    )
+    guard = world.production / "guarded-rollout.sh"
+    text = guard.read_text()
+    assert '"receipt.sh", "smoke.sh", ' in text
+    guard.write_text(text.replace('"receipt.sh", "smoke.sh", ', '"receipt.sh", '))
+    problems, _ = rehearsal.control(world)
+    assert any("smoke.sh beside receipt.sh" in p for p in problems), problems
+    assert (world.host / "receipt-sibling").read_text().split() == [
+        "smoke_missing_beside_receipt"
+    ]
+
+
 def test_the_guard_sources_and_executes_nothing_before_it_has_authenticated_everything():
     """S2 and S3: the first `source` comes after the manifest check, which reads each input once and copies the verified
     bytes into a private directory; everything sourced or executed afterwards is that copy."""
@@ -454,16 +572,16 @@ def test_the_guard_sources_and_executes_nothing_before_it_has_authenticated_ever
     after = script[verified:]
     assert "$CATALYST_RELEASE_DIR/" not in after and "dirname" not in after
     assert 'bash "$release/' in after and 'bash "$adapters/' in after
-    # Every sourced or executed adapter and reviewed module is a manifest entry.
-    for name in (
+    # Every sourced or executed adapter and reviewed module is a manifest entry (0es.3: every sibling those adapters
+    # run or source is derived from their text, in the test of that name below).
+    assert {
         "lib.sh",
         "stack.sh",
         "predeploy.sh",
         "capture.sh",
         "receipt.sh",
         "health_receipts.py",
-    ):
-        assert f'"{name}"' in script.split("PYTHON")[1]
+    } <= set(guard_adapters(script))
     for name in rehearsal.CONFIG_INPUTS:
         assert f'"{name}"' in script.split("PYTHON")[1]
     check = (ROOT / "deploy" / "production" / "check-rollout").read_text()
