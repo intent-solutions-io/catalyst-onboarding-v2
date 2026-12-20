@@ -51,9 +51,9 @@ grants off (not configured); hold notice off (wording not approved).
   `catalyst-v2-9kg.124`).
 - **Model-use approvals (2026-12-19, after report 150 was filed):** the owner approved the current terms for
   `clarification_draft`, `clarification_check`, `knowledge_answer_draft` and `knowledge_answer_check` and kept agent
-  correspondence at level 2 (reference `owner-2026-12-19-model-use-terms-and-level-2`, approval records 36 to 39).
-  All seven purposes pass the pre-call check. One of the two held applicants received the question round at
-  23:33Z; the other's attempts had already run out and waits for the requeue to be released.
+  correspondence at level 2 (reference `owner-2026-12-19-model-use-terms-and-level-2`). All seven purposes pass
+  the pre-call check. One of the two held applicants received the question round that evening; the other's
+  attempts had already run out and waits for the requeue to be released.
 - **Owner actions waiting:** a new single-use restore-drill exception for the next release; and, from AAR 149,
   the hold-notice wording, one member's admin approval in the external organization, 4 qualification decisions
   and 1 Tier 3 item.

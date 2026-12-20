@@ -349,12 +349,12 @@ held. Admits and hand-offs to a person are unaffected. This also waits on the ow
 
 Amendment, 2026-12-20. On 2026-12-19, after the record above was filed, the owner approved the current terms for
 `clarification_draft`, `clarification_check`, `knowledge_answer_draft` and `knowledge_answer_check` and kept agent
-correspondence at level 2 (reference `owner-2026-12-19-model-use-terms-and-level-2`; approval records 36 to 39,
-each recorded after its digest was re-read against the one shown to him). The shortfall rule's "unless the owner
-records otherwise" is therefore met by his own word and no longer rests on the acting CTO's reading. The pre-call
-check passed for all seven purposes at 23:11Z. One held "ask a question" outcome was sent at 23:33Z; the other had
-used its three attempts at 21:37Z, before the approval, and is the case `requeue_routine_advance` (section 9,
-slice H) exists for. Agent correspondence still has no decision of the acting kind, so its row stays a shortfall
+correspondence at level 2 (reference `owner-2026-12-19-model-use-terms-and-level-2`; each approval was recorded
+after its digest was re-read against the one shown to him). The shortfall rule's "unless the owner records
+otherwise" is therefore met by his own word and no longer rests on the acting CTO's reading. The pre-call check
+then passed for all seven purposes. One held "ask a question" outcome was sent the same evening; the other had
+used its attempts before the approval, and is the case `requeue_routine_advance` (section 9, slice H) exists
+for. Agent correspondence still has no decision of the acting kind, so its row stays a shortfall
 for insufficient evidence until answers are sent and sampled.
 
 ## Historical operator scope and current controls
