@@ -965,3 +965,61 @@ def test_collected_material_answer_survives_invalid_advice_and_reaches_one_nda(
     assert PendingAction.objects.filter(kind="issue_nda").count() == 1
     assert InboundMessage.objects.filter(application=app).count() == 1
     assert reply_health()["material_replies_waiting_on_us"] == 0
+
+
+@pytest.mark.parametrize(
+    ("status", "phase", "accepted", "filed", "passes"),
+    [
+        ("rejected_temporary", "rcpt", False, "none", True),
+        ("rejected_temporary", "data", False, "none", True),
+        ("transport_blocked", "connect", False, "none", True),
+        ("rejected_temporary", "end", False, "none", False),
+        ("rejected_permanent", "rcpt", False, "none", False),
+        ("unknown", "end", False, "none", False),
+        ("sending", "", False, "none", False),
+        ("accepted_by_server", "end", True, "none", False),
+        ("rejected_temporary", "rcpt", False, "pending", False),
+    ],
+)
+def test_dy7915_the_first_question_publisher_passes_a_refusal_and_raises_on_any_other_attempt(
+    d, monkeypatch, status, phase, accepted, filed, passes
+):
+    """dy7.9.15: the publisher of the first clarification question's evidence admits a retry whose only history is a
+    definitive refusal, and still refuses any earlier exchange that may have reached the provider."""
+    from django.db.models.functions import Now
+
+    from correspondence import outbound
+    from correspondence.models import OutboundMessage
+    from workflow.onboarding_question import question_evidence
+
+    app, _ = assessed_with(d, monkeypatch, valid(proposed_questions=[proposal()]))
+    from correspondence.models import Question
+
+    question = Question.objects.get(application=app)
+    frozen = outbound.approve_question(question.pk, d.author)
+    action = PendingAction.objects.get(kind="send_message", input_ref=frozen.send_ref)
+    app.refresh_from_db()
+    assert question_evidence(action, app)["content"] == frozen.content_sha256
+    with transaction.atomic():
+        OutboundMessage.objects.create(
+            application=app,
+            pending_action=action,
+            attempt_number=1,
+            template_key="question_request",
+            template_version="1",
+            recipient=frozen.recipient,
+            message_id=outbound.message_id(frozen.send_ref),
+            status=status,
+            approved_message=frozen,
+            attempt_series=0,
+            protocol_phase_reached=phase,
+            filed_copy_state=filed,
+            rendered_sha256="0" * 64,
+            server_accepted_at=Now() if accepted else None,
+        )
+        if passes:
+            assert question_evidence(action, app)["content"] == frozen.content_sha256
+        else:
+            with pytest.raises(ValueError):
+                question_evidence(action, app)
+        transaction.set_rollback(True)

@@ -3,7 +3,7 @@
 The correspondence source of the seven-source onboarding cycle attests, for one obligation, that no earlier equivalent
 message was frozen, sent, accepted, copied, filed or left uncertain, and that nobody owes the applicant a reply.
 `workflow.onboarding_capture` is the producer; this module is its deriver for the `correspondence` dataset. It reads a
-read-only projection of V2's own records (`READS`; workflow migrations 0013 and 0014 grant its role exactly those
+read-only projection of V2's own records (`READS`; workflow migrations 0013, 0014 and 0015 grant its role exactly those
 columns) and one supplier document, the service mailbox's Sent-folder listing, and it sends nothing, resends nothing and
 marks nothing: its only writes are its own capture and pin. A message body is never read: the content of a frozen message is its stored
 digest (`content_sha256`), which the request carries as well.
@@ -69,6 +69,13 @@ message id, no text):
 - `outbound`: each equivalent attempt `{case, kind, message, status, own}`, plus a credential record for every delivery
   the case's own events record (`provisioning_welcome_password_sent`, `provisioning_setup_invited`), never collapsed, so a
   second delivery is a second record. A delivery that cannot be tied to its setup is a record with an empty `setup`.
+- A refused attempt (dy7.9.15, rules 6) is the one exception to "each equivalent attempt": the attempt of the very message the
+  request names, the case's own, that the provider definitively did not accept (`correspondence.transport.refused_attempt`: a
+  channel fault that is not hard, or a 4yz at RCPT or DATA; no acceptance time, no filing), while that message is still
+  `active`. The send handler retries such an attempt within its bound, so it is left out of `outbound` and `uncertain`. It stays
+  among the equivalent attempts for the Sent match, so a Sent entry for it is still a `sent` row and holds. A 4yz after the
+  end-of-data marker, a hard block, an `unknown` or `sending` attempt, and any attempt of a message that is no longer active
+  (its retries were exhausted) are not refused and hold as before.
 - `smtp`: the equivalent attempts the server accepted (`accepted`, `accepted_by_server` or an acceptance time), and the
   credential deliveries (their events are written only after the send was accepted).
 - `sent`: the equivalent attempts whose message is in the Sent listing, and every Sent entry to one of the case's
@@ -165,6 +172,7 @@ from correspondence.models import (
     OutboundMessage,
     Question,
 )
+from correspondence.transport import refused_attempt
 from provisioning import credential_history as history
 from provisioning.models import (
     CredentialSetup,
@@ -189,7 +197,7 @@ DATASET = "correspondence-projection-1"
 SENT_FILE = "sent_listing.json"
 SENT_MAX_AGE = 180
 MAX_ROWS = 500  # outbound attempts examined for one case and its addresses; more is refused, never truncated
-# The one list of what the projection reads. Workflow migrations 0013's and 0014's COLUMNS together are the grant, and a
+# The one list of what the projection reads. Workflow migrations 0013's, 0014's and 0015's COLUMNS together are the grant, and a
 # test holds the two equal.
 READS = {
     "applications_application": ("email_key", "id", "public_ref", "stage"),
@@ -247,6 +255,7 @@ READS = {
         "filed_copy_state",
         "message_id",
         "pending_action_id",
+        "protocol_phase_reached",
         "recipient",
         "rendered_sha256",
         "server_accepted_at",
@@ -363,7 +372,7 @@ UNCERTAIN_SETUP = (
 OWED_REPLY = ("reply_pending", "partially_answered")
 OPEN_WITHDRAWAL = ("pending", "sent", "used", "uncertain")
 # Bumped whenever a rule below changes what a capture says, so a pin from before the change is never accepted after it.
-RULES = 5
+RULES = 6
 QUERY_SHA256 = receipts.digest(
     {
         "dataset": DATASET,
@@ -629,7 +638,8 @@ class CorrespondenceDeriver:
             streams={
                 "frozen": frozen,
                 "outbound": _ordered(
-                    [row(a, status=a["status"]) for a in equivalent] + delivered
+                    [row(a, status=a["status"]) for a in equivalent if not a["refused"]]
+                    + delivered
                 ),
                 "smtp": _ordered(
                     [row(a) for a in equivalent if a["accepted"]] + delivered
@@ -642,7 +652,8 @@ class CorrespondenceDeriver:
                     [
                         row(a, status=a["status"])
                         for a in equivalent
-                        if a["uncertain"] or a["purpose"] == UNCLASSIFIED
+                        if (a["uncertain"] and not a["refused"])
+                        or a["purpose"] == UNCLASSIFIED
                     ]
                     + uncertain_credentials
                 ),
@@ -857,6 +868,7 @@ class CorrespondenceDeriver:
                 "approved_message__kind",
                 "approved_message__content_sha256",
                 "approved_message__disposition",
+                "protocol_phase_reached",
             )[: MAX_ROWS + 1]
         )
         if len(found) > MAX_ROWS:
@@ -875,6 +887,7 @@ class CorrespondenceDeriver:
             approved_kind,
             approved_content,
             disposition,
+            phase,
         ) in found:
             to = _address(recipient)
             own = owner == app_id
@@ -895,12 +908,26 @@ class CorrespondenceDeriver:
             except ValueError:
                 keyed = False
             settled = status == "unknown" and disposition == EVIDENCE_ACCEPTED
+            # dy7.9.15: an attempt the provider definitively did not accept, of the very message the request names, while
+            # that message is still active (no staff item, no disposition, no filing, no acceptance): the send handler will
+            # retry it within its bound, so it is neither an earlier send nor an uncertain one. It stays among the
+            # equivalent attempts (below), so a Sent entry that matches it is still found and still holds.
+            refused = (
+                own
+                and frozen is not None
+                and approved_id == frozen["id"]
+                and disposition == ApprovedMessage.Disposition.ACTIVE
+                and refused_attempt(
+                    status, phase, accepted=accepted_at is not None, filing=filing
+                )
+            )
             attempts.append(
                 {
                     "recipient": to,
                     "message": _message(message_id),
                     "keyed": keyed,
                     "status": status,
+                    "refused": refused,
                     "uncertain": status in UNCERTAIN_ATTEMPT and not settled,
                     "accepted": status in ACCEPTED
                     or accepted_at is not None

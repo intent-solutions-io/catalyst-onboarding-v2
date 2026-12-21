@@ -12,6 +12,10 @@ Handlers (registered in settings.CATALYST_ACTION_HANDLERS; ledger rules in workf
   lock held; a fenced result transaction. Each outcome class is recorded with `ledger.finish` directly,
   never `fail_or_retry` (016 A3). An earlier `sending` or `unknown` attempt of the current series means the
   outcome of a previous exchange is unknown, so the handler reconciles instead of sending (A5).
+- A definitive refusal (dy7.9.15: `transport.definitive_refusal`, a channel fault that is not hard or a 4yz at RCPT or DATA)
+  is refunded to the ledger and retried on the ladder `CATALYST_MAIL_REFUSAL_RETRY_SECONDS`, counted from the durable
+  attempt rows of the series, after `_retry_stop` has rechecked the case; the last attempt ends in the existing single staff
+  item. A 4yz after the end-of-data marker is not a refusal: it is `unknown` and reconciled, like a missing reply.
 - `ReconcileSend` (`reconcile_send`, internal and idempotent, D-27): looks only for admissible evidence
   (A5). None is configured for real providers; without it the outcome stays unknown and goes to staff.
 
@@ -28,7 +32,7 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.db import connection, transaction
-from django.db.models import Max
+from django.db.models import Max, Q
 from django.db.models.functions import Now
 from django.utils.module_loading import import_string
 
@@ -455,6 +459,40 @@ def _parse_series(key: str, send_ref) -> int | None:
         return None
 
 
+# The messages whose retry after a definitive refusal is rechecked against the case (dy7.9.15): the first clarification
+# question, a staff service reply and the welcome.
+RETRY_RECHECKED = (
+    ApprovedMessage.Kind.QUESTION,
+    ApprovedMessage.Kind.STAFF_MESSAGE,
+    ApprovedMessage.Kind.WELCOME,
+)
+# A withdrawal request that is open or used, as `workflow.onboarding_correspondence_capture.OPEN_WITHDRAWAL` holds it (a
+# test keeps the two equal): the person asked to leave, and nothing more is sent to them automatically.
+OPEN_WITHDRAWAL_STATES = ("pending", "sent", "used", "uncertain")
+
+
+def _retry_stop(message, application):
+    """A retry after a refusal is sent only while the case still wants the message: a question only while the case is
+    still `awaiting_answers` (it moved on: the question is no longer owed), and no message of the three kinds while a
+    withdrawal request is open (the capture's suppression rule). The first is a final answer for the send, which is
+    cancelled and recorded; the second can clear by itself (the request expires, or the case is withdrawn and ends the
+    send as closed), so the send waits in the queue, refunded, as a hard bounce does."""
+    if message.kind not in RETRY_RECHECKED:
+        return None
+    if (
+        message.kind == ApprovedMessage.Kind.QUESTION
+        and application.stage != Stage.AWAITING_ANSWERS
+    ):
+        return Stop(Status.CANCELLED, "question_stage_moved")
+    if application.withdrawals.filter(state__in=OPEN_WITHDRAWAL_STATES).exists():
+        return Stop(
+            Status.QUEUED,
+            "withdrawal_open",
+            settings.CATALYST_HARD_BOUNCE_RECHECK_SECONDS,
+        )
+    return None
+
+
 def _after_send(claim, result) -> None:
     """Test seam (TEST-P2-27): called after the SMTP exchange, before the result is recorded."""
 
@@ -659,6 +697,14 @@ class SendMessage:
                 )  # 030 Q8: a member recorded on file after the freeze is never declined
             if any(q.status == Question.Status.WITHDRAWN for q in questions):
                 return skip("question_withdrawn")
+            if OutboundMessage.objects.filter(
+                approved_message=message, attempt_series=series
+            ).exists():
+                # dy7.9.15: this claim retries after a refusal (an earlier exchange of the series that was neither
+                # unknown nor in progress was settled above). Eligibility is rechecked here, under the application lock.
+                stop = _retry_stop(message, application)
+                if stop is not None:
+                    return stop
             if (
                 message.kind == ApprovedMessage.Kind.QUESTION
                 and message.supersedes_id is None
@@ -951,41 +997,61 @@ class SendMessage:
                 write=write,
             )
 
-        if result.outcome == transport.REJECTED_TEMPORARY:
-            if claim.final:
+        def uncertain_outcome(error):
+            """The end-of-data marker was sent and no accepting reply was observed: reconcile, never resend."""
 
-                def write():
-                    attempt(Attempt.REJECTED_TEMPORARY)
-                    dispose(Disposition.RETRIES_EXHAUSTED)
-                    item(RETRIES_EXHAUSTED)
-                    event(
-                        message.application,
-                        "message_retries_exhausted",
-                        data,
-                        actor_ref=f"pending_action:{claim.id}",
-                    )
+            def write():
+                attempt(Attempt.UNKNOWN)
+                event(
+                    message.application,
+                    "message_send_unknown",
+                    data,
+                    actor_ref=f"pending_action:{claim.id}",
+                )
+                _next_reconcile(
+                    message, OutboundMessage.objects.get(pk=attempt_id).attempt_series
+                )
 
+            return ledger.finish(
+                claim, self, status=Status.UNCERTAIN, error=error, write=write
+            )
+
+        if (
+            result.outcome == transport.REJECTED_TEMPORARY
+            and not transport.definitive_refusal(result.outcome, result.phase)
+        ):
+            # dy7.9.15: a 4yz after the end-of-data marker is not a refusal. The server may have queued the message
+            # before it reported the fault, so the outcome is unknown and goes to the Sent-folder read; it is never
+            # retried blind.
+            return uncertain_outcome("rejected_temporary_at_end")
+
+        if result.outcome in (
+            transport.REJECTED_TEMPORARY,
+            transport.TRANSPORT_BLOCKED,
+        ):
+            # The provider definitively did not accept the message (`transport.definitive_refusal`), or a hard block.
+            # The ladder is counted from the durable attempt rows of this series, this attempt included; refusals are
+            # refunded so the ledger's poison rule bounds only crashes (dy7.9.15).
+            series = OutboundMessage.objects.get(pk=attempt_id).attempt_series
+            ladder = refusal_ladder()
+            used = _refusals(message, series, before=attempt_id) + 1
+            exhausted = used > len(ladder)
+            blocked = result.outcome == transport.TRANSPORT_BLOCKED
+            if not exhausted and not (blocked and result.hard):
                 return ledger.finish(
                     claim,
                     self,
-                    status=Status.FAILED,
-                    error="retries_exhausted",
-                    write=write,
+                    status=Status.QUEUED,
+                    error=result.outcome,
+                    refund_attempt=True,
+                    due_in=timedelta(seconds=ladder[used - 1]),
+                    write=lambda: attempt(
+                        Attempt.TRANSPORT_BLOCKED
+                        if blocked
+                        else Attempt.REJECTED_TEMPORARY
+                    ),
                 )
-            return ledger.finish(
-                claim,
-                self,
-                status=Status.QUEUED,
-                error="rejected_temporary",
-                write=lambda: attempt(Attempt.REJECTED_TEMPORARY),
-            )
-
-        if result.outcome == transport.TRANSPORT_BLOCKED:
-            series = OutboundMessage.objects.get(pk=attempt_id).attempt_series
-            blocks = (
-                _trailing_blocks(message, series, before=attempt_id) + 1
-            )  # this attempt included
-            if result.hard or blocks >= settings.CATALYST_MAIL_TRANSPORT_BLOCK_LIMIT:
+            if blocked:
 
                 def write():
                     attempt(Attempt.TRANSPORT_BLOCKED)
@@ -1006,49 +1072,78 @@ class SendMessage:
                     refund_attempt=True,
                     write=write,
                 )
+
+            def write():
+                attempt(Attempt.REJECTED_TEMPORARY)
+                dispose(Disposition.RETRIES_EXHAUSTED)
+                item(RETRIES_EXHAUSTED)
+                event(
+                    message.application,
+                    "message_retries_exhausted",
+                    data,
+                    actor_ref=f"pending_action:{claim.id}",
+                )
+
             return ledger.finish(
                 claim,
                 self,
-                status=Status.QUEUED,
-                error="transport_blocked",
-                refund_attempt=True,
-                due_in=timedelta(
-                    seconds=settings.CATALYST_MAIL_TRANSPORT_BACKOFF_SECONDS
-                ),
-                write=lambda: attempt(Attempt.TRANSPORT_BLOCKED),
+                status=Status.FAILED,
+                error="retries_exhausted",
+                write=write,
             )
 
-        def write():  # unknown: the end-of-data marker was sent and no reply was observed
-            attempt(Attempt.UNKNOWN)
-            event(
-                message.application,
-                "message_send_unknown",
-                data,
-                actor_ref=f"pending_action:{claim.id}",
-            )
-            _next_reconcile(
-                message, OutboundMessage.objects.get(pk=attempt_id).attempt_series
-            )
+        # unknown: the end-of-data marker was sent and no reply was observed
+        return uncertain_outcome("outcome_unknown")
 
-        return ledger.finish(
-            claim, self, status=Status.UNCERTAIN, error="outcome_unknown", write=write
+
+def earlier_exchange(application, message, action) -> bool:
+    """dy7.9.15: whether an earlier send exchange of this message or action makes a first dispatch unsafe. The publishers of
+    the question, the staff service reply and the welcome call this instead of asking whether any attempt exists: an
+    attempt that `transport.refused_attempt` calls a definitive refusal (the provider did not accept it, nothing was filed)
+    of a message that is still `active` is the retry's own history and passes; every other attempt (`sending`, `unknown`,
+    accepted, a 4yz after the end-of-data marker, a hard block, filed, or any attempt of a message that is no longer
+    active) is an earlier exchange."""
+    rows = list(
+        application.outbound_messages.filter(
+            Q(approved_message=message) | Q(pending_action=action)
+        ).values_list(
+            "status",
+            "protocol_phase_reached",
+            "server_accepted_at",
+            "filed_copy_state",
         )
+    )
+    if not rows:
+        return False
+    active = ApprovedMessage.objects.filter(
+        pk=message.pk, disposition=Disposition.ACTIVE
+    ).exists()
+    return not active or any(
+        not transport.refused_attempt(
+            status, phase, accepted=accepted is not None, filing=filing
+        )
+        for status, phase, accepted, filing in rows
+    )
 
 
-def _trailing_blocks(message, series, before: int) -> int:
-    """Consecutive `transport_blocked` attempts at the end of the current series, before this attempt
-    (016 A3, as clarified: a new series starts the count again)."""
-    count = 0
-    for status in (
-        OutboundMessage.objects.filter(approved_message=message, attempt_series=series)
+def refusal_ladder() -> tuple:
+    """The delay before each retry of one series after a definitive refusal (`CATALYST_MAIL_REFUSAL_RETRY_SECONDS`); one
+    more attempt than delays is made in all."""
+    return tuple(settings.CATALYST_MAIL_REFUSAL_RETRY_SECONDS)
+
+
+def _refusals(message, series, before: int) -> int:
+    """The refused attempts of the current series, before this attempt, from the durable rows (dy7.9.15). A staff
+    resend is a new series and counts again."""
+    return (
+        OutboundMessage.objects.filter(
+            approved_message=message,
+            attempt_series=series,
+            status__in=(Attempt.REJECTED_TEMPORARY, Attempt.TRANSPORT_BLOCKED),
+        )
         .exclude(pk=before)
-        .order_by("-attempt_number")
-        .values_list("status", flat=True)
-    ):
-        if status != Attempt.TRANSPORT_BLOCKED:
-            break
-        count += 1
-    return count
+        .count()
+    )
 
 
 def _reconciles(message, series):

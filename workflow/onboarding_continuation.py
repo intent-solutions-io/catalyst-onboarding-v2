@@ -28,6 +28,7 @@ from agreements.template_versions import approved_version
 from applications.identity import email_key
 from applications.models import Stage
 from correspondence.models import ApprovedMessage
+from correspondence.outbound import earlier_exchange
 from firstgen.agreements import unadopted
 from provisioning.models import CredentialSetup, ProvisioningRequest
 from workflow.models import PendingAction
@@ -437,9 +438,7 @@ def evidence(action, app, request):
                 and app.stage == Stage.ACTIVE
                 and message.content_sha256 == request["content"]
                 and _new_mailbox(app, WELCOME, request["input"])
-                and not app.outbound_messages.filter(
-                    Q(approved_message=message) | Q(pending_action=action)
-                ).exists()
+                and not earlier_exchange(app, message, action)
             )
         else:
             provisioning = app.provisioning_requests.select_related("reservation").get(

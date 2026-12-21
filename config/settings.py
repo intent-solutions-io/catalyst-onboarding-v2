@@ -918,9 +918,29 @@ CATALYST_MAIL_SEND_DEADLINE_SECONDS = number(
     cast=float,
     minimum=0.1,
 )
-CATALYST_MAIL_TRANSPORT_BLOCK_LIMIT = number("CATALYST_MAIL_TRANSPORT_BLOCK_LIMIT", "3")
-CATALYST_MAIL_TRANSPORT_BACKOFF_SECONDS = number(
-    "CATALYST_MAIL_TRANSPORT_BACKOFF_SECONDS", "60", minimum=0
+
+
+# dy7.9.15: the delays between the attempts of one send series after the provider definitively refused a message
+# (`correspondence.transport.definitive_refusal`: a channel fault before MAIL FROM, or a 4yz at RCPT or DATA). One delay per
+# retry, so the default is five attempts in all over 2 h 42 m (2 m, 10 m, 30 m, 2 h); once they are used the send ends in
+# its single staff item. Refusals are refunded to the ledger, so `CATALYST_MAIL_SEND_ATTEMPTS` bounds only crashes. These
+# are engineering defaults: owner policy POL-06 may change them. At most eight delays of at most a day each.
+def _delays(name: str, default: str, steps: int = 8, longest: int = 86400) -> tuple:
+    try:
+        found = tuple(int(part) for part in env(name, default).split(","))
+    except ValueError:
+        raise ImproperlyConfigured(
+            f"{name} must be comma-separated whole seconds"
+        ) from None
+    if not 1 <= len(found) <= steps or any(not 1 <= n <= longest for n in found):
+        raise ImproperlyConfigured(
+            f"{name} must hold 1 to {steps} delays of 1 to {longest} seconds"
+        )
+    return found
+
+
+CATALYST_MAIL_REFUSAL_RETRY_SECONDS = _delays(
+    "CATALYST_MAIL_REFUSAL_RETRY_SECONDS", "120,600,1800,7200"
 )
 CATALYST_MAIL_RECONCILE_CHECKS = number("CATALYST_MAIL_RECONCILE_CHECKS", "3")
 CATALYST_MAIL_RECONCILE_GRACE_SECONDS = number(

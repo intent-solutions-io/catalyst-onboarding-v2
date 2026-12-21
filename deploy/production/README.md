@@ -643,7 +643,7 @@ The correspondence source has its own capture producer too (dy7.9.7), built on t
 with the identity producer, so the pair costs one 20-second slot, not two: 12 + 20 + 7 x 12 + 12 = 128 of the cycle's 135
 seconds) runs `manage.py catalyst_onboarding_capture correspondence` as `catalyst-cust-correspondence` and as the
 SELECT-only `catalyst_capture_correspondence` login (provisioned from `capture_correspondence_password`; workflow
-migrations 0013 and 0014 grant it exactly the columns its projection reads, never a message body, and fails if the role is
+migrations 0013, 0014 and 0015 grant it exactly the columns its projection reads, never a message body, and fails if the role is
 missing; its read of the event `data` column is a recorded, bounded exception). It writes only `/srv/catalyst/onboarding-capture/correspondence/{pins,captures}`, sends and resends nothing, opens
 no mailbox connection and marks nothing; an erased subject is refused and a withdrawn one, or one with a response
 outstanding, is captured as suppression. It reads one supplier document in

@@ -24,7 +24,7 @@ from applications.services import send_receipt_key
 from assessments.models import AssessmentRun, QualificationDecision
 from config.backup import RESTORE_HOLD
 from correspondence.models import AddressChange, ApprovedMessage
-from correspondence.outbound import SEND_STAFF, send_key
+from correspondence.outbound import SEND_STAFF, earlier_exchange, send_key
 from correspondence.rendering import canonical_digest
 from correspondence.staff_items import blocking_items, hard_bounce_open
 from workflow.models import AutomationPause, PendingAction
@@ -361,11 +361,7 @@ def service_reply_evidence(action, application, content):
         and canonical_digest(message.frozen_subject, message.frozen_body) == content
         and email_key(message.recipient) == application.email_key
     )
-    require(
-        not application.outbound_messages.filter(
-            Q(approved_message=message) | Q(pending_action=action)
-        ).exists()
-    )
+    require(not earlier_exchange(application, message, action))
     native_journey(application, action, retriable=True, staff=True)
     return {"message": str(message.send_ref), "content": content}
 

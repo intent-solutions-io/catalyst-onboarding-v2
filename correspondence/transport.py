@@ -49,11 +49,44 @@ class SendResult:
     outcome: str
     phase: str
     code: int | None = None
-    hard: bool = False  # transport_blocked only: hold now instead of retrying the channel
+    hard: bool = (
+        False  # transport_blocked only: hold now instead of retrying the channel
+    )
 
 
 class _Deadline(Exception):
     pass
+
+
+# The message phases at which a 4yz reply provably precedes any body: the server refused the recipient or the DATA
+# command, so the body was never handed to the socket. A 4yz after the end-of-data marker (phase `end`) says nothing of
+# the kind: some servers queue the message and then report a temporary fault, so it is reconciled, never retried.
+REFUSAL_PHASES = ("rcpt", "data")
+
+
+def definitive_refusal(outcome: str, phase: str, *, hard: bool = False) -> bool:
+    """dy7.9.15: the one question "did the provider definitively not accept this message?", asked everywhere a retry or the
+    history guard needs the answer (the send handler, the correspondence capture and both publishers). True only for
+
+    - `transport_blocked` that is not `hard`: a channel fault before MAIL FROM, so nothing about the message was sent; and
+    - `rejected_temporary` at phase `rcpt` or `data`: a 4yz reply (or a failure known before the body write started) before
+      the body went to the socket.
+
+    Never true for a permanent rejection, a `hard` block (a configuration fault held at once), `sending`, `unknown`,
+    `accepted_by_server`, or a 4yz at phase `end` (acceptance may have happened). The decision rests on the outcome, the phase
+    and `hard`; a reply code never decides it (a 5yz is a different outcome, `rejected_permanent`)."""
+    if outcome == TRANSPORT_BLOCKED:
+        return not hard
+    if outcome == REJECTED_TEMPORARY:
+        return phase in REFUSAL_PHASES
+    return False
+
+
+def refused_attempt(status: str, phase: str, *, accepted: bool, filing: str) -> bool:
+    """`definitive_refusal` over a stored attempt row. The row does not record `hard`: a hard block disposes its message at
+    once (`transport_blocked`), so a caller must also require the message to be still `active`, which then rules a hard
+    block out. An attempt that was accepted, or whose copy was filed or is being filed, is never a refusal."""
+    return definitive_refusal(status, phase) and not accepted and filing in ("", "none")
 
 
 def _code(value) -> int | None:
@@ -73,9 +106,14 @@ def _host_allowed(purpose: str = "smtp") -> bool:
     only, a management process neither in a live environment."""
     from config import runtime
 
-    return guards.mail_host_allowed(settings.CATALYST_ENV, settings.CATALYST_MAIL_HOST, settings.CATALYST_MAIL_TEST_HOST,
-                                    getattr(settings, "CATALYST_MAIL_ALLOWED_HOSTS", []) or [], runtime.process_kind(),
-                                    purpose=purpose)
+    return guards.mail_host_allowed(
+        settings.CATALYST_ENV,
+        settings.CATALYST_MAIL_HOST,
+        settings.CATALYST_MAIL_TEST_HOST,
+        getattr(settings, "CATALYST_MAIL_ALLOWED_HOSTS", []) or [],
+        runtime.process_kind(),
+        purpose=purpose,
+    )
 
 
 def mailbox_pinned() -> bool:
@@ -83,7 +121,10 @@ def mailbox_pinned() -> bool:
     digest, re-checked here before any credential is sent."""
     if settings.CATALYST_ENV not in guards.LIVE_ENVIRONMENTS:
         return True
-    return guards.user_pinned(getattr(settings, "CATALYST_MAIL_USER", ""), getattr(settings, "CATALYST_MAIL_USER_SHA256", ""))
+    return guards.user_pinned(
+        getattr(settings, "CATALYST_MAIL_USER", ""),
+        getattr(settings, "CATALYST_MAIL_USER_SHA256", ""),
+    )
 
 
 def peer_allowed(peer_ip: str, purpose: str = "smtp") -> bool:
@@ -100,8 +141,13 @@ def peer_allowed(peer_ip: str, purpose: str = "smtp") -> bool:
     if address.is_loopback:
         return True
     host, test_host = settings.CATALYST_MAIL_HOST, settings.CATALYST_MAIL_TEST_HOST
-    return (settings.CATALYST_ENV == "test" and bool(test_host) and host == test_host and address.is_private
-            and not address.is_link_local)
+    return (
+        settings.CATALYST_ENV == "test"
+        and bool(test_host)
+        and host == test_host
+        and address.is_private
+        and not address.is_link_local
+    )
 
 
 def _channel(phase: str, code: int | None) -> SendResult:
@@ -150,7 +196,9 @@ def send(message_bytes: bytes, mail_from: str, recipient: str) -> SendResult:
         try:
             code, _ = smtp.connect(host, settings.CATALYST_MAIL_PORT)
             if not peer_allowed(smtp.sock.getpeername()[0]):
-                return SendResult(TRANSPORT_BLOCKED, "connect", None, hard=True)  # nothing more is sent to it
+                return SendResult(
+                    TRANSPORT_BLOCKED, "connect", None, hard=True
+                )  # nothing more is sent to it
             peer_checked = True
             phase = "greeting"
             if code != 220:
@@ -181,11 +229,13 @@ def send(message_bytes: bytes, mail_from: str, recipient: str) -> SendResult:
             code, _ = smtp.mail(mail_from)
             if code != 250:
                 return _channel(phase, code)
-        except (smtplib.SMTPNotSupportedError, ssl.SSLError):
-            return SendResult(TRANSPORT_BLOCKED, phase, None, hard=True)  # no TLS or a certificate refused: hold
+        except smtplib.SMTPNotSupportedError, ssl.SSLError:
+            return SendResult(
+                TRANSPORT_BLOCKED, phase, None, hard=True
+            )  # no TLS or a certificate refused: hold
         except smtplib.SMTPResponseException as exc:
             return _channel(phase, exc.smtp_code)
-        except (smtplib.SMTPException, OSError, _Deadline):
+        except smtplib.SMTPException, OSError, _Deadline:
             return _channel(phase, None)
         try:
             phase = "rcpt"
@@ -203,32 +253,36 @@ def send(message_bytes: bytes, mail_from: str, recipient: str) -> SendResult:
             smtp.sock.settimeout(remaining())
         except smtplib.SMTPResponseException as exc:
             return _message(phase, exc.smtp_code)
-        except (smtplib.SMTPException, OSError, _Deadline):
-            return _message(phase, None)  # known before the body write started: nothing was accepted
+        except smtplib.SMTPException, OSError, _Deadline:
+            return _message(
+                phase, None
+            )  # known before the body write started: nothing was accepted
         body_started = True
         try:
             _send_body(smtp, payload)
-        except (smtplib.SMTPException, OSError):
+        except smtplib.SMTPException, OSError:
             # sendall's progress is unknowable after an error: the marker may have reached the server.
             return SendResult(UNKNOWN, phase, None)
         phase = "end"
         try:
             smtp.sock.settimeout(remaining())
             code, _ = smtp.getreply()
-        except (smtplib.SMTPException, OSError, _Deadline):
+        except smtplib.SMTPException, OSError, _Deadline:
             return SendResult(UNKNOWN, phase, None)
         code = _code(code)
         if code == 250:
             return SendResult(ACCEPTED, phase, code)
         if code is not None and 400 <= code < 600:
             return _message(phase, code)
-        return SendResult(UNKNOWN, phase, code)  # an unparseable or unexpected reply after the marker
+        return SendResult(
+            UNKNOWN, phase, code
+        )  # an unparseable or unexpected reply after the marker
     finally:
         try:
             if smtp.sock is not None and peer_checked and not body_started:
                 smtp.sock.settimeout(1)
                 smtp.quit()
-        except (smtplib.SMTPException, OSError):
+        except smtplib.SMTPException, OSError:
             pass  # the outcome is already decided; a failed QUIT never changes it
         try:
             smtp.close()

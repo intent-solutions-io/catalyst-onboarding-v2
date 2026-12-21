@@ -12,7 +12,7 @@ from applications.models import (
 from assessments.models import AssessmentRun
 from config.backup import RESTORE_HOLD
 from correspondence.models import AddressChange, ApprovedMessage, Question
-from correspondence.outbound import send_key
+from correspondence.outbound import earlier_exchange, send_key
 from correspondence.rendering import canonical_digest
 from correspondence.staff_items import holding_items
 from workflow.models import AutomationPause
@@ -57,9 +57,7 @@ def question_evidence(action, application):
             email_key=application.email_key
         ).exists()
         or application.provisioning_requests.exists()
-        or application.outbound_messages.filter(
-            Q(approved_message=message) | Q(pending_action=action)
-        ).exists()
+        or earlier_exchange(application, message, action)
         or holding_items(application).exists()
         or AutomationPause.objects.filter(
             Q(subject_type="application", subject_id=application.public_ref)

@@ -2435,6 +2435,89 @@ def test_dy7112_a_paused_staff_reply_qualifies_and_the_restore_hold_still_refuse
     j.refused()
 
 
+@pytest.mark.parametrize(
+    ("status", "phase", "accepted", "filed", "passes"),
+    [
+        ("rejected_temporary", "rcpt", False, "none", True),
+        ("rejected_temporary", "data", False, "none", True),
+        ("transport_blocked", "greeting", False, "none", True),
+        ("rejected_temporary", "end", False, "none", False),
+        ("rejected_permanent", "rcpt", False, "none", False),
+        ("unknown", "end", False, "none", False),
+        ("sending", "", False, "none", False),
+        ("accepted_by_server", "end", True, "none", False),
+        ("rejected_temporary", "rcpt", False, "failed", False),
+    ],
+)
+def test_dy7915_a_staff_reply_retry_qualifies_after_a_refusal_and_never_after_another_attempt(
+    p2, monkeypatch, status, phase, accepted, filed, passes
+):
+    """dy7.9.15: a definitive refusal is the retry's own history; every other earlier exchange still refuses."""
+    from django.db.models.functions import Now
+
+    from correspondence.models import OutboundMessage
+
+    j, message = _service_reply(p2, monkeypatch)
+    evidence = _Evidence(j.action)
+    assert evidence.give()["content"] == message.content_sha256
+    with _transient():
+        OutboundMessage.objects.create(
+            application=j.app,
+            pending_action_id=j.action.pk,
+            attempt_number=1,
+            template_key="staff_message",
+            template_version="",
+            recipient=j.app.email,
+            message_id="<synthetic-refusal@example.test>",
+            status=status,
+            approved_message=message,
+            attempt_series=0,
+            protocol_phase_reached=phase,
+            filed_copy_state=filed,
+            rendered_sha256="0" * 64,
+            server_accepted_at=Now() if accepted else None,
+        )
+        if passes:
+            assert evidence.give()["content"] == message.content_sha256
+        else:
+            with pytest.raises(ValueError):
+                evidence.give()
+    assert evidence.give()  # rolled back: the unsent reply qualifies again
+
+
+def test_dy7915_a_refusal_of_a_message_no_longer_active_is_an_earlier_exchange(
+    p2, monkeypatch
+):
+    """The history check treats a refusal as the retry's own only while its message is still active."""
+    from django.db.models.functions import Now  # noqa: F401
+
+    from correspondence import outbound
+    from correspondence.models import ApprovedMessage, OutboundMessage
+
+    j, message = _service_reply(p2, monkeypatch)
+    row = dict(
+        application=j.app,
+        pending_action_id=j.action.pk,
+        attempt_number=1,
+        template_key="staff_message",
+        template_version="",
+        recipient=j.app.email,
+        message_id="<synthetic-exhausted@example.test>",
+        status="rejected_temporary",
+        approved_message=message,
+        attempt_series=0,
+        protocol_phase_reached="rcpt",
+        rendered_sha256="0" * 64,
+    )
+    with _transient():
+        OutboundMessage.objects.create(**row)
+        assert outbound.earlier_exchange(j.app, message, j.action) is False
+        ApprovedMessage.objects.filter(pk=message.pk).update(
+            disposition="retries_exhausted"
+        )
+        assert outbound.earlier_exchange(j.app, message, j.action) is True
+
+
 def test_dy7112_a_receipt_still_owed_after_the_challenge_is_answered_qualifies(
     p2, monkeypatch, settings
 ):

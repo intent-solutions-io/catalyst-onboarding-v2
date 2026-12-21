@@ -1915,3 +1915,42 @@ def test_9kg_33_the_restore_drill_pins_its_shape_for_the_effect_reconciliation()
         "rm -rf /w/archive /w/effects",
     ):
         assert line in script, line
+
+
+def test_dy7915_a_queued_retry_after_a_refusal_is_made_uncertain_by_the_restore_and_never_sent(
+    ready, settings
+):
+    """dy7.9.15: the retry waits in the ledger with its refusal recorded. A restore cannot know whether the exchange
+    that follows the restore point happened, so that queued send becomes uncertain for a staff decision like any other,
+    and nothing is sent for it afterwards."""
+    from django.db.models.functions import Now
+
+    from tests.smtp_server import ScriptedSMTP
+
+    settings.CATALYST_MAIL_REFUSAL_RETRY_SECONDS = (3600, 3600, 3600, 3600)
+    ready.use(ScriptedSMTP({"rcpt": [450, 250]}))
+    ready.committed.connect("owner", autocommit=True).execute(
+        "UPDATE applications_application SET stage = 'awaiting_answers' WHERE id = %s",
+        [ready.app.pk],
+    )
+    _, message = ask(ready)
+    run_worker()
+    action = PendingAction.objects.get(
+        kind="send_message", input_ref=str(message.send_ref)
+    )
+    assert action.status == "queued" and action.last_error == "rejected_temporary"
+    assert ready.server.connections == 1
+    place_hold()
+    _, report = post_restore()
+    action.refresh_from_db()
+    assert (action.status, action.last_error) == (
+        "uncertain",
+        "restore_outward_uncertain",
+    )
+    assert report["outward_actions_made_uncertain"] >= 1
+    assert StaffItem.objects.filter(
+        approved_message=message, reason_code="send_outcome_unknown", status="open"
+    ).exists()
+    PendingAction.objects.filter(pk=action.pk).update(due_at=Now())
+    run_worker()
+    assert ready.server.connections == 1 and ready.server.messages == []
