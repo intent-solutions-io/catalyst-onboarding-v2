@@ -9,15 +9,15 @@ tables) is in git history at `579255f`.
 | Document | `006-LS-STAT-status` |
 | Last verified | 2026-12-20T19:10Z (`catalyst_health` and named settings in the running worker, read-only counts, repository state) |
 | Classification | Public; aggregate counts only |
-| Latest milestone AAR | [152](000-aars/152-AA-AACR-december-20-milestone-capture-producers-released-census-and-january-15-risk.md) (earlier: [151](000-aars/151-AA-AACR-december-20-release-approval-health-routine-requeue-and-the-receipt-step-root-cause.md), [150](000-aars/150-AA-AACR-december-19-second-release-containment-recoveries-and-link-welcome.md), [149](000-aars/149-AA-AACR-december-19-production-release-and-bob-activation.md)) |
+| Latest milestone AAR | [153](000-aars/153-AA-AACR-december-21-milestone-1-correspondence-retry-and-agreements-history-capture.md) (earlier: [152](000-aars/152-AA-AACR-december-20-milestone-capture-producers-released-census-and-january-15-risk.md, [151](000-aars/151-AA-AACR-december-20-release-approval-health-routine-requeue-and-the-receipt-step-root-cause.md), [150](000-aars/150-AA-AACR-december-19-second-release-containment-recoveries-and-link-welcome.md), [149](000-aars/149-AA-AACR-december-19-production-release-and-bob-activation.md)) |
 
 ## Revisions
 
 | Item | Value |
 |---|---|
-| Main | `e53b4e3` (PR #356, 2026-12-20) plus this status update and the serving-leaves record |
+| Main | `c16111e` (#360, 2026-12-21) plus #361 (agreements capture producer, report 153); #357 to #361 are merged and not deployed |
 | Production | `e53b4e3`, image `sha256:c526f483b9f7…f73f`, deploy `20261220T182925Z-e53b4e3-r1`, serving since 2026-12-20T18:35:44Z after one guarded attempt with no intervention (receipt `smoke_readback: pass`); migrations `workflow.0012` and `0013` (capture role grants) |
-| Gap | none: main equals production |
+| Gap | main is ahead of production by #357 to #361 (migrations `workflow.0014` to `0016`, grant-only); next release needs an owner go |
 | Released tag | `v0.2.0` (`21c29a5`) |
 
 ## Automation profile in production (named-setting readback)
