@@ -46,15 +46,27 @@ JOURNEY_GRANTS = importlib.import_module(
 )
 # dy7.10.1: the ledger's wait counters (workflow 0011), which every ORM read of a PendingAction selects.
 WAIT_GRANTS = importlib.import_module("workflow.migrations.0011_source_waits")
+# dy7.9.15: how an attempt ended (workflow 0015), so a definitive refusal is told from an earlier send. The module's
+# `SOURCE_COLUMNS` are this role's share; its `COLUMNS` belong to the correspondence capture role.
+ATTEMPT_GRANTS = importlib.import_module(
+    "workflow.migrations.0015_attempt_refusal_reads_grants"
+)
+ATTEMPT_COLUMNS = {
+    (t, c) for t, columns in ATTEMPT_GRANTS.SOURCE_COLUMNS.items() for c in columns
+}
 # bbl.14.1: the one column of the link mode's reveal pair the observer's whole-row ORM reads of a series select
 # (provisioning 0011; `reveal_ciphertext` is never granted and the series manager never selects it).
 REVEAL_GRANTS = {("provisioning_credentialsetup", "revealed_at")}
-GRANTED = {
-    (t, c)
-    for module in (GRANTS, JOURNEY_GRANTS, WAIT_GRANTS)
-    for t, columns in module.COLUMNS.items()
-    for c in columns
-} | REVEAL_GRANTS
+GRANTED = (
+    {
+        (t, c)
+        for module in (GRANTS, JOURNEY_GRANTS, WAIT_GRANTS)
+        for t, columns in module.COLUMNS.items()
+        for c in columns
+    }
+    | REVEAL_GRANTS
+    | ATTEMPT_COLUMNS
+)
 READ_ONLY_ROLES = (
     ROLES["source"],
     ROLES["capture_identity"],
@@ -1197,15 +1209,26 @@ def test_dy7112_migration_0010_grants_exactly_its_columns_and_reverses_to_0009(c
     eleven = {(t, c) for t, columns in WAIT_GRANTS.COLUMNS.items() for c in columns}
     assert ("correspondence_outboundmessage", "sent_at") in ten
     assert ten.isdisjoint(nine)
-    assert _source_readable(owner) == nine | ten | eleven | REVEAL_GRANTS
+    assert ATTEMPT_COLUMNS.isdisjoint(
+        nine | ten | eleven
+    )  # 0015 adds only what no earlier migration granted
+    assert (
+        _source_readable(owner) == nine | ten | eleven | REVEAL_GRANTS | ATTEMPT_COLUMNS
+    )
     try:
         manage_as_owner("migrate", "workflow", "0009", "--verbosity", "0")
-        # Exactly what 0010 (and 0011, which builds on it) granted is gone, and 0009's grants are untouched
+        # Exactly what 0010 (and 0011 and 0015, which build on it) granted is gone, and 0009's grants are untouched
         # (provisioning 0011's own grant is another app's migration and stays).
         assert _source_readable(owner) == nine | REVEAL_GRANTS
+        manage_as_owner("migrate", "workflow", "0014", "--verbosity", "0")
+        assert (
+            _source_readable(owner) == nine | ten | eleven | REVEAL_GRANTS
+        )  # 0015 alone is reversed
     finally:
         manage_as_owner("migrate", "--verbosity", "0")
-    assert _source_readable(owner) == nine | ten | eleven | REVEAL_GRANTS
+    assert (
+        _source_readable(owner) == nine | ten | eleven | REVEAL_GRANTS | ATTEMPT_COLUMNS
+    )
 
 
 @pytest.mark.django_db
@@ -1217,3 +1240,7 @@ def test_dy7112_migration_0010_refuses_when_the_source_role_is_missing(settings)
 
     with pytest.raises(RuntimeError, match="does not exist"):
         JOURNEY_GRANTS.forward(None, Editor)
+    with pytest.raises(RuntimeError, match="does not exist"):
+        ATTEMPT_GRANTS.forward(
+            None, Editor
+        )  # 0015 grants two roles, and refuses when either is missing

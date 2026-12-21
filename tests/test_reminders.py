@@ -887,6 +887,54 @@ def test_e2_a_frozen_reminder_send_follows_its_question(remind, settings):
     ) and reminder_mails(remind) == []
 
 
+def test_dy7915_a_reminder_held_for_the_withdrawal_wait_is_decidable(
+    remind, settings, monkeypatch
+):
+    """The wait-exceeded hold is not only for questions: a refused reminder waits on an open withdrawal, is held after the
+    bound with one staff item, and staff can abandon it (the decision is for every kind)."""
+    from django.apps import apps
+    from django.utils import timezone as clock_module
+
+    from tests.smtp_server import ScriptedSMTP
+
+    settings.CATALYST_MAIL_REFUSAL_RETRY_SECONDS = (3600, 3600, 3600, 3600)
+    _, _ = sent_question(remind)
+    remind.use(ScriptedSMTP({"rcpt": [450, 250]}))
+    fire()
+    reminder = ApprovedMessage.objects.get(kind="reminder")
+    sends = lambda: list(  # noqa: E731
+        PendingAction.objects.filter(
+            kind="send_message", input_ref=str(reminder.send_ref)
+        ).order_by("id")
+    )
+    assert [a.status for a in sends()] == ["queued"] and remind.server.messages == []
+    apps.get_model("provisioning", "WithdrawalConfirmation").objects.create(
+        application=remind.app,
+        recipient="ada@example.test",
+        requested_by="staff:synthetic",
+        state="sent",
+    )
+
+    class Later:
+        now = staticmethod(lambda: clock_module.now() + timedelta(hours=25))
+
+    monkeypatch.setattr(outbound, "timezone", Later)
+    PendingAction.objects.filter(pk=sends()[0].pk).update(due_at=Now())
+    run_worker()
+    assert (sends()[0].status, sends()[0].last_error) == (
+        "held",
+        "withdrawal_wait_exceeded",
+    )
+    assert reminder_mails(remind) == []
+    [item] = StaffItem.objects.filter(approved_message=reminder)
+    assert item.reason_code == "send_withdrawal_wait_exceeded"
+    staff_actions.decide_uncertain_send(reminder.pk, remind.decider, "abandon")
+    reminder.refresh_from_db()
+    assert reminder.disposition == "operator_abandoned"
+    assert [a.status for a in sends()] == ["cancelled"]
+    assert reminder_mails(remind) == []
+
+
 def test_e2_an_unapproved_reminder_template_waits_for_staff_and_the_chain_survives(
     remind,
 ):

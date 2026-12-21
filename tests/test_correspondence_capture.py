@@ -78,14 +78,32 @@ MIGRATION = importlib.import_module(
 MIGRATION_SIGNING = importlib.import_module(
     "workflow.migrations.0014_capture_correspondence_signing_link_grants"
 )
-# What the role may read: 0013's grants and the signing-link derivation's (0014), together.
-GRANTED_COLUMNS = {**MIGRATION.COLUMNS, **MIGRATION_SIGNING.COLUMNS}
+MIGRATION_PHASE = importlib.import_module(
+    "workflow.migrations.0015_attempt_refusal_reads_grants"
+)
+
+
+def _merged(*grants):
+    """Per-table union of the migrations' column grants (0015 adds a column to a table 0013 already granted)."""
+    merged = {}
+    for columns in grants:
+        for table, names in columns.items():
+            merged[table] = (
+                tuple(sorted({*merged[table], *names})) if table in merged else names
+            )
+    return merged
+
+
+# What the role may read: 0013's grants, the signing-link derivation's (0014) and the attempt phase (0015), together.
+GRANTED_COLUMNS = _merged(
+    MIGRATION.COLUMNS, MIGRATION_SIGNING.COLUMNS, MIGRATION_PHASE.COLUMNS
+)
 DANGLING = 2_000_000_000  # an id no row has: foreign keys are deferred, and these rows are never committed
 UNITS = ROOT / "deploy" / "production"
 # A frozen value: the producer's own query identity. It changes only when what the projection reads, or a rule that
 # changes what a capture says (including the table of what each effect holds on), changes, and then this line is the
 # review that says so.
-QUERY_SHA256_FROZEN = "2c72c951fb8a11333d4f6ba0ee639586ae05178cc527649963a5e649671db3ba"
+QUERY_SHA256_FROZEN = "16eedc3761779e30e1ecce401bc1341fa36e4595ba0a02ebe869ffd63ee848bc"
 # The message canary every supplier document carries: the digest of the key of one fixed Message-ID.
 CANARY_MESSAGE_ID_FROZEN = "  <Canary.Msg+1.Id@Example.TEST>  "
 CANARY_MESSAGE_KEY_FROZEN = "Canary.Msg+1.Id@Example.TEST"
@@ -317,11 +335,13 @@ def sent(
     filed="none",
     message=None,
     accepted=True,
+    phase="",
+    number=1,
 ):
     return OutboundMessage.objects.create(
         application=owner or cap.app,
         pending_action=pending(action),
-        attempt_number=1,
+        attempt_number=number,
         template_key="synthetic",
         template_version="1",
         recipient=recipient or cap.app.email,
@@ -332,6 +352,7 @@ def sent(
         filed_copy_state=filed,
         rendered_sha256="0" * 64,
         server_accepted_at=_now() if accepted else None,
+        protocol_phase_reached=phase,
     )
 
 
@@ -1421,10 +1442,187 @@ def test_dy797_a_send_left_uncertain_is_captured_as_uncertain_and_held(cap, stat
 def test_dy797_a_send_that_did_not_reach_the_server_is_still_a_record_and_held(
     cap, status
 ):
-    sent(cap, status=status, accepted=False)
+    # dy7.9.15: only a definitive refusal of the very message a request names is the retry's own history (see the
+    # tests below). This attempt belongs to no frozen message, so even a `rejected_temporary` stays a record and holds.
+    sent(cap, status=status, accepted=False, phase="rcpt")
     streams = held(cap)
     assert [r["status"] for r in streams["outbound"]] == [status]
     assert streams["smtp"] == [] and streams["uncertain"] == []
+
+
+# --- dy7.9.15: a definitive refusal of the frozen message is the retry's own history -------------------------------------
+
+KINDS = {
+    "question": sources.QUESTION,
+    "staff_message": sources.SERVICE_REPLY,
+    "welcome": sources.WELCOME,
+}
+
+
+def frozen_for(cap, kind):
+    """A live frozen message of `kind` for the case, the effect that binds it and the request fields that name it."""
+    message = approved(cap, kind)
+    if kind == "question":
+        question_for(cap, message)
+    return (
+        message,
+        KINDS[kind],
+        {"input": str(message.send_ref), "content": message.content_sha256},
+    )
+
+
+def refusal(cap, message, *, status="rejected_temporary", phase="rcpt", **kw):
+    kw.setdefault("message_id", f"<refused-{uuid.uuid4().hex[:8]}@example.test>")
+    kw.setdefault(
+        "number", OutboundMessage.objects.filter(approved_message=message).count() + 1
+    )
+    return sent(
+        cap,
+        "send_staff_message" if message.kind == "staff_message" else "send_message",
+        message=message,
+        status=status,
+        accepted=False,
+        phase=phase,
+        **kw,
+    )
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("kind", sorted(KINDS))
+@pytest.mark.parametrize(
+    ("status", "phases"),
+    [
+        ("rejected_temporary", ("rcpt", "data")),
+        ("transport_blocked", ("connect", "greeting", "ehlo", "mail")),
+    ],
+)
+def test_dy7915_refused_attempts_of_the_frozen_message_are_not_an_earlier_send(
+    cap, kind, status, phases
+):
+    message, effect, named = frozen_for(cap, kind)
+    for phase in phases:
+        refusal(cap, message, status=status, phase=phase)
+    if kind == "welcome":
+        # A welcome also asks for the case's one delivered credential, which this test does not build: read the streams.
+        streams, _ = cap.derive(effect, credential={"setup": "s", "series": 0}, **named)
+    else:
+        streams = clear(cap, effect, **named)
+    assert streams["outbound"] == [] and streams["uncertain"] == []
+    assert streams["smtp"] == [] and streams["filing"] == [] and streams["sent"] == []
+    assert [r["kind"] for r in streams["frozen"]] == [kind]
+
+
+@pytest.mark.django_db
+def test_dy7915_a_refusal_that_a_sent_entry_matches_still_holds_as_sent(cap):
+    message, effect, named = frozen_for(cap, "question")
+    refused = refusal(cap, message, message_id="<matched-1@example.test>")
+    cap.write_listing([listing_entry(refused.message_id, cap.app.email)])
+    streams = held(cap, effect, **named)
+    assert [r["kind"] for r in streams["sent"]] == ["question"]
+    # The attempt is still left out of the two streams a retry owns: the Sent match alone is the hold.
+    assert streams["outbound"] == [] and streams["uncertain"] == []
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("status", "phase", "accepted", "filed", "disposition", "stream"),
+    [
+        # a 4yz after the end-of-data marker is reconciled, never retried: a record, held
+        ("rejected_temporary", "end", False, "none", "active", "outbound"),
+        ("rejected_temporary", "", False, "none", "active", "outbound"),
+        ("rejected_permanent", "rcpt", False, "none", "active", "outbound"),
+        ("unknown", "end", False, "none", "active", "uncertain"),
+        ("sending", "", False, "none", "active", "uncertain"),
+        ("accepted_by_server", "end", True, "none", "active", "outbound"),
+        # accepted or filed despite the refusal status: never the retry's own history
+        ("rejected_temporary", "rcpt", True, "none", "active", "outbound"),
+        ("rejected_temporary", "rcpt", False, "pending", "active", "outbound"),
+        ("rejected_temporary", "rcpt", False, "failed", "active", "outbound"),
+        ("transport_blocked", "connect", False, "filed", "active", "uncertain"),
+        # a message whose retries ran out (or that a hard block held) is no longer being retried: it holds
+        ("rejected_temporary", "rcpt", False, "none", "retries_exhausted", "outbound"),
+        (
+            "transport_blocked",
+            "connect",
+            False,
+            "none",
+            "transport_blocked",
+            "uncertain",
+        ),
+    ],
+)
+def test_dy7915_every_other_attempt_of_the_frozen_message_still_holds(
+    cap, status, phase, accepted, filed, disposition, stream
+):
+    message = approved(cap, "question")
+    question_for(cap, message)
+    sent(
+        cap,
+        "send_message",
+        message=message,
+        status=status,
+        accepted=accepted,
+        phase=phase,
+        filed=filed,
+        message_id="<other-1@example.test>",
+    )
+    ApprovedMessage.objects.filter(pk=message.pk).update(disposition=disposition)
+    streams = held(
+        cap,
+        sources.QUESTION,
+        input=str(message.send_ref),
+        content=message.content_sha256,
+    )
+    assert [r["status"] for r in streams[stream]] == [status]
+
+
+@pytest.mark.django_db
+def test_dy7915_a_refusal_of_another_message_of_the_case_still_holds(cap):
+    message, effect, named = frozen_for(cap, "question")
+    other = approved(cap, "question")
+    refusal(
+        cap, other
+    )  # the case's other question is an equivalent send, not the retry's own
+    streams = held(cap, effect, **named)
+    assert [r["status"] for r in streams["outbound"]] == ["rejected_temporary"]
+
+
+@pytest.mark.django_db
+def test_dy7915_a_refusal_next_to_an_unknown_attempt_holds_on_the_unknown_one(cap):
+    message, effect, named = frozen_for(cap, "question")
+    refusal(cap, message)
+    sent(
+        cap,
+        "send_message",
+        message=message,
+        status="unknown",
+        accepted=False,
+        phase="end",
+        message_id="<unknown-1@example.test>",
+        number=2,
+    )
+    streams = held(cap, effect, **named)
+    assert [r["status"] for r in streams["uncertain"]] == ["unknown"]
+    assert [r["status"] for r in streams["outbound"]] == ["unknown"]
+
+
+@pytest.mark.django_db
+def test_dy7915_the_rules_and_the_query_identity_moved_with_the_refusal_rule():
+    assert corr.RULES == 6
+    assert (
+        "protocol_phase_reached" in corr.READS["correspondence_outboundmessage"]
+    )  # granted by workflow 0015
+    assert (
+        "smtp_reply_code" not in corr.READS["correspondence_outboundmessage"]
+    )  # the role still cannot read the reply code
+    # The send handler's recheck and the capture's suppression rule name the same withdrawal states, and the three
+    # publishers ask the one shared history check, so none of the four can drift from the others.
+    from correspondence import outbound
+
+    assert corr.OPEN_WITHDRAWAL == outbound.OPEN_WITHDRAWAL_STATES
+    for module in ("question", "journey", "continuation"):
+        source = (ROOT / "workflow" / f"onboarding_{module}.py").read_text()
+        assert "earlier_exchange(" in source, module
 
 
 @pytest.mark.django_db
@@ -3580,7 +3778,7 @@ def test_dy797_provisioning_reads_back_the_capture_role_like_the_other_read_only
             admin.execute(f'ALTER ROLE "{name}" SET default_transaction_read_only = on')
 
 
-def test_dy797_migrations_0013_and_0014_grant_exactly_their_columns_and_reverse_cleanly(
+def test_dy797_migrations_0013_to_0015_grant_exactly_their_columns_and_reverse_cleanly(
     connect,
 ):
     owner = connect("owner", autocommit=True)
@@ -3599,10 +3797,24 @@ def test_dy797_migrations_0013_and_0014_grant_exactly_their_columns_and_reverse_
 
     granted = {(t, c) for t, cols in GRANTED_COLUMNS.items() for c in cols}
     first = {(t, c) for t, cols in MIGRATION.COLUMNS.items() for c in cols}
+    second = first | {
+        (t, c) for t, cols in MIGRATION_SIGNING.COLUMNS.items() for c in cols
+    }
     assert not set(MIGRATION.COLUMNS) & set(MIGRATION_SIGNING.COLUMNS)
+    # 0015 adds one column to a table 0013 granted, and nothing 0013 or 0014 granted.
+    assert (
+        MIGRATION_PHASE.COLUMNS
+        == {"correspondence_outboundmessage": ("protocol_phase_reached",)}
+    )  # the reply code is not among them: a test above holds that the role cannot read it
+    assert (
+        not {(t, c) for t, cols in MIGRATION_PHASE.COLUMNS.items() for c in cols}
+        & second
+    )
     assert readable() == granted
     try:
-        # 0014 reverses to exactly 0013's grants (the signing-link reads only), and 0013 to nothing.
+        # 0015 reverses to exactly 0014's grants, 0014 to 0013's (the signing-link reads only), and 0013 to nothing.
+        manage_as_owner("migrate", "workflow", "0014", "--verbosity", "0")
+        assert readable() == second
         manage_as_owner("migrate", "workflow", "0013", "--verbosity", "0")
         assert readable() == first
         manage_as_owner("migrate", "workflow", "0012", "--verbosity", "0")
@@ -3613,7 +3825,7 @@ def test_dy797_migrations_0013_and_0014_grant_exactly_their_columns_and_reverse_
 
 
 @pytest.mark.django_db
-def test_dy797_migrations_0013_and_0014_refuse_when_the_capture_role_is_missing(
+def test_dy797_migrations_0013_to_0015_refuse_when_the_capture_role_is_missing(
     settings,
 ):
     settings.CATALYST_DB_ROLES = {
@@ -3628,6 +3840,8 @@ def test_dy797_migrations_0013_and_0014_refuse_when_the_capture_role_is_missing(
         MIGRATION.forward(None, Editor)
     with pytest.raises(RuntimeError, match="does not exist"):
         MIGRATION_SIGNING.forward(None, Editor)
+    with pytest.raises(RuntimeError, match="does not exist"):
+        MIGRATION_PHASE.forward(None, Editor)
 
 
 # --- process role, login and secrets ---------------------------------------------------------------------------------
@@ -4219,7 +4433,7 @@ def test_dy797_the_readme_states_the_unit_the_supplier_contract_and_the_signing_
         "catalyst_capture_correspondence",
         "capture_correspondence_password",
         "sent_listing.json",
-        "workflow migrations 0013 and 0014",
+        "workflow migrations 0013, 0014 and 0015",
         "signing_base_url",
         "signing_origin_unconfigured",
         "sent_max_age_seconds",

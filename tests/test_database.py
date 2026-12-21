@@ -233,6 +233,10 @@ APPROVED_MIGRATIONS = {
         "workflow",
         "0014_capture_correspondence_signing_link_grants",
     ),  # dy7.9.12: the same role's reads for the NDA signing-link derivation
+    (
+        "workflow",
+        "0015_attempt_refusal_reads_grants",
+    ),  # dy7.9.15: the same role's reads of where an attempt ended
     ("correspondence", "0029_agent_reply"),
     ("correspondence", "0030_address_change"),
     ("correspondence", "0031_mail_erasure_scope"),
