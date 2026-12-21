@@ -173,6 +173,7 @@ def health_catalog(repo, commit):
     that handles `anomalies`, and the literal start of a code built from a name (`effect_journal_...`). A superset of the
     real codes that no typo or invented name is in. Needs the parser of the Python the sources are written for."""
     parts, codes, prefixes = set(), set(), set()
+    wait_classes = set()
     for path in HEALTH_SOURCES:
         text = blob(repo, commit, path).decode("utf-8", "replace")
         try:
@@ -183,6 +184,27 @@ def health_catalog(repo, commit):
             if not isinstance(function, ast.FunctionDef):
                 continue
             nodes = list(ast.walk(function))
+            # aged_waits_health emits the keys of _waits(), not literal anomaly
+            # strings. Read only the target's waits.update({...}) keys, never
+            # query literals, action kinds or column names.
+            if path == HEALTH_REPORT and function.name == "_waits":
+                for call in nodes:
+                    if (
+                        isinstance(call, ast.Call)
+                        and isinstance(call.func, ast.Attribute)
+                        and call.func.attr == "update"
+                        and isinstance(call.func.value, ast.Name)
+                        and call.func.value.id == "waits"
+                        and len(call.args) == 1
+                        and isinstance(call.args[0], ast.Dict)
+                    ):
+                        wait_classes.update(
+                            key.value
+                            for key in call.args[0].keys
+                            if isinstance(key, ast.Constant)
+                            and isinstance(key.value, str)
+                            and HEALTH_WORD.fullmatch(key.value)
+                        )
             if path == HEALTH_REPORT and function.name == "report":
                 for node in nodes:
                     if isinstance(node, ast.Dict):
@@ -211,6 +233,7 @@ def health_catalog(repo, commit):
     return {
         "parts": sorted(parts),
         "codes": sorted(codes),
+        "wait_classes": sorted(wait_classes),
         "prefixes": sorted(prefixes),
     }
 

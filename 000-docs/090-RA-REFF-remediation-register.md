@@ -123,7 +123,12 @@ Two follow-ups to that release were released on 2026-12-20 with main `46ed92c` (
 The receipt-step fix (#354, `c8c92bc`, `catalyst-v2-0es.3`), the capture kit with the identity source's producer (#355, `d0185f5`, `catalyst-v2-dy7.9.3`) and the correspondence source's producer (#356, `e53b4e33b713fe14aaf93f3512bef9452da33b6f`, `catalyst-v2-dy7.9.7`) were released on 2026-12-20 as `e53b4e3` in one guarded attempt with no intervention, under owner directive `owner-2026-12-20-release-e53b4e3` and its single-use restore-drill exception. `catalyst-v2-0es.3` closed with that production evidence. Both producers are deployed and not commissioned. Report [152](000-aars/152-AA-AACR-december-20-milestone-capture-producers-released-census-and-january-15-risk.md) records the release, a census of open cases, the business baselines and the risk to the January 15 transition.
 
 [Milestone 1.5](000-aars/154-AA-AACR-applicant-recovery-and-automation-integrity.md) (`catalyst-v2-bbl.24`) covers missing address proofs and
-activation after a replacement link. Production recovery, independent acceptance and deployment remain open.
+activation after a replacement link. Jeremy Longshore confirmed independent ChatGPT acceptance of
+`f543c55e61dd0956f054b6dff040dc40173d58ea` and authorized its guarded integration. [PR 362](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/362#issuecomment-7925322112)
+merged at 2026-12-21 20:18:28 UTC as [`a46a45b`](https://github.com/intent-solutions-io/catalyst-onboarding-v2/commit/a46a45bd00a24640f03bd9f971fe3dc5a34623f1)
+on `cad486e` with the reviewed tree `3dd900b2e8b61e74bc9ee0b3c0df30d13d3a88ad`.
+Deployment and operational acceptance remain open. See [011 §4.6](011-PP-PLAN-master-blueprint.md#46-controlling-decisions-and-historical-authority)
+for the separately approved prospective inactivity policy.
 
 Milestone 1 (owner directive 2026-12-21): bounded automatic retry after a definitive mail refusal merged as `c16111e` (#360, `catalyst-v2-dy7.9.15`, closed), and the agreements history capture producer with its GET-only signing-service listing supplier in #361 (`catalyst-v2-dy7.9.6`). Neither is deployed or commissioned. Independent custody proof (`catalyst-v2-dy7.9.20`) and the identity input suppliers (`catalyst-v2-dy7.9.21`) are now on the January 15 plan-A path. Report [153](000-aars/153-AA-AACR-december-21-milestone-1-correspondence-retry-and-agreements-history-capture.md) has the readiness matrix and forecast.
 
