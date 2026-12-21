@@ -528,6 +528,24 @@ Jeremy Longshore, December 21, 2026, supplemental operational directive (`cataly
 [039 §4](039-AT-DECR-autonomous-operating-model-and-authority-matrix.md#4-escalation) governs business reporting,
 routine resolution, engineering escalation and policy-based inactivity closure. Existing authority limits remain.
 
+**Decision 2026-12-21-inactivity (prospective only).** Jeremy Longshore approved the timing proposed
+in [report 154](000-aars/154-AA-AACR-applicant-recovery-and-automation-integrity.md#inactive-applications)
+in his December 21 Milestone 1.5 acceptance directive following [PR 362](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/362).
+The restricted owner instruction is indexed by date and `catalyst-v2-bbl.24`. No expiry was specified.
+
+After a separate controlled configuration rollout, allow one verification resend and three calendar
+days of quiet after final verification expiry. Allow one question reminder and one signature reminder,
+each after three business days. Lapse after five business days from the last applicable automated
+message. Allow administrative closure after seven calendar days from an accepted eligible question
+lapse notice. These clocks supersede the earlier cadence only for newly covered obligations.
+
+Preserve earlier promises, agreement and import exclusions, evidence, reapplication rights and every
+identity, delivery and lifecycle protection. Before activation, verify wording, existing deadlines
+and the effect of global settings on previously issued requests. Defer the switch if existing
+obligations would be shortened. Verify the worker settings, due dates and closure previews afterward.
+Only existing authorized services may act on eligible cases. This decision changes no permissions
+and does not activate the policy in the incident release.
+
 **Reading order (December 4, 2026).** PRD 002 §§4 and 7 owns business requirements and their
 implementation crosswalk. Document 003 owns architectural decisions. This register owns cross-domain
 scope and supersession. The recommendations in parity inventory 034 acquire authority only through a later decision. Domain decisions 037 and 039 apply within the scopes below.
