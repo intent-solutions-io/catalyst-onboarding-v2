@@ -251,6 +251,33 @@ def proposed_address(message, application) -> str | None:
     return new_address
 
 
+def missing_proof_requests(application=None):
+    """Yield pending changes missing either bound request, including pre-link challenges.
+
+    This reports a record gap only. A request alone proves neither delivery nor control.
+    """
+    from . import proofs
+
+    pending = AddressChange.objects.filter(state=AddressChange.State.PENDING)
+    if application is not None:
+        pending = pending.filter(application=application)
+    for change in pending.select_related(
+        "application", "verified_request", "new_address_challenge"
+    ):
+        for purpose, message in (
+            ("old_address", change.verified_request),
+            ("new_address", change.new_address_challenge),
+        ):
+            if not change.application.events.filter(
+                kind=proofs.REQUEST,
+                data__send=str(message.send_ref),
+                data__subject=str(change.public_id),
+                data__purpose=purpose,
+            ).exists():
+                yield change
+                break
+
+
 def change_block(application) -> str | None:
     """`change_pending` or `change_limit` when the case may not start another change, else None."""
     changes = AddressChange.objects.filter(application=application)

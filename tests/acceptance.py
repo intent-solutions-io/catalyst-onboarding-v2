@@ -2849,6 +2849,7 @@ P6_SUPPORTING = {
         "test_authority::test_039_an_event_may_carry_the_agent_actor_type",
     ],
     "t1x.8 an address change is trusted only when the verified address and the new address both confirm (039 slice G)": [
+        "test_address_change::test_t1x8_address_proof_gap_is_visible_without_releasing_mail",
         "test_address_change::test_t1x8_both_confirmations_move_the_case_and_release_the_held_reply",
         "test_address_change::test_t1x8_a_forged_sender_that_never_received_the_message_is_never_trusted",
         "test_address_change::test_t1x8_a_denial_from_the_verified_address_is_a_tier_3_conflict",
@@ -3771,6 +3772,7 @@ P6_SUPPORTING = {
         "test_link_reissue::test_bbl145_a_custody_key_that_is_unavailable_is_not_reissued_until_it_is_restored",
         "test_link_reissue::test_bbl145_the_delivery_history_clause_admits_only_the_three_recoveries",
         "test_link_reissue::test_bbl145_bob_runs_it_only_when_enabled_for_the_stale_link_item_as_the_registered_actor",
+        "test_link_reissue::test_bbl145_activation_binds_only_the_proven_replacement",
         "test_link_reissue::test_bbl145_bob_leaves_every_request_that_is_not_a_stale_link_item_alone",
         "test_link_reissue::test_bbl145_bob_is_refused_outside_the_link_mode_and_by_the_deny_list",
         "test_link_reissue::test_bbl145_health_counts_outstanding_links_and_alerts_on_an_unopened_expiry",

@@ -284,6 +284,25 @@ def case_explanation(application, *, mail_down=None, inspect_import_history=True
                 "reasons": [reason] if reason else [],
             }
         )
+    from correspondence.address_change import missing_proof_requests
+
+    if any(missing_proof_requests(application)):
+        result = [
+            row
+            for row in result
+            if row["code"]
+            not in ("waiting_on_applicant", "lapsed_waiting_on_applicant")
+        ]
+        result.append(
+            {
+                "code": "address_change_missing_proof",
+                "kind": coordinator.TECHNICAL,
+                "scope": "case",
+                "owner": "Technical recovery",
+                "text": "Address confirmation lacks a bound proof request. Keep the verified address and review the held reply before any new challenge.",
+                "reasons": [],
+            }
+        )
     return result
 
 
