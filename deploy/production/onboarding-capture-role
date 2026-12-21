@@ -6,5 +6,7 @@ case "$1" in
         exec /opt/catalyst/onboarding-python/bin/python /opt/catalyst/onboarding-source/manage.py catalyst_onboarding_capture identity --config "/etc/catalyst/onboarding-source/identity-capture.json" ;;
     correspondence)
         exec /opt/catalyst/onboarding-python/bin/python /opt/catalyst/onboarding-source/manage.py catalyst_onboarding_capture correspondence --config "/etc/catalyst/onboarding-source/correspondence-capture.json" ;;
+    agreements)
+        exec /opt/catalyst/onboarding-python/bin/python /opt/catalyst/onboarding-source/manage.py catalyst_onboarding_capture agreements --config "/etc/catalyst/onboarding-source/agreements-capture.json" ;;
     *) exit 2 ;;
 esac

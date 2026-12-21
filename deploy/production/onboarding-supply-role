@@ -5,5 +5,7 @@ set -eu
 case "$1" in
     correspondence)
         exec /opt/catalyst/onboarding-python/bin/python -m workflow.onboarding_sent_supplier --config "/etc/catalyst/onboarding-supply/correspondence.json" --require-environment production ;;
+    agreements)
+        exec /opt/catalyst/onboarding-python/bin/python -m workflow.onboarding_agreements_supplier --config "/etc/catalyst/onboarding-supply/agreements.json" --require-environment production ;;
     *) exit 2 ;;
 esac

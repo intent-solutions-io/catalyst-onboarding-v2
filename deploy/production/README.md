@@ -700,6 +700,73 @@ network is not IP-restricted yet (an open host item). `app-health-report.sh` rep
 `onboarding.supply_correspondence_failed` or `_stale` when source monitoring is on.
 The one item the owner must supply is a read-only credential for the service mailbox's Sent folder: see docs 141 step 8a.
 
+The agreements source has its own capture producer too (dy7.9.6, slice 1), built on the same kit.
+`catalyst-onboarding-capture@agreements.service` (the same template plus
+`catalyst-onboarding-capture@agreements.service.d/capture-role.conf`, started by `onboarding-source-cycle` together with the
+identity and correspondence producers, so the three cost one 20-second slot, not three: 12 + 20 + 7 x 12 + 12 = 128 of the
+cycle's 135 seconds; one after the other they would take 168) runs `manage.py catalyst_onboarding_capture agreements` as
+`catalyst-cust-agreements` and as the SELECT-only `catalyst_capture_agreements` login (provisioned from
+`capture_agreements_password`; workflow migration 0016 grants it exactly the columns its projection reads and fails if the
+role is missing). Those columns DO include personal data, read for digesting and matching only and never emitted, logged
+or put in an error (a capture carries digests and counts): each instance's recipient `name` and `email`, an address change's
+`new_address` and the case's `email_key`. It also reads the imported first-generation record's `v1_id` (the query reads it for a
+record of no case only: that restriction is enforced in the query, not by the grant, which is column-level and covers every
+record; the value is the legacy envelope id, used to place the record by the listing) and the agreement type's `gate`. It never reads a
+record's `data`, a provider key, a document, a signing token or a custody record. It writes only
+`/srv/catalyst/onboarding-capture/agreements/{pins,captures}` and holds the agreement service's own state nowhere: instruments,
+envelopes and signatures come from the application's intent rows joined to the supplier's listing, and the provider's state
+comes from the listing alone, never from the application's own status columns. It emits no custody rows (custody is bead
+dy7.9.20) and holds on its own account: every instrument the listing shows completed whose agreement type's gate is
+`signing_and_custody` (production's setting for both the NDA and the User Agreement, "no signing-only override") is an
+`exceptions` row `custody_unproven`, whatever the application's own custody column says, until that bead delivers independent
+proof of the stored document. So nothing that rests on a completed agreement clears today: the User Agreement's steps, the
+countersign, the release and the first credentials stay held; only the first NDA's steps and `issue_nda` can clear. Its
+`exceptions` stream is the universal hold (duplicate or foreign envelopes, a status that disagrees with the provider, an
+unknown outcome, a declined, expired, cancelled or replaced agreement, a recipient mismatch, historical records it cannot see
+(a member-on-file record, or an imported first-generation record of the person in any of `agreement`,
+`legacy_agreement_import`, `ua_details_capture` or `signing_history`, and a record of no case that the listing cannot place
+by its envelope), an ended stage, a wrong template and `custody_unproven`). The pass's JSON line carries
+`"counts": {"unplaceable_unattached_records": N}` while any imported record of no case cannot be placed (a code and an integer,
+no identifier): while N is above zero every subject is held, a hold-all that an operator reads as a counted reason.
+It reads one supplier document in `/srv/catalyst/onboarding-capture/agreements/inputs`: `envelope_listing.json`, the agreement
+service's complete envelope listing as digests (at most 8 MiB, newer than 180 seconds, with the address canary and the account's
+`tenant`). Its configuration is `/etc/catalyst/onboarding-source/agreements-capture.json`
+(`root:catalyst-cust-agreements`, 0640): `capture_uid`, `inputs_uid`, `publisher_uid` (three different uids), `pins`, `captures`,
+`inputs`, `batch_directory`, `dataset` (`agreements-projection-1`), `provider_tenant_sha256` (the enrolled account),
+`writer_fence_sha256`, `single_writer_until` (an integer time: after it the pass is refused and no pin outlives it),
+`required_versions` (the digest of each agreement kind's approved template version) and optionally `listing_max_age_seconds`
+(an integer that can only shorten the default). The publisher's own configuration must carry the same tenant and fence.
+
+The agreements supplier is in the repository too: `workflow.onboarding_agreements_supplier`, run as
+`catalyst-onboarding-supply@agreements.service` (the template `catalyst-onboarding-supply@.service`, the drop-in
+`catalyst-onboarding-supply@agreements.service.d/supply-role.conf` and the launcher `onboarding-supply-role`) as its own user
+`catalyst-supply-agreements`, the producer's `inputs_uid` and a member of `catalyst-capture-agreements`. It reads the agreement
+service with GET requests only (a page of the envelope list and a read of each approved template, which anchors the tenant),
+holds one secret, the agreement-service token `/etc/catalyst/onboarding-source/secrets/supply_agreements_password` (`root`, 0600, loaded by
+the unit as the systemd credential `provider_token`), opens no database connection and writes `envelope_listing.json`
+atomically (0640, one link) only when the last page was reached and the count matches; it refuses, writing nothing, an
+incomplete listing, a document over 8 MiB or a read that does not finish in 6 seconds. Its configuration is
+`/etc/catalyst/onboarding-supply/agreements.json` (`root:catalyst-supply-agreements`, 0640) with `environment`,
+`provider_url`, `provider_address`, `ca_file`, `token_file`, `inputs`, `tenant_sha256` and `template_refs`, and optionally
+`allowed_hosts` and `page_size`. `onboarding-source-cycle` starts it beside discovery, so the budget is unchanged, and a
+failing supplier is named in the cycle's output while the producer refuses the stale listing and the agreements publisher
+holds. There is deliberately no timer of its own (one scheduler, the cycle's). After a refused token it backs off as the Sent
+supplier does. `app-health-report.sh` reports its unit as `onboarding.supply_agreements_failed` or `_stale` when source
+monitoring is on. The owner supplies the supplier identity, the agreement-service token, the `capture_agreements_password` login and the
+configuration keys above: see docs 141 step 8a. The token's scope is unverified (whether the agreement service can issue a token
+that reads and cannot write is not known for the installed version): the code, not the token, keeps the supplier to GET.
+Commissioning gate, before the supplier or the producer is enabled: canary the token's scope (record what a write attempt is
+refused with, on a synthetic envelope only, or record that the service cannot restrict it), and confirm a known first-generation
+envelope and a known v2 envelope both appear in the listing the supplier wrote (tenant coverage: an account that does not
+cover the legacy envelopes makes every person with a record of no case hold, which is correct and not a fault of the supplier).
+Also verify the real `GET /envelope` list shape against the installed agreement-service version before enabling: the supplier
+refuses a page it does not recognise, so a shape the code was not written for shows as a refused listing, never as an empty one.
+Scale: the supplier's whole read must finish within 6 seconds (`deadline_exceeded`) and the document within 8 MiB; an account
+too large for either is refused, so the producer and the publisher hold (fails closed) until the bound is deliberately raised.
+An operator may install a drop-in for the supplier unit that limits its network to the agreement service
+(`IPAddressDeny=any` and `IPAddressAllow=<the pinned provider address>`, the same address the configuration pins); it is not
+shipped here because the address is the operator's own.
+
 Record effective Unix and database identities plus test reads and refused writes before
 requesting activation. On the isolated host, run one cycle and inspect each role:
 

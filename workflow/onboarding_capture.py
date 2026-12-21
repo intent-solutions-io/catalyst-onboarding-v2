@@ -400,4 +400,13 @@ def _run(deriver, config, now, clock):
         "captured": captured,
         "refused": sum(refused.values()),
         "reasons": dict(sorted(refused.items())),
+        # A deriver may report standing counts (a code and an integer, never an identifier), so an operator reads a
+        # condition that holds many subjects as a counted reason, not a quiet hold.
+        **(
+            {"counts": counts}
+            if state is not None
+            and hasattr(deriver, "report")
+            and (counts := deriver.report(state))
+            else {}
+        ),
     }

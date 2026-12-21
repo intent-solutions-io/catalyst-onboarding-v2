@@ -16,6 +16,10 @@ credential and no database login, loads none of them either.
 - `message_key(value)` and `message_digest(value)`: the key of one Message-ID header value (surrounding whitespace and
   one pair of angle brackets removed, the case kept) and the digest of that key. `MESSAGE_CANARY_DIGEST` is the digest of
   the key of `CANARY_MESSAGE_ID`.
+- `provider_template_digest(number)` and `recipient_digest(address)` (dy7.9.6): the digest of the numeric template id an
+  agreement-service envelope was created from, and the digest of one recipient's address (`address_digest`, or a stable
+  unkeyed digest of text that has no identity key). The agreements supplier lists them and the agreements producer compares
+  them with its own rows, so the two cannot drift.
 """
 
 import re
@@ -58,3 +62,20 @@ def message_digest(value):
 
 
 MESSAGE_CANARY_DIGEST = message_digest(CANARY_MESSAGE_ID)
+
+
+def provider_template_digest(number):
+    """The digest the envelope listing carries for the template an envelope was created from. `number` is the provider's
+    numeric template id (an int, never a bool); anything else raises ValueError."""
+    if type(number) is not int or number < 0:
+        raise ValueError("not a template number")
+    return receipts.digest(["provider_template", number])
+
+
+def recipient_digest(address):
+    """The digest an envelope listing carries for one recipient: `address_digest`, or, for text with no identity key, the
+    stable unkeyed digest of that text as given (never dropped, so a mangled recipient can only hold)."""
+    try:
+        return address_digest(address)
+    except ValueError, AttributeError, TypeError:
+        return receipts.digest(["unkeyed", str(address)])

@@ -5,18 +5,23 @@ set -eu
 # reads it, and runs alongside discovery so it adds nothing to the cycle's budget (both fit the 12-second slot discovery
 # already has). A listing that cannot be refreshed is not fatal here: the producer refuses an input older than 180 seconds,
 # withdraws its pins and the correspondence publisher holds every obligation, while the other sources carry on.
+# dy7.9.6: the agreements source's envelope-listing supplier runs beside it in the same slot, with the same consequence for the
+# agreements source: its producer refuses a listing older than 180 seconds and its publisher holds every obligation.
 status=0
 systemctl start catalyst-onboarding-supply@correspondence.service &
 supplier=$!
+systemctl start catalyst-onboarding-supply@agreements.service &
+agreements_supplier=$!
 systemctl start catalyst-onboarding-source@discover.service
 wait "$supplier" || { echo "onboarding-source-cycle: the correspondence supplier failed" >&2; status=1; }
-# dy7.9.3, dy7.9.7: the identity and correspondence sources' own producers write their capture and pin for this batch
+wait "$agreements_supplier" || { echo "onboarding-source-cycle: the agreements supplier failed" >&2; status=1; }
+# dy7.9.3, dy7.9.7, dy7.9.6: the identity, correspondence and agreements sources' own producers write their capture and pin for this batch
 # before any publisher reads them. They run concurrently, so the cycle's budget counts the slower one once:
 # 12 s discovery + 20 s producers + 7 x 12 s publishers + 12 s assembler = 128 s of the 135 s.
 # A producer failure does not stop the other units: a refusal leaves no pin, so its publisher holds the obligation,
 # the assembler still runs, and the cycle as a whole still reports failure.
 pids=""
-for producer in identity correspondence
+for producer in identity correspondence agreements
 do
     systemctl start "catalyst-onboarding-capture@${producer}.service" &
     pids="$pids ${producer}:$!"

@@ -5,7 +5,7 @@ Apply the [material evidence requirements](009-DR-STND-developer-workflow-and-qu
 | Field | Value |
 |---|---|
 | Document | `141-OD-CHNG-commissioning-the-seven-onboarding-history-sources` |
-| Version | 0.3.1 (2026-12-20): review fixes to the supplier (bead `dy7.9.13`): complete-or-refused listing, the login rate, its own configuration directory, the unit's rollback and prerequisites. 0.3.0 (2026-12-20): step 8a covers the correspondence source's Sent-folder supplier (bead `dy7.9.13`): its identity, unit, configuration and credential, and the one item only the owner can supply. 0.2.1 (2026-12-20): the correspondence producer derives the NDA signing link (bead `dy7.9.12`): migration `0014`, the `signing_base_url` configuration key, and the signing link is no longer recorded as an expected `not_derivable`. 0.2.0 (2026-12-20): step 8a covers the identity and correspondence capture producers (migrations `0012`, `0013`). 0.1.1 (2026-12-10): custodian identities renamed `catalyst-cust-<ext>` (the host limits user names to 32 characters and `catalyst-custodian-correspondence` is 33); the CPython 3.14.10 install for step 4 |
+| Version | 0.4.1 (2026-12-21): review fixes to the agreements producer (bead `dy7.9.6`): `custody_unproven` holds every completed instrument of a gated type, imported first-generation history of every table holds, commissioning gates for the token scope, tenant coverage and list shape, `envelope_listing.json` named as personal data. 0.4.0 (2026-12-21): step 8a covers the agreements capture producer and its envelope-listing supplier (bead `dy7.9.6`, slice 1; custody is `dy7.9.20`): migration `0016`, the owner-only prerequisites. 0.3.1 (2026-12-20): review fixes to the supplier (bead `dy7.9.13`): complete-or-refused listing, the login rate, its own configuration directory, the unit's rollback and prerequisites. 0.3.0 (2026-12-20): step 8a covers the correspondence source's Sent-folder supplier (bead `dy7.9.13`): its identity, unit, configuration and credential, and the one item only the owner can supply. 0.2.1 (2026-12-20): the correspondence producer derives the NDA signing link (bead `dy7.9.12`): migration `0014`, the `signing_base_url` configuration key, and the signing link is no longer recorded as an expected `not_derivable`. 0.2.0 (2026-12-20): step 8a covers the identity and correspondence capture producers (migrations `0012`, `0013`). 0.1.1 (2026-12-10): custodian identities renamed `catalyst-cust-<ext>` (the host limits user names to 32 characters and `catalyst-custodian-correspondence` is 33); the CPython 3.14.10 install for step 4 |
 | Status | **PROPOSED.** Ten host steps, in order, each with commands, verification and rollback. Writing this request authorizes nothing. Each step runs only under the recorded host authority for the release (`039` section 9); none sends a message, an agreement or a credential, and no step enables an automatic effect. |
 | Owner | Jeremy Longshore |
 | Beads | `dy7.21` (the per-role unit definitions and this request); related: `dy7.9.2` (the django_history source role), `dy7.10.1` (bounded source waits), `dy7.10.2` (the scheduled cycle), `dy7.11.8` (staff clearance through the worker) |
@@ -384,6 +384,83 @@ cycle script without it; the repository keeps only the script that starts both. 
 forward-only, so a code revert to an image without them is allowed; it leaves both roles and their grants in place,
 unused once the units are gone.
 
+**The agreements capture producer and its envelope-listing supplier (added 2026-12-21, bead `catalyst-v2-dy7.9.6`).** The
+agreements source has the same two parts: `manage.py catalyst_onboarding_capture agreements`
+(`catalyst-onboarding-capture@agreements.service`, run as `catalyst-cust-agreements` with the SELECT-only
+`catalyst_capture_agreements` login) and its supplier `workflow.onboarding_agreements_supplier`
+(`catalyst-onboarding-supply@agreements.service`, run as `catalyst-supply-agreements`). The producer derives instruments,
+envelopes and signatures from the application's intent rows and the supplier's `envelope_listing.json`, takes provider state from
+the listing alone, and emits **no custody rows** (custody is bead `dy7.9.20`), so any obligation that needs a stored document
+stays held; it also holds each completed instrument of a type whose gate is `signing_and_custody` (production's setting for both
+kinds) as `custody_unproven`, independently of the application's own custody column, until `dy7.9.20` proves the stored
+document, so today only the first NDA's steps and `issue_nda` can clear. Its `exceptions` stream holds on duplicate, foreign,
+conflicting, declined, expired, cancelled, replaced, historical (including an imported first-generation record of the person in
+any of `agreement`, `legacy_agreement_import`, `ua_details_capture` or `signing_history`, and a record of no case that the
+listing cannot place by its envelope), wrong-template, `custody_unproven` and unknown-outcome evidence. The same commissioning rules as above apply (three different UIDs, `inputs`
+owned by the supplier, the cycle script reinstalled last) and the migration is `workflow.0016_capture_agreements_role_grants`.
+It is not in the release's serving leaves: production stays at its current head until a release carries it.
+
+Only the owner can supply these (nothing below is created or started by the repository):
+
+1. **The supplier identity** `catalyst-supply-agreements` (member of `catalyst-capture-agreements`), the producer identity
+   `catalyst-cust-agreements` and the group `catalyst-capture-agreements`; `inputs` at
+   `/srv/catalyst/onboarding-capture/agreements/inputs`, owned by the supplier, group `catalyst-capture-agreements`, `0750`.
+2. **An agreement-service token**, at `/etc/catalyst/onboarding-source/secrets/supply_agreements_password`
+   (`root`, `0600`, loaded only by the supplier's unit as the credential `provider_token`). Its scope is unverified: whether the
+   service can issue a token that reads and cannot write is not known for the installed version and has not been canaried. The
+   supplier's code makes only GET requests (enforced in code, not by the token), but the owner should prefer a token that cannot
+   write. **Commissioning gate:** before enabling, canary the token's scope and record the result.
+3. **The role login** `capture_agreements_password` (a different value from every other login), provisioned with the other roles
+   (`9 roles ready`), and its copy at `/etc/catalyst/onboarding-source/secrets/capture_agreements_password` for the unit.
+4. **The producer's configuration** `/etc/catalyst/onboarding-source/agreements-capture.json` (`root:catalyst-cust-agreements`,
+   `0640`) with `capture_uid`, `inputs_uid`, `publisher_uid`, `pins`, `captures`, `inputs`, `batch_directory`, `dataset`
+   (`agreements-projection-1`), `provider_tenant_sha256`, `writer_fence_sha256`, `single_writer_until` and `required_versions`
+   (the digest of each agreement kind's approved template version); and **the supplier's configuration**
+   `/etc/catalyst/onboarding-supply/agreements.json` (`root:catalyst-supply-agreements`, `0640`) with `environment`,
+   `provider_url`, `provider_address`, `ca_file`, `token_file`, `inputs`, `tenant_sha256` and `template_refs`. The agreements
+   publisher's own configuration must name the producer's dataset, the tenant, the fence and the `query_sha256` the producer
+   prints.
+
+**`envelope_listing.json` is personal data.** It holds unkeyed SHA-256 digests of recipient addresses, which anyone who can guess
+an address can confirm (dictionary-reversible); it is `0640`, one link, in a directory only the supplier and the producer's group
+can read, and it is the supplier's output only. Keyed digests are tracked in bead `dy7.21.1`. Treat the file, the backoff file and
+any copy under the corporate retention and privacy rules (no copy into evidence, tickets or chat).
+
+**Further commissioning gates (each recorded before the supplier or the producer is enabled).**
+
+- **Legacy coverage (a gate: before the agreements source is enabled).** A read-only canary must show that the envelope
+  listing contains the envelopes of the **unattached imported records** (the imported first-generation user-agreement records
+  of no case, `ua_details_capture` rows with no application). Read-only production evidence (2026-12-21): 27 unattached
+  `ua_details_capture` records; all 27 ids have the same id format as native v2 envelopes; none is bound to a legacy token and
+  none is a v2 instance. If **any** of them cannot be placed by the listing, every subject is held: that is a **hold-all, not
+  a pass**, and the pass's JSON line says so as `"counts": {"unplaceable_unattached_records": N}` (a code and an integer, no
+  identifier); enabling the source with N above zero publishes nothing for anyone. The canary is a live provider read, made
+  only under the commissioning authorization for this step, and its result (the count, never an id) is recorded. Also record a
+  known first-generation envelope and a known v2 envelope, both chosen by the owner, appearing in the listing (by digest). The
+  hold-all is cleared by covering the account, never by weakening the producer.
+- **Address-coverage limit (recorded, not fixed here).** A record of no case keeps no personal column, so it is placed only by
+  its envelope's recipients in the listing. A person whose first-generation envelope used a different address from the one
+  they apply with is placed as another person's, and their history is not seen by this producer.
+- **The gate column is migration-only trust.** The producer reads `agreements_agreementtype.gate` and holds
+  `custody_unproven` for any value other than `signing`. Only the migration owner can change that column (the application
+  role cannot update it), so the hold rests on that trust; there is no independent check that the value is the owner's.
+- **List shape:** verify the real `GET /envelope` list shape (page keys, status and recipient vocabulary, the count) against the
+  installed agreement-service version. The supplier refuses a page it does not recognise, so a shape it was not written for shows
+  as a refused listing, never an empty one.
+- **Scale:** the supplier's whole read must finish within 6 seconds (`deadline_exceeded`) and the document within 8 MiB
+  (`listing_too_large`); an account too large for either is refused and the producer and publisher hold (fails closed). Raising
+  the bound is a deliberate code change, not a configuration.
+- **Network:** an operator-installed drop-in for `catalyst-onboarding-supply@agreements.service` may set `IPAddressDeny=any` and
+  `IPAddressAllow=<the pinned provider address>` (the address the supplier's configuration pins); it is not shipped because the
+  address is the operator's own.
+
+**Rollback (agreements).** After the units are removed, delete `envelope_listing.json` from the producer's `inputs` directory and
+the supplier's backoff file (`agreements_supplier_backoff.json`), and confirm both are gone; the pins and captures age out.
+
+Verify as for the correspondence supplier: run `systemctl start catalyst-onboarding-supply@agreements.service` once by hand and
+check the listing is accepted by the producer before reinstalling the cycle script, which now also starts this supplier
+(beside discovery, so the cycle's budget is unchanged at 128 of 135 seconds) and the third producer.
+
 ### Step 9: the first all-seven cycle under hold, a sandboxed synthetic positive and the trials
 
 **Do (a: the live cycle, evidence kept).** With the hold in place and the timer still disabled, create the retained evidence directory (`root:root 0700`, outside the history tree) and run one cycle by hand. Every unit prints one JSON line (`role`, `generation`, `requested`, `held`, `reasons`, and `swept` for assemble); keep each line in the evidence directory with a SHA-256 of the file.
@@ -391,7 +468,7 @@ unused once the units are gone.
 ```sh
 ev=/var/lib/catalyst/onboarding-history-evidence/step9-$(date -u +%Y%m%dT%H%M%SZ); install -d -o root -g root -m 0700 "$ev"
 systemctl start catalyst-onboarding-source-cycle.service
-for u in capture@identity capture@correspondence source@discover source@flask_history source@django_history \
+for u in capture@identity capture@correspondence capture@agreements supply@correspondence supply@agreements source@discover source@flask_history source@django_history \
          source@identity source@membership source@mailbox source@agreements source@correspondence source@assemble; do
   systemctl show "catalyst-onboarding-$u.service" -p Result -p ExecMainStatus
   journalctl -u "catalyst-onboarding-$u.service" --since "-5min" --no-pager | tail -n 1

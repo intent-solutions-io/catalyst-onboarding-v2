@@ -89,6 +89,7 @@ ROLES = (
     "source",
     "capture_identity",
     "capture_correspondence",
+    "capture_agreements",
 )
 CONTRACT = (
     "app_not_owner_member", "app_not_retention_member", "app_no_schema_create", "retention_reads_review_facts",
@@ -508,6 +509,7 @@ fi
             "source": {"readable_tables": 12, "writable_tables": 0, "schema_create": False},
             "capture_identity": {"readable_tables": 3, "writable_tables": 0, "schema_create": False},
             "capture_correspondence": {"readable_tables": 17, "writable_tables": 0, "schema_create": False},
+            "capture_agreements": {"readable_tables": 9, "writable_tables": 0, "schema_create": False},
             "member_of": {}, "current_user_is_app": True,
         })  # fmt: skip
         # The same readback before the first migration (the old schema): every role exists, and the grants that only the
@@ -518,6 +520,7 @@ fi
             "source": {"readable_tables": 0, "writable_tables": 0, "schema_create": False},
             "capture_identity": {"readable_tables": 0, "writable_tables": 0, "schema_create": False},
             "capture_correspondence": {"readable_tables": 0, "writable_tables": 0, "schema_create": False},
+            "capture_agreements": {"readable_tables": 0, "writable_tables": 0, "schema_create": False},
             "member_of": {}, "current_user_is_app": True,
         })  # fmt: skip
         self.write_json("readback-custody.json", {
@@ -1232,6 +1235,30 @@ FAULTS = {
             lambda r: r["capture_correspondence"].update(readable_tables=0),
         ),
     ),
+    "capture_agreements_role_writable": Fault(
+        "migrate",
+        "capture_role_grants_differ",
+        _readback(
+            "readback-roles.json",
+            lambda r: r["capture_agreements"].update(writable_tables=1),
+        ),
+    ),
+    "capture_agreements_role_can_create": Fault(
+        "migrate",
+        "capture_role_grants_differ",
+        _readback(
+            "readback-roles.json",
+            lambda r: r["capture_agreements"].update(schema_create=True),
+        ),
+    ),
+    "capture_agreements_role_has_no_grants": Fault(
+        "migrate",
+        "capture_role_grants_differ",
+        _readback(
+            "readback-roles.json",
+            lambda r: r["capture_agreements"].update(readable_tables=0),
+        ),
+    ),
     "role_attribute": Fault(
         "migrate",
         "database_role_has_an_elevated_attribute",
@@ -1262,6 +1289,14 @@ FAULTS = {
         _readback(
             "readback-roles.preflight.json",
             lambda r: r["roles"]["capture_correspondence"].update(exists=False),
+        ),
+    ),
+    "database_capture_agreements_role_missing_before_the_fence": Fault(
+        "preflight",
+        "database_role_missing",
+        _readback(
+            "readback-roles.preflight.json",
+            lambda r: r["roles"]["capture_agreements"].update(exists=False),
         ),
     ),
     "database_role_undeclared_before_the_fence": Fault(

@@ -111,6 +111,10 @@
         {
           "source": "capture_correspondence_password",
           "target": "capture_correspondence_password"
+        },
+        {
+          "source": "capture_agreements_password",
+          "target": "capture_agreements_password"
         }
       ],
       "command": [
@@ -770,6 +774,9 @@
     },
     "capture_correspondence_password": {
       "file": "${CATALYST_STAGING_SECRETS:?}/capture_correspondence_password"
+    },
+    "capture_agreements_password": {
+      "file": "${CATALYST_STAGING_SECRETS:?}/capture_agreements_password"
     }
   }
 }

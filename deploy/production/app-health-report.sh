@@ -66,6 +66,18 @@ case "${CATALYST_MONITOR_ONBOARDING_SOURCES:-0}" in
     elif (( ended == 0 || uptime - ended / 1000000 > 180 )); then
       extra+=(onboarding.supply_correspondence_stale)
     fi
+    # The agreements supplier (dy7.9.6) is monitored the same way: a refusal, a cool-down or a missing unit, and a listing
+    # nothing has refreshed in 180 seconds.
+    unit=catalyst-onboarding-supply@agreements.service
+    loaded=$(systemctl show "$unit" --property LoadState --value) || exit 2
+    result=$(systemctl show "$unit" --property Result --value) || exit 2
+    ended=$(systemctl show "$unit" --property ExecMainExitTimestampMonotonic --value) || exit 2
+    uptime=$(cut -d. -f1 /proc/uptime) || exit 2
+    if [[ $loaded != loaded || $result != success || ! $ended =~ ^[0-9]+$ ]]; then
+      extra+=(onboarding.supply_agreements_failed)
+    elif (( ended == 0 || uptime - ended / 1000000 > 180 )); then
+      extra+=(onboarding.supply_agreements_stale)
+    fi
     ;;
   *) exit 2 ;;
 esac

@@ -269,7 +269,12 @@ MAX_UNCERTAIN = (
     500  # per source; a larger set is reported as such, never silently truncated
 )
 # The roles that only read, by column grant (dy7.9.2, dy7.9.3, dy7.9.7): their grants are read back the same way after migrate.
-READ_ONLY_ROLE_KEYS = ("source", "capture_identity", "capture_correspondence")
+READ_ONLY_ROLE_KEYS = (
+    "source",
+    "capture_identity",
+    "capture_correspondence",
+    "capture_agreements",
+)
 ROLE_FLAGS = (
     "rolsuper",
     "rolcreaterole",
