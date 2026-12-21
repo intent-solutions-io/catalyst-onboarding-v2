@@ -1107,8 +1107,27 @@ def test_dy7166_the_allow_list_is_short_and_made_of_codes_the_commit_can_report(
     assert "effect_journal_" in health["prefixes"]
     assert seal(out, commit, anomaly_allow_list=["journal.effect_journal_ship_lag"])
     assert seal(out, commit, anomaly_allow_list=["journal.effect_journal_anything_new"])
+    assert "provisioning_activation" in health["wait_classes"]
+    assert "provision_activate" not in health["wait_classes"]
+    assert seal(
+        out,
+        commit,
+        anomaly_allow_list=[
+            "aged_waits.provisioning_activation",
+            "replies.address_change_missing_proof",
+        ],
+    )
     part = health["parts"][0]
     for allow, code in (
+        (
+            ["worker.provisioning_activation"],
+            "evidence_anomaly_allow_list_unknown_code",
+        ),
+        (["aged_waits.provision_activate"], "evidence_anomaly_allow_list_unknown_code"),
+        (
+            ["aged_waits.provisioning_activaton"],
+            "evidence_anomaly_allow_list_unknown_code",
+        ),
         (["worker.an_invented_code"], "evidence_anomaly_allow_list_unknown_code"),
         (["nothing.heartbeat_stale"], "evidence_anomaly_allow_list_unknown_code"),
         (["worker.heartbeat_stale"] * 2, "evidence_anomaly_allow_list_duplicate"),

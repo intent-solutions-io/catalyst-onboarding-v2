@@ -134,7 +134,9 @@ def restore_drill_exception_valid(
 def known_health_code(code, health):
     part, _, name = code.partition(".")
     return part in health["parts"] and (
-        name in health["codes"] or any(name.startswith(p) for p in health["prefixes"])
+        (part == "aged_waits" and name in health.get("wait_classes", []))
+        or name in health["codes"]
+        or any(name.startswith(p) for p in health["prefixes"])
     )
 
 
@@ -327,6 +329,8 @@ def load_install_map(path):
             )
         )
         or not isinstance(health, dict)
+        or not isinstance(health.get("wait_classes", []), list)
+        or not all(isinstance(x, str) for x in health.get("wait_classes", []))
         or not all(
             isinstance(health.get(key), list)
             and all(isinstance(x, str) for x in health[key])

@@ -250,11 +250,52 @@ At 19:12 UTC the focused PostgreSQL run started. All three cases passed in 76.97
 both staff and delegated replacement paths. Ruff lint and formatting passed. The new revision
 requires a fresh full hosted run and independent review. See the PR and shared Bead for results.
 
+## December 21 amendment — integration and release preparation
+
+Jeremy Longshore confirmed independent ChatGPT acceptance of `f543c55` and authorized its protected
+merge. [PR 362](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/362#issuecomment-7925322112)
+merged at 20:18:28 UTC as `a46a45bd00a24640f03bd9f971fe3dc5a34623f1`. Parent and tree matched.
+[Full candidate CI](https://github.com/intent-solutions-io/catalyst-onboarding-v2/actions/runs/50878500545)
+passed 5,819 tests and 397 groups. [Main CI](https://github.com/intent-solutions-io/catalyst-onboarding-v2/actions/runs/50890045835)
+passed with tree reuse. The [main image](https://github.com/intent-solutions-io/catalyst-onboarding-v2/actions/runs/50890041964)
+passed the attestation and revision check. The target remains that commit. The approved future
+cadence in [011 §4.6](../011-PP-PLAN-master-blueprint.md#46-controlling-decisions-and-historical-authority)
+is separate from deployment.
+
+At 20:31 UTC, 205 applications included 110 active and 67 open. Two routine activations completed.
+The same 22 open cases still had company obligations. There were 26 normal waits, 13 further lapses
+and six restrictions or historical reviews. Both address cases still lacked proof, and the replacement
+activation remained blocked. The nine trusted answers on eight applications still had pending question
+links. The two reply outcome gaps in the coordinator completeness check involved active members.
+A worker dry run inside a read-only transaction hit lock errors. A separate supported dry run returned
+the same exclusions as the initial investigation. No incident recovery was established.
+
+At 20:20 UTC a preparatory backup passed verification of 72 table copies and 177 custody documents.
+The guarded backup before migration remains mandatory. Rehearsal on the integrated revision passed
+212 rollout tests in 365.71 seconds. Migration 0016 requires an isolated role and secret mapping
+missing from the host. Keep the capture job disabled. Restore evidence or a fresh single-use owner
+exception, verified host preparation, separate release authority and a sealed manifest remain required.
+No live release, role grant, interruption or exception occurred.
+
+[PR 363](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/363) addresses a release
+preparation refusal. The package builder recognized the new proof warning but missed a live activation
+warning generated from the keys of `_waits()`. The candidate reads literal wait keys from the target
+revision and recognizes them only under `aged_waits`. No automatic approval follows. Six current worker
+warnings and the new proof warning were recognized in a private preview. Only the health catalogue
+changed between the two install maps. Recheck every warning before any interruption and stop on drift.
+The live worker owns heartbeat evidence. A web-only check lacks the worker heartbeat.
+
+The amendment's engineering checks began at 20:34 UTC. The release package, acceptance and test
+selection suite passed 128 tests in 182.61 seconds. The synthetic tests cover rejection of a wrong
+section, a misspelling and an action name. Static review found no blocking issue. The package
+rebuild changed only its catalogue, with identical target files. These checks do not authorize
+deployment or reuse of a previous exception. See PR 363 for the subsequent hosted results.
+
 ## PR handoff
 
-Business acceptance: Detect missing address proofs and bind a proven replacement only at activation. Live recovery remains open.
+Business acceptance: Recognize the observed activation wait for explicit release review and preserve previously promised deadlines.
 
-Verification: Focused synthetic checks and static review recorded above. Require full hosted gates and independent exact-head review.
+Verification: Synthetic release package, acceptance and selection checks plus exact-target catalogue comparison. Require full hosted gates and exact revision review.
 
 Migration: No schema or permission changes.
 
