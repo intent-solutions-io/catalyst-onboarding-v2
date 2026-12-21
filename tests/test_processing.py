@@ -497,6 +497,49 @@ def test_staff_reply_accounting_requires_a_bound_accepted_response(
     assert InboundMessage.objects.get(pk=received.pk).status == "awaiting_processing"
 
 
+def test_dy7915_a_queued_retry_after_a_channel_block_reads_as_a_temporary_failure_not_a_failure(
+    mailbox, monkeypatch, settings
+):
+    """The response evidence of a reply whose staff answer was refused by the channel and is queued for retry: while the
+    message is active it is `temporary_send_failure`; once the ladder is spent and the message is disposed it is
+    `send_failed`."""
+    from correspondence import staff_actions
+    from correspondence.models import ApprovedMessage, StaffItem
+    from correspondence.staff_items import resolve_item
+    from tests.smtp_server import ScriptedSMTP
+    from tests.test_outbound import no_blind_retry
+
+    no_blind_retry(monkeypatch)
+    settings.CATALYST_MAIL_REFUSAL_RETRY_SECONDS = (3600, 3600, 3600, 3600)
+    received = associated_reply_without_questions(mailbox, monkeypatch)
+    draft = staff_actions.preview_staff_message(
+        mailbox.app.pk, mailbox.operator, "Synthetic follow-up", "A synthetic answer."
+    )
+    answer = staff_actions.confirm_staff_message(
+        draft.pk, draft.content_sha256, mailbox.operator
+    )
+    mailbox.use(ScriptedSMTP({"greeting": [421, 220]}))
+    run_worker()
+    answer.refresh_from_db()
+    assert (
+        answer.disposition == "active" and mailbox.server.connections == 1
+    )  # refused once, queued
+    [item] = StaffItem.objects.filter(
+        reason_code="reply_needs_review", dedupe_key=f"inbound:{received.public_id}"
+    )
+    assert resolve_item(
+        item,
+        code="closed_without_outcome",
+        actor_ref=f"user:{mailbox.operator.pk}",
+        effects={"reason": "staff_response_accepted", "send_ref": str(answer.send_ref)},
+    )
+    assert (
+        reply_review.response_evidence(received)["response"] == "temporary_send_failure"
+    )
+    ApprovedMessage.objects.filter(pk=answer.pk).update(disposition="transport_blocked")
+    assert reply_review.response_evidence(received)["response"] == "send_failed"
+
+
 def test_p2_52_each_2b3_service_needs_its_role(mailbox):
     question, _, received = delivered(mailbox)
     reader = staff(mailbox, "reader", "Read-only staff")

@@ -62,6 +62,8 @@ class _Deadline(Exception):
 # command, so the body was never handed to the socket. A 4yz after the end-of-data marker (phase `end`) says nothing of
 # the kind: some servers queue the message and then report a temporary fault, so it is reconciled, never retried.
 REFUSAL_PHASES = ("rcpt", "data")
+# The phases of the sending channel, before any message command: a stored `transport_blocked` attempt is a refusal only here.
+CHANNEL_PHASES = ("connect", "greeting", "ehlo", "starttls", "auth", "mail")
 
 
 def definitive_refusal(outcome: str, phase: str, *, hard: bool = False) -> bool:
@@ -85,7 +87,10 @@ def definitive_refusal(outcome: str, phase: str, *, hard: bool = False) -> bool:
 def refused_attempt(status: str, phase: str, *, accepted: bool, filing: str) -> bool:
     """`definitive_refusal` over a stored attempt row. The row does not record `hard`: a hard block disposes its message at
     once (`transport_blocked`), so a caller must also require the message to be still `active`, which then rules a hard
-    block out. An attempt that was accepted, or whose copy was filed or is being filed, is never a refusal."""
+    block out. An attempt that was accepted, or whose copy was filed or is being filed, is never a refusal, and a
+    `transport_blocked` row counts only in a channel phase (any other phase is a row this code never wrote)."""
+    if status == TRANSPORT_BLOCKED and phase not in CHANNEL_PHASES:
+        return False
     return definitive_refusal(status, phase) and not accepted and filing in ("", "none")
 
 

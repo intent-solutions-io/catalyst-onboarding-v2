@@ -207,6 +207,7 @@ def response_evidence_for(application_id, messages):
     )
     sends = defaultdict(set)
     outcomes = defaultdict(set)
+    active = {row[0] for row in approved if row[5] == "active"}
     for send_id, ref, kind, at, reply_ref, disposition in approved:
         for key in agent_sends[send_id] if kind == "agent_answer" else staff_refs[ref]:
             incoming = messages[key]
@@ -243,6 +244,9 @@ def response_evidence_for(application_id, messages):
                 )
             elif state in ("unknown", "sending"):
                 outcomes[key].add("send_outcome_unknown")
+            elif state == "transport_blocked" and send_id in active:
+                # dy7.9.15: while the message is still active the block is a queued retry (the ladder), not a failure.
+                outcomes[key].add("temporary_send_failure")
             elif state in ("rejected_permanent", "transport_blocked"):
                 outcomes[key].add("send_failed")
             elif state == "rejected_temporary":

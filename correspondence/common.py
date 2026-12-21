@@ -17,6 +17,14 @@ DECIDABLE = (
 )
 
 
+# A withdrawal request that is open or already used: the person asked to leave, so nothing is sent to them automatically
+# (dy7.9.15). One set for the send handler's recheck (`outbound._retry_stop`) and the correspondence capture's suppression
+# rule, so the two cannot drift. `expired` and `superseded` are not open; `used` means the withdrawal was executed.
+# `provisioning.mail_holds` and `correspondence.lifecycle` keep their own, different sets (they include `expired` and omit
+# `used`); aligning them is a separate change.
+OPEN_WITHDRAWAL_STATES = ("pending", "sent", "used", "uncertain")
+
+
 class Refused(Exception):
     """A service refused; the message is a reason code."""
 

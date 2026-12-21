@@ -105,6 +105,19 @@ def test_dy7915_the_predicate_is_true_only_for_a_definitive_refusal():
         "transport_blocked", "connect", accepted=False, filing=""
     )
     assert not row("rejected_temporary", "rcpt", accepted=True, filing="none")
+    # A stored `transport_blocked` row is a refusal only in a channel phase: the code never writes one in a message phase.
+    for phase in transport.CHANNEL_PHASES:
+        assert row("transport_blocked", phase, accepted=False, filing="none"), phase
+    for phase in ("", "rcpt", "data", "body", "end"):
+        assert not row("transport_blocked", phase, accepted=False, filing="none"), phase
+    assert transport.CHANNEL_PHASES == (
+        "connect",
+        "greeting",
+        "ehlo",
+        "starttls",
+        "auth",
+        "mail",
+    )
     for filing in ("pending", "filed", "failed"):
         assert not row("rejected_temporary", "rcpt", accepted=False, filing=filing)
 
@@ -503,19 +516,215 @@ def test_dy7915_a_staff_reply_is_rechecked_for_a_withdrawal_but_not_for_the_ques
     ) and ready.server.connections == 1
 
 
-def test_dy7915_a_retry_recheck_covers_the_three_kinds_and_no_other(ready):
+def test_dy7915_a_retry_recheck_covers_every_kind_on_the_ladder(ready):
+    """The withdrawal check applies to every message kind, reminders included; the stage check is the question's alone."""
     from types import SimpleNamespace
 
     withdrawal(application=ready.app, state="uncertain")
     app = Application.objects.get(pk=ready.app.pk)
-    for kind in ("question", "staff_message", "welcome"):
-        stop = outbound._retry_stop(SimpleNamespace(kind=kind), app)
+    for kind in ("question", "staff_message", "welcome", "reminder", "agent_answer"):
+        stop = outbound._retry_stop(SimpleNamespace(kind=kind, pk=0), app)
         assert stop is not None and stop.reason in (
             "withdrawal_open",
             "question_stage_moved",
         ), kind
-    assert outbound._retry_stop(SimpleNamespace(kind="reminder"), app) is None
-    assert outbound.OPEN_WITHDRAWAL_STATES == ("pending", "sent", "used", "uncertain")
+        if kind != "question":
+            assert stop.reason == "withdrawal_open", (
+                kind
+            )  # the stage is not their condition
+    assert app.stage != "awaiting_answers"
+    apps.get_model("provisioning", "WithdrawalConfirmation").objects.update(
+        state="expired"
+    )
+    assert outbound._retry_stop(SimpleNamespace(kind="reminder", pk=0), app) is None
+
+
+def test_dy7915_one_set_of_withdrawal_states_is_shared_by_the_send_and_the_capture():
+    from correspondence import common
+    from workflow import onboarding_correspondence_capture as capture
+
+    assert common.OPEN_WITHDRAWAL_STATES == ("pending", "sent", "used", "uncertain")
+    assert outbound.OPEN_WITHDRAWAL_STATES is common.OPEN_WITHDRAWAL_STATES
+    assert capture.OPEN_WITHDRAWAL is common.OPEN_WITHDRAWAL_STATES
+    assert (
+        "expired" not in common.OPEN_WITHDRAWAL_STATES
+    )  # an expired request is not open
+
+
+@pytest.mark.parametrize("state", ["pending", "sent", "used", "uncertain"])
+def test_dy7915_every_open_withdrawal_state_stops_a_retry_and_expired_does_not(
+    ready, settings, monkeypatch, state
+):
+    no_blind_retry(monkeypatch)
+    slow_ladder(settings)
+    ready.use(ScriptedSMTP({"rcpt": [450, 250]}))
+    awaiting_answers(ready)
+    _, message = ask(ready)
+    run_worker()
+    withdrawal(application=ready.app, state=state)
+    due_now(message)
+    run_worker()
+    assert only_action(message).last_error == "withdrawal_open"
+    assert ready.server.connections == 1
+
+
+class _Clock:
+    """A clock for `correspondence.outbound.timezone` only (the global one is left alone)."""
+
+    def __init__(self, later):
+        from django.utils import timezone as real
+
+        self.now = lambda: real.now() + later
+
+
+def test_dy7915_a_retry_that_waits_too_long_on_a_withdrawal_is_held_with_one_staff_item(
+    ready, settings, monkeypatch
+):
+    no_blind_retry(monkeypatch)
+    slow_ladder(settings)
+    assert settings.CATALYST_MAIL_WITHDRAWAL_WAIT_SECONDS == 86400
+    ready.use(ScriptedSMTP({"rcpt": [450, 250]}))
+    awaiting_answers(ready)
+    _, message = ask(ready)
+    run_worker()
+    withdrawal(application=ready.app, state="sent")
+    due_now(message)
+    run_worker()
+    assert (
+        only_action(message).last_error == "withdrawal_open"
+    )  # inside the bound: it waits
+    assert items(message) == []
+    monkeypatch.setattr(outbound, "timezone", _Clock(timedelta(hours=25)))
+    due_now(message)
+    run_worker()
+    action = only_action(message)
+    assert (action.status, action.last_error) == ("held", "withdrawal_wait_exceeded")
+    assert [i.reason_code for i in items(message)] == ["send_withdrawal_wait_exceeded"]
+    assert (
+        ready.server.connections == 1 and ready.server.messages == []
+    )  # held, never sent
+    message.refresh_from_db()
+    assert message.disposition == "active"
+    # Deduplicated: another pass over the same message opens no second item.
+    outbound.open_item(
+        "send_withdrawal_wait_exceeded", str(message.send_ref), application=ready.app
+    )
+    assert len(items(message)) == 1
+    run_worker()
+    assert ready.server.connections == 1
+
+
+def test_dy7915_the_withdrawal_wait_is_a_named_setting_with_a_guard():
+    code = "from django.conf import settings; print(settings.CATALYST_MAIL_WITHDRAWAL_WAIT_SECONDS)"
+    default = support.run(
+        [sys.executable, "-c", code], CATALYST_MAIL_WITHDRAWAL_WAIT_SECONDS=None
+    )
+    assert default.stdout.strip() == "86400", default.stderr[-300:]
+    assert (
+        support.run(
+            [sys.executable, "-c", code], CATALYST_MAIL_WITHDRAWAL_WAIT_SECONDS="3600"
+        ).stdout.strip()
+        == "3600"
+    )
+    for bad in ("", "abc", "0", "-5"):
+        refused = support.run(
+            [sys.executable, "-c", code], CATALYST_MAIL_WITHDRAWAL_WAIT_SECONDS=bad
+        )
+        assert (
+            refused.returncode != 0
+            and "CATALYST_MAIL_WITHDRAWAL_WAIT_SECONDS" in refused.stderr
+        ), bad
+
+
+def _legacy_attempt(message, status, phase, **fields):
+    """A row an older image could have written (this code no longer does): the first attempt of the series."""
+    return OutboundMessage.objects.create(
+        application=message.application,
+        pending_action_id=only_action(message).pk,
+        attempt_number=1,
+        template_key="synthetic",
+        template_version="1",
+        recipient=message.recipient,
+        message_id="<legacy-1@example.test>",
+        status=status,
+        approved_message=message,
+        attempt_series=0,
+        rendered_sha256="0" * 64,
+        protocol_phase_reached=phase,
+        **fields,
+    )
+
+
+@pytest.mark.parametrize(
+    ("status", "phase"),
+    [
+        ("rejected_temporary", "end"),
+        ("rejected_temporary", "body"),
+        ("rejected_temporary", ""),
+        ("transport_blocked", "rcpt"),
+        ("transport_blocked", ""),
+        ("rejected_permanent", "rcpt"),
+    ],
+    ids=[
+        "4yz-at-end",
+        "4yz-at-body",
+        "4yz-no-phase",
+        "blocked-in-a-message-phase",
+        "blocked-no-phase",
+        "permanent",
+    ],
+)
+def test_dy7915_a_legacy_attempt_that_is_not_a_definitive_refusal_is_reconciled_never_resent(
+    ready, monkeypatch, status, phase
+):
+    """Whatever an older image left behind: any earlier attempt that the predicate does not call a refusal makes the next
+    run reconcile (the attempt is marked unknown), and the message is never sent again."""
+    no_blind_retry(monkeypatch)
+    ready.use(ScriptedSMTP({}))
+    awaiting_answers(ready)
+    _, message = ask(ready)
+    _legacy_attempt(message, status, phase)
+    run_worker()
+    assert ready.server.connections == 0 and ready.server.messages == []
+    assert only_action(message).status == "uncertain"
+    assert attempts(message) == [(1, 0, "unknown")]
+    message.refresh_from_db()
+    assert message.disposition == "active"
+    assert [i.reason_code for i in items(message)] == ["send_outcome_unknown"]
+    run_worker()
+    assert ready.server.connections == 0
+
+
+def test_dy7915_a_legacy_accepted_or_filed_attempt_of_an_active_message_is_reconciled_never_resent(
+    ready, monkeypatch
+):
+    from django.utils import timezone
+
+    no_blind_retry(monkeypatch)
+    ready.use(ScriptedSMTP({}))
+    awaiting_answers(ready)
+    _, message = ask(ready)
+    _legacy_attempt(
+        message,
+        "rejected_temporary",
+        "rcpt",
+        server_accepted_at=timezone.now(),
+    )
+    run_worker()
+    assert ready.server.connections == 0
+    assert only_action(message).status == "uncertain"
+
+
+def test_dy7915_a_legacy_refusal_row_is_still_retried_as_a_refusal(ready, monkeypatch):
+    """The guard is not wider than the predicate: a 4yz at RCPT TO with no acceptance and no filing is a refusal."""
+    no_blind_retry(monkeypatch)
+    ready.use(ScriptedSMTP({"rcpt": [250]}))
+    awaiting_answers(ready)
+    _, message = ask(ready)
+    _legacy_attempt(message, "rejected_temporary", "rcpt", filed_copy_state="none")
+    run_worker()
+    message.refresh_from_db()
+    assert message.disposition == "accepted_by_server" and ready.server.connections == 1
 
 
 def test_dy7915_a_crash_after_the_exchange_of_a_retry_is_reconciled_never_resent(

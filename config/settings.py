@@ -942,6 +942,11 @@ def _delays(name: str, default: str, steps: int = 8, longest: int = 86400) -> tu
 CATALYST_MAIL_REFUSAL_RETRY_SECONDS = _delays(
     "CATALYST_MAIL_REFUSAL_RETRY_SECONDS", "120,600,1800,7200"
 )
+# dy7.9.15: a retry that waits on an open withdrawal request for longer than this opens one staff item and is held, never sent.
+# An engineering default (a day); POL-06 may change it.
+CATALYST_MAIL_WITHDRAWAL_WAIT_SECONDS = number(
+    "CATALYST_MAIL_WITHDRAWAL_WAIT_SECONDS", "86400", minimum=1
+)
 CATALYST_MAIL_RECONCILE_CHECKS = number("CATALYST_MAIL_RECONCILE_CHECKS", "3")
 CATALYST_MAIL_RECONCILE_GRACE_SECONDS = number(
     "CATALYST_MAIL_RECONCILE_GRACE_SECONDS", "300", minimum=0

@@ -53,6 +53,7 @@ REASONS = {
     "send_outcome_unknown": "a send's outcome is unknown",
     "retries_exhausted": "a send was rejected temporarily too many times",
     "smtp_transport_blocked": "the mail channel is blocked",
+    "send_withdrawal_wait_exceeded": "a message waited on an open withdrawal request past the time limit and was held; nothing was sent",
     "send_rejected_permanent": "a send was rejected permanently",
     "send_refused": "a send was refused before sending",
     "filed_copy_failed": "a copy could not be filed",

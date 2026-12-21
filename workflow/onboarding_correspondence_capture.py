@@ -172,6 +172,7 @@ from correspondence.models import (
     OutboundMessage,
     Question,
 )
+from correspondence.common import OPEN_WITHDRAWAL_STATES
 from correspondence.transport import refused_attempt
 from provisioning import credential_history as history
 from provisioning.models import (
@@ -370,7 +371,9 @@ UNCERTAIN_SETUP = (
     "set_uncertain",
 )
 OWED_REPLY = ("reply_pending", "partially_answered")
-OPEN_WITHDRAWAL = ("pending", "sent", "used", "uncertain")
+OPEN_WITHDRAWAL = (
+    OPEN_WITHDRAWAL_STATES  # one set with the send handler (correspondence.common)
+)
 # Bumped whenever a rule below changes what a capture says, so a pin from before the change is never accepted after it.
 RULES = 6
 QUERY_SHA256 = receipts.digest(

@@ -34,6 +34,7 @@ from django.conf import settings
 from django.db import connection, transaction
 from django.db.models import Max, Q
 from django.db.models.functions import Now
+from django.utils import timezone
 from django.utils.module_loading import import_string
 
 from applications import members
@@ -52,7 +53,13 @@ from .models import (
     Question,
     StaffItem,
 )
-from .common import DECIDABLE, Refused, actor_ref, require  # noqa: F401  (re-exported for callers)
+from .common import (  # noqa: F401  (re-exported for callers)
+    DECIDABLE,
+    OPEN_WITHDRAWAL_STATES,
+    Refused,
+    actor_ref,
+    require,
+)
 from .messages import (
     build_email,
     enqueue_file_copy,
@@ -88,6 +95,7 @@ SEND_OUTCOME_UNKNOWN = "send_outcome_unknown"
 RETRIES_EXHAUSTED = "retries_exhausted"
 TRANSPORT_BLOCKED = "smtp_transport_blocked"
 REJECTED_PERMANENT = "send_rejected_permanent"
+WITHDRAWAL_WAIT_EXCEEDED = "send_withdrawal_wait_exceeded"  # a retry waited on an open withdrawal past its bound
 SEND_REFUSED = (
     "send_refused"  # a pre-send re-check failed (recipient changed, content refused)
 )
@@ -432,6 +440,7 @@ class Stop:
     due_seconds: float | None = (
         None  # for a deferral (QUEUED): when to look again; default the poll interval
     )
+    item: str = ""  # a staff item to open with a hold (one per message, deduplicated like the others)
 
 
 @dataclass(frozen=True)
@@ -459,38 +468,45 @@ def _parse_series(key: str, send_ref) -> int | None:
         return None
 
 
-# The messages whose retry after a definitive refusal is rechecked against the case (dy7.9.15): the first clarification
-# question, a staff service reply and the welcome.
-RETRY_RECHECKED = (
-    ApprovedMessage.Kind.QUESTION,
-    ApprovedMessage.Kind.STAFF_MESSAGE,
-    ApprovedMessage.Kind.WELCOME,
-)
-# A withdrawal request that is open or used, as `workflow.onboarding_correspondence_capture.OPEN_WITHDRAWAL` holds it (a
-# test keeps the two equal): the person asked to leave, and nothing more is sent to them automatically.
-OPEN_WITHDRAWAL_STATES = ("pending", "sent", "used", "uncertain")
-
-
-def _retry_stop(message, application):
-    """A retry after a refusal is sent only while the case still wants the message: a question only while the case is
-    still `awaiting_answers` (it moved on: the question is no longer owed), and no message of the three kinds while a
-    withdrawal request is open (the capture's suppression rule). The first is a final answer for the send, which is
-    cancelled and recorded; the second can clear by itself (the request expires, or the case is withdrawn and ends the
-    send as closed), so the send waits in the queue, refunded, as a hard bounce does."""
-    if message.kind not in RETRY_RECHECKED:
-        return None
+def _retry_stop(message, application, series=0):
+    """A retry after a refusal is sent only while the case still wants the message (dy7.9.15). Every kind on the ladder
+    is rechecked for an open withdrawal request (the capture's suppression rule, one set in `common`): the person asked to
+    leave. A question is also rechecked for its stage: only while the case is still `awaiting_answers` is it owed. A moved
+    stage is a final answer, so the send is cancelled and recorded. A withdrawal can clear by itself (the request expires,
+    or the case is withdrawn and ends the send as closed), so the send waits in the queue, refunded, as a hard bounce
+    does; but after `CATALYST_MAIL_WITHDRAWAL_WAIT_SECONDS` of waiting it is held with one staff item and never sent."""
     if (
         message.kind == ApprovedMessage.Kind.QUESTION
         and application.stage != Stage.AWAITING_ANSWERS
     ):
         return Stop(Status.CANCELLED, "question_stage_moved")
-    if application.withdrawals.filter(state__in=OPEN_WITHDRAWAL_STATES).exists():
-        return Stop(
-            Status.QUEUED,
-            "withdrawal_open",
-            settings.CATALYST_HARD_BOUNCE_RECHECK_SECONDS,
+    opened = list(
+        application.withdrawals.filter(state__in=OPEN_WITHDRAWAL_STATES).values_list(
+            "created_at", flat=True
         )
-    return None
+    )
+    if not opened:
+        return None
+    # The wait began when the request opened or the last refusal was recorded, whichever is later: both are durable rows.
+    since = max(
+        [
+            min(opened),
+            *OutboundMessage.objects.filter(
+                approved_message_id=message.pk, attempt_series=series
+            ).values_list("created_at", flat=True),
+        ]
+    )
+    if (
+        timezone.now() - since
+    ).total_seconds() > settings.CATALYST_MAIL_WITHDRAWAL_WAIT_SECONDS:
+        return Stop(
+            Status.HELD, "withdrawal_wait_exceeded", item=WITHDRAWAL_WAIT_EXCEEDED
+        )
+    return Stop(
+        Status.QUEUED,
+        "withdrawal_open",
+        settings.CATALYST_HARD_BOUNCE_RECHECK_SECONDS,
+    )
 
 
 def _after_send(claim, result) -> None:
@@ -628,13 +644,30 @@ class SendMessage:
             series = _parse_series(key, message.send_ref)
             if series is None:
                 return refuse("idempotency_key_does_not_match_the_message")
-            pending = list(
-                OutboundMessage.objects.filter(
-                    approved_message=message,
-                    attempt_series=series,
-                    status__in=(Attempt.SENDING, Attempt.UNKNOWN),
-                ).values_list("pk", flat=True)
-            )
+            # An earlier exchange of this series whose outcome is not known to be a definitive refusal means the message may
+            # have reached the provider: reconcile, never send again. `sending` and `unknown` always; and, while the message
+            # is still active, any attempt `transport.refused_attempt` does not call a refusal (accepted or filed, a 4yz at
+            # the end of data, the body or no recorded phase, a permanent rejection): rows this handler no longer writes but
+            # an older image may have (dy7.9.15).
+            pending = [
+                pk
+                for pk, status, phase, accepted, filing in OutboundMessage.objects.filter(
+                    approved_message=message, attempt_series=series
+                ).values_list(
+                    "pk",
+                    "status",
+                    "protocol_phase_reached",
+                    "server_accepted_at",
+                    "filed_copy_state",
+                )
+                if status in (Attempt.SENDING, Attempt.UNKNOWN)
+                or (
+                    message.disposition == Disposition.ACTIVE
+                    and not transport.refused_attempt(
+                        status, phase, accepted=accepted is not None, filing=filing
+                    )
+                )
+            ]
             if pending:
                 return Reconcile(
                     tuple(pending)
@@ -702,7 +735,7 @@ class SendMessage:
             ).exists():
                 # dy7.9.15: this claim retries after a refusal (an earlier exchange of the series that was neither
                 # unknown nor in progress was settled above). Eligibility is rechecked here, under the application lock.
-                stop = _retry_stop(message, application)
+                stop = _retry_stop(message, application, series)
                 if stop is not None:
                     return stop
             if (
@@ -885,6 +918,14 @@ class SendMessage:
                     approved_message=message,
                     pending_action_id=claim.id,
                 )
+            elif decision.item and message is not None:
+                open_item(
+                    decision.item,
+                    str(message.send_ref),
+                    application=message.application,
+                    approved_message=message,
+                    pending_action_id=claim.id,
+                )
 
         ledger.finish(
             claim, self, status=decision.status, error=decision.reason, write=write
@@ -892,9 +933,11 @@ class SendMessage:
 
     def _to_reconcile(self, claim, decision: Reconcile) -> None:
         def write():
-            OutboundMessage.objects.filter(
-                pk__in=decision.attempt_ids, status=Attempt.SENDING
-            ).update(status=Attempt.UNKNOWN)
+            OutboundMessage.objects.filter(pk__in=decision.attempt_ids).exclude(
+                status=Attempt.UNKNOWN
+            ).update(
+                status=Attempt.UNKNOWN
+            )  # a legacy row that is not a refusal is an unknown outcome too
             message = self._message(claim)
             event(
                 message.application,
