@@ -709,8 +709,9 @@ cycle's 135 seconds; one after the other they would take 168) runs `manage.py ca
 `capture_agreements_password`; workflow migration 0016 grants it exactly the columns its projection reads and fails if the
 role is missing). Those columns DO include personal data, read for digesting and matching only and never emitted, logged
 or put in an error (a capture carries digests and counts): each instance's recipient `name` and `email`, an address change's
-`new_address` and the case's `email_key`. It also reads the imported first-generation record's `v1_id` (for a record of no
-case only: the legacy envelope id, to place the record by the listing) and the agreement type's `gate`. It never reads a
+`new_address` and the case's `email_key`. It also reads the imported first-generation record's `v1_id` (the query reads it for a
+record of no case only: that restriction is enforced in the query, not by the grant, which is column-level and covers every
+record; the value is the legacy envelope id, used to place the record by the listing) and the agreement type's `gate`. It never reads a
 record's `data`, a provider key, a document, a signing token or a custody record. It writes only
 `/srv/catalyst/onboarding-capture/agreements/{pins,captures}` and holds the agreement service's own state nowhere: instruments,
 envelopes and signatures come from the application's intent rows joined to the supplier's listing, and the provider's state
@@ -724,7 +725,9 @@ countersign, the release and the first credentials stay held; only the first NDA
 unknown outcome, a declined, expired, cancelled or replaced agreement, a recipient mismatch, historical records it cannot see
 (a member-on-file record, or an imported first-generation record of the person in any of `agreement`,
 `legacy_agreement_import`, `ua_details_capture` or `signing_history`, and a record of no case that the listing cannot place
-by its envelope), an ended stage, a wrong template and `custody_unproven`).
+by its envelope), an ended stage, a wrong template and `custody_unproven`). The pass's JSON line carries
+`"counts": {"unplaceable_unattached_records": N}` while any imported record of no case cannot be placed (a code and an integer,
+no identifier): while N is above zero every subject is held, a hold-all that an operator reads as a counted reason.
 It reads one supplier document in `/srv/catalyst/onboarding-capture/agreements/inputs`: `envelope_listing.json`, the agreement
 service's complete envelope listing as digests (at most 8 MiB, newer than 180 seconds, with the address canary and the account's
 `tenant`). Its configuration is `/etc/catalyst/onboarding-source/agreements-capture.json`
@@ -749,7 +752,7 @@ incomplete listing, a document over 8 MiB or a read that does not finish in 6 se
 failing supplier is named in the cycle's output while the producer refuses the stale listing and the agreements publisher
 holds. There is deliberately no timer of its own (one scheduler, the cycle's). After a refused token it backs off as the Sent
 supplier does. `app-health-report.sh` reports its unit as `onboarding.supply_agreements_failed` or `_stale` when source
-monitoring is on. The owner supplies the supplier identity, the read token, the `capture_agreements_password` login and the
+monitoring is on. The owner supplies the supplier identity, the agreement-service token, the `capture_agreements_password` login and the
 configuration keys above: see docs 141 step 8a. The token's scope is unverified (whether the agreement service can issue a token
 that reads and cannot write is not known for the installed version): the code, not the token, keeps the supplier to GET.
 Commissioning gate, before the supplier or the producer is enabled: canary the token's scope (record what a write attempt is

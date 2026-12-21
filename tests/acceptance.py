@@ -3340,6 +3340,7 @@ P6_SUPPORTING = {
         "test_agreements_capture::test_dy796_custody_unproven_holds_a_completed_nda_whatever_the_applications_custody_says_through_publish_and_assemble",
         "test_agreements_capture::test_dy796_an_imported_first_generation_record_in_any_agreement_history_table_holds_the_first_nda",
         "test_agreements_capture::test_dy796_an_imported_record_of_no_case_is_placed_by_its_envelope_in_the_listing_or_holds",
+        "test_agreements_capture::test_dy796_the_pass_output_counts_the_unplaceable_unattached_records_and_no_identifier",
         "test_agreements_capture::test_dy796_more_unattached_history_records_than_the_bound_refuse_the_request",
         "test_agreements_capture::test_dy796_more_instances_than_the_bound_refuse_the_request",
         "test_agreements_capture::test_dy796_a_pin_never_outlives_the_listing_it_rests_on",

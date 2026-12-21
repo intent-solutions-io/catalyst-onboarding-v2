@@ -1676,6 +1676,36 @@ def test_dy796_an_imported_record_of_no_case_is_placed_by_its_envelope_in_the_li
         assert not any(clear_ask(cap, asked, entries).values())
 
 
+def test_dy796_the_pass_output_counts_the_unplaceable_unattached_records_and_no_identifier(
+    committed,
+):
+    """A standing hold-all is a counted reason in the pass's own output: the number of imported records of no case that the
+    listing cannot place, as a code and an integer. A record the listing places (another person's envelope) is not counted,
+    and the output names no envelope, address or case."""
+    cap = committed
+    cap.write_batch(ask(cap, sources.VERIFY))
+    cap.write_listing()
+    assert "counts" not in cap.run()  # nothing to report
+    other = {
+        **other_entry("someone@example.test"),
+        "envelope": receipts.digest("env-placed"),
+    }
+    imported(cap, "ua_details_capture", v1_id="env-placed", attached=False)
+    cap.write_listing([other])
+    assert "counts" not in cap.run()  # placed as another person's
+    imported(cap, "ua_details_capture", v1_id="env-missing", attached=False)
+    imported(cap, "signing_history", v1_id="history-1", attached=False)
+    cap.write_listing([other])
+    result = cap.run()
+    assert result["counts"] == {"unplaceable_unattached_records": 2}
+    assert result["captured"] == 1  # the capture is made and held, not refused
+    assert reasons(cap.captured()[1]["streams"]) == ["historical"]
+    dump = json.dumps(result)
+    assert not any(
+        v in dump for v in ("env-", "history-1", cap.address, cap.request["case"])
+    )
+
+
 def test_dy796_more_unattached_history_records_than_the_bound_refuse_the_request(
     committed, monkeypatch
 ):

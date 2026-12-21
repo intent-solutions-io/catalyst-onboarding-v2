@@ -478,7 +478,40 @@ class AgreementsDeriver:
         state["fence_until"] = config["single_writer_until"]
         state["until"] = min(state["until"], config["single_writer_until"])
         state["required"] = dict(config["required_versions"])
+        try:
+            with transaction.atomic():
+                state["unplaceable"] = self._unplaceable(state)
+        except DatabaseError:
+            state["unplaceable"] = (
+                None  # the requests meet the same fault and refuse on their own
+            )
         return state
+
+    @staticmethod
+    def report(state):
+        """Counts for the pass's output: how many imported first-generation agreement records of no case the listing cannot
+        place (a code and an integer, no identifier). While it is above zero every subject is held (a hold-all)."""
+        count = state.get("unplaceable")
+        return {"unplaceable_unattached_records": count} if count else {}
+
+    @staticmethod
+    def _unplaceable(state):
+        """The unattached records no listed envelope places: a record of a table that names no envelope, and an
+        `ua_details_capture` record whose envelope the listing does not hold. At least the bound when it is exceeded."""
+        unplaced = ImportedRecord.objects.filter(
+            application__isnull=True, v1_table__in=HISTORY_TABLES
+        )
+        count = unplaced.exclude(v1_table=PLACEABLE).count()
+        envelopes = list(
+            unplaced.filter(v1_table=PLACEABLE).values_list("v1_id", flat=True)[
+                : MAX_UNATTACHED + 1
+            ]
+        )
+        return count + sum(
+            1
+            for envelope in envelopes
+            if not envelope or not state["by_envelope"].get(receipts.digest(envelope))
+        )
 
     def derive(self, state, request, now):
         try:

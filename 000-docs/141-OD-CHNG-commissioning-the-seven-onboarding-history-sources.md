@@ -428,10 +428,22 @@ any copy under the corporate retention and privacy rules (no copy into evidence,
 
 **Further commissioning gates (each recorded before the supplier or the producer is enabled).**
 
-- **Tenant coverage:** a known first-generation envelope and a known v2 envelope, both chosen by the owner, appear in the
-  listing the supplier wrote (by digest). An account that does not cover the first-generation envelopes holds every person while
-  any imported first-generation record of no case exists; that is correct, and it is cleared by covering the account, never by
-  weakening the producer.
+- **Legacy coverage (a gate: before the agreements source is enabled).** A read-only canary must show that the envelope
+  listing contains the envelopes of the **unattached imported records** (the imported first-generation user-agreement records
+  of no case, `ua_details_capture` rows with no application). Read-only production evidence (2026-12-21): 27 unattached
+  `ua_details_capture` records; all 27 ids have the same id format as native v2 envelopes; none is bound to a legacy token and
+  none is a v2 instance. If **any** of them cannot be placed by the listing, every subject is held: that is a **hold-all, not
+  a pass**, and the pass's JSON line says so as `"counts": {"unplaceable_unattached_records": N}` (a code and an integer, no
+  identifier); enabling the source with N above zero publishes nothing for anyone. The canary is a live provider read, made
+  only under the commissioning authorization for this step, and its result (the count, never an id) is recorded. Also record a
+  known first-generation envelope and a known v2 envelope, both chosen by the owner, appearing in the listing (by digest). The
+  hold-all is cleared by covering the account, never by weakening the producer.
+- **Address-coverage limit (recorded, not fixed here).** A record of no case keeps no personal column, so it is placed only by
+  its envelope's recipients in the listing. A person whose first-generation envelope used a different address from the one
+  they apply with is placed as another person's, and their history is not seen by this producer.
+- **The gate column is migration-only trust.** The producer reads `agreements_agreementtype.gate` and holds
+  `custody_unproven` for any value other than `signing`. Only the migration owner can change that column (the application
+  role cannot update it), so the hold rests on that trust; there is no independent check that the value is the owner's.
 - **List shape:** verify the real `GET /envelope` list shape (page keys, status and recipient vocabulary, the count) against the
   installed agreement-service version. The supplier refuses a page it does not recognise, so a shape it was not written for shows
   as a refused listing, never an empty one.
