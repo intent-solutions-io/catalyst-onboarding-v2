@@ -33,7 +33,7 @@ exact revision), **Inferred**, **Estimated**, **Unverified**, **Blocked**, **Def
   defect before merge: a path that could resend after an earlier non-refusal attempt, and a held message that staff
   could not act on.
 - **Part B: implemented, reviewed and fixed; integrated by the PR that carries this report.** PR #361 adds the agreements capture producer and a GET-only Documenso listing supplier under
-  its own identity. Independent review found two HIGH false-positive paths, both fixed before merge:
+  its own identity. Independent review found two HIGH false-positive paths before merge. The custody path is fixed and the reviewer judged the fix sound. The imported-coverage path is fixed in code, but the placement of unattached legacy records is proven only by the commissioning canary:
   - custody was decided by the application's own column;
   - imported-agreement coverage was incomplete.
 - **Nothing in this milestone is deployed or commissioned.** Production still serves `e53b4e3`. Migrations
@@ -142,7 +142,7 @@ abstraction.
 | Envelope status, per-recipient signing, distribution, completion | Supplier listing (Documenso, GET-only, own token) | Independent of the application; a disagreement with the application holds (`status_conflict`) |
 | Tenant | Configuration digest, anchored by reading each approved template | Proves the token sees the approved templates. Full-account coverage is proved only by the commissioning canary (Unverified) |
 | Custody | Not produced (Deferred, `dy7.9.20`) | Completed instruments needing custody hold. The application's custody column is never read |
-| Imported or legacy history | `firstgen_importedrecord` (`application_id`, `v1_table`, `v1_id`; never `data`) | Holds; an unattached record is placed by its envelope in the listing, and an unplaceable one holds every subject |
+| Imported or legacy history | `firstgen_importedrecord` (`application_id`, `v1_table`, `v1_id`; never `data`) | Holds. An unattached record is placed by its envelope in the listing, and an unplaceable one holds every subject. Address-coverage limit: if the v1 envelope used a different address than the one the person applies with, the record is placed as another's and can be missed. A staff address on every envelope over-matches, which is safe |
 | Gate | `agreements_agreementtype.gate` | Trusted because it changes only by migration (model docstring) |
 
 Production evidence (Observed, counts and shapes only):
@@ -172,7 +172,7 @@ inbox placement. The three applicants whose one-time links expired unopened on 2
 
 | Reviewer | Round 1 | Round 2 | Final |
 |---|---|---|---|
-| Documents (primary) | HIGH custody via the application column; HIGH imported-coverage gap; MEDIUM test-only gate, tenant asserted, list shape unverified; LOW scale, versions | HIGH fixes sound; asked for legacy-coverage evidence | Re-review of `8eb8649` (legacy-coverage gate, unplaced count); the result is on the PR and bead |
+| Documents (primary) | HIGH custody via the application column; HIGH imported-coverage gap; MEDIUM test-only gate, tenant asserted, list shape unverified; LOW scale, versions | Custody fix sound; placement of unattached records sound in direction but unproven pending the canary; the hold-all outcome needs an owner decision | Re-review of `8eb8649` (legacy-coverage gate, unplaced count); the result is on the PR and bead |
 | Security and privacy | MEDIUM README grant wording, token naming, egress, personal-data label; LOW rollback, step 9 | APPROVE, with two wording lows (fixed) | APPROVE |
 | Independent QA | GAPS: test-gated clears, savepoint, pin expiry, unattributed holds, a root skip | PASS on gaps 1–5 | PASS |
 
@@ -448,6 +448,7 @@ No commissioning or operational-acceptance bead was closed on a merge.
 4. **The next release:** the go plus a single-use restore-drill exception, carrying `0014`–`0016` and the retry
    behaviour change.
 5. **Commissioning-time live reads** of the provider listing for the canaries.
+6. **If the legacy-coverage canary fails:** accept hold-all for the agreements source (every subject held until coverage is fixed), or approve a narrower rule. Ignoring unplaceable records would break the owner's "absence is not proof" rule, so it is not offered.
 
 ## 24. Recommended next milestone
 
