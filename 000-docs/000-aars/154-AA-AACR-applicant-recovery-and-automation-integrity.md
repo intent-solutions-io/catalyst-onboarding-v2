@@ -235,6 +235,21 @@ Created `catalyst-v2-bbl.24`. Keep unanswered work on `bbl.18.4`, delivery on `b
 closure. Preserve the inactive custody branch at `e12315b`. Resume `dy7.9.20`, then `dy7.9.21`,
 only after audit and further owner direction. The milestone remains incomplete.
 
+### Candidate correction and operational follow-up
+
+At 19:04 UTC both missing-proof cases and the activation block persisted. Both closure queries
+remained empty. The last observed coordinator sweep began at 18:58 UTC. Three apparent legal
+flags involved technical or employment terminology. Keep the authorized review requirement.
+
+The first [full run](https://github.com/intent-solutions-io/catalyst-onboarding-v2/actions/runs/50873478714)
+on [PR 362](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/362) at `6457d07`
+ended at 19:11 UTC with 5,818 passes and one failure. Image scan, CodeQL and documentation passed.
+The transaction marker privacy test caught direct access from credential processing. The correction
+uses the existing model comparison `recorded_atomically_with` without changing the privacy test.
+At 19:12 UTC the focused PostgreSQL run started. All three cases passed in 76.97 seconds including
+both staff and delegated replacement paths. Ruff lint and formatting passed. The new revision
+requires a fresh full hosted run and independent review. See the PR and shared Bead for results.
+
 ## PR handoff
 
 Business acceptance: Detect missing address proofs and bind a proven replacement only at activation. Live recovery remains open.

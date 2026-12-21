@@ -330,17 +330,18 @@ def _staff_reopened_cancelled_link(request, series):
         reason_code=ITEM_SETUP,
         dedupe_key=f"provisioning:{request.public_id}",
     ).values_list("public_id", flat=True)
-    resolutions = list(
-        events.filter(
+    resolutions = [
+        event.data.get("item")
+        for event in events.filter(
             kind="staff_item_resolved",
             data__reason=ITEM_SETUP,
             data__resolution="reissued",
             actor_type="staff",
             actor_ref=opened.actor_ref,
-            created_txid=opened.created_txid,
-        ).values_list("data__item", flat=True)[:2]
-    )
-    return len(resolutions) == 1 and resolutions[0] in {str(item) for item in items}
+        )
+        if opened.recorded_atomically_with(event)
+    ]
+    return len(resolutions) == 1 and resolutions[0] in [str(item) for item in items]
 
 
 def _replacement_receipts(request, setup, rows, events):
