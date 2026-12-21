@@ -1,0 +1,24 @@
+[Unit]
+Description=Catalyst onboarding source supplier %i
+
+[Service]
+Type=oneshot
+# dy7.9.13: a supplier is the third identity of a source's capture (docs 141 section 2: `inputs_uid`), neither the
+# producer's nor the publisher's: it owns the producer's `inputs` directory and writes the one document in it, so a producer
+# can read an input and never write one, and a supplier can mislead a producer but can never write a pin or a capture.
+# The Sent-folder supplier holds the service mailbox's credential and no database login; the producer never holds either.
+User=catalyst-supply-%i
+Group=catalyst-capture-%i
+WorkingDirectory=/opt/catalyst/onboarding-source
+ExecStart=/usr/local/libexec/catalyst/onboarding-supply-role %i
+Environment=PYTHONDONTWRITEBYTECODE=1
+UMask=0027
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+# The supplier runs concurrently with discovery (onboarding-source-cycle starts it first and waits for it before any
+# producer), so it takes the 12-second slot discovery already has and the cycle's 135 seconds still hold: 12 + 20 + 7 x 12 + 12
+# = 128. Its own pass bounds itself at 6 seconds (workflow.onboarding_sent_supplier.PASS_DEADLINE), so with one more network wait of 5 it stays inside this.
+TimeoutStartSec=12s
+# Each supplier's drop-in supplies its credential, its one writable directory and its sandbox.

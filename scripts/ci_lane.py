@@ -91,6 +91,8 @@ REVIEWED_READERS = {
     "documentation allow-list, so a change to them always takes the full lane",
     "tests/test_source_cycle.py": "reads deploy/production/README.md and unit files, which are outside the documentation "
     "allow-list, so a change to them always takes the full lane",
+    "tests/test_sent_supplier.py": "reads deploy/production/README.md and unit files, which are outside the documentation "
+    "allow-list, so a change to them always takes the full lane",
     "scripts/ci_lane.py": "this classifier",
     "scripts/ci_shadow.py": "read-only research observer; no test or workflow runs it on the tree",
     "scripts/check_engineering_closure.py": "operator tool; tested by scripts/test_fast_checks.py in the docs job",

@@ -54,6 +54,18 @@ case "${CATALYST_MONITOR_ONBOARDING_SOURCES:-0}" in
         extra+=("onboarding.${role}_stale")
       fi
     done
+    # The correspondence supplier (dy7.9.13) runs in every cycle; a refusal, a cool-down or a missing unit is as visible as
+    # a failed source role, and so is a listing nothing has refreshed in 180 seconds.
+    unit=catalyst-onboarding-supply@correspondence.service
+    loaded=$(systemctl show "$unit" --property LoadState --value) || exit 2
+    result=$(systemctl show "$unit" --property Result --value) || exit 2
+    ended=$(systemctl show "$unit" --property ExecMainExitTimestampMonotonic --value) || exit 2
+    uptime=$(cut -d. -f1 /proc/uptime) || exit 2
+    if [[ $loaded != loaded || $result != success || ! $ended =~ ^[0-9]+$ ]]; then
+      extra+=(onboarding.supply_correspondence_failed)
+    elif (( ended == 0 || uptime - ended / 1000000 > 180 )); then
+      extra+=(onboarding.supply_correspondence_stale)
+    fi
     ;;
   *) exit 2 ;;
 esac

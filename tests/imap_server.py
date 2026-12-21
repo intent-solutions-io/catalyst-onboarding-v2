@@ -2,7 +2,8 @@
 in-process: implicit TLS with run-time test certificates (tests/tls_certs.py), or plaintext only to prove the
 client refuses it. It implements the small IMAP4rev1 subset the collector uses: CAPABILITY, LOGIN, EXAMINE and
 SELECT (with UIDVALIDITY and UIDNEXT), UID SEARCH (UID ranges and a Message-ID header search), UID FETCH
-(RFC822.SIZE, INTERNALDATE, BODY.PEEK[], BODY.PEEK[HEADER]), UID STORE +FLAGS (\\Deleted), UID EXPUNGE (asa),
+(RFC822.SIZE, INTERNALDATE, BODY.PEEK[], BODY.PEEK[HEADER], and for the Sent listing's supplier, dy7.9.13, INTERNALDATE
+with BODY.PEEK[HEADER.FIELDS (...)] over a UID set), UID STORE +FLAGS (\\Deleted), UID EXPUNGE (asa),
 APPEND, NOOP, LOGOUT.
 
 Mailbox state is a dict of folders, each with a UIDVALIDITY, a UIDNEXT and its messages, so tests can add
@@ -15,11 +16,39 @@ import re
 import socketserver
 import ssl
 import threading
+import time
 from datetime import datetime
 
 # serve_forever checks for shutdown every poll_interval (0.5 s by default), and stop() waits for it: a
 # short interval keeps each test's teardown from waiting up to half a second per server (bead catalyst-v2-egz).
 POLL = 0.02
+
+
+def uid_set(text):
+    """The UIDs an IMAP sequence set names: `5`, `1,3` and `4:9` (a single UID is what every earlier caller sent)."""
+    found = set()
+    for part in text.split(","):
+        first, _, last = part.partition(":")
+        if first.isdigit():
+            found.update(range(int(first), int(last or first) + 1))
+    return found
+
+
+def header_fields(data, wanted):
+    """The named header fields of a message, in their order, with their folded continuation lines (RFC 9051
+    BODY[HEADER.FIELDS]); a message with none of them yields nothing."""
+    block = data.split(b"\r\n\r\n", 1)[0]
+    kept, current = [], False
+    for line in block.split(b"\r\n"):
+        if line[:1] in (b" ", b"\t"):
+            if current:
+                kept.append(line)
+            continue
+        name = line.split(b":", 1)[0].decode(errors="replace").upper()
+        current = name in wanted
+        if current:
+            kept.append(line)
+    return b"".join(line + b"\r\n" for line in kept)
 
 
 class Folder:
@@ -46,6 +75,13 @@ class ScriptedIMAP:
         self.commands = []
         self.fetches = []  # (uid, requested items, body bytes returned): the client/server boundary for TEST-P2-15
         self.logins = 0
+        # dy7.9.13: faults a test scripts. `fetch_omit`: UIDs a FETCH never returns (a short answer); `search_empty`: every
+        # SEARCH answers with no UID; `after_fetch`: called (with this server) once each FETCH has been answered, e.g. to
+        # deliver a mail while a listing is being read; `fetch_delay`: seconds each FETCH is slow to answer.
+        self.fetch_omit = set()
+        self.search_empty = False
+        self.after_fetch = None
+        self.fetch_delay = 0.0
         self._lock = threading.Lock()
         outer = self
 
@@ -162,6 +198,8 @@ class ScriptedIMAP:
                             for u, data, _ in folder.messages
                             if needle in data.lower()
                         ]
+                    if outer.search_empty:
+                        uids = []
                     self.send(
                         ("* SEARCH " + " ".join(str(u) for u in uids)).strip().encode()
                     )
@@ -169,14 +207,31 @@ class ScriptedIMAP:
                 elif verb == "UID FETCH":
                     folder = outer.folders[self.selected]
                     uid_text, _, items = args.partition(" ")
+                    asked = uid_set(uid_text) - outer.fetch_omit
+                    if outer.fetch_delay:
+                        time.sleep(outer.fetch_delay)
                     found = [
                         (i + 1, u, d, date)
                         for i, (u, d, date) in enumerate(folder.messages)
-                        if str(u) == uid_text
+                        if u in asked
                     ]
                     for seq, uid, data, date in found:
                         upper = items.upper()
-                        if "BODY.PEEK[]" in upper:
+                        if "BODY.PEEK[HEADER.FIELDS" in upper:
+                            # dy7.9.13: the Sent listing's supplier: the internal date and only the named header fields.
+                            wanted = (
+                                re.search(r"HEADER\.FIELDS \(([^)]*)\)", upper)
+                                .group(1)
+                                .split()
+                            )
+                            head = header_fields(data, wanted) + b"\r\n"
+                            self.wfile.write(
+                                f"* {seq} FETCH (UID {uid} INTERNALDATE {date} BODY[HEADER.FIELDS ({' '.join(wanted)})] {{{len(head)}}}\r\n".encode()
+                                + head
+                                + b")\r\n"
+                            )
+                            returned = len(head)
+                        elif "BODY.PEEK[]" in upper:
                             self.wfile.write(
                                 f"* {seq} FETCH (UID {uid} BODY[] {{{len(data)}}}\r\n".encode()
                                 + data
@@ -199,6 +254,8 @@ class ScriptedIMAP:
                         with outer._lock:
                             outer.fetches.append((uid, upper.strip(), returned))
                     self.ok(tag)
+                    if outer.after_fetch is not None:
+                        outer.after_fetch(outer)
                 elif verb == "APPEND":
                     match = re.match(r'"?([^"\s]+)"?.*\{(\d+)\}$', args)
                     if not match or match.group(1) not in outer.folders:

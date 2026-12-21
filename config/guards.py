@@ -173,10 +173,11 @@ def is_loopback_literal(host: str) -> bool:
 # admitted in code (9kg.31.11); starting it on the host stays the owner's go (029 section 13).
 LIVE_ENVIRONMENTS = frozenset({"production"})
 # The process kinds (config.runtime, declared in code) that may reach the production mail host, per purpose: web and
-# worker send and read; the owner-run `reconcile` kind (the post-restore step, RD-1) reads the Sent folder only.
+# worker send and read; the owner-run `reconcile` kind (the post-restore step, RD-1) and the Sent listing's own supplier
+# (`supply_correspondence`, dy7.9.13; config.runtime.SUPPLY_KINDS) read the Sent folder only, and neither sends.
 MAIL_KINDS = {
     "smtp": frozenset({"web", "worker"}),
-    "imap": frozenset({"web", "worker", "reconcile"}),
+    "imap": frozenset({"web", "worker", "reconcile", "supply_correspondence"}),
 }
 ANY_KIND = "*"  # the start-up configuration check: the host is listed; the kind is checked at use time
 SENT_FOLDER_SOURCE = "correspondence.sent_reader.SentFolderSource"

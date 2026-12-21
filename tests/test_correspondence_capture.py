@@ -4175,7 +4175,11 @@ def test_dy797_the_cycle_waits_for_both_producers_before_any_publisher_and_names
         c: calls.index(f"end catalyst-onboarding-capture@{c}.service")
         for c in ("identity", "correspondence")
     }
-    assert calls[0] == "begin catalyst-onboarding-source@discover.service"
+    # Discovery is the first unit of the cycle; the Sent-listing supplier (dy7.9.13) is started beside it, so which of the two
+    # logs first is not ordered (tests/test_sent_supplier.py pins the supplier's own place).
+    assert [c for c in calls if "catalyst-onboarding-supply@" not in c][0] == (
+        "begin catalyst-onboarding-source@discover.service"
+    )
     assert max(started.values()) < min(
         ended.values()
     )  # started together, not one after the other

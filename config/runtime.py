@@ -22,7 +22,12 @@ CAPTURE_KINDS = frozenset({"capture_identity", "capture_correspondence"})
 ENFORCED_KINDS = frozenset({"web", "worker", "source"}) | CAPTURE_KINDS
 # `reconcile` (9kg.49, RD-1): the owner-run post-restore step, declared in code by its command; it may read the
 # mailbox's Sent folder and nothing else of the mail host, and is never role-enforced (it connects as the owner).
-KINDS = ENFORCED_KINDS | {"management", "reconcile"}
+# `supply_correspondence` (dy7.9.13): the supplier of the correspondence source's Sent-folder listing
+# (workflow.onboarding_sent_supplier). It holds a mailbox credential and no database login and opens no database
+# connection, so there is no role to enforce; like `reconcile` it may read the Sent folder only, and the kind is declared in
+# code by its entry point so the mail host's allow-list (config.guards.MAIL_KINDS) judges it by what it is.
+SUPPLY_KINDS = frozenset({"supply_correspondence"})
+KINDS = ENFORCED_KINDS | SUPPLY_KINDS | {"management", "reconcile"}
 
 _declared = {"kind": "management"}
 
