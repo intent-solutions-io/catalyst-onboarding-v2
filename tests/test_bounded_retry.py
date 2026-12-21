@@ -614,6 +614,91 @@ def test_dy7915_a_retry_that_waits_too_long_on_a_withdrawal_is_held_with_one_sta
     assert ready.server.connections == 1
 
 
+def _held_for_the_wait(ready, settings, monkeypatch, state="sent"):
+    """A question refused once, then held after waiting more than a day on an open withdrawal request."""
+    no_blind_retry(monkeypatch)
+    slow_ladder(settings)
+    ready.use(ScriptedSMTP({"rcpt": [450, 250]}))
+    awaiting_answers(ready)
+    _, message = ask(ready)
+    run_worker()
+    request = withdrawal(application=ready.app, state=state)
+    monkeypatch.setattr(outbound, "timezone", _Clock(timedelta(hours=25)))
+    due_now(message)
+    run_worker()
+    assert (only_action(message).status, only_action(message).last_error) == (
+        "held",
+        "withdrawal_wait_exceeded",
+    )
+    assert ready.server.connections == 1 and ready.server.messages == []
+    return message, request
+
+
+def _send_actions(message):
+    return list(
+        PendingAction.objects.filter(
+            kind__in=("send_message", "send_staff_message"),
+            input_ref=str(message.send_ref),
+        ).order_by("id")
+    )
+
+
+def test_dy7915_staff_abandon_a_send_held_for_the_withdrawal_wait(
+    ready, settings, monkeypatch
+):
+    message, _ = _held_for_the_wait(ready, settings, monkeypatch)
+    staff_actions.decide_uncertain_send(message.pk, ready.decider, "abandon")
+    message.refresh_from_db()
+    assert message.disposition == "operator_abandoned"
+    assert [(i.reason_code, i.status) for i in items(message)] == [
+        ("send_withdrawal_wait_exceeded", "resolved")
+    ]
+    assert [a.status for a in _send_actions(message)] == ["cancelled"]
+    run_worker()
+    assert ready.server.connections == 1 and ready.server.messages == []  # no send
+
+
+def test_dy7915_staff_resend_a_held_send_once_the_withdrawal_is_closed(
+    ready, settings, monkeypatch
+):
+    message, request = _held_for_the_wait(ready, settings, monkeypatch)
+    type(request).objects.filter(pk=request.pk).update(state="expired")
+    staff_actions.decide_uncertain_send(message.pk, ready.decider, "authorize_resend")
+    assert [a.status for a in _send_actions(message)] == ["cancelled", "queued"]
+    run_worker()
+    message.refresh_from_db()
+    assert message.disposition == "accepted_by_server"
+    assert (
+        ready.server.connections == 2 and len(ready.server.messages) == 1
+    )  # exactly one send
+    assert [(i.status) for i in items(message)] == ["resolved"]
+
+
+def test_dy7915_a_resend_authorized_while_the_withdrawal_is_open_is_held_again_never_sent(
+    ready, settings, monkeypatch
+):
+    """The first claim of the resend series has no attempt row; the withdrawal is rechecked all the same."""
+    message, _ = _held_for_the_wait(ready, settings, monkeypatch)
+    staff_actions.decide_uncertain_send(message.pk, ready.decider, "authorize_resend")
+    assert not OutboundMessage.objects.filter(
+        approved_message=message, attempt_series=1
+    ).exists()
+    run_worker()
+    assert ready.server.connections == 1 and ready.server.messages == []  # not sent
+    message.refresh_from_db()
+    assert message.disposition == "active"
+    last = _send_actions(message)[-1]
+    assert (last.status, last.last_error) == ("held", "withdrawal_wait_exceeded")
+    assert sorted(i.status for i in items(message)) == ["open", "resolved"]
+    assert [i.reason_code for i in items(message) if i.status == "open"] == [
+        "send_withdrawal_wait_exceeded"
+    ]
+    # And it is decidable again.
+    staff_actions.decide_uncertain_send(message.pk, ready.decider, "abandon")
+    message.refresh_from_db()
+    assert message.disposition == "operator_abandoned"
+
+
 def test_dy7915_the_withdrawal_wait_is_a_named_setting_with_a_guard():
     code = "from django.conf import settings; print(settings.CATALYST_MAIL_WITHDRAWAL_WAIT_SECONDS)"
     default = support.run(
@@ -713,6 +798,29 @@ def test_dy7915_a_legacy_accepted_or_filed_attempt_of_an_active_message_is_recon
     run_worker()
     assert ready.server.connections == 0
     assert only_action(message).status == "uncertain"
+
+
+def test_dy7915_a_legacy_accepted_row_keeps_its_status_through_the_reconcile(
+    ready, monkeypatch
+):
+    from django.utils import timezone
+
+    no_blind_retry(monkeypatch)
+    ready.use(ScriptedSMTP({}))
+    awaiting_answers(ready)
+    _, message = ask(ready)
+    _legacy_attempt(
+        message, "accepted_by_server", "end", server_accepted_at=timezone.now()
+    )
+    run_worker()
+    assert ready.server.connections == 0 and ready.server.messages == []  # never sent
+    assert attempts(message) == [
+        (1, 0, "accepted_by_server")
+    ]  # the acceptance fact is kept
+    assert only_action(message).status == "uncertain"
+    assert PendingAction.objects.filter(
+        kind="reconcile_send"
+    ).exists()  # and it is still reconciled
 
 
 def test_dy7915_a_legacy_refusal_row_is_still_retried_as_a_refusal(ready, monkeypatch):

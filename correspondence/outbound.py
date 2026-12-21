@@ -468,7 +468,7 @@ def _parse_series(key: str, send_ref) -> int | None:
         return None
 
 
-def _retry_stop(message, application, series=0):
+def _retry_stop(message, application, series=0, *, stage=True):
     """A retry after a refusal is sent only while the case still wants the message (dy7.9.15). Every kind on the ladder
     is rechecked for an open withdrawal request (the capture's suppression rule, one set in `common`): the person asked to
     leave. A question is also rechecked for its stage: only while the case is still `awaiting_answers` is it owed. A moved
@@ -476,7 +476,8 @@ def _retry_stop(message, application, series=0):
     or the case is withdrawn and ends the send as closed), so the send waits in the queue, refunded, as a hard bounce
     does; but after `CATALYST_MAIL_WITHDRAWAL_WAIT_SECONDS` of waiting it is held with one staff item and never sent."""
     if (
-        message.kind == ApprovedMessage.Kind.QUESTION
+        stage
+        and message.kind == ApprovedMessage.Kind.QUESTION
         and application.stage != Stage.AWAITING_ANSWERS
     ):
         return Stop(Status.CANCELLED, "question_stage_moved")
@@ -730,12 +731,17 @@ class SendMessage:
                 )  # 030 Q8: a member recorded on file after the freeze is never declined
             if any(q.status == Question.Status.WITHDRAWN for q in questions):
                 return skip("question_withdrawn")
-            if OutboundMessage.objects.filter(
+            retried = OutboundMessage.objects.filter(
                 approved_message=message, attempt_series=series
-            ).exists():
+            ).exists()
+            if series > 0 or retried:
                 # dy7.9.15: this claim retries after a refusal (an earlier exchange of the series that was neither
-                # unknown nor in progress was settled above). Eligibility is rechecked here, under the application lock.
-                stop = _retry_stop(message, application, series)
+                # unknown nor in progress was settled above), or is the first claim of a series staff authorized again
+                # (`decide_uncertain_send`, which has no attempt row yet and may be authorized while a withdrawal is
+                # open). Eligibility is rechecked here, under the application lock.
+                # The stage is the question's own condition for a retry of it; a series staff authorized again is their decision,
+                # so only the withdrawal is rechecked before its first attempt.
+                stop = _retry_stop(message, application, series, stage=retried)
                 if stop is not None:
                     return stop
             if (
@@ -933,11 +939,11 @@ class SendMessage:
 
     def _to_reconcile(self, claim, decision: Reconcile) -> None:
         def write():
+            # A legacy row that is not a refusal is an unknown outcome too, except an acceptance: that fact is kept as it is
+            # (the reconcile reads it as an attempt to look for, and the message is still never sent again).
             OutboundMessage.objects.filter(pk__in=decision.attempt_ids).exclude(
-                status=Attempt.UNKNOWN
-            ).update(
-                status=Attempt.UNKNOWN
-            )  # a legacy row that is not a refusal is an unknown outcome too
+                status__in=(Attempt.UNKNOWN, Attempt.ACCEPTED_BY_SERVER)
+            ).update(status=Attempt.UNKNOWN)
             message = self._message(claim)
             event(
                 message.application,
@@ -1347,8 +1353,10 @@ class ReconcileSend:
             return
         series = int(parts[2])
         unknown = OutboundMessage.objects.filter(
-            approved_message=message, attempt_series=series, status=Attempt.UNKNOWN
-        )
+            approved_message=message,
+            attempt_series=series,
+            status__in=(Attempt.UNKNOWN, Attempt.ACCEPTED_BY_SERVER),
+        )  # an acceptance of a still active message (a legacy row) is looked for like an unknown outcome
         if message.disposition != Disposition.ACTIVE or not unknown.exists():
 
             def no_unknown_attempt():

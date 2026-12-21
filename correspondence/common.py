@@ -14,6 +14,7 @@ DECIDABLE = (
     "smtp_transport_blocked",
     "send_rejected_permanent",
     "send_refused",
+    "send_withdrawal_wait_exceeded",  # dy7.9.15: a retry held after waiting too long on an open withdrawal
 )
 
 
