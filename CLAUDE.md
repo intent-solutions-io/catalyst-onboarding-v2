@@ -12,6 +12,10 @@ Apply document 009 §§2.4 and 5.7 for exceptional operators, risk-based local c
 
 Numbered remediations from A05 stop at the published candidate by default. Follow [009 §2.3](000-docs/009-DR-STND-developer-workflow-and-quality-contract.md#23-numbered-remediation-pre-merge-acceptance) for exact-revision independent review and explicit owner authorization for that SHA, or for a later owner directive that specifically delegates a bounded intermediate merge. Keep the Bead open through guarded integration and verified main.
 
+Follow [039 §4](000-docs/039-AT-DECR-autonomous-operating-model-and-authority-matrix.md#4-escalation) for business outcomes, accountability and closure.
+Bob handles routine work. The active engineering agent investigates and remedies authorized failures before
+escalating reserved decisions. Report people by obligation and deadline, never queue size as owner workload.
+
 ## Sequential development
 
 The owner requires one authorized initiative, one active implementation branch and one implementation

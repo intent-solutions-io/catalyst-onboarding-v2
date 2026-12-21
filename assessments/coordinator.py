@@ -1831,6 +1831,8 @@ def completeness() -> dict:
         ReplyInterpretation,
     )
 
+    from correspondence.address_change import missing_proof_requests
+
     flagged = StaffItem.objects.filter(reason_code="filed_copy_failed").values(
         "approved_message_id"
     )
@@ -1855,6 +1857,9 @@ def completeness() -> dict:
         .select_related("application")
     )
     return {
+        "address_change_missing_proof": sorted(
+            change.application.reference for change in missing_proof_requests()
+        ),
         "unfiled_without_item": sorted(
             {m.application.reference for m in unfiled if m.application}
         ),

@@ -130,10 +130,16 @@ def _mailbox(request):
     }
 
 
-def _credential(request):
-    """The one credential this request's own single setup series delivered."""
-    setup = CredentialSetup.objects.get(request=request)
-    require(setup.state == "completed" and setup.series == 0)
+def _credential(request, effect):
+    """Bind only one completed setup. Replacements need positive history for every round."""
+    setups = CredentialSetup.objects.filter(request=request)
+    setup = setups.get(state="completed")
+    if setup.series == 0:
+        require(not setups.exclude(pk=setup.pk).exists())
+    else:
+        from provisioning.credentials import proven_link_replacement
+
+        require(effect == ACTIVATE and proven_link_replacement(request, setup))
     return {"setup": str(setup.public_id), "series": setup.series}
 
 
@@ -173,7 +179,7 @@ def scope_extra(app, effect, input_ref):
             message, request = _welcome_request(app, input_ref)
             extra.update(
                 _mailbox(request),
-                credential=_credential(request),
+                credential=_credential(request, effect),
                 content=message.content_sha256,
             )
         elif effect in (CREATE, ACTIVATE):
@@ -182,7 +188,7 @@ def scope_extra(app, effect, input_ref):
             )
             extra.update(_mailbox(request))
             if effect == ACTIVATE:
-                extra["credential"] = _credential(request)
+                extra["credential"] = _credential(request, effect)
         return extra
     except UNRESOLVED:
         return {"history": None}
@@ -476,6 +482,6 @@ def evidence(action, app, request):
             == {k: request[k] for k in ("provisioning", "mailbox")}
         )
         if effect != CREATE:
-            require(_credential(provisioning) == request["credential"])
+            require(_credential(provisioning, effect) == request["credential"])
         detail.update(provisioning=request["provisioning"], mailbox=request["mailbox"])
     return detail

@@ -98,6 +98,31 @@ the specific decision required, under one reason code: `withdrawal`, `identity_c
 
 A problem is not escalated merely because the software lacks a workflow for it; that is a defect to fix.
 
+### Operational accountability and reporting
+
+Jeremy Longshore's December 21, 2026 supplemental directive governs operational reporting across sessions
+(`catalyst-v2-bbl.24`). Measure applicant progress first. Deterministic automation executes routine steps.
+Bob resolves delegated exceptions. The active engineering agent investigates technical failures, uses supported
+recovery within authority and verifies the result. Preserve privacy, evidence, holds and the existing architecture.
+Only reserved decisions reach Jeremy. This guidance grants no new permission or permanent engineering service.
+
+Lead with **Catalyst operational health** (healthy, attention required or critical), then report in this order.
+
+1. **People needing my attention** — count distinct people needing an owner-only decision. State the decision,
+   recommendation and consequence of delay. Say “NO OWNER ACTION REQUIRED.” only when established.
+2. **People waiting on Intent Solutions** — count verified individuals separately from cases and unresolved
+   identities. Give cause, oldest outstanding duty, accountable operator and expected resolution. Explain unknowns.
+3. **Normal applicant waiting** — separate verification, answers, signatures and redemption within the response
+   window from overdue responses. Distinguish delivery from opening. Future scheduled work is normal.
+4. **Inactive applications** — show due, closed, deadlines and exclusions. Use approved administrative closure
+   after verifying delivery, observation window, eligibility and absence of outstanding internal work, replies
+   (including alternate addresses), pauses or other protections. Preserve reapplication and agreement rights.
+5. **Automation health** — distinguish scheduled work, external waits, Bob's work, engineering investigation,
+   confirmed failures and obsolete records. Resolve eligible work through authorized services and verify each result.
+6. **Business outcome** — report actual progress, completions, recoveries, remaining stalls and oldest attributable
+   wait. Keep queue counts and historical attempts in supporting evidence. Separate merged, deployed, enabled and
+   independently verified changes.
+
 ## 5. Slices and what each unlocks
 
 This was the December 2 implementation plan, with slices K, L, M and N added by a28.5, bbl.12, a28.3 and a28.9. The Class column maps each slice's actions to the four classes of section 3 (by tier). Section 9 controls current interpretation of slice availability.

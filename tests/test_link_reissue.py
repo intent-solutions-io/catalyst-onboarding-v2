@@ -269,6 +269,11 @@ def test_bbl145_the_owner_command_reissues_an_unopened_link_dry_run_first_and_a_
     assert reveal_post(token).status_code == 404
     page = reveal_post(new_token)
     assert new_password in page.content.decode()
+    from workflow.onboarding_continuation import ACTIVATE, scope_extra
+
+    scope = scope_extra(app, ACTIVATE, str(request.public_id))
+    assert scope["credential"] == {"setup": str(newest(request).public_id), "series": 1}
+    assert credentials.delivery_history_problem(app)
     run_worker()
     assert Application.objects.get(pk=app.pk).stage == "active"
 
@@ -1485,3 +1490,117 @@ def test_9kg125_bob_stops_at_the_bound_once_delivered_rounds_reach_it(
         }
     assert reissue_by_owner(request) == "series_limit_reached"
     assert request.setups.count() == 2 and open_items(app).count() == 1
+
+
+@pytest.mark.parametrize("staff_opened", [False, True])
+def test_bbl145_activation_binds_only_the_proven_replacement(
+    link, runtime_agent, monkeypatch, settings, staff_opened
+):
+    from workflow.onboarding_continuation import ACTIVATE, scope_extra
+
+    app, request = cancelled_for_no_template(link, monkeypatch)
+    link_template(link)
+    bob_settings(settings, ("provisioning_link_reissue",))
+    if staff_opened:
+        credentials.reissue(request.pk, link.op1, "Template is now approved")
+    else:
+        assert dict(standing_backfill.sweep()) == {
+            "provisioning_link_reissue:reissued": 1
+        }
+    run_worker()
+    sweep_expiry(newest(request))
+    assert dict(standing_backfill.sweep()) == {"provisioning_link_reissue:reissued": 1}
+    run_worker()
+    token = LINK_URL.search(mail.outbox[-1].body).group(1)
+    ref = str(request.public_id)
+    assert scope_extra(app, ACTIVATE, ref)["history"] is None
+    assert reveal_post(token).status_code == 200
+    assert scope_extra(app, ACTIVATE, ref)["credential"] == {
+        "setup": str(newest(request).public_id),
+        "series": 2,
+    }
+    from workflow.onboarding_continuation import WELCOME, _credential
+
+    with pytest.raises(ValueError):
+        _credential(request, WELCOME)
+    from provisioning import credential_history as history
+
+    rows = sorted(credentials._setup_rows(app), key=lambda row: row["series"])
+    events = list(
+        app.events.filter(
+            kind__in=(*history.KINDS, "provisioning_password_revealed")
+        ).values_list("kind", "data", "actor_type", "actor_ref")
+    )
+    current = newest(request)
+    assert credentials._replacement_receipts(request, current, rows, events)
+    for index, (kind, data, actor_type, actor) in enumerate(events):
+        remaining = events[:index] + events[index + 1 :]
+        assert not credentials._replacement_receipts(request, current, rows, remaining)
+        for invalid in (
+            (kind, {**data, "series": 99}, actor_type, actor),
+            (kind, {**data, "request": "other"}, actor_type, actor),
+        ):
+            assert not credentials._replacement_receipts(
+                request, current, rows, [*remaining, invalid]
+            )
+        if kind == history.REISSUED:
+            for invalid in (
+                (kind, data, actor_type, "unrecognized"),
+                (
+                    kind,
+                    {**data, "approval_ref": "not valid"},
+                    "system",
+                    history.LINK_REISSUE_ACTOR,
+                ),
+            ):
+                assert not credentials._replacement_receipts(
+                    request, current, rows, [*remaining, invalid]
+                )
+    for overrides in (
+        {"revealed": True},
+        {"state": "superseded"},
+        {"state": "invitation_uncertain"},
+    ):
+        changed = [rows[0], {**rows[1], **overrides}, rows[2]]
+        assert not credentials._replacement_receipts(request, current, changed, events)
+    if staff_opened:
+        from django.db import transaction
+
+        assert credentials._staff_reopened_cancelled_link(request, 0)
+        with transaction.atomic():
+            core.record(
+                app,
+                "provisioning_setup_opened",
+                {"request": ref, "series": 1, "mode": "one_time_link"},
+                "user:42",
+            )
+            assert not credentials._staff_reopened_cancelled_link(request, 0)
+            transaction.set_rollback(True)
+        with transaction.atomic():
+            core.record(
+                app,
+                "provisioning_setup_opened",
+                {"request": ref, "series": 9, "mode": "one_time_link"},
+                "user:42",
+            )
+            core.record(
+                app,
+                "staff_item_resolved",
+                {
+                    "reason": credentials.ITEM_SETUP,
+                    "resolution": "reissued",
+                    "item": "other",
+                },
+                "user:42",
+                actor_type="staff",
+            )
+            assert not credentials._staff_reopened_cancelled_link(request, 8)
+            transaction.set_rollback(True)
+    # A second recorded delivery cannot be explained away by the replacement.
+    core.record(
+        app,
+        "provisioning_welcome_password_sent",
+        {"request": ref, "series": 2, "delivery": "link", "armed": True},
+        "synthetic",
+    )
+    assert scope_extra(app, ACTIVATE, ref)["history"] is None

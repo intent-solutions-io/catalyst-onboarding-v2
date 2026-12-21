@@ -7,9 +7,18 @@ tables) is in git history at `579255f`.
 | Field | Value |
 |---|---|
 | Document | `006-LS-STAT-status` |
-| Last verified | 2026-12-20T19:10Z (`catalyst_health` and named settings in the running worker, read-only counts, repository state) |
+| Earlier snapshot | 2026-12-20T19:10Z (`catalyst_health` and named settings in the running worker, read-only counts, repository state) |
 | Classification | Public; aggregate counts only |
-| Latest milestone AAR | [153](000-aars/153-AA-AACR-december-21-milestone-1-correspondence-retry-and-agreements-history-capture.md) (earlier: [152](000-aars/152-AA-AACR-december-20-milestone-capture-producers-released-census-and-january-15-risk.md, [151](000-aars/151-AA-AACR-december-20-release-approval-health-routine-requeue-and-the-receipt-step-root-cause.md), [150](000-aars/150-AA-AACR-december-19-second-release-containment-recoveries-and-link-welcome.md), [149](000-aars/149-AA-AACR-december-19-production-release-and-bob-activation.md)) |
+| Latest operational review | 2026-12-21T19:04Z (worker follow-up, census at 18:36 UTC) |
+| Latest milestone AAR | [154](000-aars/154-AA-AACR-applicant-recovery-and-automation-integrity.md) (earlier reports include [153](000-aars/153-AA-AACR-december-21-milestone-1-correspondence-retry-and-agreements-history-capture.md), [152](000-aars/152-AA-AACR-december-20-milestone-capture-producers-released-census-and-january-15-risk.md), [151](000-aars/151-AA-AACR-december-20-release-approval-health-routine-requeue-and-the-receipt-step-root-cause.md), [150](000-aars/150-AA-AACR-december-19-second-release-containment-recoveries-and-link-welcome.md), [149](000-aars/149-AA-AACR-december-19-production-release-and-bob-activation.md)) |
+
+## December 21 operational update
+
+**Catalyst operational health — Attention required.** [Report 154](000-aars/154-AA-AACR-applicant-recovery-and-automation-integrity.md)
+supersedes the December 20 flow counts below. At 18:36 UTC, 22 open cases had an internal next step,
+27 had a scheduled applicant wait, 13 further cases had lapsed and six had separate restrictions or historical
+review. No case qualified for administrative closure at 18:39 UTC. Main `cad486e`, serving `e53b4e3`.
+Milestone 1.5 (`catalyst-v2-bbl.24`) preempts Milestone 2 through independent audit and further direction.
 
 ## Revisions
 
@@ -42,7 +51,7 @@ grants off (not configured); hold notice off (wording not approved).
 | Backups | protected pre-deploy backup taken inside the release window, finished 2026-12-20T18:34:32Z and bound to the operation |
 | Recovery | not proven: journal never shipped off-host; no production restore drill; owner accepted this risk until 2027-01-15 |
 
-## Active initiative and blockers
+## December 20 initiative and blockers
 
 - **Active initiative:** stabilize production on `e53b4e3`: watch the first link welcomes (gate g), measure reply
   readings on the corrected check, and settle how the January 15 transition is met.

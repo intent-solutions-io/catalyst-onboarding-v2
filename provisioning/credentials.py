@@ -270,6 +270,162 @@ def counted_series(request) -> int:
     )
 
 
+def proven_link_replacement(request, setup) -> bool:
+    """Activation evidence only. Never authorizes delivery or another reveal.
+
+    Accept only a contiguous history on this same request, ending in one revealed
+    replacement after an unopened expiry. Match every receipt exactly once.
+    """
+    app = request.application
+    ref = str(request.public_id)
+    rows = sorted(_setup_rows(app), key=lambda row: row["series"])
+    if (
+        len(rows) < 2
+        or rows[-1]["pk"] != setup.pk
+        or setup.state != "completed"
+        or setup.mode != history.ONE_TIME_LINK
+        or not setup.revealed_at
+        or not setup.completed_at
+        or recipient_problem(app, setup)
+        or any(
+            row["request"] != ref or row["series"] != i for i, row in enumerate(rows)
+        )
+    ):
+        return False
+    reveal = "provisioning_password_revealed"
+    events = list(
+        app.events.filter(kind__in=(*history.KINDS, reveal)).values_list(
+            "kind", "data", "actor_type", "actor_ref"
+        )
+    )
+    return _replacement_receipts(request, setup, rows, events)
+
+
+def _staff_reopened_cancelled_link(request, series):
+    """The staff reissue path records opening and resolution in one transaction."""
+    from correspondence.models import StaffItem
+
+    events = request.application.events
+    openings = list(
+        events.filter(
+            kind="provisioning_setup_opened",
+            data__request=str(request.public_id),
+            data__series=series + 1,
+        )[:2]
+    )
+    if len(openings) != 1:
+        return False
+    opened = openings[0]
+    import re
+
+    if (
+        opened.actor_type != "system"
+        or not re.fullmatch(r"user:[1-9][0-9]*", opened.actor_ref)
+        or opened.data.get("mode") != history.ONE_TIME_LINK
+    ):
+        return False
+    items = StaffItem.objects.filter(
+        application=request.application,
+        status="resolved",
+        reason_code=ITEM_SETUP,
+        dedupe_key=f"provisioning:{request.public_id}",
+    ).values_list("public_id", flat=True)
+    resolutions = [
+        event.data.get("item")
+        for event in events.filter(
+            kind="staff_item_resolved",
+            data__reason=ITEM_SETUP,
+            data__resolution="reissued",
+            actor_type="staff",
+            actor_ref=opened.actor_ref,
+        )
+        if opened.recorded_atomically_with(event)
+    ]
+    return len(resolutions) == 1 and resolutions[0] in [str(item) for item in items]
+
+
+def _replacement_receipts(request, setup, rows, events):
+    """Verify the single replacement against all case events, including orphan events."""
+    from collections import Counter
+    from workflow import standing_backfill
+    from .link_reissue import APPROVAL_REF
+
+    ref = str(request.public_id)
+    reveal = "provisioning_password_revealed"
+    recovered = history.recoverable_link_series(rows, events)
+    unresolved, orphan = history.unresolved_series(
+        rows, events, recovered, current=(setup.pk, ref, setup.series)
+    )
+    if unresolved or orphan or not recovered or rows[-2]["state"] != "expired":
+        return False
+    expected = Counter([(history.SENT, setup.series), (reveal, setup.series)])
+    previous = request.setups.in_bulk([row["pk"] for row in rows[:-1]])
+    for row in rows[:-1]:
+        series = row["series"]
+        prior = previous.get(row["pk"])
+        if prior is None or prior.recipient != setup.recipient:
+            return False
+        if row["revealed"]:
+            return False
+        if row["state"] == "expired" and (ref, series) in recovered:
+            expected.update(
+                [
+                    (history.SENT, series),
+                    (history.EXPIRED, series),
+                    (history.REISSUED, series),
+                ]
+            )
+        elif cancelled_for_missing_template(request, prior):
+            if not _staff_reopened_cancelled_link(request, series):
+                expected[history.REISSUED, series] += 1
+        elif _ended_only_by_login_outage(request, prior):
+            expected[history.SUPERSEDED, series] += 1
+        else:
+            return False
+    for kind, data, actor_type, actor in events:
+        if (
+            not isinstance(data, dict)
+            or data.get("request") != ref
+            or type(data.get("series")) is not int
+        ):
+            return False
+        series = data["series"]
+        if not expected[kind, series]:
+            return False
+        expected[kind, series] -= 1
+        if kind == reveal and (actor_type, actor) != ("system", "applicant"):
+            return False
+        if kind == history.SENT and (
+            data.get("armed") is not True or data.get("delivery") != "link"
+        ):
+            return False
+        if kind == history.REISSUED:
+            code = (
+                "expired_unopened"
+                if rows[series]["state"] == "expired"
+                else "template_missing"
+            )
+            approval = data.get("approval_ref")
+            if data.get("code") != code or not (
+                (
+                    (actor_type, actor) == ("system", history.LINK_REISSUE_ACTOR)
+                    and isinstance(approval, str)
+                    and APPROVAL_REF.fullmatch(approval)
+                    and approval != "dry-run"
+                )
+                or (
+                    (actor_type, actor, approval)
+                    == (
+                        standing_backfill.ACTOR_TYPE,
+                        standing_backfill.ACTOR,
+                        standing_backfill.STANDING_APPROVAL,
+                    )
+                )
+            ):
+                return False
+    return not any(expected.values())
+
+
 def delivery_history_problem(application, setup=None, *, for_redemption=False):
     """A later series/request cannot erase an earlier credential exchange's receipt.
 

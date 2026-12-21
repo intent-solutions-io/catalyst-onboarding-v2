@@ -990,3 +990,48 @@ def test_dy7126_a_failure_on_one_message_is_counted_by_class_name_and_fails_the_
     assert json.loads(out.getvalue())["outcomes"] == {"error:RuntimeError": 1}
     assert "secret@example.test" not in out.getvalue()
     assert counts() == before
+
+
+@pytest.mark.usefixtures("runtime_agent")
+@pytest.mark.parametrize(
+    "missing", ["both", "old_address", "new_address", "neither", "wrong_subject"]
+)
+def test_t1x8_address_proof_gap_is_visible_without_releasing_mail(
+    mailbox, monkeypatch, missing
+):
+    from assessments.coordinator import completeness
+    from config.onboarding_outcomes import case_explanation
+    from correspondence import proofs
+    from correspondence.health import reply_health
+
+    register = proofs.register
+
+    def simulate_upgrade(app, message, purpose, subject):
+        if missing not in ("both", purpose):
+            register(
+                app,
+                message,
+                purpose,
+                "different" if missing == "wrong_subject" else subject,
+            )
+
+    monkeypatch.setattr(proofs, "register", simulate_upgrade)
+    _, held = hold(mailbox)
+    set_column(mailbox, "stage", "awaiting_answers")
+    change = AddressChange.objects.get(held_message=held)
+    app = change.application
+    gap = "address_change_missing_proof"
+    broken = missing != "neither"
+    before = OutboundMessage.objects.count()
+    report = reply_health()
+    assert report[gap] == int(broken)
+    assert (gap in report["anomalies"]) == broken
+    assert completeness()[gap] == ([app.reference] if broken else [])
+    codes = {row["code"] for row in case_explanation(app)}
+    assert (gap in codes) == broken
+    assert ("waiting_on_applicant" in codes) != broken
+    change.refresh_from_db()
+    held.refresh_from_db()
+    assert change.state == "pending"
+    assert held.exception_reason == "sender_mismatch"
+    assert OutboundMessage.objects.count() == before

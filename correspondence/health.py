@@ -175,6 +175,9 @@ def reply_health() -> dict:
         m for m in unowned_human_replies(open_cases_only=True) if m.received_at < cutoff
     ]
     report["unowned_human_replies"] = len(unowned)
+    from .address_change import missing_proof_requests
+
+    report["address_change_missing_proof"] = sum(1 for _ in missing_proof_requests())
     report["oldest_unowned_human_reply_seconds"] = (
         int((timezone.now() - min(m.received_at for m in unowned)).total_seconds())
         if unowned
@@ -209,7 +212,11 @@ def reply_health() -> dict:
     report["anomalies"] = (
         sorted(
             k
-            for k in ("reply_pending_without_link", "pending_link_not_awaiting")
+            for k in (
+                "reply_pending_without_link",
+                "pending_link_not_awaiting",
+                "address_change_missing_proof",
+            )
             if report[k]
         )
         + (["unowned_human_reply"] if unowned else [])

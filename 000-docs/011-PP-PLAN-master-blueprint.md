@@ -524,6 +524,10 @@ approves the wording; it does not perform the in-application approval, a deploym
 
 ### 4.6 Controlling decisions and historical authority
 
+Jeremy Longshore, December 21, 2026, supplemental operational directive (`catalyst-v2-bbl.24`).
+[039 §4](039-AT-DECR-autonomous-operating-model-and-authority-matrix.md#4-escalation) governs business reporting,
+routine resolution, engineering escalation and policy-based inactivity closure. Existing authority limits remain.
+
 **Reading order (December 4, 2026).** PRD 002 §§4 and 7 owns business requirements and their
 implementation crosswalk. Document 003 owns architectural decisions. This register owns cross-domain
 scope and supersession. The recommendations in parity inventory 034 acquire authority only through a later decision. Domain decisions 037 and 039 apply within the scopes below.
