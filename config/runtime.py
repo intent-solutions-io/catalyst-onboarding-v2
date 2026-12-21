@@ -15,10 +15,12 @@ worker command) must call declare_process: an undeclared process is "management"
 
 # `source` (dy7.9.2): the django_history observer of the onboarding cycle, a SELECT-only login independent of the
 # runtime principal; enforced like web and worker, so it runs as exactly the source role or not at all.
-# `capture_identity` (dy7.9.3) and `capture_correspondence` (dy7.9.7): each source's independent producer
+# `capture_identity` (dy7.9.3), `capture_correspondence` (dy7.9.7) and `capture_agreements` (dy7.9.6): each source's independent producer
 # (workflow.onboarding_capture), likewise its own SELECT-only login, distinct from the source role and from each other;
 # a kind is bound to the role of the same name.
-CAPTURE_KINDS = frozenset({"capture_identity", "capture_correspondence"})
+CAPTURE_KINDS = frozenset(
+    {"capture_identity", "capture_correspondence", "capture_agreements"}
+)
 ENFORCED_KINDS = frozenset({"web", "worker", "source"}) | CAPTURE_KINDS
 # `reconcile` (9kg.49, RD-1): the owner-run post-restore step, declared in code by its command; it may read the
 # mailbox's Sent folder and nothing else of the mail host, and is never role-enforced (it connects as the owner).
@@ -26,7 +28,11 @@ ENFORCED_KINDS = frozenset({"web", "worker", "source"}) | CAPTURE_KINDS
 # (workflow.onboarding_sent_supplier). It holds a mailbox credential and no database login and opens no database
 # connection, so there is no role to enforce; like `reconcile` it may read the Sent folder only, and the kind is declared in
 # code by its entry point so the mail host's allow-list (config.guards.MAIL_KINDS) judges it by what it is.
-SUPPLY_KINDS = frozenset({"supply_correspondence"})
+# `supply_agreements` (dy7.9.6): the supplier of the agreements source's envelope listing
+# (workflow.onboarding_agreements_supplier). It holds a provider token of its own and no database login, opens no database
+# connection and reads the agreement service with GET requests only (its narrow view of agreements.provider has no other
+# method), so there is no role to enforce.
+SUPPLY_KINDS = frozenset({"supply_correspondence", "supply_agreements"})
 KINDS = ENFORCED_KINDS | SUPPLY_KINDS | {"management", "reconcile"}
 
 _declared = {"kind": "management"}

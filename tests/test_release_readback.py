@@ -874,6 +874,7 @@ def test_dy7161_roles_reports_the_effective_matrix_including_the_source_role(set
         "source",
         "capture_identity",
         "capture_correspondence",
+        "capture_agreements",
     }
     for key in readback.READ_ONLY_ROLE_KEYS:
         assert data[key]["readable_tables"] > 0, key
@@ -883,10 +884,11 @@ def test_dy7161_roles_reports_the_effective_matrix_including_the_source_role(set
     # role reads more of them.
     assert data["capture_identity"]["readable_tables"] == 3
     assert data["capture_correspondence"]["readable_tables"] == 17
+    assert data["capture_agreements"]["readable_tables"] == 9  # workflow 0016
     assert (
         data["source"]["readable_tables"] > data["capture_identity"]["readable_tables"]
     )
-    assert not any(data["roles"][key][flag] for key in ("app", "retention", "backup", "fetcher", "source", "capture_identity", "capture_correspondence")
+    assert not any(data["roles"][key][flag] for key in ("app", "retention", "backup", "fetcher", "source", "capture_identity", "capture_correspondence", "capture_agreements")
                    for flag in readback.ROLE_FLAGS)  # fmt: skip
     assert not any(
         data["member_of"].get(key) for key in data["roles"] if key != "owner"
@@ -906,6 +908,7 @@ def test_dy7161_roles_reports_a_missing_role_and_asks_no_grants_of_it(settings):
     assert data["roles"]["source"]["exists"] is False
     assert data["contract"] == {} and data["source"] == {}
     assert data["capture_identity"] == {} and data["capture_correspondence"] == {}
+    assert data["capture_agreements"] == {}
     settings.CATALYST_DB_ROLES = {
         **declared,
         "capture_identity": "catalyst_capture_identity_absent",

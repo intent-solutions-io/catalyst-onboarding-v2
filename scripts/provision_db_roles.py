@@ -18,6 +18,9 @@ creates, idempotently:
   capture_correspondence
              the same attributes; SELECT only, what the correspondence source's independent producer reads (dy7.9.7); a
              different login from `source` and from `capture_identity`
+  capture_agreements
+             the same attributes; SELECT only, what the agreements source's independent producer reads (dy7.9.6); a
+             different login from every other
 
 None is a superuser, none can create roles, and no role is a member of another. In staging and production the owner role
 also becomes the database's owner, which PostgreSQL 15 and later require for creating tables in `public`.
@@ -25,11 +28,11 @@ also becomes the database's owner, which PostgreSQL 15 and later require for cre
 Where the passwords come from:
 - test and development: CATALYST_DB_OWNER_PASSWORD, CATALYST_DB_APP_PASSWORD, CATALYST_DB_RETENTION_PASSWORD,
   CATALYST_DB_BACKUP_PASSWORD, CATALYST_DB_FETCHER_PASSWORD, CATALYST_DB_SOURCE_PASSWORD,
-  CATALYST_DB_CAPTURE_IDENTITY_PASSWORD, CATALYST_DB_CAPTURE_CORRESPONDENCE_PASSWORD and CATALYST_DB_ADMIN_PASSWORD in
-  the environment;
+  CATALYST_DB_CAPTURE_IDENTITY_PASSWORD, CATALYST_DB_CAPTURE_CORRESPONDENCE_PASSWORD,
+  CATALYST_DB_CAPTURE_AGREEMENTS_PASSWORD and CATALYST_DB_ADMIN_PASSWORD in the environment;
 - staging and production: files in CATALYST_SECRETS_DIR named owner_password, app_password, retention_password, backup_password,
-  fetcher_password, source_password, capture_identity_password, capture_correspondence_password and admin_password, never
-  the environment (026 section 5).
+  fetcher_password, source_password, capture_identity_password, capture_correspondence_password,
+  capture_agreements_password and admin_password, never the environment (026 section 5).
 
 Production is admitted with staging's rules (9kg.31.11); running it on the production host is an owner-run step of
 the host preparation (`9kg.28`). Any other environment is refused.
@@ -53,6 +56,7 @@ KEYS = (
     "source",
     "capture_identity",
     "capture_correspondence",
+    "capture_agreements",
 )
 DEFAULT_NAMES = {
     "owner": "catalyst_owner",
@@ -63,12 +67,23 @@ DEFAULT_NAMES = {
     "source": "catalyst_source",
     "capture_identity": "catalyst_capture_identity",
     "capture_correspondence": "catalyst_capture_correspondence",
+    "capture_agreements": "catalyst_capture_agreements",
 }
 # dy7.9.2, dy7.9.3: the source observer's and the identity producer's logins inherit nothing, even if a membership were
 # ever added by hand.
-NOINHERIT = ("source", "capture_identity", "capture_correspondence")
+NOINHERIT = (
+    "source",
+    "capture_identity",
+    "capture_correspondence",
+    "capture_agreements",
+)
 # dy7.9.2, dy7.9.3, defence in depth: every transaction of these logins starts read-only, whatever its grants say.
-READ_ONLY = ("source", "capture_identity", "capture_correspondence")
+READ_ONLY = (
+    "source",
+    "capture_identity",
+    "capture_correspondence",
+    "capture_agreements",
+)
 
 
 def password(key: str, environment: str) -> str:

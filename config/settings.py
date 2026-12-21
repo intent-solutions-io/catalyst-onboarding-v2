@@ -204,6 +204,9 @@ CATALYST_DB_ROLES = {
     "capture_correspondence": env(
         "CATALYST_DB_CAPTURE_CORRESPONDENCE_ROLE", "catalyst_capture_correspondence"
     ),  # dy7.9.7: SELECT only, what the correspondence source's independent producer reads
+    "capture_agreements": env(
+        "CATALYST_DB_CAPTURE_AGREEMENTS_ROLE", "catalyst_capture_agreements"
+    ),  # dy7.9.6: SELECT only, what the agreements source's independent producer reads
 }
 # Role names reach SQL as identifiers in migrations: accept only plain lowercase identifiers.
 for _key, _role in CATALYST_DB_ROLES.items():
@@ -213,7 +216,7 @@ for _key, _role in CATALYST_DB_ROLES.items():
         )
 if len(set(CATALYST_DB_ROLES.values())) != len(CATALYST_DB_ROLES):
     raise ImproperlyConfigured(
-        "the owner, application, retention, backup, fetcher, source, capture_identity and capture_correspondence roles must be different roles"
+        "the owner, application, retention, backup, fetcher, source, capture_identity, capture_correspondence and capture_agreements roles must be different roles"
     )
 # The kind of process for the catalyst.E002 diagnostic. Runtime enforcement does not read it: entry points
 # declare their kind in code (config.runtime), so a stale value cannot exempt the web process.
@@ -277,7 +280,13 @@ CATALYST_VERIFICATION_KEY = secret(
     "CATALYST_VERIFICATION_KEY",
     ""
     if CATALYST_PROCESS_ROLE
-    in ("fetcher", "source", "capture_identity", "capture_correspondence")
+    in (
+        "fetcher",
+        "source",
+        "capture_identity",
+        "capture_correspondence",
+        "capture_agreements",
+    )
     else None,
 )
 CATALYST_VERIFICATION_FALLBACK_KEYS = [

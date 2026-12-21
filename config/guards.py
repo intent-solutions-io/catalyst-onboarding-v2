@@ -1290,7 +1290,7 @@ TWENTY_TEST_ONLY = (
 # only the restored tables and the Sent folder; the source observer only reads the database, dy7.9.2).
 # The independent capture producers (dy7.9.3, dy7.9.7): each reads one source's records and holds nothing else. Defined once,
 # before its first use, so every denial list below that must refuse them is derived from it and cannot miss one.
-CAPTURE_ROLES = ("capture_identity", "capture_correspondence")
+CAPTURE_ROLES = ("capture_identity", "capture_correspondence", "capture_agreements")
 TWENTY_TOKEN_DENIED_ROLES = ("fetcher", "reconcile", "source", *CAPTURE_ROLES)
 
 

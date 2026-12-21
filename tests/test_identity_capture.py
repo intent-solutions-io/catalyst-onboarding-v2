@@ -1259,7 +1259,12 @@ def test_dy793_provisioning_reads_back_the_capture_role_like_the_source_role(
     spec.loader.exec_module(provision)
     assert provision.DEFAULT_NAMES["capture_identity"] == ROLES["capture_identity"]
     assert (
-        {"source", "capture_identity", "capture_correspondence"}
+        {
+            "source",
+            "capture_identity",
+            "capture_correspondence",
+            "capture_agreements",
+        }
         == set(provision.NOINHERIT)
         == set(provision.READ_ONLY)
     )
@@ -1269,6 +1274,7 @@ def test_dy793_provisioning_reads_back_the_capture_role_like_the_source_role(
         ROLES["source"],
         ROLES["capture_identity"],
         ROLES["capture_correspondence"],
+        ROLES["capture_agreements"],
     )
     with psycopg.connect(
         host=connection.settings_dict["HOST"],

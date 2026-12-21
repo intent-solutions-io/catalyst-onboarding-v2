@@ -69,6 +69,7 @@ SECRET_FILES = (
     "source_password",  # dy7.9.2: provisioned here; no rendered service connects as the source role
     "capture_identity_password",  # dy7.9.3: likewise; the identity capture producer is a host unit, not a rendered service
     "capture_correspondence_password",  # dy7.9.7: likewise, the correspondence capture producer
+    "capture_agreements_password",  # dy7.9.6: likewise, the agreements capture producer
 )
 PRODUCTION_SECRET_FILES = (
     *SECRET_FILES,
@@ -295,6 +296,7 @@ def definition(env: str = "staging") -> dict:
                 "source_password",
                 "capture_identity_password",
                 "capture_correspondence_password",
+                "capture_agreements_password",
             )
         ],
         depends={"db": {"condition": "service_healthy"}},

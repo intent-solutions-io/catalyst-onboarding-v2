@@ -71,6 +71,7 @@ READ_ONLY_ROLES = (
     ROLES["source"],
     ROLES["capture_identity"],
     ROLES["capture_correspondence"],
+    ROLES["capture_agreements"],
 )  # the roles provisioning makes NOINHERIT and read-only
 # Secrets the source observer never needs: it reads the database and writes its own manifest, nothing else.
 LISTS = {

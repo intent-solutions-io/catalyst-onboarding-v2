@@ -33,6 +33,7 @@ PASSWORDS = {
     "source": os.environ["CATALYST_DB_SOURCE_PASSWORD"],
     "capture_identity": os.environ["CATALYST_DB_CAPTURE_IDENTITY_PASSWORD"],
     "capture_correspondence": os.environ["CATALYST_DB_CAPTURE_CORRESPONDENCE_PASSWORD"],
+    "capture_agreements": os.environ["CATALYST_DB_CAPTURE_AGREEMENTS_PASSWORD"],
 }
 SECRETS = [*PASSWORDS.values(), superuser_login()[1]]
 # Trigger inventory (003 ADR-14): append-only on versions and events (2), no-truncate on versions, events,
@@ -513,6 +514,7 @@ def test_mail_scope_capture_and_destructive_authorization_use_separate_database_
             "source",
             "capture_identity",
             "capture_correspondence",
+            "capture_agreements",
         ):
             for table in (scope, decision):
                 cursor.execute(
@@ -533,6 +535,7 @@ def test_mail_scope_capture_and_destructive_authorization_use_separate_database_
                         "source",
                         "capture_identity",
                         "capture_correspondence",
+                        "capture_agreements",
                     )
                     else {"SELECT"}
                 )
@@ -1293,6 +1296,7 @@ NO_PASSWORDS = {
         "SOURCE",
         "CAPTURE_IDENTITY",
         "CAPTURE_CORRESPONDENCE",
+        "CAPTURE_AGREEMENTS",
         "ADMIN",
     )
 }
@@ -1310,6 +1314,7 @@ def staging_secret_files(tmp_path):
         "source",
         "capture_identity",
         "capture_correspondence",
+        "capture_agreements",
     ):
         (directory / f"{key}_password").write_text(
             os.environ[f"CATALYST_DB_{key.upper()}_PASSWORD"] + "\n"
@@ -1386,7 +1391,7 @@ def test_6b6_staging_provisioning_succeeds_from_files_and_stores_only_password_h
             **admin,
         )
         assert result.returncode == 0, result.stderr
-        assert "8 roles ready" in result.stdout
+        assert "9 roles ready" in result.stdout
         with psycopg.connect(
             host=connection.settings_dict["HOST"],
             port=connection.settings_dict["PORT"],
@@ -1399,7 +1404,7 @@ def test_6b6_staging_provisioning_succeeds_from_files_and_stores_only_password_h
                 "SELECT rolname, rolpassword, rolcreatedb FROM pg_authid WHERE rolname = ANY(%s)",
                 [list(ROLES.values())],
             ).fetchall()
-        assert len(stored) == 8 and all(
+        assert len(stored) == 9 and all(
             p.startswith("SCRAM-SHA-256$") for _, p, _ in stored
         )  # never the clear text
         assert not any(

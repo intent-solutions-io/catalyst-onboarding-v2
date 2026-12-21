@@ -237,6 +237,10 @@ APPROVED_MIGRATIONS = {
         "workflow",
         "0015_attempt_refusal_reads_grants",
     ),  # dy7.9.15: the same role's reads of where an attempt ended
+    (
+        "workflow",
+        "0016_capture_agreements_role_grants",
+    ),  # dy7.9.6: the agreements capture producer's SELECT-only role
     ("correspondence", "0029_agent_reply"),
     ("correspondence", "0030_address_change"),
     ("correspondence", "0031_mail_erasure_scope"),

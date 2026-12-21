@@ -3752,7 +3752,7 @@ def test_dy797_provisioning_reads_back_the_capture_role_like_the_other_read_only
         == ROLES["capture_correspondence"]
     )
     assert (
-        {"source", "capture_identity", "capture_correspondence"}
+        {"source", "capture_identity", "capture_correspondence", "capture_agreements"}
         == set(provision.NOINHERIT)
         == set(provision.READ_ONLY)
     )
@@ -4416,7 +4416,7 @@ def test_dy797_every_denial_list_in_the_guards_refuses_every_capture_role():
     assert (
         capture
         == set(runtime.CAPTURE_KINDS)
-        == {"capture_identity", "capture_correspondence"}
+        == {"capture_identity", "capture_correspondence", "capture_agreements"}
     )
     for denied in (
         guards.TWENTY_TOKEN_DENIED_ROLES,
