@@ -479,20 +479,24 @@ def test_dy796_the_file_is_written_atomically_mode_0640_with_one_link_and_no_tem
 
 
 def test_dy796_an_inputs_directory_that_cannot_be_written_refuses_and_leaves_the_previous_file(
-    est,
+    est, monkeypatch
 ):
     envelope(est)
     supplier.supply(est.conf)
     before = (est.inputs / supplier.LISTING_FILE).read_bytes()
-    if os.geteuid() == 0:
-        pytest.skip("root writes through a read-only directory")  # pragma: no cover
-    os.chmod(est.inputs, 0o500)
-    try:
-        with pytest.raises(supplier.Refused) as exc:
-            supplier.supply(est.conf)
-        assert exc.value.code == "output_unwritable"
-    finally:
-        os.chmod(est.inputs, 0o750)
+    # A refused rename of the listing stands for an unwritable directory, so the case runs under any uid (CI runs as root,
+    # where a directory mode does not stop the write, and a skipped mapped case fails the acceptance gate).
+    real_replace = os.replace
+
+    def unwritable(source, destination, *args, **kwargs):
+        if destination == supplier.LISTING_FILE:
+            raise PermissionError(13, "Permission denied")
+        return real_replace(source, destination, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", unwritable)
+    with pytest.raises(supplier.Refused) as exc:
+        supplier.supply(est.conf)
+    assert exc.value.code == "output_unwritable"
     assert (est.inputs / supplier.LISTING_FILE).read_bytes() == before
     assert [p.name for p in est.inputs.iterdir()] == [supplier.LISTING_FILE]
 

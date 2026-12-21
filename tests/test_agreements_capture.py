@@ -65,7 +65,7 @@ GRANTED_COLUMNS = MIGRATION.COLUMNS
 UNITS = ROOT / "deploy" / "production"
 # A frozen value: the producer's own query identity. It changes only when what the projection reads, or a rule that
 # changes what a capture says, changes, and then this line is the review that says so.
-QUERY_SHA256_FROZEN = "07c4bfe05f701985e63b792b6ba7eb268de4264174363aba9e2fffd014bfe2f3"
+QUERY_SHA256_FROZEN = "37d1882c2c49fd0a2d91711b1287778ef862ea09b0b1f4e7f11120fcf666029f"
 TENANT = receipts.digest("synthetic agreement account")
 FENCE = receipts.digest("synthetic writer fence")
 OTHER = receipts.digest("another account")
@@ -413,9 +413,9 @@ def step(cap, instance, effect="create_agreement", **provider_changes):
         **provider_changes,
     }
     if kind != "nda":
-        provider.update(
-            kind=kind, history=native_history(instance.application, exclude=instance)
-        )
+        provider["kind"] = kind
+        if "history" not in provider_changes:
+            provider["history"] = native_history(instance.application, exclude=instance)
     return {
         **ask(cap, effect, input=str(instance.public_id)),
         "provider": provider,
@@ -481,6 +481,14 @@ def reasons(streams):
     return sorted({row["reason"] for row in streams["exceptions"]})
 
 
+def held_for(cap, asked, entries=None, because=()):
+    """A hold with its cause named: the capture carries exactly these reasons (none when `because` is empty, so the hold
+    is `qualify`'s own comparison of the streams, which the caller then asserts), never an unexplained refusal."""
+    streams = held_ask(cap, asked, entries)
+    assert reasons(streams) == sorted(because)
+    return streams
+
+
 def publish(cap):
     """The other six sources, then the agreements publisher and the assembler: the deployed cycle's order."""
     estate = cap.estate
@@ -510,18 +518,22 @@ def publish(cap):
 
 
 @contextlib.contextmanager
-def gate_signing(cap):
-    """The NDA type's gate set to signing alone (no stored document is owed), as the owner's inventory may set it. The type
-    table is the migration owner's; the case's rows are committed, and the type's gate is restored."""
+def gate_signing(cap, *kinds):
+    """NOT the production configuration (production's gate is `signing_and_custody` for both kinds): the named types'
+    gate (the NDA's by default) set to signing alone, so a test can show what `qualify` accepts once custody no longer
+    holds. The type table is the migration owner's; the case's rows are committed, and the gate is restored."""
     owner = cap.reset.connect("owner", autocommit=True)
+    kinds = kinds or ("nda",)
     owner.execute(
-        "UPDATE agreements_agreementtype SET gate = 'signing' WHERE key = 'nda'"
+        "UPDATE agreements_agreementtype SET gate = 'signing' WHERE key = ANY(%s)",
+        [list(kinds)],
     )
     try:
         yield
     finally:
         owner.execute(
-            "UPDATE agreements_agreementtype SET gate = 'signing_and_custody' WHERE key = 'nda'"
+            "UPDATE agreements_agreementtype SET gate = 'signing_and_custody' WHERE key = ANY(%s)",
+            [list(kinds)],
         )
 
 
@@ -687,9 +699,14 @@ def test_dy796_case03_an_existing_applicable_agreement_holds_a_repeat_request(ca
     )  # nothing is inconsistent: the agreement is simply there
     assert [r["kind"] for r in streams["instruments"]] == ["nda"]
     assert [r["status"] for r in streams["envelopes"]] == ["PENDING"]
-    held(cap, sources.VERIFY, entries)
-    # A request to create the NDA again, for the instance that already has its envelope, is not a clear either.
-    held_ask(cap, step(cap, instance, "create_agreement"), entries)
+    streams = held(cap, sources.VERIFY, entries)
+    assert reasons(streams) == [] and [r["kind"] for r in streams["instruments"]] == [
+        "nda"
+    ]
+    # A request to create the NDA again, for the instance that already has its envelope, is not a clear either: the
+    # producer shows the envelope the provider already holds, where a create expects the provider to hold none.
+    streams = held_for(cap, step(cap, instance, "create_agreement"), entries)
+    assert [r["status"] for r in streams["envelopes"]] == ["PENDING"]
 
 
 def member_on_file(cap):
@@ -702,12 +719,14 @@ def member_on_file(cap):
     )
 
 
-def imported(cap, table):
+def imported(cap, table, *, v1_id="synthetic-1", attached=True):
+    """An imported first-generation record, of the case (or, `attached=False`, of no case, as the importer keeps a row
+    whose case it could not place; such a row keeps no personal column)."""
     cap.reset.connect("owner", autocommit=True).execute(
         "INSERT INTO firstgen_importedrecord"
         " (v1_table, v1_id, application_id, kind, message_id, target, data, run_ref)"
-        " VALUES (%s, 'synthetic-1', %s, 'k', '', '', '{}'::jsonb, gen_random_uuid())",
-        [table, cap.app.pk],
+        " VALUES (%s, %s, %s, 'k', '', '', '{}'::jsonb, gen_random_uuid())",
+        [table, v1_id, cap.app.pk if attached else None],
     )
 
 
@@ -735,22 +754,53 @@ def test_dy796_case03_an_imported_first_generation_agreement_holds_and_another_r
     assert reasons(held(cap, sources.VERIFY)) == ["historical"]
 
 
-def test_dy796_case04_a_completed_nda_permits_the_user_agreements_steps_where_no_document_is_owed_and_holds_otherwise(
+@pytest.mark.parametrize("custody", ["pending", "stored_verified"])
+def test_dy796_case04_production_gate_holds_the_user_agreements_steps_after_a_signed_nda_for_custody_unproven(
+    committed, custody
+):
+    """Case 4 under the production gate (`signing_and_custody` for both kinds, AAR 022:107): with the NDA signed and
+    complete in the listing, every step of the User Agreement holds with `custody_unproven`, whatever the application's
+    own custody column says (pending or stored and verified): no independent proof of a stored document exists until
+    bead dy7.9.20, so an application assertion never decides it."""
+    cap = committed
+    nda, nda_entry = complete(cap, custody=custody)
+    ua = instance_of(cap, "user_agreement", issue="create_pending", envelope=False)
+    hand = hand_history(cap, exclude=ua) if custody == "pending" else None
+    asked = step(cap, ua, "create_agreement", **({"history": hand} if hand else {}))
+    assert asked["provider"]["history"][0]["custody"] == (
+        "document_verified" if custody == "stored_verified" else ""
+    )
+    streams = held_for(cap, asked, [nda_entry], because=["custody_unproven"])
+    assert streams["custody"] == []
+    assert [r["instance"] for r in streams["exceptions"]] == [str(nda.public_id)]
+    envelope = f"env-{uuid.uuid4().hex}"  # an envelope id is set once
+    for issue, effect, status in (
+        ("distribute_pending", "distribute_agreement", "DRAFT"),
+        ("issued", "send_signing_link", "PENDING"),
+    ):
+        AgreementInstance.objects.filter(pk=ua.pk).update(
+            issue_status=issue, envelope_id=envelope
+        )
+        ua.refresh_from_db()
+        held_for(
+            cap,
+            step(cap, ua, effect, **({"history": hand} if hand else {})),
+            [nda_entry, entry_of(ua, status)],
+            because=["custody_unproven"],
+        )
+
+
+def test_dy796_case04_qualify_contract_under_a_signing_only_gate_not_production_config_the_user_agreements_steps_clear(
     committed,
 ):
-    """Case 4: with the NDA signed and complete in the listing, the User Agreement's create, distribute and link steps
-    clear when the type's gate is signing alone (no document is owed), and hold, for custody, under the default gate
-    (signing and custody): this slice never emits a custody row."""
+    """Qualify contract under a signing-only gate (NOT the production configuration): where no stored document is owed,
+    a signed NDA's complete listing entry lets the User Agreement's create, distribute and link steps clear, with the
+    custody stream empty. This is what the producer will emit once the type's gate no longer needs a document, and it
+    shows `custody_unproven` is the only thing holding the production case."""
     cap = committed
-    nda, nda_entry = complete(cap, custody="stored_verified")
+    nda, nda_entry = complete(cap, custody="not_due")
     ua = instance_of(cap, "user_agreement", issue="create_pending", envelope=False)
-    asked = step(cap, ua, "create_agreement")
-    assert asked["provider"]["history"][0]["custody"] == "document_verified"
-    streams = held_ask(cap, asked, [nda_entry])
-    assert streams["custody"] == [] and reasons(streams) == []
-    # No document is owed under the signing-only gate: the same case clears for each step of the User Agreement.
     with gate_signing(cap):
-        AgreementInstance.objects.filter(pk=nda.pk).update(custody_status="not_due")
         envelope = f"env-{uuid.uuid4().hex}"  # an envelope id is set once
         for issue, effect, status in (
             ("create_pending", "create_agreement", None),
@@ -785,12 +835,37 @@ def test_dy796_case05_an_incomplete_agreement_never_clears_a_continuation_or_the
     streams = held(cap, sources.ADVANCE, entries, **continuation(cap, "user_agreement"))
     assert [r["status"] for r in streams["envelopes"]] == ["PENDING"]
     assert streams["signatures"] == []
-    held(cap, sources.RELEASE, entries, **continuation(cap))
+    asked = ask(cap, sources.RELEASE, **continuation(cap))
+    assert (
+        asked["history"][0]["status"] != "completed"
+    )  # the release needs the case's agreements complete
+    streams = held_for(cap, asked, entries)
+    assert streams["signatures"] == [] and streams["custody"] == []
 
 
-def continuation(cap, advance=None):
+def hand_history(cap, exclude=None):
+    """A history for a case whose completed agreement the application's own custody column does not call stored and
+    verified. Native history refuses such a case under the default gate (`history_unresolved`), so no real request names
+    it; this is the request a stale or hostile batch would carry, which the producer must hold on its own account."""
+    return [
+        {
+            "kind": i.agreement_type.key,
+            "instance": str(i.public_id),
+            "version": template_digest(i.template_version),
+            "envelope": receipts.digest(i.envelope_id),
+            "status": "completed",
+            "custody": "",
+        }
+        for i in AgreementInstance.objects.filter(application=cap.app)
+        .select_related("agreement_type", "template_version")
+        .order_by("pk")
+        if exclude is None or i.pk != exclude.pk
+    ]
+
+
+def continuation(cap, advance=None, history=None):
     """What a continuation request carries beyond the case's own: the real history, the held flag and the template."""
-    extra = {"history": native_history(cap.app), "held": False}
+    extra = {"history": history or native_history(cap.app), "held": False}
     if advance:
         extra.update(input=advance, template=cap.required[advance])
     return extra
@@ -843,12 +918,13 @@ def test_dy796_case06_an_expired_cancelled_or_replaced_agreement_holds(cap, kind
     assert expected in reasons(held(cap, sources.VERIFY, [entry]))
 
 
-def test_dy796_case07_a_missing_countersignature_holds_what_needs_both_and_a_proven_applicant_signature_clears_the_countersign(
+def test_dy796_case07_qualify_contract_under_a_signing_only_gate_not_production_config_a_proven_applicant_signature_clears_the_countersign(
     committed,
 ):
-    """Case 7: the User Agreement shows the applicant signed and the company outstanding. The company's countersignature
-    clears (the signature row says so from the listing); everything that needs the agreement complete is held; and an
-    application that says the applicant signed while the listing does not, leaves no such row."""
+    """Qualify contract under a signing-only gate (NOT the production configuration): the User Agreement shows the
+    applicant signed and the company outstanding. The company's countersignature clears (the signature row says so from
+    the listing); the release that needs the agreement complete is held, for that reason and no other; and an
+    application that says the applicant signed while the listing does not leaves no such row."""
     cap = committed
     nda, nda_entry = complete(cap, custody="not_due")
     ua = instance_of(cap, "user_agreement", signing="partially_signed")
@@ -861,12 +937,63 @@ def test_dy796_case07_a_missing_countersignature_holds_what_needs_both_and_a_pro
         assert [
             r["state"] for r in streams["signatures"] if r["kind"] == "user_agreement"
         ] == ["applicant_verified_company_outstanding"]
-        held(cap, sources.RELEASE, [nda_entry, pending], **continuation(cap))
+        release = ask(cap, sources.RELEASE, **continuation(cap))
+        assert {i["kind"]: i["status"] for i in release["history"]}[
+            "user_agreement"
+        ] != "completed"
+        streams = held_for(cap, release, [nda_entry, pending])
+        assert [r["kind"] for r in streams["signatures"]] == [
+            "nda"
+        ]  # the User Agreement is not signed by both
         # The listing shows nobody signed: the claim is a conflict, there is no signature row and the countersign holds.
         unsigned = entry_of(ua, "PENDING", (False, False))
-        streams = held_ask(cap, asked, [nda_entry, unsigned])
-        assert reasons(streams) == ["status_conflict"]
+        streams = held_for(
+            cap, asked, [nda_entry, unsigned], because=["status_conflict"]
+        )
         assert not [r for r in streams["signatures"] if r["kind"] == "user_agreement"]
+
+
+def test_dy796_case07_production_gate_holds_the_countersign_and_the_release_for_custody_unproven(
+    committed,
+):
+    """Case 7 under the production gate: the applicant's signature is proven and the company's countersignature would
+    clear on signing alone, but the signed NDA the case already holds is `custody_unproven`, so the countersign and the
+    release both hold, whatever the application's custody column says."""
+    cap = committed
+    nda, nda_entry = complete(cap, custody="stored_verified")
+    ua = instance_of(cap, "user_agreement", signing="partially_signed")
+    entries = [nda_entry, entry_of(ua, "PENDING", (True, False))]
+    asked = ask(cap, sources.COUNTERSIGN, input=str(ua.public_id), **continuation(cap))
+    streams = held_for(cap, asked, entries, because=["custody_unproven"])
+    assert [
+        r["state"] for r in streams["signatures"] if r["kind"] == "user_agreement"
+    ] == ["applicant_verified_company_outstanding"]
+    held_for(
+        cap,
+        ask(cap, sources.RELEASE, **continuation(cap)),
+        entries,
+        because=["custody_unproven"],
+    )
+
+
+def test_dy796_case07_a_company_signature_without_the_applicants_is_never_a_countersign_clear(
+    committed,
+):
+    """Case 7: the company signed first and the applicant has not. Only the applicant's signature, with the company's
+    outstanding, is the state the countersign rests on, so the countersign holds and no signature row is derived (here
+    under the signing-only gate, so no custody hold hides the cause)."""
+    cap = committed
+    nda, nda_entry = complete(cap, custody="not_due")
+    ua = instance_of(cap, "user_agreement", signing="partially_signed")
+    company_first = entry_of(ua, "PENDING", (False, True))
+    with gate_signing(cap):
+        asked = ask(
+            cap, sources.COUNTERSIGN, input=str(ua.public_id), **continuation(cap)
+        )
+        streams = held_for(cap, asked, [nda_entry, company_first])
+        assert not [r for r in streams["signatures"] if r["kind"] == "user_agreement"]
+        # The control: the same case with the applicant's signature clears.
+        clear_ask(cap, asked, [nda_entry, entry_of(ua, "PENDING", (True, False))])
 
 
 @pytest.mark.django_db
@@ -961,12 +1088,13 @@ def test_dy796_case11_missing_custody_holds_a_completed_history_and_the_first_cr
     cap,
 ):
     """Case 11 (a hold): every completed agreement of the default gate owes a stored, verified document. This slice emits
-    no custody row (custody is bead dy7.9.20), so the continuation and the credentials hold; the same captures with the
-    custody rows added are accepted, which shows custody is the only thing missing."""
+    no custody row (custody is bead dy7.9.20) and holds each completed instrument itself as `custody_unproven`, so the
+    continuation and the credentials hold for that reason even with a custody row added by hand."""
     nda, ua, entries = both_complete(cap)
     asked = ask(cap, "provision_invite")
-    streams = held_ask(cap, asked, entries)
-    assert streams["custody"] == [] and streams["exceptions"] == []
+    streams = held_for(cap, asked, entries, because=["custody_unproven"])
+    assert streams["custody"] == []
+    assert len(streams["exceptions"]) == 2  # one for each completed instrument
     assert (
         len(streams["instruments"])
         == len(streams["envelopes"])
@@ -974,15 +1102,51 @@ def test_dy796_case11_missing_custody_holds_a_completed_history_and_the_first_cr
         == 2
     )
     pin, document = cap.captured(asked["scope"])
-    qualify(cap, asked, with_custody(document), pin)
+    with pytest.raises(
+        ValueError
+    ):  # a custody row added by hand does not lift the hold
+        qualify(cap, asked, with_custody(document), pin)
     asked = ask(cap, sources.RELEASE, **continuation(cap))
-    streams = held_ask(cap, asked, entries)
-    assert streams["custody"] == [] and streams["exceptions"] == []
+    streams = held_for(cap, asked, entries, because=["custody_unproven"])
+    assert streams["custody"] == []
     pin, document = cap.captured(asked["scope"])
-    qualify(cap, asked, with_custody(document), pin)
-    advance = ask(cap, sources.ADVANCE, **{**continuation(cap, "user_agreement")})
-    # The advance needs the User Agreement not yet issued: the case has it, so it is held for that, not for custody.
-    held_ask(cap, advance, entries)
+    with pytest.raises(ValueError):
+        qualify(cap, asked, with_custody(document), pin)
+    advance = ask(cap, sources.ADVANCE, **continuation(cap, "user_agreement"))
+    # The advance needs the User Agreement not yet issued: the case has it (a second hold besides the custody one).
+    assert "user_agreement" in {i["kind"] for i in advance["history"]}
+    held_for(cap, advance, entries, because=["custody_unproven"])
+
+
+@pytest.mark.parametrize("custody", ["pending", "stored_verified"])
+def test_dy796_custody_unproven_holds_a_completed_nda_whatever_the_applications_custody_says_through_publish_and_assemble(
+    committed, custody
+):
+    """The application's own custody column is an assertion, not proof: a completed NDA under the default gate, with the
+    application's custody pending or stored and verified, holds the next step (advance to the User Agreement) with
+    `custody_unproven`; the publisher records the hold and the assembler publishes none."""
+    cap = committed
+    nda, nda_entry = complete(cap, custody=custody)
+    hand = hand_history(cap) if custody == "pending" else None
+    asked = ask(cap, sources.ADVANCE, **continuation(cap, "user_agreement", hand))
+    assert asked["history"][0]["custody"] == (
+        "document_verified" if custody == "stored_verified" else ""
+    )
+    streams = held_for(cap, asked, [nda_entry], because=["custody_unproven"])
+    assert streams["custody"] == []
+    results = publish(cap)
+    assert results["agreements"]["held"] == 1 and results["assemble"]["held"] == 1
+    assert not receipts.verified(
+        guard.read_receipt(asked["scope"]), asked["scope"], sources.ADVANCE, time.time()
+    )
+    if custody == "pending":
+        # The control: where the type owes no stored document (and the request names no custody), the same capture is
+        # accepted by the publisher and the assembler, so `custody_unproven` is what held it.
+        with gate_signing(cap):
+            clear_ask(cap, asked, [nda_entry])
+            results = publish(cap)
+            assert results["agreements"]["held"] == 0
+            assert results["assemble"]["held"] == 0
 
 
 @pytest.mark.django_db
@@ -1210,7 +1374,7 @@ def test_dy796_case18_a_listing_that_says_completed_while_the_application_has_no
     `not_started`. The application has not verified it, so the disagreement is a conflict, not a completion."""
     nda = instance_of(cap)
     streams = held(cap, sources.VERIFY, [done(nda)])
-    assert reasons(streams) == ["status_conflict"]
+    assert reasons(streams) == ["custody_unproven", "status_conflict"]
 
 
 @pytest.mark.django_db
@@ -1249,23 +1413,30 @@ def test_dy796_case20_the_ndas_create_distribute_and_link_steps_clear_for_a_fres
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    "change",
+    "change, because",
     [
-        {"distribution": "EMAIL"},
-        {"signed": (True, False)},
-        {"template": "other"},
-        {"status": "PENDING"},
+        ({"distribution": "EMAIL"}, []),
+        ({"signed": (True, False), "app": "not_started"}, ["status_conflict"]),
+        ({"signed": (True, False), "app": "partially_signed"}, ["status_conflict"]),
+        ({"template": "other"}, ["wrong_template"]),
+        ({"status": "PENDING"}, ["status_conflict"]),
+    ],
+    ids=[
+        "service_distribution_off",
+        "listing_alone_shows_a_signature",
+        "application_and_listing_show_a_signature",
+        "another_template",
+        "a_state_past_the_step",
     ],
 )
 def test_dy796_case20_a_step_clears_only_for_the_envelope_the_provider_shows_as_the_step_expects(
-    cap, change
+    cap, change, because
 ):
     """Case 20, the other side: the same step is held when the provider's envelope is not what the step needs (service
-    distribution off, a slot already signed, another template, a state past the step's own)."""
+    distribution off, a slot already signed, another template, a state past the step's own). Each variant is attributed:
+    the capture names the reason, or, for the distribution, shows the distribution the step does not accept."""
     instance = instance_of(
-        cap,
-        issue="distribute_pending",
-        signing="partially_signed" if "signed" in change else "not_started",
+        cap, issue="distribute_pending", signing=change.get("app", "not_started")
     )
     kwargs = {}
     if "distribution" in change:
@@ -1278,7 +1449,22 @@ def test_dy796_case20_a_step_clears_only_for_the_envelope_the_provider_shows_as_
         change.get("signed", (False, False)),
         **kwargs,
     )
-    held_ask(cap, step(cap, instance, "distribute_agreement"), [entry])
+    streams = held_for(
+        cap, step(cap, instance, "distribute_agreement"), [entry], because
+    )
+    row = streams["envelopes"][0]
+    assert (row["status"], row["distribution"], row["all_slots_unsigned"]) == (
+        change.get("status", "DRAFT"),
+        change.get("distribution", "NONE"),
+        "signed" not in change,
+    )
+    # The control: the same instance with the envelope the step expects clears.
+    AgreementInstance.objects.filter(pk=instance.pk).update(
+        signing_status="not_started"
+    )
+    clear_ask(
+        cap, step(cap, instance, "distribute_agreement"), [entry_of(instance, "DRAFT")]
+    )
 
 
 @pytest.mark.django_db
@@ -1286,14 +1472,23 @@ def test_dy796_a_binding_that_differs_from_the_records_holds_the_step(cap):
     """The producer derives the participants, document, template and external digests from its own reads: a request whose
     binding names others is a mismatch in `qualify`, never a clear."""
     instance = instance_of(cap, issue="create_pending", envelope=False)
+    own = {  # where the producer's own capture carries what the request's binding must equal
+        "participants": "participants",
+        "document": "provider_pdf_sha256",
+        "external": "external",
+        "template": "version",
+    }
     for field in ("participants", "document", "external", "template", "tenant"):
-        asked = step(
-            cap,
-            instance,
-            "create_agreement",
-            **{field: receipts.digest(["changed", field])},
-        )
-        held_ask(cap, asked)
+        changed = receipts.digest(["changed", field])
+        asked = step(cap, instance, "create_agreement", **{field: changed})
+        streams = held_for(
+            cap, asked
+        )  # the capture is truthful: it is the request that differs
+        if field == "tenant":
+            assert cap.captured(asked["scope"])[1]["tenant"] == TENANT != changed
+        else:
+            assert streams["instruments"][0][own[field]] != changed
+            assert asked["provider"][field] == changed
     clear_ask(cap, step(cap, instance, "create_agreement"))
 
 
@@ -1390,15 +1585,28 @@ def test_dy796_an_unknown_erased_or_unkeyed_subject_is_refused(committed):
 
 @pytest.mark.django_db
 def test_dy796_a_database_error_refuses_the_request_only(cap, monkeypatch):
-    from django.db import DatabaseError
+    """A statement that really fails inside one request's derivation refuses that request (`not_derivable`) and rolls back
+    to its own savepoint: the next request of the same batch, in the same transaction, still captures."""
+    real = agr.AgreementsDeriver._instances
+    calls = []
 
-    def broken(*args, **kwargs):
-        raise DatabaseError("synthetic")
+    def failing_first(app_id):
+        calls.append(app_id)
+        if len(calls) == 1:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT 1 / 0")  # a real failing statement
+        return real(app_id)
 
-    monkeypatch.setattr(agr.AgreementsDeriver, "_instances", staticmethod(broken))
-    cap.write_batch()
+    monkeypatch.setattr(
+        agr.AgreementsDeriver, "_instances", staticmethod(failing_first)
+    )
+    second = {**cap.request, "scope": receipts.digest("a second request's scope")}
+    cap.write_batch(cap.request, second)
     cap.write_listing()
-    assert cap.run()["reasons"] == {"not_derivable": 1}
+    result = cap.run()
+    assert (result["captured"], result["reasons"]) == (1, {"not_derivable": 1})
+    assert len(calls) == 2
+    assert cap.pins() == [second["scope"] + ".json"]
 
 
 @pytest.mark.django_db
@@ -1418,6 +1626,172 @@ def test_dy796_the_producer_changes_no_agreement_or_application_record(cap):
     assert state() == before
 
 
+@pytest.mark.parametrize("table", agr.HISTORY_TABLES)
+def test_dy796_an_imported_first_generation_record_in_any_agreement_history_table_holds_the_first_nda(
+    committed, table
+):
+    """Every table the importer keeps agreement history in (`agreement`, `legacy_agreement_import`, `ua_details_capture`,
+    `signing_history`) is a record this producer cannot see the document of: a row for the case holds `issue_nda`
+    (`historical`), where the same case with no such row clears (the control, first)."""
+    cap = committed
+    assert not any(clear(cap, sources.NDA, template=cap.required["nda"]).values())
+    imported(cap, table)
+    streams = held(cap, sources.NDA, template=cap.required["nda"])
+    assert reasons(streams) == ["historical"]
+
+
+@pytest.mark.parametrize(
+    "scenario, because",
+    [
+        ("another_persons_listed_envelope", []),
+        ("this_persons_listed_envelope", ["foreign_envelope", "historical"]),
+        ("an_envelope_the_listing_does_not_hold", ["historical"]),
+        ("an_unattached_row_of_another_table", ["historical"]),
+    ],
+)
+def test_dy796_an_imported_record_of_no_case_is_placed_by_its_envelope_in_the_listing_or_holds(
+    committed, scenario, because
+):
+    """An imported agreement record of no case keeps no personal column, so the producer can place it only by its envelope:
+    the listing shows that envelope with another person's address (not this person's: the first NDA clears), or with this
+    person's (this person's: held), or does not hold it at all (it cannot be placed: held, never assumed absent); a row of
+    any other history table names no envelope and holds."""
+    cap = committed
+    envelope = "envelope-of-no-case"
+    entries = [other_entry("unrelated@example.test")]
+    if scenario == "another_persons_listed_envelope":
+        entries[0]["envelope"] = receipts.digest(envelope)
+    if scenario == "this_persons_listed_envelope":
+        entries = [{**other_entry(cap.address), "envelope": receipts.digest(envelope)}]
+    table = (
+        "signing_history"
+        if scenario == "an_unattached_row_of_another_table"
+        else "ua_details_capture"
+    )
+    imported(cap, table, v1_id=envelope, attached=False)
+    asked = ask(cap, sources.NDA, template=cap.required["nda"])
+    if because:
+        held_for(cap, asked, entries, because)
+    else:
+        assert not any(clear_ask(cap, asked, entries).values())
+
+
+def test_dy796_more_unattached_history_records_than_the_bound_refuse_the_request(
+    committed, monkeypatch
+):
+    """The unattached rows are read up to a bound and never sampled: more than it refuses (`not_derivable`) and pins
+    nothing."""
+    cap = committed
+    for n in range(3):
+        imported(cap, "ua_details_capture", v1_id=f"envelope-{n}", attached=False)
+    entries = [
+        {
+            **other_entry(f"o{n}@example.test"),
+            "envelope": receipts.digest(f"envelope-{n}"),
+        }
+        for n in range(3)
+    ]
+    cap.write_batch(ask(cap, sources.NDA, template=cap.required["nda"]))
+    cap.write_listing(entries)
+    assert cap.run()["captured"] == 1
+    monkeypatch.setattr(agr, "MAX_UNATTACHED", 2)
+    assert cap.run()["reasons"] == {"not_derivable": 1}
+    assert cap.pins() == []
+
+
+@pytest.mark.django_db
+def test_dy796_more_instances_than_the_bound_refuse_the_request(cap, monkeypatch):
+    """A case with more agreement instances than the bound is refused (`not_derivable`), never read in part."""
+    for _ in range(3):
+        instance_of(
+            cap, issue="cancelled"
+        )  # not live, so the one-live-per-type rule allows each
+    monkeypatch.setattr(agr, "MAX_INSTANCES", 3)
+    cap.write_batch()
+    cap.write_listing()
+    assert cap.run()["captured"] == 1
+    monkeypatch.setattr(agr, "MAX_INSTANCES", 2)
+    result = cap.run()
+    assert (result["captured"], result["reasons"]) == (0, {"not_derivable": 1})
+    assert cap.pins() == []
+
+
+@pytest.mark.django_db
+def test_dy796_a_pin_never_outlives_the_listing_it_rests_on(cap):
+    """The pin's expiry is no later than the listing's own observation time plus the maximum age: a listing already 150
+    seconds old gives a pin that lives about 30 more, not the kit's 180."""
+    observed = int(time.time()) - 150
+    cap.write_batch()
+    cap.write_listing(
+        now=observed + 10
+    )  # the document's observed_at is ten seconds before the time given
+    assert cap.run()["captured"] == 1
+    pin, _ = cap.captured()
+    assert pin["expires_at"] <= observed + agr.LISTING_MAX_AGE
+    assert pin["expires_at"] > int(time.time())
+    # A tighter bound in the producer's own configuration only shortens it further.
+    assert cap.run_with(listing_max_age_seconds=170)["captured"] == 1
+    assert cap.captured()[0]["expires_at"] <= observed + 170
+
+
+def test_dy796_the_first_credentials_hold_on_a_wrong_template_version_of_either_kind(
+    committed,
+):
+    """The first credentials rest on both instruments' approved template versions: an approved version the instance was
+    not made from is `wrong_template`, named for that instrument and no other, and the same case with the approved
+    versions does not carry it (the signing-only gate, so custody holds nothing)."""
+    cap = committed
+    nda, ua, entries = both_complete(cap)
+    asked = ask(cap, "provision_invite")
+    cap.write_batch(asked)
+    cap.write_listing(entries)
+    with gate_signing(cap, "nda", "user_agreement"):
+        assert cap.run()["captured"] == 1
+        assert reasons(cap.captured(asked["scope"])[1]["streams"]) == []
+        wrong = {**cap.required, "user_agreement": receipts.digest("a superseded one")}
+        assert cap.run_with(required_versions=wrong)["captured"] == 1
+        streams = cap.captured(asked["scope"])[1]["streams"]
+        assert [(r["reason"], r["instance"]) for r in streams["exceptions"]] == [
+            ("wrong_template", str(ua.public_id))
+        ]
+
+
+def test_dy796_the_first_credentials_hold_on_a_user_agreement_issued_before_the_nda_completed(
+    committed,
+):
+    """Qualify contract under a signing-only gate (NOT the production configuration): both instruments complete, but the
+    provider shows the User Agreement created before the NDA completed. The first credentials rest on the NDA first, so
+    that listing holds even with custody rows added; the same case in the right order is accepted."""
+    cap = committed
+    now = int(time.time())
+    nda = instance_of(cap, signing="signing_complete_verified", custody="not_due")
+    ua = instance_of(
+        cap, "user_agreement", signing="signing_complete_verified", custody="not_due"
+    )
+    asked = ask(cap, "provision_invite")
+    with gate_signing(cap, "nda", "user_agreement"):
+        late = [
+            done(nda, age=1000, completed=now - 900),
+            done(ua, age=950, completed=now - 100),
+        ]
+        streams = held_ask_with_custody(cap, asked, late)
+        assert reasons(streams) == []
+        ordered = [
+            done(nda, age=1000, completed=now - 900),
+            done(ua, age=500, completed=now - 100),
+        ]
+        pin, document = derive_ask(cap, asked, ordered)
+        qualify(cap, asked, with_custody(document), pin)
+
+
+def held_ask_with_custody(cap, asked, entries):
+    """The capture is truthful (no reason), and even with a custody row added by hand `qualify` refuses it."""
+    pin, document = derive_ask(cap, asked, entries)
+    with pytest.raises(ValueError):
+        qualify(cap, asked, with_custody(document), pin)
+    return document["streams"]
+
+
 # --- the query identity -----------------------------------------------------------------------------------------------
 
 
@@ -1433,6 +1807,7 @@ def test_dy796_the_query_identity_is_stable_and_is_not_another_producers():
             "expected": {f"{k[0]}/{k[1]}": list(v) for k, v in agr.EXPECTED.items()},
             "reasons": list(agr.REASONS),
             "ended": sorted(agr.ENDED_STAGES),
+            "history_tables": list(agr.HISTORY_TABLES),
         }
     )
     assert agr.QUERY_SHA256 == QUERY_SHA256_FROZEN
@@ -1445,7 +1820,7 @@ def test_dy796_the_query_identity_is_stable_and_is_not_another_producers():
 
 
 def test_dy796_the_query_identity_follows_what_the_producer_reads_and_how_it_holds():
-    def digest(reads=None, rules=None, reasons=None):
+    def digest(reads=None, rules=None, reasons=None, tables=None):
         return receipts.digest(
             {
                 "dataset": agr.DATASET,
@@ -1456,6 +1831,7 @@ def test_dy796_the_query_identity_follows_what_the_producer_reads_and_how_it_hol
                 },
                 "reasons": reasons or list(agr.REASONS),
                 "ended": sorted(agr.ENDED_STAGES),
+                "history_tables": tables or list(agr.HISTORY_TABLES),
             }
         )
 
@@ -1466,6 +1842,7 @@ def test_dy796_the_query_identity_follows_what_the_producer_reads_and_how_it_hol
     )
     assert digest(rules=agr.RULES + 1) != agr.QUERY_SHA256
     assert digest(reasons=list(agr.REASONS)[:-1]) != agr.QUERY_SHA256
+    assert digest(tables=list(agr.HISTORY_TABLES)[:-1]) != agr.QUERY_SHA256
 
 
 def test_dy796_every_reason_a_hold_names_is_the_closed_list_the_design_names():
@@ -1482,6 +1859,7 @@ def test_dy796_every_reason_a_hold_names_is_the_closed_list_the_design_names():
         "historical",
         "ended_stage",
         "wrong_template",
+        "custody_unproven",
     }
     assert set(agr.STATUSES) | {"UNKNOWN"} >= {"DRAFT", "PENDING", "COMPLETED"}
 
@@ -1510,7 +1888,6 @@ def test_dy796_the_capture_role_reads_exactly_its_projection_and_writes_nothing(
         "SELECT updated_at FROM agreements_agreementinstance",
         "SELECT status FROM agreements_agreementtemplateversion",
         "SELECT approved_by FROM agreements_agreementtemplateversion",
-        "SELECT gate FROM agreements_agreementtype",
         "SELECT instance_id FROM agreements_providerobservation",
         "SELECT recipients FROM agreements_providerobservation",
         "SELECT content_sha256 FROM agreements_providerobservation",
@@ -1521,7 +1898,6 @@ def test_dy796_the_capture_role_reads_exactly_its_projection_and_writes_nothing(
         "SELECT covers FROM applications_memberagreementonfile",
         "SELECT public_id FROM applications_memberagreementonfile",
         "SELECT data FROM firstgen_importedrecord",
-        "SELECT v1_id FROM firstgen_importedrecord",
         "SELECT state FROM correspondence_addresschange",
         "SELECT status FROM workflow_pendingaction",
         "SELECT count(*) FROM accounts_user",
@@ -1601,8 +1977,6 @@ def test_dy796_the_capture_role_holds_select_on_exactly_the_migrations_columns()
         ("applications_memberagreementonfile", "covers"),
         ("applications_memberagreementonfile", "public_id"),
         ("firstgen_importedrecord", "data"),
-        ("firstgen_importedrecord", "v1_id"),
-        ("agreements_agreementtype", "gate"),
         ("agreements_agreementinstance", "custody_status"),
         ("agreements_agreementtemplateversion", "status"),
         ("agreements_envelopeattempt", "external_key"),
@@ -1665,7 +2039,8 @@ def test_dy796_the_columns_the_producer_reads_are_exactly_the_columns_the_migrat
         bare = re.sub(r"'(?:[^']|'')*'", "''", sql)
         # A subquery or a self-join reads through an unquoted alias (T3.column, U0.column) the extraction cannot see.
         assert not re.search(r"\b[A-Z]\d+\b", bare), sql[:80]
-        assert not re.search(r'\bAS\s+"?[A-Za-z]\d+', bare), sql[:80]
+        # (a whole alias such as U0 or T3, not a column's own name such as v1_id, which the ORM aliases to itself)
+        assert not re.search(r'\bAS\s+"?[A-Za-z]\d+"?(?![\w])', bare), sql[:80]
     granted = {(t, c) for t, cols in GRANTED_COLUMNS.items() for c in cols}
     assert referenced == granted, referenced ^ granted
     assert {(t, c) for t, cols in agr.READS.items() for c in cols} == referenced

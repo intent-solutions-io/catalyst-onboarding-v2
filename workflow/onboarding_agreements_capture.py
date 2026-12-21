@@ -42,10 +42,17 @@ What `onboarding_sources.qualify` requires, and so what is derived, by effect:
 
 The exceptions stream is the universal hold: any row in it makes `qualify` refuse. Each row is `{case, reason, instance}`
 with `reason` one of `REASONS`: `duplicate_envelope`, `status_conflict`, `unknown_outcome`, `declined`, `expired`,
-`cancelled`, `replaced`, `recipient_mismatch`, `foreign_envelope`, `historical`, `ended_stage`, `wrong_template`. An envelope
+`cancelled`, `replaced`, `recipient_mismatch`, `foreign_envelope`, `historical`, `ended_stage`, `wrong_template`,
+`custody_unproven`. An envelope
 the case's instance names that the listing does not hold is `historical` (it may belong to another account, which includes the
 adopted first-generation envelopes); so is any member-on-file record or imported first-generation agreement record for the
-person's addresses. An envelope in the listing for one of the person's addresses that none of the case's instances names is
+person's addresses, in any of the first-generation tables the importer keeps agreement history in (`HISTORY_TABLES`). A
+first-generation record of no case keeps no personal column, so it can be placed only by its envelope: it is the person's
+when the listing shows that envelope with one of the person's addresses, and it holds the person when it cannot be placed (an
+envelope the listing does not hold), so a listing that does not cover the first-generation account holds every person while
+such a row exists. `custody_unproven` is an instrument the listing shows completed whose type's gate is not signing alone
+(`signing_and_custody`, the production setting for both kinds): no independent proof of the stored document exists until bead
+dy7.9.20, so the application's own custody column never decides it. An envelope in the listing for one of the person's addresses that none of the case's instances names is
 `foreign_envelope`. Nothing is resolved here: the producer captures a conflict truthfully and the publisher holds it.
 """
 
@@ -126,12 +133,12 @@ READS = {
         "recipient_slots",
         "version",
     ),
-    "agreements_agreementtype": ("id", "key"),
+    "agreements_agreementtype": ("gate", "id", "key"),
     "agreements_envelopeattempt": ("instance_id", "outcome"),
     "applications_application": ("email_key", "id", "public_ref", "stage"),
     "applications_memberagreementonfile": ("email_key",),
     "correspondence_addresschange": ("application_id", "new_address"),
-    "firstgen_importedrecord": ("application_id", "v1_table"),
+    "firstgen_importedrecord": ("application_id", "v1_id", "v1_table"),
 }
 # The vocabulary of the supplier's document (a test holds it equal to the supplier's own).
 STATUSES = ("DRAFT", "PENDING", "COMPLETED", "REJECTED", "CANCELLED", "UNKNOWN")
@@ -151,7 +158,21 @@ REASONS = (
     "historical",
     "ended_stage",
     "wrong_template",
+    "custody_unproven",
 )
+# The first-generation tables whose rows are agreement history: a row of any of them for the person is an agreement this
+# producer cannot see the document of (the importer keeps `agreement`, `legacy_agreement_import`, `ua_details_capture` and
+# `signing_history` as records; firstgen/importer.py, firstgen/signing_history.py).
+HISTORY_TABLES = (
+    "agreement",
+    "legacy_agreement_import",
+    "ua_details_capture",
+    "signing_history",
+)
+PLACEABLE = "ua_details_capture"  # the one table whose unattached row names an envelope (its v1_id)
+MAX_UNATTACHED = 5000  # more unattached rows than this are refused, never sampled
+# The gate an agreement type needs no stored document under. Any other value, or none, is read as needing one.
+SIGNING_ONLY = "signing"
 # Stages that end a case. A lapsed case is reopened only by a reply or a signature, never by new work of this kind.
 ENDED_STAGES = frozenset({*TERMINAL_STAGES, "lapsed"})
 # What an instance may claim for what the listing shows: (issue_status, signing_status) -> (listing status, progress of the
@@ -168,7 +189,7 @@ UNCERTAIN_ISSUE = ("create_uncertain", "distribute_uncertain")
 CANCELLED_ISSUE = ("cancel_pending", "cancel_uncertain", "cancelled")
 UNCERTAIN_ATTEMPTS = ("sending", "unknown")
 # Bumped whenever a rule below changes what a capture says, so a pin from before the change is never accepted after it.
-RULES = 1
+RULES = 2
 QUERY_SHA256 = receipts.digest(
     {
         "dataset": DATASET,
@@ -177,6 +198,7 @@ QUERY_SHA256 = receipts.digest(
         "expected": {f"{k[0]}/{k[1]}": list(v) for k, v in EXPECTED.items()},
         "reasons": list(REASONS),
         "ended": sorted(ENDED_STAGES),
+        "history_tables": list(HISTORY_TABLES),
     }
 )
 
@@ -519,8 +541,9 @@ class AgreementsDeriver:
         if (
             MemberAgreementOnFile.objects.filter(email_key__in=keys).exists()
             or ImportedRecord.objects.filter(
-                v1_table="agreement", application__email_key__in=keys
+                v1_table__in=HISTORY_TABLES, application__email_key__in=keys
             ).exists()
+            or self._unattached_history(state, digests)
         ):
             extra["historical"] = ""
         own = [id(entry) for f in facts for entry in f["found"]]
@@ -533,6 +556,14 @@ class AgreementsDeriver:
             target = self._target(instances, request)
         for instance, f in zip(instances, facts):
             self._versions(instance, f, effect, target, state)
+            if (
+                f["entry"] is not None
+                and f["entry"]["status"] == "COMPLETED"
+                and instance["gate"] != SIGNING_ONLY
+            ):
+                # A completed agreement whose type owes a stored, verified document: nothing here proves the document, whatever
+                # the application's own custody column says (dy7.9.20 delivers that proof), so it holds.
+                f["reasons"].add("custody_unproven")
             applicants = {
                 recipient_digest(r["email"])
                 for r in instance["recipients"]
@@ -575,6 +606,38 @@ class AgreementsDeriver:
         )
 
     @staticmethod
+    def _unattached_history(state, digests):
+        """Whether a first-generation agreement record of no case may be this person's. The importer keeps no personal column
+        of such a row, so it can be placed only by its envelope: a `ua_details_capture` row whose envelope the listing holds
+        is the person's when one of the person's addresses is a recipient of it, and another's when none is. Any other row,
+        or an envelope the listing does not hold, cannot be placed, so it holds (a missing record never proves absence)."""
+        unplaced = ImportedRecord.objects.filter(
+            application__isnull=True, v1_table__in=HISTORY_TABLES
+        )
+        if unplaced.exclude(v1_table=PLACEABLE).exists():
+            return True  # a record of another table has no envelope this producer can place
+        envelopes = list(
+            unplaced.filter(v1_table=PLACEABLE).values_list("v1_id", flat=True)[
+                : MAX_UNATTACHED + 1
+            ]
+        )
+        if len(envelopes) > MAX_UNATTACHED:
+            raise Refusal("not_derivable")
+        for envelope in envelopes:
+            listed = (
+                state["by_envelope"].get(receipts.digest(envelope))
+                if envelope
+                else None
+            )
+            if not listed:
+                return True
+            if any(
+                r["address"] in digests for entry in listed for r in entry["recipients"]
+            ):
+                return True
+        return False
+
+    @staticmethod
     def _instances(app_id):
         rows = list(
             AgreementInstance.objects.filter(application_id=app_id)
@@ -590,6 +653,7 @@ class AgreementsDeriver:
                 "signing_status",
                 "replaced_at",
                 "cancel_requested_at",
+                "agreement_type__gate",
             )[: MAX_INSTANCES + 1]
         )
         if len(rows) > MAX_INSTANCES:
@@ -621,6 +685,7 @@ class AgreementsDeriver:
                     **row,
                     "ref": str(row["public_id"]),
                     "kind": row["agreement_type__key"],
+                    "gate": row["agreement_type__gate"],
                     "recipients": recipients,
                     # The application's own digest of its approved version, by its own function: the two cannot drift.
                     "version": template_digest(

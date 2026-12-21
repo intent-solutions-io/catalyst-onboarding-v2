@@ -12,7 +12,9 @@ denial and on any column granted that the projection does not read; Postgres als
 or a filter, so those are listed too). The projection reads no document, no custody record, no signing token and no
 provider response. It reads the issue and signing status an instance claims only to compare them with the provider's
 own listing and to hold on a disagreement; it never takes a status from them. Of the first-generation import it reads
-which cases have an imported agreement record (`application_id`, `v1_table`) and never the record's `data`. It does read,
+which cases have an imported agreement-history record (`application_id`, `v1_table`) and, for a record of no case, its
+`v1_id` (the envelope id of an unattached `ua_details_capture` row, the only way to place it), and never the record's `data`.
+It reads the agreement type's `gate` to hold a completed agreement whose type owes a stored document (`custody_unproven`). It does read,
 for matching and digesting only and never into a capture, a log or an error: the recipient addresses and names of an
 instance (digested as the request's own binding digests them), the case's intake key and an address a case asked to
 change to; a capture carries their digests and counts, never the values.
@@ -60,12 +62,12 @@ COLUMNS = {
         "recipient_slots",
         "version",
     ),
-    "agreements_agreementtype": ("id", "key"),
+    "agreements_agreementtype": ("gate", "id", "key"),
     "agreements_envelopeattempt": ("instance_id", "outcome"),
     "applications_application": ("email_key", "id", "public_ref", "stage"),
     "applications_memberagreementonfile": ("email_key",),
     "correspondence_addresschange": ("application_id", "new_address"),
-    "firstgen_importedrecord": ("application_id", "v1_table"),
+    "firstgen_importedrecord": ("application_id", "v1_id", "v1_table"),
 }
 TABLES = tuple(COLUMNS)
 
