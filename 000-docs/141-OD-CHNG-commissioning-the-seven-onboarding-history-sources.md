@@ -5,7 +5,7 @@ Apply the [material evidence requirements](009-DR-STND-developer-workflow-and-qu
 | Field | Value |
 |---|---|
 | Document | `141-OD-CHNG-commissioning-the-seven-onboarding-history-sources` |
-| Version | 0.3.1 (2026-12-20): review fixes to the supplier (bead `dy7.9.13`): complete-or-refused listing, the login rate, its own configuration directory, the unit's rollback and prerequisites. 0.3.0 (2026-12-20): step 8a covers the correspondence source's Sent-folder supplier (bead `dy7.9.13`): its identity, unit, configuration and credential, and the one item only the owner can supply. 0.2.1 (2026-12-20): the correspondence producer derives the NDA signing link (bead `dy7.9.12`): migration `0014`, the `signing_base_url` configuration key, and the signing link is no longer recorded as an expected `not_derivable`. 0.2.0 (2026-12-20): step 8a covers the identity and correspondence capture producers (migrations `0012`, `0013`). 0.1.1 (2026-12-10): custodian identities renamed `catalyst-cust-<ext>` (the host limits user names to 32 characters and `catalyst-custodian-correspondence` is 33); the CPython 3.14.10 install for step 4 |
+| Version | 0.4.0 (2026-12-21): step 8a covers the agreements capture producer and its envelope-listing supplier (bead `dy7.9.6`, slice 1; custody is `dy7.9.20`): migration `0016`, the owner-only prerequisites. 0.3.1 (2026-12-20): review fixes to the supplier (bead `dy7.9.13`): complete-or-refused listing, the login rate, its own configuration directory, the unit's rollback and prerequisites. 0.3.0 (2026-12-20): step 8a covers the correspondence source's Sent-folder supplier (bead `dy7.9.13`): its identity, unit, configuration and credential, and the one item only the owner can supply. 0.2.1 (2026-12-20): the correspondence producer derives the NDA signing link (bead `dy7.9.12`): migration `0014`, the `signing_base_url` configuration key, and the signing link is no longer recorded as an expected `not_derivable`. 0.2.0 (2026-12-20): step 8a covers the identity and correspondence capture producers (migrations `0012`, `0013`). 0.1.1 (2026-12-10): custodian identities renamed `catalyst-cust-<ext>` (the host limits user names to 32 characters and `catalyst-custodian-correspondence` is 33); the CPython 3.14.10 install for step 4 |
 | Status | **PROPOSED.** Ten host steps, in order, each with commands, verification and rollback. Writing this request authorizes nothing. Each step runs only under the recorded host authority for the release (`039` section 9); none sends a message, an agreement or a credential, and no step enables an automatic effect. |
 | Owner | Jeremy Longshore |
 | Beads | `dy7.21` (the per-role unit definitions and this request); related: `dy7.9.2` (the django_history source role), `dy7.10.1` (bounded source waits), `dy7.10.2` (the scheduled cycle), `dy7.11.8` (staff clearance through the worker) |
@@ -383,6 +383,42 @@ publisher's previous configuration, and set both roles `NOLOGIN` (do not drop th
 cycle script without it; the repository keeps only the script that starts both. `0012` and `0013` are not
 forward-only, so a code revert to an image without them is allowed; it leaves both roles and their grants in place,
 unused once the units are gone.
+
+**The agreements capture producer and its envelope-listing supplier (added 2026-12-21, bead `catalyst-v2-dy7.9.6`).** The
+agreements source has the same two parts: `manage.py catalyst_onboarding_capture agreements`
+(`catalyst-onboarding-capture@agreements.service`, run as `catalyst-cust-agreements` with the SELECT-only
+`catalyst_capture_agreements` login) and its supplier `workflow.onboarding_agreements_supplier`
+(`catalyst-onboarding-supply@agreements.service`, run as `catalyst-supply-agreements`). The producer derives instruments,
+envelopes and signatures from the application's intent rows and the supplier's `envelope_listing.json`, takes provider state from
+the listing alone, and emits **no custody rows** (custody is bead `dy7.9.20`), so any obligation that needs a stored document
+stays held. Its `exceptions` stream holds on duplicate, foreign, conflicting, declined, expired, cancelled, replaced, historical,
+wrong-template and unknown-outcome evidence. The same commissioning rules as above apply (three different UIDs, `inputs`
+owned by the supplier, the cycle script reinstalled last) and the migration is `workflow.0016_capture_agreements_role_grants`.
+It is not in the release's serving leaves: production stays at its current head until a release carries it.
+
+Only the owner can supply these (nothing below is created or started by the repository):
+
+1. **The supplier identity** `catalyst-supply-agreements` (member of `catalyst-capture-agreements`), the producer identity
+   `catalyst-cust-agreements` and the group `catalyst-capture-agreements`; `inputs` at
+   `/srv/catalyst/onboarding-capture/agreements/inputs`, owned by the supplier, group `catalyst-capture-agreements`, `0750`.
+2. **A read token for the agreement service**, at `/etc/catalyst/onboarding-source/secrets/supply_agreements_password`
+   (`root`, `0600`, loaded only by the supplier's unit as the credential `provider_token`). Whether the service can issue a token
+   that reads and cannot write is not known for the installed version and has not been canaried; the supplier's code makes only GET
+   requests, but the owner should prefer a token that cannot write.
+3. **The role login** `capture_agreements_password` (a different value from every other login), provisioned with the other roles
+   (`9 roles ready`), and its copy at `/etc/catalyst/onboarding-source/secrets/capture_agreements_password` for the unit.
+4. **The producer's configuration** `/etc/catalyst/onboarding-source/agreements-capture.json` (`root:catalyst-cust-agreements`,
+   `0640`) with `capture_uid`, `inputs_uid`, `publisher_uid`, `pins`, `captures`, `inputs`, `batch_directory`, `dataset`
+   (`agreements-projection-1`), `provider_tenant_sha256`, `writer_fence_sha256`, `single_writer_until` and `required_versions`
+   (the digest of each agreement kind's approved template version); and **the supplier's configuration**
+   `/etc/catalyst/onboarding-supply/agreements.json` (`root:catalyst-supply-agreements`, `0640`) with `environment`,
+   `provider_url`, `provider_address`, `ca_file`, `token_file`, `inputs`, `tenant_sha256` and `template_refs`. The agreements
+   publisher's own configuration must name the producer's dataset, the tenant, the fence and the `query_sha256` the producer
+   prints.
+
+Verify as for the correspondence supplier: run `systemctl start catalyst-onboarding-supply@agreements.service` once by hand and
+check the listing is accepted by the producer before reinstalling the cycle script, which now also starts this supplier
+(beside discovery, so the cycle's budget is unchanged at 128 of 135 seconds) and the third producer.
 
 ### Step 9: the first all-seven cycle under hold, a sandboxed synthetic positive and the trials
 

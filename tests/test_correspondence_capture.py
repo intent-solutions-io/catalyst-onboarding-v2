@@ -4310,7 +4310,7 @@ def test_dy797_two_producers_fit_the_cycles_own_timeout_only_because_they_run_to
     producer = _timeout("catalyst-onboarding-capture@.service")
     unit = _timeout("catalyst-onboarding-source@.service")
     cycle_total = _timeout("catalyst-onboarding-source-cycle.service")
-    producers = 2
+    producers = 3
     # Concurrent: the slower producer counts once, 12 + 20 + 7 x 12 + 12 = 128 of 135 seconds.
     # One publisher for each name in the script's own `for role in` list (the six capture-backed sources and django_history).
     publishers = len(
@@ -4323,11 +4323,11 @@ def test_dy797_two_producers_fit_the_cycles_own_timeout_only_because_they_run_to
     assert publishers == len(sources.STREAMS) + 1
     assert unit + producer + publishers * unit + unit <= cycle_total
     assert unit + producer + publishers * unit + unit == 128
-    # One after the other they would take 148 seconds and not fit: the arithmetic the script's loop exists for.
-    assert unit + producers * producer + publishers * unit + unit == 148
+    # One after the other they would take 168 seconds and not fit: the arithmetic the script's loop exists for.
+    assert unit + producers * producer + publishers * unit + unit == 168
     assert unit + producers * producer + publishers * unit + unit > cycle_total
     template = (UNITS / "catalyst-onboarding-capture@.service").read_text()
-    assert "concurrently" in template and "148" in template
+    assert "concurrently" in template and "168" in template
 
 
 def run_cycle(tmp_path, failing):
@@ -4344,6 +4344,7 @@ def run_cycle(tmp_path, failing):
         'case "$2" in\n'
         "  *capture@identity.service) sleep 0.3 ;;\n"
         "  *capture@correspondence.service) sleep 0.6 ;;\n"
+        "  *capture@agreements.service) sleep 0.8 ;;\n"
         "esac\n"
         f'echo "end $2" >> {calls}\n'
         + (
@@ -4364,7 +4365,7 @@ def run_cycle(tmp_path, failing):
     return done, calls.read_text().splitlines()
 
 
-@pytest.mark.parametrize("failing", ["identity", "correspondence", None])
+@pytest.mark.parametrize("failing", ["identity", "correspondence", "agreements", None])
 def test_dy797_the_cycle_waits_for_both_producers_before_any_publisher_and_names_a_failing_one(
     tmp_path, failing
 ):
@@ -4383,11 +4384,11 @@ def test_dy797_the_cycle_waits_for_both_producers_before_any_publisher_and_names
     )
     started = {
         c: calls.index(f"begin catalyst-onboarding-capture@{c}.service")
-        for c in ("identity", "correspondence")
+        for c in ("identity", "correspondence", "agreements")
     }
     ended = {
         c: calls.index(f"end catalyst-onboarding-capture@{c}.service")
-        for c in ("identity", "correspondence")
+        for c in ("identity", "correspondence", "agreements")
     }
     # Discovery is the first unit of the cycle; the Sent-listing supplier (dy7.9.13) is started beside it, so which of the two
     # logs first is not ordered (tests/test_sent_supplier.py pins the supplier's own place).
@@ -4407,8 +4408,8 @@ def test_dy797_the_cycle_waits_for_both_producers_before_any_publisher_and_names
     else:
         assert done.returncode == 1
         assert f"the {failing} capture producer failed" in done.stderr
-        other = "correspondence" if failing == "identity" else "identity"
-        assert other not in done.stderr
+        for other in {"identity", "correspondence", "agreements"} - {failing}:
+            assert f"the {other} capture producer failed" not in done.stderr
 
 
 def test_dy797_every_denial_list_in_the_guards_refuses_every_capture_role():

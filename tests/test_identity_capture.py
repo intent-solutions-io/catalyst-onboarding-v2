@@ -2316,7 +2316,7 @@ def _timeout(name):
 def test_dy793_the_producers_timeouts_fit_inside_the_cycles_own():
     """Discovery, the producers (concurrent: the slowest counts once), one publisher per source and the assembler each get
     their own start timeout, and all of them together must fit the cycle's: 12 + 20 + 7 x 12 + 12 = 128 of 135 seconds.
-    Run one after the other, two producers would not fit (148), which is why the cycle starts them together."""
+    Run one after the other, three producers would not fit (168), which is why the cycle starts them together."""
     producer = _timeout("catalyst-onboarding-capture@.service")
     unit = _timeout("catalyst-onboarding-source@.service")
     cycle_total = _timeout("catalyst-onboarding-source-cycle.service")

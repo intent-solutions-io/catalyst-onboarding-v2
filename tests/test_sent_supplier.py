@@ -1450,7 +1450,7 @@ def test_dy7913_the_cycle_refreshes_the_listing_beside_discovery_and_before_any_
         for i, line in enumerate(calls)
         if line.startswith("begin catalyst-onboarding-capture@")
     ]
-    assert len(captures) == 2
+    assert len(captures) == 3
     # Started together (each began before the other ended), and both finished before the first producer began.
     assert calls.index(f"begin {SUPPLY}") < calls.index(f"end {DISCOVER}")
     assert calls.index(f"begin {DISCOVER}") < calls.index(f"end {SUPPLY}")
@@ -1475,6 +1475,7 @@ def test_dy7913_a_supplier_that_fails_is_named_and_stops_nothing_else_so_the_pro
     for unit in (
         "catalyst-onboarding-capture@identity.service",
         "catalyst-onboarding-capture@correspondence.service",
+        "catalyst-onboarding-capture@agreements.service",
         "catalyst-onboarding-source@correspondence.service",
         "catalyst-onboarding-source@assemble.service",
     ):

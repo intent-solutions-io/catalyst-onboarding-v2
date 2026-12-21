@@ -700,6 +700,48 @@ network is not IP-restricted yet (an open host item). `app-health-report.sh` rep
 `onboarding.supply_correspondence_failed` or `_stale` when source monitoring is on.
 The one item the owner must supply is a read-only credential for the service mailbox's Sent folder: see docs 141 step 8a.
 
+The agreements source has its own capture producer too (dy7.9.6, slice 1), built on the same kit.
+`catalyst-onboarding-capture@agreements.service` (the same template plus
+`catalyst-onboarding-capture@agreements.service.d/capture-role.conf`, started by `onboarding-source-cycle` together with the
+identity and correspondence producers, so the three cost one 20-second slot, not three: 12 + 20 + 7 x 12 + 12 = 128 of the
+cycle's 135 seconds; one after the other they would take 168) runs `manage.py catalyst_onboarding_capture agreements` as
+`catalyst-cust-agreements` and as the SELECT-only `catalyst_capture_agreements` login (provisioned from
+`capture_agreements_password`; workflow migration 0016 grants it exactly the columns its projection reads, never a name, an
+address as typed, a provider key, a document or a custody record, and fails if the role is missing). It writes only
+`/srv/catalyst/onboarding-capture/agreements/{pins,captures}` and holds the agreement service's own state nowhere: instruments,
+envelopes and signatures come from the application's intent rows joined to the supplier's listing, and the provider's state
+comes from the listing alone, never from the application's own status columns. It emits no custody rows (custody is bead
+dy7.9.20), so every obligation that needs a stored, verified document stays held; its `exceptions` stream is the universal
+hold (duplicate or foreign envelopes, a status that disagrees with the provider, an unknown outcome, a declined, expired,
+cancelled or replaced agreement, a recipient mismatch, historical records it cannot see, an ended stage and a wrong template).
+It reads one supplier document in `/srv/catalyst/onboarding-capture/agreements/inputs`: `envelope_listing.json`, the agreement
+service's complete envelope listing as digests (at most 8 MiB, newer than 180 seconds, with the address canary and the account's
+`tenant`). Its configuration is `/etc/catalyst/onboarding-source/agreements-capture.json`
+(`root:catalyst-cust-agreements`, 0640): `capture_uid`, `inputs_uid`, `publisher_uid` (three different uids), `pins`, `captures`,
+`inputs`, `batch_directory`, `dataset` (`agreements-projection-1`), `provider_tenant_sha256` (the enrolled account),
+`writer_fence_sha256`, `single_writer_until` (an integer time: after it the pass is refused and no pin outlives it),
+`required_versions` (the digest of each agreement kind's approved template version) and optionally `listing_max_age_seconds`
+(an integer that can only shorten the default). The publisher's own configuration must carry the same tenant and fence.
+
+The agreements supplier is in the repository too: `workflow.onboarding_agreements_supplier`, run as
+`catalyst-onboarding-supply@agreements.service` (the template `catalyst-onboarding-supply@.service`, the drop-in
+`catalyst-onboarding-supply@agreements.service.d/supply-role.conf` and the launcher `onboarding-supply-role`) as its own user
+`catalyst-supply-agreements`, the producer's `inputs_uid` and a member of `catalyst-capture-agreements`. It reads the agreement
+service with GET requests only (a page of the envelope list and a read of each approved template, which anchors the tenant),
+holds one secret, the read token `/etc/catalyst/onboarding-source/secrets/supply_agreements_password` (`root`, 0600, loaded by
+the unit as the systemd credential `provider_token`), opens no database connection and writes `envelope_listing.json`
+atomically (0640, one link) only when the last page was reached and the count matches; it refuses, writing nothing, an
+incomplete listing, a document over 8 MiB or a read that does not finish in 6 seconds. Its configuration is
+`/etc/catalyst/onboarding-supply/agreements.json` (`root:catalyst-supply-agreements`, 0640) with `environment`,
+`provider_url`, `provider_address`, `ca_file`, `token_file`, `inputs`, `tenant_sha256` and `template_refs`, and optionally
+`allowed_hosts` and `page_size`. `onboarding-source-cycle` starts it beside discovery, so the budget is unchanged, and a
+failing supplier is named in the cycle's output while the producer refuses the stale listing and the agreements publisher
+holds. There is deliberately no timer of its own (one scheduler, the cycle's). After a refused token it backs off as the Sent
+supplier does. `app-health-report.sh` reports its unit as `onboarding.supply_agreements_failed` or `_stale` when source
+monitoring is on. The owner supplies the supplier identity, the read token, the `capture_agreements_password` login and the
+configuration keys above: see docs 141 step 8a. Whether the agreement service can issue a read-only token is not yet known; the
+code, not the token, keeps the supplier to GET.
+
 Record effective Unix and database identities plus test reads and refused writes before
 requesting activation. On the isolated host, run one cycle and inspect each role:
 

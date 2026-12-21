@@ -1,10 +1,11 @@
-"""dy7.9.3, dy7.9.7: capture one external source's evidence for the discovery batch, as that source's own producer.
+"""dy7.9.3, dy7.9.7, dy7.9.6: capture one external source's evidence for the discovery batch, as that source's own producer.
 
 `catalyst_onboarding_capture identity --config <file>` derives the identity source's capture and pin for each request
 of the current batch (`workflow.onboarding_capture`, `workflow.onboarding_identity_capture`) and writes them to the
 identity custodian's protected `captures` and `pins` directories, where the identity publisher
 (`python -m workflow.onboarding_sources identity`) reads them. `catalyst_onboarding_capture correspondence` does the same
-for the correspondence source (`workflow.onboarding_correspondence_capture`). It never queries, writes or resolves
+for the correspondence source (`workflow.onboarding_correspondence_capture`) and `catalyst_onboarding_capture agreements`
+for the agreements source (`workflow.onboarding_agreements_capture`, dy7.9.6). It never queries, writes or resolves
 anything else, never sends and never resends.
 
 It is independent of the Django-history observer and of the runtime: it runs only with
@@ -37,6 +38,7 @@ from django.db import Error as DatabaseFault
 from django.db import connection, connections, transaction
 
 from config import guards, runtime
+from workflow import onboarding_agreements_capture as agreements
 from workflow import onboarding_capture as capture
 from workflow import onboarding_correspondence_capture as correspondence
 from workflow import onboarding_identity_capture as identity
@@ -47,7 +49,11 @@ CONNECT_TIMEOUT_SECONDS = 5
 STATEMENT_TIMEOUT_MS = 3000
 LOCK_TIMEOUT_MS = 2000
 # One deriver per dataset. A later producer registers its own deriver, its own role key and its own kind here.
-DERIVERS = {"identity": identity.DERIVER, "correspondence": correspondence.DERIVER}
+DERIVERS = {
+    "identity": identity.DERIVER,
+    "correspondence": correspondence.DERIVER,
+    "agreements": agreements.DERIVER,
+}
 
 
 def declare_capture(dataset):
