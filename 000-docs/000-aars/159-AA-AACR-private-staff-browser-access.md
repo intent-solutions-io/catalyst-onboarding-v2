@@ -96,6 +96,17 @@ delivery. Synthetic delivery is separate from actual receipt and login. Record
 the final immutable review and hosted disposition on the incident before merge.
 No applicant, assistant grant, database migration or legal change is included.
 
+## Release classification correction
+
+[Hosted CI on 7cfbe99](https://github.com/intent-solutions-io/catalyst-onboarding-v2/actions/runs/51185977413)
+failed the exact handler inventory on shard one. The worker could send a private
+staff proof, but release verification would count that action as unknown applicant
+work. The release reader now classifies it as an external staff effect outside
+the applicant onboarding guard. The classification grants no dispatch permission.
+The two focused inventory and classification tests passed. Applicant verification
+and unknown actions retain their guarded classification. The earlier merge
+approval does not carry over to this change.
+
 ## Release verification and return path
 
 The browser switch defaults off. Preserve the named-device restriction, MFA,

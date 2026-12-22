@@ -425,6 +425,10 @@ def test_dy7161_classify_maps_a_row_to_its_bucket_and_an_unknown_kind_is_guarded
     assert readback.classify("file_copy", False) == ("allowed", "file_copy")
     assert readback.classify("collect", False) == ("allowed", "collect")
     assert readback.classify("send_verification", False)[0] == "guarded"
+    assert readback.classify("staff_verification", False) == (
+        "allowed",
+        "staff_verification",
+    )
     assert readback.classify("a_kind_nobody_has_heard_of", False)[0] == "guarded"
 
 
