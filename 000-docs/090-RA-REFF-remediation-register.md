@@ -122,6 +122,16 @@ Two follow-ups to that release were released on 2026-12-20 with main `46ed92c` (
 
 The receipt-step fix (#354, `c8c92bc`, `catalyst-v2-0es.3`), the capture kit with the identity source's producer (#355, `d0185f5`, `catalyst-v2-dy7.9.3`) and the correspondence source's producer (#356, `e53b4e33b713fe14aaf93f3512bef9452da33b6f`, `catalyst-v2-dy7.9.7`) were released on 2026-12-20 as `e53b4e3` in one guarded attempt with no intervention, under owner directive `owner-2026-12-20-release-e53b4e3` and its single-use restore-drill exception. `catalyst-v2-0es.3` closed with that production evidence. Both producers are deployed and not commissioned. Report [152](000-aars/152-AA-AACR-december-20-milestone-capture-producers-released-census-and-january-15-risk.md) records the release, a census of open cases, the business baselines and the risk to the January 15 transition.
 
+[Report 158](000-aars/158-AA-AACR-approved-admissions-and-applicant-progression.md) records the December 22 follow-up under `catalyst-v2-bbl.24`.
+One prior activation remains verified. No other original obligation advanced. Two more applicants submitted answers
+and one received signing instructions. Their three cases are separate from the original 21. The authenticated actions
+and narrow recovery proposals await review. No change to PR 365, production or delegated authority was made.
+
+[Report 157](000-aars/157-AA-AACR-applicant-operations-and-correspondence.md) records the December 22 production operations pass under `catalyst-v2-bbl.24`.
+All 21 applicants received individual attention. The transport accepted 26 service emails to 25 contacts including four active members.
+All 21 primary company obligations still require verified progression or disposition. The incident remains open.
+The operations assignment preserved [PR 365](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/365) and made no release.
+
 [Report 156](000-aars/156-AA-AACR-operational-recovery-and-applicant-obligations.md) continues `catalyst-v2-bbl.24`.
 [PR 364](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/364) integrated report 155 at
 `c33074731d33bc7b1d6b542f44b2514d2e2ee36c` with reviewed tree `f57bb9a23d46e268054366dad017371085234059`.

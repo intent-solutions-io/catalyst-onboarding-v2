@@ -130,6 +130,8 @@ Every document in this directory is **preliminary and subject to review** until 
 | [154-AA-AACR-applicant-recovery-and-automation-integrity.md](000-aars/154-AA-AACR-applicant-recovery-and-automation-integrity.md) | Milestone 1.5 applicant recovery, closure eligibility and automation integrity | Integrated, see report 155 |
 | [155-AA-AACR-production-release-and-applicant-recovery.md](000-aars/155-AA-AACR-production-release-and-applicant-recovery.md) | December 21 production deployment and verified replacement activation, remaining company obligations and release identity | Released, operational acceptance open |
 | [156-AA-AACR-operational-recovery-and-applicant-obligations.md](000-aars/156-AA-AACR-operational-recovery-and-applicant-obligations.md) | Milestone 1.5B company obligations, verified progression and paused reply review | Candidate, incident open |
+| [157-AA-AACR-applicant-operations-and-correspondence.md](000-aars/157-AA-AACR-applicant-operations-and-correspondence.md) | December 22 applicant operations, verified correspondence and remaining company decisions | Local report, incident open |
+| [158-AA-AACR-approved-admissions-and-applicant-progression.md](000-aars/158-AA-AACR-approved-admissions-and-applicant-progression.md) | December 22 admission capture, individual signing, applicant progression and remaining recovery actions | Local report, incident open |
 
 Allocate the next global number after the highest filed or reserved document. Check the final numbered row above and the reservations in [register 090](090-RA-REFF-remediation-register.md) before assigning it. Numbers 040–086 belong to the historical audit, including restricted originals.
 
