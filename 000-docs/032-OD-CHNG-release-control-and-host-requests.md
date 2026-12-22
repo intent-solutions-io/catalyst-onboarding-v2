@@ -655,3 +655,17 @@ the host records each accepted use and refuses the same reference for any other 
 
 **Every later release requires the drill receipt again.** The standard requirement is the default and is unchanged for
 every other release.
+
+## 5. Production image identity for release approval
+
+Before requesting GO, read the image ID from the target runtime after loading the attested archive.
+Report the exact runtime ID as the deployment target. List the archive SHA-256, OCI image index,
+selected platform manifest and Docker configuration digest on separate labelled lines. Record the
+application commit and tree separately from any tooling revision and sealed rollout manifest.
+
+Verify the attestation against the approved workflow and revision. Check the archive hash, follow
+the index entry for the host platform, validate manifest, configuration and layer digests, and
+compare the revision label and platform with the loaded image. Stop on any mismatch. A build log's
+configuration ID alone cannot identify the index used by containerd. Repeat the runtime comparison
+for web, worker and fetcher after promotion. Keep the deployment reference, approval window and
+single-use exception checks intact. See [the December 21 receipt](000-aars/155-AA-AACR-production-release-and-applicant-recovery.md).

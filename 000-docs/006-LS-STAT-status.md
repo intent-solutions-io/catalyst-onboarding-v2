@@ -9,24 +9,24 @@ tables) is in git history at `579255f`.
 | Document | `006-LS-STAT-status` |
 | Earlier snapshot | 2026-12-20T19:10Z (`catalyst_health` and named settings in the running worker, read-only counts, repository state) |
 | Classification | Public; aggregate counts only |
-| Latest operational review | 2026-12-21T19:04Z (worker follow-up, census at 18:36 UTC) |
-| Latest milestone AAR | [154](000-aars/154-AA-AACR-applicant-recovery-and-automation-integrity.md) (earlier reports include [153](000-aars/153-AA-AACR-december-21-milestone-1-correspondence-retry-and-agreements-history-capture.md), [152](000-aars/152-AA-AACR-december-20-milestone-capture-producers-released-census-and-january-15-risk.md), [151](000-aars/151-AA-AACR-december-20-release-approval-health-routine-requeue-and-the-receipt-step-root-cause.md), [150](000-aars/150-AA-AACR-december-19-second-release-containment-recoveries-and-link-welcome.md), [149](000-aars/149-AA-AACR-december-19-production-release-and-bob-activation.md)) |
+| Latest operational review | 2026-12-21T23:39Z (production receipt and activation follow-up) |
+| Latest milestone AAR | [155](000-aars/155-AA-AACR-production-release-and-applicant-recovery.md) and [154](000-aars/154-AA-AACR-applicant-recovery-and-automation-integrity.md) (earlier reports include [153](000-aars/153-AA-AACR-december-21-milestone-1-correspondence-retry-and-agreements-history-capture.md), [152](000-aars/152-AA-AACR-december-20-milestone-capture-producers-released-census-and-january-15-risk.md), [151](000-aars/151-AA-AACR-december-20-release-approval-health-routine-requeue-and-the-receipt-step-root-cause.md), [150](000-aars/150-AA-AACR-december-19-second-release-containment-recoveries-and-link-welcome.md), [149](000-aars/149-AA-AACR-december-19-production-release-and-bob-activation.md)) |
 
 ## December 21 operational update
 
-**Catalyst operational health — Attention required.** [Report 154](000-aars/154-AA-AACR-applicant-recovery-and-automation-integrity.md)
-supersedes the December 20 flow counts below. At 18:36 UTC, 22 open cases had an internal next step,
-27 had a scheduled applicant wait, 13 further cases had lapsed and six had separate restrictions or historical
-review. No case qualified for administrative closure at 18:39 UTC. Main `cad486e`, serving `e53b4e3`.
-Milestone 1.5 (`catalyst-v2-bbl.24`) preempts Milestone 2 through independent audit and further direction.
+**Catalyst operational health — Attention required.** [Report 155](000-aars/155-AA-AACR-production-release-and-applicant-recovery.md)
+records one verified activation, leaving 21 of 22 company obligations including three owner
+decisions and two missing proof cases. Another 26 are within normal response windows, 13 have
+lapsed and six have restrictions or historical review. No closure was due. Keep
+`catalyst-v2-bbl.24` open through operational acceptance. Milestone 2 remains paused.
 
 ## Revisions
 
 | Item | Value |
 |---|---|
-| Main | `c16111e` (#360, 2026-12-21) plus #361 (agreements capture producer, report 153); #357 to #361 are merged and not deployed |
-| Production | `e53b4e3`, image `sha256:c526f483b9f7…f73f`, deploy `20261220T182925Z-e53b4e3-r1`, serving since 2026-12-20T18:35:44Z after one guarded attempt with no intervention (receipt `smoke_readback: pass`); migrations `workflow.0012` and `0013` (capture role grants) |
-| Gap | main is ahead of production by #357 to #361 (migrations `workflow.0014` to `0016`, grant-only); next release needs an owner go |
+| Main | `0fdde52` (#363, 2026-12-21) |
+| Production | `a46a45b` (#362), index `sha256:538a6323d65e…c125`, deployment `20261221T210000Z-a46a45b-r1`, receipt 23:39:05 UTC, workflow through 0016 |
+| Gap | #363 provided release tooling and policy documentation. The approved application stayed at #362. Agreement capture remains disabled. |
 | Released tag | `v0.2.0` (`21c29a5`) |
 
 ## Automation profile in production (named-setting readback)
@@ -39,7 +39,7 @@ that day, and no answer has been sent yet); countersign `automatic`; mailbox rel
 (template version 73, 2026-12-19T21:44Z); Bob's moot-item resolver on; all five standing backfills on; community
 grants off (not configured); hold notice off (wording not approved).
 
-## Operational health
+## Operational health on December 20 (historical)
 
 | Area | State at last verification |
 |---|---|
