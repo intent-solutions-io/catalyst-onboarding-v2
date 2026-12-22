@@ -73,6 +73,13 @@ CLOSE_LINKS = "config.post_restore:close_outstanding_links"
 REVIEW = "config.post_restore:review"
 
 REGISTRY = {
+    "accounts.browser_access:send_code": {
+        "django_mail": Site(
+            COVERED_BY_REVIEW,
+            "Review invalidates staff passwords and sessions. No code works without its browser session.",
+            by=REVIEW,
+        )
+    },
     "correspondence.address_change:complete_if_ready": {
         "journal": Site(
             JOURNALED_BEFORE,

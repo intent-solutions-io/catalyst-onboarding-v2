@@ -207,6 +207,7 @@ def definition(env: str = "staging") -> dict:
         volumes=["catalyst-run:/run/catalyst", EFFECTS],
         depends=migrated,
     )
+    web["environment"]["CATALYST_BROWSER_ACCESS"] = "${CATALYST_BROWSER_ACCESS:-0}"
     del web[
         "command"
     ]  # the image's fixed gunicorn command (no access log, 0660 socket)

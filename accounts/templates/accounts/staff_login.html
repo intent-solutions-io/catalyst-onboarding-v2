@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Catalyst · Staff sign-in</title>
+{% include "accounts/access_style.html" %}
+</head><body><main>
+<small>CATALYST · STAFF</small>
+<h1>Sign in</h1>
+{% if form.errors %}<p role="alert">Check your username, password and code. Use a fresh code or choose a recovery code below.</p>{% endif %}
+<form action="{{ app_path }}" method="post">
+{% csrf_token %}
+<input type="hidden" name="next" value="{{ next }}">
+<label>Username<input name="username" value="{{ form.username.value|default_if_none:'' }}" autocomplete="username" autocapitalize="none" required></label>
+<label>Password<input type="password" name="password" autocomplete="current-password" required></label>
+<label>Verification method<select name="factor">
+<option value="authenticator">Authenticator app</option>
+<option value="recovery">One-time recovery code</option>
+</select></label>
+<label>Verification code<input name="otp_token" autocomplete="one-time-code" autocapitalize="none" required></label>
+<button>Sign in</button>
+</form>
+<a href="{% url 'staff_access' %}">Activate account or reset password</a>
+</main></body></html>

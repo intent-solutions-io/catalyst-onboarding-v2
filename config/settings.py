@@ -1390,3 +1390,6 @@ LOGGING = {
 from config.parity import configure as configure_parity  # noqa: E402
 
 configure_parity(globals(), os.environ, secret)
+
+# Enabled only on a separately commissioned private staff host.
+CATALYST_BROWSER_ACCESS = os.environ.get("CATALYST_BROWSER_ACCESS", "") == "1"

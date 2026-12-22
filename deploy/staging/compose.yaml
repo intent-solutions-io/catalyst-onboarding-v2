@@ -445,7 +445,8 @@
         "CATALYST_REPLY_TO": "${CATALYST_REPLY_TO:-}",
         "CATALYST_MAIL_TAKEOVER": "${CATALYST_MAIL_TAKEOVER:-}",
         "CATALYST_DB_USER": "catalyst_app",
-        "CATALYST_PROCESS_ROLE": "web"
+        "CATALYST_PROCESS_ROLE": "web",
+        "CATALYST_BROWSER_ACCESS": "${CATALYST_BROWSER_ACCESS:-0}"
       },
       "secrets": [
         {
