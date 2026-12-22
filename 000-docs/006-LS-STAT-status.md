@@ -9,26 +9,29 @@ tables) is in git history at `579255f`.
 | Document | `006-LS-STAT-status` |
 | Earlier snapshot | 2026-12-20T19:10Z (`catalyst_health` and named settings in the running worker, read-only counts, repository state) |
 | Classification | Public; aggregate counts only |
-| Latest operational review | 2026-12-22T01:57Z (worker, production evidence and original cohort readback) |
-| Latest milestone AAR | [156](000-aars/156-AA-AACR-operational-recovery-and-applicant-obligations.md), [155](000-aars/155-AA-AACR-production-release-and-applicant-recovery.md) and [154](000-aars/154-AA-AACR-applicant-recovery-and-automation-integrity.md) (earlier reports include [153](000-aars/153-AA-AACR-december-21-milestone-1-correspondence-retry-and-agreements-history-capture.md), [152](000-aars/152-AA-AACR-december-20-milestone-capture-producers-released-census-and-january-15-risk.md), [151](000-aars/151-AA-AACR-december-20-release-approval-health-routine-requeue-and-the-receipt-step-root-cause.md), [150](000-aars/150-AA-AACR-december-19-second-release-containment-recoveries-and-link-welcome.md), [149](000-aars/149-AA-AACR-december-19-production-release-and-bob-activation.md)) |
+| Latest operational review | 2026-12-22T23:19Z (production census and prior direct correspondence reconciliation) |
+| Milestone reports | [160](000-aars/160-AA-AACR-staff-assistance-and-mail-verification.md), [159](000-aars/159-AA-AACR-private-staff-browser-access.md), [158](000-aars/158-AA-AACR-approved-admissions-and-applicant-progression.md), [157](000-aars/157-AA-AACR-applicant-operations-and-correspondence.md), [156](000-aars/156-AA-AACR-operational-recovery-and-applicant-obligations.md), [155](000-aars/155-AA-AACR-production-release-and-applicant-recovery.md), [154](000-aars/154-AA-AACR-applicant-recovery-and-automation-integrity.md) |
 
 ## December 22 operational update
 
-**Catalyst operational health — Attention required.** [Report 156](000-aars/156-AA-AACR-operational-recovery-and-applicant-obligations.md)
-reconciles the original 22 company obligations. The prior activation holds. All 21 other
-obligations remain, including three personal qualification decisions. A separate applicant
-completed onboarding in this window. All three replacement invitations resulted in activation.
-Of 64 open applications, 23 are within normal response windows, 14 are in lapse handling
-and six have restrictions or historical commitments in addition to the 21 company cases.
-No inactivity closure was due. Keep `catalyst-v2-bbl.24` open through independent acceptance.
+**Catalyst operational health — Attention required.** Of 207 application records,
+24 have a company dependency including a reported signing problem outside the staff
+projection. Another 22 are within normal applicant response windows. One of the
+original 22 obligations has a verified recovery. All 21 others remain. Recorded
+business intent alone cannot complete a protected application action.
+
+The census showed no additional movement since the earlier evening check. Six
+messages across four paused applicants and one member require individual evidence
+review. The proposed review correction does not lift a pause. Keep
+`catalyst-v2-bbl.24` open through independent operational acceptance.
 
 ## Revisions
 
 | Item | Value |
 |---|---|
-| Main at review | `c330747` (#364, 2026-12-22) |
+| Main at review | `b98dc38` (#366, 2026-12-22) |
 | Production | `a46a45b` (#362), index `sha256:538a6323d65e…c125`, deployment `20261221T210000Z-a46a45b-r1`, receipt 23:39:05 UTC, workflow through 0016 |
-| Gap | #363 integrated release tooling and policy. #364 recorded release evidence. The serving application stayed at #362. Agreement capture remains disabled. |
+| Gap | #363 integrated release tooling and policy. #364 recorded release evidence. #366 integrated staff access without commissioning it. The serving application stayed at #362. Agreement capture remains disabled. |
 | Released tag | `v0.2.0` (`21c29a5`) |
 
 ## Automation profile in production (named-setting readback)
@@ -48,7 +51,7 @@ grants off (not configured); hold notice off (wording not approved).
 | Services | web, worker, fetcher, egress, proxy and database running on the serving image; worker heartbeat current; collector clean |
 | Applicant flow | 107 active members; 64 open cases: 35 with an item waiting on Intent Solutions (oldest 44 days), 26 waiting only on the applicant (oldest 17 days), 3 in provisioning (each holding a live one-time link sent 2026-12-19); 0 waiting on a provider, a model or an unowned item (AAR 152 section 10) |
 | Health anomalies | aged issued agreements, replies awaiting processing (25), unowned human replies (6), owed erasure handoffs (3), effect journal never shipped. The provisioning problem cleared with the three reissues |
-| Internal queue | 71 operational records with overlapping responsibilities. See report 156 for current business obligations. |
+| Internal queue | 71 operational records with overlapping responsibilities. See report 160 for the later operational review. |
 | Stored credentials | contained: the 6 quoted initial passwords were all already dead (login-only check), and the purge removed them from the database on 2026-12-19 (bead `9kg.119`) |
 | Backups | protected pre-deploy backup taken inside the release window, finished 2026-12-20T18:34:32Z and bound to the operation |
 | Recovery | not proven: journal never shipped off-host; no production restore drill; owner accepted this risk until 2027-01-15 |
