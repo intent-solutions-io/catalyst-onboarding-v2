@@ -133,6 +133,7 @@ Every document in this directory is **preliminary and subject to review** until 
 | [157-AA-AACR-applicant-operations-and-correspondence.md](000-aars/157-AA-AACR-applicant-operations-and-correspondence.md) | December 22 applicant operations, verified correspondence and remaining company decisions | Local report, incident open |
 | [158-AA-AACR-approved-admissions-and-applicant-progression.md](000-aars/158-AA-AACR-approved-admissions-and-applicant-progression.md) | December 22 admission capture, individual signing, applicant progression and remaining recovery actions | Local report, incident open |
 | [159-AA-AACR-private-staff-browser-access.md](000-aars/159-AA-AACR-private-staff-browser-access.md) | Private staff browser enrollment, recovery and mobile verification | Candidate for review |
+| [160-AA-AACR-staff-assistance-and-mail-verification.md](000-aars/160-AA-AACR-staff-assistance-and-mail-verification.md) | Onboarding routing and staff assistance | Partial verification |
 
 Allocate the next global number after the highest filed or reserved document. Check the final numbered row above and the reservations in [register 090](090-RA-REFF-remediation-register.md) before assigning it. Numbers 040–086 belong to the historical audit, including restricted originals.
 

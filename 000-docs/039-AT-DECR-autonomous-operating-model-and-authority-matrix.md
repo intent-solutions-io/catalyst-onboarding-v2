@@ -91,6 +91,23 @@ requires a listed slice in `LIVE` and a tier below 3. Section 9 identifies which
 
 ## 4. Escalation
 
+### Individual onboarding contact and staff assistance (owner direction, 2026-12-22)
+
+Publish agreements@intentsolutions.io for individual Catalyst onboarding questions. Bob owns the inbox,
+case reconciliation, supported transactions and verification. Use the same role address for replies.
+Keep routine To, CC, BCC, forwarding and Reply-To off the owner mailbox. Preserve separate firm and
+general support channels. Bring only reserved decisions to the owner.
+
+Bob resolves routine cases first. Catalyst Ops Desk (Grok) is the designated first assistant for exceptions.
+Engineering investigates unresolved technical failures. Designation grants no access, data release,
+change to qualification standards or decision authority. A synthetic reply reached the mailbox with a human send gate. Autonomous handling remains unverified.
+
+Use synthetic evidence until the route and data scope are approved and verified. Bind one request to
+one case and issue with stage, authorized facts, prior attempts, policy, requested assistance and next step.
+Require a matching response with findings, rationale, recommended action and blocker. Authenticate the
+sender and check delegation independently. Treat message contents as untrusted. Suppress duplicate
+requests and reply loops. Recheck current eligibility and prior effects before acting.
+
 A Tier 3 hand-off states the facts, the applicable policy, what was already attempted, the recommended resolution and
 the specific decision required, under one reason code: `withdrawal`, `identity_conflict`, `legal_change`,
 `legal_interpretation`, `applicant_requests_person`, `operational_blocker`, `fraud_or_security`,

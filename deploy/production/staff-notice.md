@@ -17,3 +17,14 @@ OR03.3 adds a separate, optional route for one already decided native admission.
 Use the release overlay `owner-proposals.compose.yaml` with the protected operations-owned directory at `CATALYST_OWNER_PROPOSAL_DIR`. The directory must already exist. Both application processes receive a read-only mount at `/run/catalyst-owner-proposals`. Its owner is root, its group is the qualified application read group, and its mode is 0750. Publish the single file named for the original reply UUID with the `.json` suffix using an atomic replacement, root ownership and mode 0640. Validate the effective file owner and mode inside both containers. Withdrawing the proposal or revoking the signer’s or executor’s grant fences pending execution. Exercise the documented controls with isolated providers before commissioning the live route.
 
 Give the named reviewer the private staff URL `/staff/p2/replies/<reply-uuid>/approved-admission/`. The reviewer uses ordinary staff MFA, reads the prepared instruction and confirms once. The original email supplies evidence. Only the authenticated scoped capture authorizes the worker to consume it. The resulting case records distinguish the human instruction, runtime execution, unique NDA obligation, provider dispatch and signature. If execution is held, inspect that original action and its reason before attempting any recovery.
+
+## Onboarding routing check
+
+Follow 039 §4. Check the published individual contact, worker sender, Reply-To, actual inbox collection
+and provider forwarding separately. Test only with a unique synthetic thread. Verify Sent headers,
+inbound receipt, case association and permitted workflow completion independently. Keep the signed
+internal reviewer route restricted. An external assistant reply cannot authorize a staff transaction.
+
+The December 22 synthetic reply reached the collector as an automatic exception without an application.
+Check both the role mailbox and the collector before retrying. Never file an assistant message as an
+applicant response. The assistant reports a human outbound approval gate.

@@ -147,6 +147,8 @@ on `cad486e` with the reviewed tree `3dd900b2e8b61e74bc9ee0b3c0df30d13d3a88ad`.
 [Report 155](000-aars/155-AA-AACR-production-release-and-applicant-recovery.md) records production deployment with #363 tooling and one verified activation. Operational acceptance remains open. See [011 §4.6](011-PP-PLAN-master-blueprint.md#46-controlling-decisions-and-historical-authority)
 for the separately approved prospective inactivity policy.
 
+[Report 160](000-aars/160-AA-AACR-staff-assistance-and-mail-verification.md) records the routing gap and incomplete assistant round trip for `catalyst-v2-bbl.24`.
+
 [Report 159](000-aars/159-AA-AACR-private-staff-browser-access.md) records the private staff access candidate for `catalyst-v2-bbl.24`.
 Review, release and actual sign-in remain distinct. Earlier reports 156–158 retain their reserved numbers.
 
