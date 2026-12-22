@@ -59,6 +59,15 @@ the incident. The affected boundaries require the existing full hosted checks.
 No repeated local full suite was run. Total CPU cost and independent review
 effort were not measured. Hosted and independent results belong to the exact PR.
 
+### Dependency audit correction
+
+The first [hosted audit](https://github.com/intent-solutions-io/catalyst-onboarding-v2/actions/runs/51162923420/job/158012612528)
+blocked the candidate on sqlparse 0.6.0. The [maintainer advisory](https://github.com/advisories/GHSA-xmww-55xg-h3vc)
+identifies 0.6.1 as the patched version for CVE-2026-112307. Only that dependency changed
+in the runtime and development locks. Both published distribution hashes matched independently
+downloaded PyPI artifacts. The five-lock pip-audit 2.10.1 check passed on 22 December at
+21:25 UTC. Recheck all hosted gates on the corrected revision before integration.
+
 ## Release verification and return path
 
 The browser switch defaults off. Preserve the named-device restriction, MFA,
