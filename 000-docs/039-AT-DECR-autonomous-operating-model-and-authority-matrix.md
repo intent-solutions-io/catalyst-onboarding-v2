@@ -93,7 +93,7 @@ requires a listed slice in `LIVE` and a tier below 3. Section 9 identifies which
 
 ### Individual onboarding contact and staff assistance (owner direction, 2026-12-22)
 
-Publish agreements@intentsolutions.io for individual Catalyst onboarding questions. Bob owns the inbox,
+Publish the agreements role mailbox named in AGENTS.md for individual Catalyst onboarding questions. Bob owns the inbox,
 case reconciliation, supported transactions and verification. Use the same role address for replies.
 Keep routine To, CC, BCC, forwarding and Reply-To off the owner mailbox. Preserve separate firm and
 general support channels. Bring only reserved decisions to the owner.
