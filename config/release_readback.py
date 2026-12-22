@@ -27,7 +27,8 @@ The ledger classification (W1): every handler kind is exactly one of `LOCAL_KIND
 row they queue is judged on its own kind), `GUARDED_KINDS` (a kind whose handler itself sends mail, creates or
 distributes an agreement, or creates or sets a mailbox or credential, behind the onboarding guard),
 `EXEMPT_KINDS` (the guard's exempt effects), `UNGUARDED_EFFECT_KINDS` (effects the guard never holds: filing, custody,
-cancellation, revocation, the CRM projection, the owner's recorded admission) or `MESSAGE_KINDS` (a message send, which is
+cancellation, revocation, the CRM projection, the owner's recorded admission, private staff verification) or
+`MESSAGE_KINDS` (a message send, which is
 classed by the message it carries: an address-change confirmation is exempt, every other message is guarded). A kind this
 module has never heard of counts as guarded, so a new handler can only make the comparison stricter, never blind.
 tests/test_release_readback.py fails when the sets are not an exact partition of the registered handler kinds and when a
@@ -196,6 +197,7 @@ UNGUARDED_EFFECT_KINDS = frozenset(
         "twenty_project",
         "twenty_details_fill",
         "execute_recorded_admission",
+        "staff_verification",
     }
 )
 MESSAGE_KINDS = frozenset({"send_message", "send_staff_message"})

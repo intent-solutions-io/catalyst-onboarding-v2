@@ -408,6 +408,7 @@ CATALYST_COMMUNITY_IDENTITY_KEY = secret("CATALYST_COMMUNITY_IDENTITY_KEY", "")
 CATALYST_COMMUNITY_BOT_TOKEN = secret("CATALYST_COMMUNITY_BOT_TOKEN", "")
 
 CATALYST_ACTION_HANDLERS = {
+    "staff_verification": "accounts.browser_access.StaffVerification",
     "community_reconcile": "provisioning.community_handlers.ReconcileCommunity",
     "community_revoke": "provisioning.community_handlers.RevokeCommunity",
     "send_verification": "correspondence.verification.SendVerification",
@@ -1390,3 +1391,6 @@ LOGGING = {
 from config.parity import configure as configure_parity  # noqa: E402
 
 configure_parity(globals(), os.environ, secret)
+
+# Enabled only on a separately commissioned private staff host.
+CATALYST_BROWSER_ACCESS = os.environ.get("CATALYST_BROWSER_ACCESS", "") == "1"

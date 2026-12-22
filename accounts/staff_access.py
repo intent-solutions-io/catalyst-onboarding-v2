@@ -4,9 +4,8 @@ scheduled removal of expired sessions.
 - **Two-factor** (django-otp, TOTP plus single-use recovery codes). Outside the local environments every request under
   `/staff/` (the admin and every focused staff view, today's and any added later) needs a session verified by a
   second factor; an unverified or expired session is signed out and sent to the login page. The login form asks for
-  the token. A superuser account is refused there too: the owner works through manage.py. There is no self-service: the owner enrols a device (`manage.py enroll_staff_two_factor`) and, for a
-  lost device, runs the break-glass reset (`manage.py reset_staff_two_factor`), exactly as the owner already sets
-  passwords. There is no password-reset path at all (the admin's is refused in config.staff_admin).
+  the token. A superuser account is refused there too: the owner works through manage.py. The private browser service is separately gated.
+  Only the owner can prepare first enrollment or replace a lost device after independent verification.
 - **Throttling:** password failures are counted per username in PostgreSQL (shared by every web process); after
   CATALYST_STAFF_LOGIN_FAILURE_LIMIT failures that username is refused for CATALYST_STAFF_LOGIN_LOCK_SECONDS, even
   with the right password. Only a hash of the username is stored. Token failures are throttled per device by
@@ -69,9 +68,12 @@ class StaffAccess:
         ):  # path_info: a script prefix can never move the gate
             login_url = reverse("admin:login")
             if not request.user.is_authenticated:
-                # Only the login page answers an anonymous request, so a staff view added later without its own
+                # Only login and the gated account view answer anonymous requests, so a staff view added later without its own
                 # check is still closed (PR review of 6B.9).
-                if request.path != login_url:
+                if request.path != login_url and not (
+                    settings.CATALYST_BROWSER_ACCESS
+                    and request.path_info == reverse("staff_access")
+                ):
                     return redirect_to_login(request.get_full_path(), login_url)
             else:
                 reason = self.refusal(request)
@@ -105,6 +107,14 @@ class StaffAccess:
 class StaffLoginForm(OTPAdminAuthenticationForm):
     """The admin login form: password, then the token from an enrolled device, where two-factor is required. A
     superuser is refused here, with a message and no session (StaffAccess also refuses one, as a backstop)."""
+
+    def _chosen_device(self, user):
+        # Never try a token across devices. Keep the installed plugin's explicit ID ownership checks.
+        if settings.CATALYST_BROWSER_ACCESS and not self.cleaned_data.get("otp_device"):
+            from accounts.browser_access import selected_device
+
+            return selected_device(user, self.data.get("factor"))
+        return super()._chosen_device(user)
 
     def confirm_login_allowed(self, user):
         super().confirm_login_allowed(user)

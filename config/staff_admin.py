@@ -7,6 +7,7 @@ or account through this interface; those are the named staff actions on the focu
 correspondence, decision, agreements and provisioning screens under `/staff/p2/` to `/staff/p5/`, POL-13).
 """
 
+from django.conf import settings
 from django.contrib import admin
 from django.contrib.auth.models import Group
 from django.core.exceptions import PermissionDenied
@@ -19,8 +20,14 @@ class ReadOnlyAdminMixin:
         """Only the declared list filters may appear in a changelist query string. Django otherwise accepts
         a lookup on any local field, so `?idempotency_key__startswith=...` would reveal hidden values (a
         challenge id) one prefix at a time. A refused lookup is a 400 (DisallowedModelAdminLookup)."""
-        declared = {f if isinstance(f, str) else f[0] if isinstance(f, tuple) else f.parameter_name
-                    for f in getattr(self, "list_filter", ())}
+        declared = {
+            f
+            if isinstance(f, str)
+            else f[0]
+            if isinstance(f, tuple)
+            else f.parameter_name
+            for f in getattr(self, "list_filter", ())
+        }
         return lookup.split("__", 1)[0] in declared
 
     def has_add_permission(self, request, obj=None):
@@ -62,16 +69,24 @@ def configure_site(site=admin.site):
     for model in (TOTPDevice, StaticDevice):
         if site.is_registered(model):
             site.unregister(model)
-    # Passwords too: the owner sets them (`manage.py add_readonly_staff`, `manage.py changepassword`). The
-    # admin's own form saves the whole user row, which the application role may not do.
+    # Restrict changes to the gated self-service view with fresh MFA.
+    # The default admin form saves the entire row, which the application role may not do.
     site.password_change = refuse_password_change
     site.password_change_done = refuse_password_change
     # 6B.9 (026 section 8, P6-D-3): the login asks for a second factor where one is required (accounts.staff_access).
     from accounts.staff_access import StaffLoginForm
 
     site.login_form = StaffLoginForm
-    site.login_template = "otp/admin111/login.html"
+    site.login_template = (
+        "accounts/staff_login.html"
+        if settings.CATALYST_BROWSER_ACCESS
+        else "otp/admin111/login.html"
+    )
 
 
 def refuse_password_change(request, extra_context=None):
+    if settings.CATALYST_BROWSER_ACCESS:
+        from django.shortcuts import redirect
+
+        return redirect("staff_change")
     raise PermissionDenied("staff passwords are set by the owner")
