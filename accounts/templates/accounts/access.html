@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Catalyst · Staff access</title>
+{% include "accounts/access_style.html" %}
+</head>
+<body><main>
+<small>CATALYST · STAFF</small>
+{% if error %}<p role="alert">{{ error }}</p>{% endif %}
+{% if stage == "done" %}
+<h1>You're ready to sign in</h1>
+{% if codes %}<h2>Save your recovery codes now</h2>
+<p>Each works once. Keep them somewhere private. These codes will only appear here.</p>
+{% for code in codes %}<code>{{ code }}</code><br>{% endfor %}
+<p>Wait for a fresh authenticator code before signing in.</p>{% endif %}
+{% else %}
+<form method="post">{% csrf_token %}
+{% if stage == "start" %}
+<h1>Set up or recover access</h1>
+<p>Use your existing staff username. We'll send a code to your approved email address.</p>
+<label>Username<input name="username" autocomplete="username" maxlength="150" autocapitalize="none" required></label>
+<button name="action" value="start">Email me a code</button>
+{% elif stage == "code" %}
+<h1>Check your email</h1>
+<p>If your account is eligible, enter the code here within 10 minutes. Keep this browser open.</p>
+<label>Email code<input name="code" autocomplete="one-time-code" autocapitalize="characters" required></label>
+<button>Verify email</button>
+{% else %}
+{% if stage == "setup" %}
+<h1>Set up your authenticator</h1>
+<p>Scan this QR code in your authenticator app. Finish in this browser before closing the page.</p>
+<img alt="Private authenticator setup QR code" src="data:image/png;base64,{{ image }}">
+<details><summary>Using this phone for both steps?</summary>Choose manual setup in your authenticator, select time-based codes and enter this key privately.<br><code>{{ manual }}</code></details>
+{% else %}<h1>Choose a new password</h1>{% endif %}
+{% if stage == "change" %}<label>Current password<input type="password" name="current" autocomplete="current-password" required></label>{% endif %}
+{% if errors %}<div role="alert">{{ errors }}</div>{% endif %}
+<label>New password<input type="password" name="new_password1" autocomplete="new-password" required></label>
+<label>Confirm new password<input type="password" name="new_password2" autocomplete="new-password" required></label>
+{% if stage != "setup" %}<label>Verification method<select name="factor">
+<option value="authenticator">Authenticator app</option><option value="recovery">One-time recovery code</option>
+</select></label>{% endif %}
+<label>Verification code<input name="otp" autocomplete="one-time-code" {% if stage == "setup" %}inputmode="numeric"{% endif %} required></label>
+<button>{% if stage == "setup" %}Activate my account{% else %}Save password{% endif %}</button>
+{% endif %}
+</form>
+{% endif %}
+<a href="{% url 'admin:login' %}">Go to sign-in</a>
+</main></body></html>

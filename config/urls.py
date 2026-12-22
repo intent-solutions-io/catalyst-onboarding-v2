@@ -4,6 +4,7 @@ from django.conf import settings
 from django.contrib import admin
 from django.urls import include, path
 
+from accounts.browser_access import access
 from agreements.views import signing_return
 from correspondence.proofs import confirm as confirm_mail_action
 from config import health
@@ -13,6 +14,8 @@ from workflow.staff_admission import approved_admission
 configure_site()
 
 urlpatterns = [
+    path("staff/account/", access, name="staff_access"),
+    path("staff/account/change/", access, {"change": True}, name="staff_change"),
     path(
         "confirm/action-<str:token>/", confirm_mail_action, name="confirm_mail_action"
     ),
