@@ -726,6 +726,7 @@
         "CATALYST_FROM_EMAIL": "${CATALYST_FROM_EMAIL:?the v2 sender address}",
         "CATALYST_DB_USER": "catalyst_app",
         "CATALYST_PROCESS_ROLE": "worker",
+        "CATALYST_BROWSER_ACCESS": "${CATALYST_BROWSER_ACCESS:-0}",
         "CATALYST_MAIL_HOST": "${CATALYST_MAIL_HOST:?the production mail host}",
         "CATALYST_MAIL_PORT": "${CATALYST_MAIL_PORT:?the mail host's submission port (587, STARTTLS; implicit TLS is not supported)}",
         "CATALYST_MAIL_USER": "${CATALYST_MAIL_USER:?the v2 mailbox login}",

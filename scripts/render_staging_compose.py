@@ -223,6 +223,9 @@ def definition(env: str = "staging") -> dict:
         volumes=["catalyst-mail:/var/lib/catalyst/mail", EFFECTS],
         depends=migrated,
     )
+    worker["environment"]["CATALYST_BROWSER_ACCESS"] = web["environment"][
+        "CATALYST_BROWSER_ACCESS"
+    ]
     fetcher = make(
         ["python", "manage.py", "run_worker", "--only", "fetch_evidence"],
         "catalyst_fetcher",

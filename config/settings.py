@@ -408,6 +408,7 @@ CATALYST_COMMUNITY_IDENTITY_KEY = secret("CATALYST_COMMUNITY_IDENTITY_KEY", "")
 CATALYST_COMMUNITY_BOT_TOKEN = secret("CATALYST_COMMUNITY_BOT_TOKEN", "")
 
 CATALYST_ACTION_HANDLERS = {
+    "staff_verification": "accounts.browser_access.StaffVerification",
     "community_reconcile": "provisioning.community_handlers.ReconcileCommunity",
     "community_revoke": "provisioning.community_handlers.RevokeCommunity",
     "send_verification": "correspondence.verification.SendVerification",

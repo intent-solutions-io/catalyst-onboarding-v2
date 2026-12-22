@@ -9,6 +9,8 @@ from django_otp.plugins.otp_static.models import StaticToken
 from django_otp.plugins.otp_totp.models import TOTPDevice
 
 from tests.support import manage_as_owner
+from workflow import ledger
+from workflow.models import PendingAction
 from tests.test_outbound import p2, staff  # noqa: F401
 from tests.test_staff_two_factor import current_token
 
@@ -37,9 +39,18 @@ def roster(p2, settings):
     return u
 
 
+def dispatch():
+    kind = "staff_verification"
+    return ledger.run_one({kind: ledger.handlers()[kind]})
+
+
 def begin(c, u):
+    before = len(mail.outbox)
     r = c.post(URL, {"action": "start", "username": u.username})
     assert r.status_code == 200 and b"Check your email" in r.content
+    assert len(mail.outbox) == before
+    assert dispatch()
+    assert len(mail.outbox) == before + 1
     m = mail.outbox[-1]
     assert m.to == [u.email] and "otpauth" not in m.body
     return re.search(r"\n\n(\w{12})\n\n", m.body)[1]
@@ -107,6 +118,7 @@ def test_no_invitation_no_mail(roster, settings):
             b"Check your email"
             in c.post(URL, {"action": "start", "username": name}).content
         )
+    assert not dispatch()
     assert len(mail.outbox) == n
     settings.CATALYST_BROWSER_ACCESS = False
     assert c.get(URL).status_code == 302
@@ -240,3 +252,82 @@ def test_disabled_user_cannot_finish(roster):
     ):
         assert b"invalid or expired" in c.post(URL, {}).content
     assert not roster.has_usable_password()
+
+
+def test_worker_mail_boundary(roster, settings):
+    from unittest.mock import patch
+    from pathlib import Path
+    import json
+
+    text = Path("deploy/production/compose.yaml").read_text()
+    services = json.loads(text[text.index("{") :])["services"]
+    web, worker = (services[name]["environment"] for name in ("web", "worker"))
+    assert "CATALYST_MAIL_HOST" not in web and "CATALYST_MAIL_HOST" in worker
+    assert worker["CATALYST_BROWSER_ACCESS"] == web["CATALYST_BROWSER_ACCESS"]
+    c = Client()
+    with patch(
+        "django.core.mail.EmailMessage.send",
+        side_effect=AssertionError("web cannot send"),
+    ) as send:
+        c.post(URL, {"action": "start", "username": roster.username})
+        send.assert_not_called()
+    a = PendingAction.objects.get(kind="staff_verification")
+    assert a.max_attempts == 1 and roster.email not in a.input_ref
+    with patch("django.core.mail.EmailMessage.send", side_effect=TimeoutError):
+        assert dispatch()
+    a.refresh_from_db()
+    assert a.status == "uncertain" and not dispatch()
+    assert not mail.outbox
+    c.post(URL, {"action": "start", "username": roster.username})
+    settings.CATALYST_BROWSER_ACCESS = False
+    assert dispatch()
+    assert not mail.outbox
+
+
+def test_concurrent_staff_mailbox(p2):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from django.db import connection
+
+    names = ["staff-first", "staff-second"]
+    for name in names:
+        u = staff(p2, name)
+        u.set_unusable_password()
+        u.save(update_fields=["password"])
+    gate = Barrier(2)
+    database = connection.settings_dict["NAME"]
+
+    def prepare(i):
+        assert connection.settings_dict["NAME"] == database
+        gate.wait(timeout=10)
+        try:
+            manage_as_owner(
+                "prepare_staff_activation",
+                names[i],
+                "--verified-email",
+                ("Shared@example.test", "shared@example.test")[i],
+                "--approval-ref",
+                "synthetic-race",
+            )
+        except AssertionError as exc:
+            assert "First enrollment refused" in str(exc)
+            return False
+        return True
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(prepare, range(2))) == [False, True]
+    assert TOTPDevice.objects.filter(user__username__in=names).count() == 1
+
+
+def test_duplicate_after_issuance(roster, p2):
+    c = Client()
+    code = begin(c, roster)
+    peer = staff(p2, "other-staff")
+    with p2.committed.connect("owner", autocommit=True) as owner:
+        owner.execute(
+            "UPDATE accounts_user SET email=%s WHERE id=%s",
+            [roster.email.upper(), peer.pk],
+        )
+    assert b"data:image" not in c.post(URL, {"code": code}).content
+    c.post(URL, {"action": "start", "username": roster.username})
+    assert not dispatch()

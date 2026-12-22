@@ -4,6 +4,7 @@ import base64
 import io
 import logging
 import time
+import uuid
 from datetime import timedelta
 
 import segno
@@ -14,7 +15,7 @@ from django.core.mail import EmailMessage
 from django.db import transaction
 from django.http import Http404
 from django.shortcuts import render
-from django.utils.crypto import constant_time_compare, get_random_string, salted_hmac
+from django.utils.crypto import constant_time_compare, salted_hmac
 from django.utils.timezone import now
 from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_protect
@@ -23,6 +24,9 @@ from django.views.decorators.http import require_http_methods
 from django_otp.plugins.otp_static.models import StaticDevice, StaticToken
 from django_otp.plugins.otp_totp.models import TOTPDevice
 
+from applications.identity import email_key
+from workflow import ledger
+from workflow.models import PendingAction
 from config import authority, throttle
 from config.client_identity import client_identity
 from config.mail import from_header, reply_to
@@ -73,44 +77,138 @@ def fresh(device):
     )
 
 
-def send_code(request, username):
-    request.session.flush()
-    user = eligible().filter(username=username).exclude(email="").first()
-    if not user:
-        return
+def mailbox_unique(user, address):
+    """Check even inactive owners and equivalent spellings before binding or use."""
+    key = email_key(address)
+    for other in (
+        get_user_model()
+        .objects.exclude(pk=user.pk)
+        .exclude(email="")
+        .values_list("email", flat=True)
+    ):
+        try:
+            if email_key(other) == key:
+                return False
+        except ValueError:
+            continue
+    return True
+
+
+def ready_device(user):
+    if not user or not user.email or not mailbox_unique(user, user.email):
+        return None
     device = device_for(user)
     if not device or not device.name.startswith("activation-"):
+        return None
+    if user.has_usable_password():
+        return device if device.last_t >= 0 else None
+    return device if fresh(device) and device.name == invitation_name(user) else None
+
+
+def challenge(user, device, nonce, expiry):
+    # The ledger holds neither the secret nor a usable code. A changed account or
+    # authenticator invalidates the dispatch as well as the browser session.
+    state = f"{nonce}:{expiry}:{binding(user)}:{device.pk}"
+    tag = salted_hmac("staff-mail-action-v1", state, algorithm="sha256").hexdigest()
+    bits = salted_hmac("staff-mail-code-v1", state, algorithm="sha256").digest()
+    return f"{user.pk}:{expiry}:{tag}", "".join(
+        ALPHABET[b % len(ALPHABET)] for b in bits[:12]
+    )
+
+
+def send_code(request, username):
+    request.session.flush()
+    user = eligible().filter(username=username).first()
+    device = ready_device(user)
+    if not device:
         return
     setup = not user.has_usable_password()
-    if not setup and device.last_t < 0:
-        return
-    if setup and (not fresh(device) or device.name != invitation_name(user)):
-        return
-    code = get_random_string(12, ALPHABET)
-    purpose = "activate your staff account" if setup else "reset your staff password"
-    mail = EmailMessage(
-        "Catalyst private staff verification",
-        f"Use this code to {purpose} in the same browser within 10 minutes.\n\n{code}\n\n"
-        "Never share this code. If you did not request it, ignore this message and contact the owner.",
-        from_header(),
-        [user.email],
-        reply_to=reply_to(),
+    nonce = uuid.uuid4()
+    expiry = int(time.time()) + 600
+    ref, code = challenge(user, device, nonce, expiry)
+    PendingAction.objects.create(
+        kind=StaffVerification.kind,
+        subject_type="staff_verification",
+        subject_id=nonce,
+        input_ref=ref,
+        idempotency_key=f"staff_verification:{nonce}",
+        max_attempts=1,
     )
-    try:
-        if mail.send() != 1:
-            return
-    except Exception:
-        logger.warning("Staff verification delivery not confirmed account=%s", user.pk)
-        return
     request.session[KEY] = {
         "user": user.pk,
         "version": binding(user),
         "device": device.pk,
-        "until": time.time() + 600,
+        "until": expiry,
         "setup": setup,
         "proof": salted_hmac("staff-email-code", code).hexdigest(),
     }
-    logger.info("Staff verification accepted account=%s", user.pk)
+
+
+class StaffVerification:
+    """One worker attempt. Never retry an ambiguous SMTP outcome."""
+
+    kind = "staff_verification"
+    redeliverable = False
+    automated = True
+
+    def lock_subject(self, claim):
+        # Subject is the request nonce itself, fenced by the ledger.
+        pass
+
+    def record(self, claim, kind, data):
+        logger.warning("Staff verification action=%s outcome=%s", claim.id, kind)
+
+    def run(self, claim):
+        with transaction.atomic():
+            ledger.fence(claim)
+            delivery = self.delivery(claim)
+        status = PendingAction.Status.CANCELLED
+        if delivery:
+            recipient, purpose, code = delivery
+            message = EmailMessage(
+                "Catalyst private staff verification",
+                f"Use this code to {purpose} in the same browser within 10 minutes of requesting it.\n\n{code}\n\n"
+                "Never share this code. If you did not request it, ignore this message and contact the owner.",
+                from_header(),
+                [recipient],
+                reply_to=reply_to(),
+            )
+            try:
+                sent = message.send()
+            except Exception:
+                sent = 0
+            status = (
+                PendingAction.Status.DONE
+                if sent == 1
+                else PendingAction.Status.UNCERTAIN
+            )
+        if ledger.finish(claim, self, status=status):
+            logger.info("Staff verification action=%s outcome=%s", claim.id, status)
+
+    def delivery(self, claim):
+        if (
+            not settings.CATALYST_BROWSER_ACCESS
+            or claim.subject_type != self.kind
+            or claim.attempt != 1
+            or claim.max_attempts != 1
+        ):
+            return None
+        uid, expiry, _ = claim.input_ref.split(":")
+        if int(expiry) <= time.time():
+            return None
+        user = eligible().select_for_update().filter(pk=int(uid)).first()
+        device = ready_device(user)
+        if not device:
+            return None
+        ref, code = challenge(user, device, claim.subject_id, int(expiry))
+        if not constant_time_compare(ref, claim.input_ref):
+            return None
+        purpose = (
+            "reset your staff password"
+            if user.has_usable_password()
+            else "activate your staff account"
+        )
+        return user.email, purpose, code
 
 
 def page(request, stage, **context):
@@ -146,7 +244,9 @@ def finish(request, change):
         .filter(pk=request.user.pk if change else state.get("user"))
         .first()
     )
-    if not user:
+    if not user or (
+        not change and (not user.email or not mailbox_unique(user, user.email))
+    ):
         return invalid(request)
     device = device_for(user)
     if not device:
@@ -240,7 +340,12 @@ def access(request, change=False):
             if "proof" in state:
                 return page(request, "code")
             user = eligible().filter(pk=state["user"]).first()
-            if user and binding(user) == state["version"]:
+            if (
+                user
+                and user.email
+                and mailbox_unique(user, user.email)
+                and binding(user) == state["version"]
+            ):
                 device = device_for(user)
                 if device and device.pk == state["device"]:
                     if (

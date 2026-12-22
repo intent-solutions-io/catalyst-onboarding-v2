@@ -10,7 +10,8 @@ from django_otp.plugins.otp_static.models import StaticDevice, StaticToken
 from django_otp.plugins.otp_totp.models import TOTPDevice
 
 from accounts import grants
-from accounts.browser_access import eligible, invitation_name
+from accounts.browser_access import eligible, invitation_name, mailbox_unique
+from applications.identity import lock_recipient
 
 
 class Command(BaseCommand):
@@ -27,16 +28,14 @@ class Command(BaseCommand):
         if not re.fullmatch(r"[a-zA-Z0-9_.-]{1,100}", ref):
             raise CommandError("Use an opaque approval reference.")
         validate_email(verified_email)
+        lock_recipient(verified_email)
         user = eligible().select_for_update().filter(username=username).first()
         if (
             not user
             or user.has_usable_password()
             or user.last_login
             or (user.email and user.email.casefold() != verified_email.casefold())
-            or type(user)
-            .objects.filter(email__iexact=verified_email)
-            .exclude(pk=user.pk)
-            .exists()
+            or not mailbox_unique(user, verified_email)
             or TOTPDevice.objects.filter(user=user).exists()
             or StaticDevice.objects.filter(user=user).exists()
         ):

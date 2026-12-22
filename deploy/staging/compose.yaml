@@ -518,7 +518,8 @@
         "CATALYST_REPLY_TO": "${CATALYST_REPLY_TO:-}",
         "CATALYST_MAIL_TAKEOVER": "${CATALYST_MAIL_TAKEOVER:-}",
         "CATALYST_DB_USER": "catalyst_app",
-        "CATALYST_PROCESS_ROLE": "worker"
+        "CATALYST_PROCESS_ROLE": "worker",
+        "CATALYST_BROWSER_ACCESS": "${CATALYST_BROWSER_ACCESS:-0}"
       },
       "secrets": [
         {

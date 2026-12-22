@@ -68,6 +68,34 @@ in the runtime and development locks. Both published distribution hashes matched
 downloaded PyPI artifacts. The five-lock pip-audit 2.10.1 check passed on 22 December at
 21:25 UTC. Recheck all hosted gates on the corrected revision before integration.
 
+### Independent review correction, December 22
+
+The owner reported independent ChatGPT approval and authorized integration of
+[d92156e](https://github.com/intent-solutions-io/catalyst-onboarding-v2/commit/d92156eab12903f6fb7b3414c697a25387195d42)
+only. That review did not exercise live login or run local tests independently.
+A separate engineering review identified two blockers on that same tree. The
+authorization was not used and does not cover the revised candidate.
+
+1. The deployed web role cannot submit mail. A read-only check confirmed the
+   missing transport configuration, consistent with production isolation. The
+   corrected web path creates a single-attempt ledger action. Only the worker
+   sends. Both services must have the browser switch enabled. No mail network
+   or mailbox credential was added to web. A short-lived browser proof and a
+   signed request binding keep the code and recipient out of the ledger.
+   The worker rechecks eligibility, device, account binding and expiry before
+   sending. Unknown SMTP outcomes are never automatically retried.
+2. Two usernames could simultaneously prepare the same verified mailbox.
+   Preparation now locks the normalized recipient before checking ownership.
+   Issuance, worker dispatch and browser completion reject conflicting ownership.
+
+The engineering reviewer found both corrections satisfactory on the working diff.
+The targeted PostgreSQL run passed 86 tests in 166.32 seconds. It included
+competing owner processes with case variants,
+a duplicate after issuance, worker-only mail, a disabled worker and uncertain
+delivery. Synthetic delivery is separate from actual receipt and login. Record
+the final immutable review and hosted disposition on the incident before merge.
+No applicant, assistant grant, database migration or legal change is included.
+
 ## Release verification and return path
 
 The browser switch defaults off. Preserve the named-device restriction, MFA,
@@ -89,6 +117,6 @@ Migration: No database migration or new grant. The protected operator prepares t
 
 Privacy: No applicant data or provider change. Use an independently verified staff address, short-lived browser proof, local QR and protected recovery codes.
 
-Release prerequisites: Require independent review, protected integration, separate release approval, recovery checks, verified private routing and explicit web activation.
+Release prerequisites: Require independent review, protected integration, separate release approval, recovery checks, verified private routing and explicit web and worker activation.
 
 Rollback and external effects: Disable the feature and revert through the guarded release path. Review incomplete invitations individually. Preserve working factors and reconcile mail before any new attempt.
