@@ -1227,7 +1227,7 @@ def test_the_report_prints_the_register_and_counts_partial_live_only_and_support
         in lines["TEST-P6-01"]
     )
     assert printed[printed.index(lines["TEST-P6-01"]) + 1] == (
-        "    drill@staging stack on the dev box/74cbb53; pytest@test containers (CI and scripts/test.sh)/this run; residual: the rest"
+        "    drill@staging stack on the dev box/af81a41; pytest@test containers (CI and scripts/test.sh)/this run; residual: the rest"
     )
     assert "[pytest:behaviour; full; up to GATE-STAGING]" in lines["TEST-P6-02"]
     assert (

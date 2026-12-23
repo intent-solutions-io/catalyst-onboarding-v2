@@ -88,6 +88,8 @@ Allowed status values are Not started, Authorized, In progress, Blocked, Awaitin
 
 ## Operational recovery integration
 
+[Report 165](000-aars/165-AA-AACR-production-recovery-access-and-applicant-delivery.md) records the command that writes a restore receipt from a real restore (none has been made yet), the signing-reminder correction, the review of every rule that can hold an applicant and the open owner decisions under catalyst-v2-9kg.78.9, for catalyst-v2-bbl.24. Internal holds that need no person's decision continue under catalyst-v2-bbl.25.
+
 [Report 163](000-aars/163-AA-AACR-applicant-recovery-window-and-missing-operations.md) records the retained-address command, the admission and duplicate-delivery corrections, and what still waits on a release and a signed-in person under catalyst-v2-bbl.24.
 
 [Report 164](000-aars/164-AA-AACR-permanent-journeys-and-reply-automation-readiness.md) keeps the journeys to activation as permanent tests and records why reply automation stays advisory under catalyst-v2-bbl.24.9.

@@ -461,7 +461,8 @@ Not on the host at all (fixed rules): the mail-host provisioning credential (D-F
   archive, snapshot or versioned copy; mounted only into web, worker, `erase`, `restore` and the custody one-shot.
 - **Effect journal:** an external volume that `compose down -v` cannot remove; append-only attribute set by the
   operator and lifted only for the owner's repair; mounted read-write by web, worker, migrate, restore and `erase`,
-  read-only by backup. The host archive copies it (it is the restore's evidence); it holds no key.
+  read-only by backup. It is the restore's evidence and holds no key. The host archive does not copy it: its own off-host
+  copy is the [ciphertext journal lane](../deploy/production/README.md#ciphertext-only-independent-journal-custody).
 - **Backups output:** the host's logical-dump directory that the estate's nightly archive and off-site legs already
   cover; root-owned 0700.
 - **Mail state, the run socket, static files:** as in the staging definition.
@@ -655,6 +656,13 @@ the host records each accepted use and refuses the same reference for any other 
 
 **Every later release requires the drill receipt again.** The standard requirement is the default and is unchanged for
 every other release.
+
+**What changed on December 23, 2026 (`9kg.78.9`).** The receipt can now be written. `scripts/production_restore.sh`
+restores a real backup set into a throwaway target, checks it, removes it and writes the receipt. The gate accepts only a
+receipt of that kind whose effect journal is the live one, so a synthetic drill's receipt no longer satisfies it. The
+[monthly procedure](../deploy/production/production-restore.md) names who does each part. A monthly run needs nothing from
+the person who keeps the independent key. The off-host journal copy, which the procedure requires, is still missing. Until
+it exists and the first real restore has passed, each release needs its own exception.
 
 ## 5. Production image identity for release approval
 

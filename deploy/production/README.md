@@ -118,8 +118,15 @@ named files and returning a receipt for acknowledgment. Do not give the pull key
 general shell, database access, provider credentials or source deletion capability.
 
 1. On the source, create a private staging directory (0700) outside the journal,
-   application checkout and backup archive. Provision its marker once with
-   `manage.py catalyst_journal_ship --to STAGE --provision`.
+   application checkout and backup archive. Provision its marker once with the standalone tool, as the
+   directory's owner. In production `catalyst_journal_ship --provision` refuses a local directory
+   (`destination_not_off_host`). `--source` is required and not read for this step:
+
+   ```bash
+   docker run --rm --network none --read-only --user "$(id -u):$(id -g)" -v "$STAGE:/stage:rw" \
+     "$PINNED_IMAGE" python -m workflow.journal_pull --source /tmp --to /stage --provision
+   ```
+
 2. Run `manage.py catalyst_journal_transfer --stage STAGE`. This takes a chain-verified
    snapshot and writes `effects.jsonl` and `transfer.json` into STAGE. Its receipt says
    `staged`; neither this command nor copying these files clears the shipping alert.
@@ -283,9 +290,12 @@ receipt establishes a reported completion time. A native set also requires its
 bound manifest. An outbox entry requires the ciphertext of the recorded size and
 its matching checksum sidecar. These inexpensive observations use the 26-hour
 window. The full byte verification and independent recovery exercise remain
-separate. Configure `CATALYST_DRILL_RECEIPTS` for the producer's drill receipts.
-Only a top-level pass with a full revision and UTC completion in the last 35 days
-satisfies that check. Both directory settings are optional in the adapter. Verify
+separate. Configure `CATALYST_DRILL_RECEIPTS` for the restore receipts. In production
+only a receipt of [`production_restore.sh`](production-restore.md) from the last 35 days
+satisfies that check: a real backup set was restored and checked, and the receipt names
+the effect journal it came from. The health check does not compare that journal with the
+live one; the release preflight does. The staging stack accepts its own synthetic drill.
+Both directory settings are optional in the adapter. Verify
 their presence before accepting host coverage.
 
 The estate timer accepts a JSON report command. Install `app-health-report.sh`
@@ -323,13 +333,17 @@ are documented in [remediation 097](../../000-docs/000-aars/097-AA-AACR-remediat
 The receiver-initiated v2 cycle uses the existing home backup receiver, age,
 OpenSSH signatures and a separately authorized protected verifier. The v1 clear
 export remains internal to the source helper. The receiver stores signed age
-packets by digest. Only the isolated verifier holds decryption access. Commission
+packets by digest. Among the machines, only the isolated verifier holds decryption
+access; the recovery custodian keeps an independent key. Commission
 this lane after candidate acceptance, using the estate custody and access controls.
 
 1. Bind the source, receiver and verifier SSH host keys and use three distinct
    role signing identities. Pin their public identities as `source`, `receiver`
    and `verifier` in an OpenSSH allowed-signers file. Bind the age recipients
    to the designated recovery custodian and verify recovery without the source.
+   The custodian is a person the owner names, and the owner may be that person. The
+   private key stays off every machine and out of every vault an operating agent can
+   reach. The [monthly restore](production-restore.md#who-does-what) needs nothing from them.
    Enforce a fixed absolute executable path and trusted PATH on all endpoints.
 2. For each remote principal install a root-owned wrapper with fixed environment
    and the literal role argument to `journal-cipher-command.sh`. Enroll a dedicated
@@ -388,9 +402,10 @@ this lane after candidate acceptance, using the estate custody and access contro
    isolated verifier. Stream its output directly to the native
    `journal_gateway receive --stage STAGE --to COPY` on the protected recovery
    target. Provision both private directories through the native procedure above.
-   Keep plaintext out of the ciphertext store, logs and terminal. Use the native
-   restore against the verified copy, preserve the hold and reconcile destroyed
-   keys, identities, erasures and external effects before assessing lift.
+   Keep plaintext out of the ciphertext store, logs and terminal.
+   [`scripts/production_restore.sh`](production-restore.md) restores against that copy and
+   writes the receipt. It never lifts the hold: destroyed keys, identities, erasures and
+   external effects are reconciled before a lift is assessed.
 
 #### Install the sealed source binding
 
@@ -473,7 +488,8 @@ restored into a second isolated stack. The restore always names the copy (`--shi
 (`--expect-manifest-sha256`) and never `--accept-journal-behind-shipped`. The erasure replay is given the out-of-band
 head (`--expect-head`), the post-restore step runs as a review only and the restore hold stays in force. The run prints
 counts and digests, never identifiers, and measures the backup, the recovery from an empty host and the two recovery
-point gaps (database and journal).
+point gaps (database and journal). It ends by running `scripts/production_restore.sh` on its own synthetic set: a wrong
+digest stops without a receipt, the right one writes a receipt, and that receipt is refused for any other journal.
 
 This is local rehearsal evidence. It does not establish off-host custody, the receiver, a production backup or recovery
 of the real data; those remain open in `catalyst-v2-9kg.78.4` and `catalyst-v2-bgl.18.14`.

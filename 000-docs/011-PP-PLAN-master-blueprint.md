@@ -364,7 +364,8 @@ RTO targets, alert thresholds, rotation intervals and scan policy remain open (`
 direction of 2026-10-23 ("Our pilot will be go live and we dogfood ourselves") is the planning instruction for
 handoff PL-A (`029`), not a launch authorization.
 
-**Suspension record, 2026-10-23 (PROPOSED default; `019` section 10, under the D-35 amendment of P3-D-10).** Model
+**Suspension record, 2026-10-23 (PROPOSED default; `019` section 10, under the D-35 amendment of P3-D-10).** Historical:
+it covered the internal launch, and the production profile approved on 2026-11-02 (§4.4) replaced it. Model
 advice is suspended for the whole internal launch: `CATALYST_ASSESSMENT_MODEL` stays `none`, no model request is
 made, and every case that reaches the decision stage is assessed by a person against the same criteria and the same
 snapshot, recorded as a human-only decision whose structured reason is `advice_suspended` and cites this record
@@ -627,10 +628,10 @@ The table records the original phase restrictions. Apply the dated amendments in
 | Change proxy, DNS, provider account configuration or secrets | owner, as a separate act, except where a dated owner directive names the change | OWNER-DECIDED (`009` section 2) |
 | Restore from backup, and response to a leaked or exposed key | class 4: a person with security authority, with a recorded go for each incident. The acting CTO coordinates and prepares; the dated go decides. | OWNER-DECIDED (class 4, `039` section 10) |
 | Choose the test lane and the local verification for a change | acting CTO or the implementer under the risk-based rules of `009` section 5.3; the hosted full suite remains the merge gate | ACTING-CTO-DECIDED (2026-12-10 delegation) |
-| Admit, decline or hold an applicant | **NEEDS OWNER DECISION** (POL-05). Until decided, the product must not let anyone record an admission or a decline: the stage is blocked, not defaulted. | fail-closed default PROPOSED |
-| Approve agreement texts and the agreement inventory | owner with counsel (POL-07) | NEEDS OWNER DECISION |
-| Countersign agreements | NEEDS OWNER DECISION (POL-08) | |
-| Approve mailbox provisioning for an applicant | NEEDS OWNER DECISION (POL-11) | |
+| Admit, decline or hold an applicant | Routine community admission under the three approved criteria: the routine policy (§§4.3 and 4.4). Any other admission, and every decline or hold: a person with the qualification grant (POL-05, `039` section 10.1) | Admission and decline: OWNER-DECIDED (2026-10-31 and 2026-11-02). Hold: the rule the application enforces; no dated decision names it |
+| Approve agreement texts and the agreement inventory | owner with counsel (POL-07) | OWNER-DECIDED (`039` section 10.1) |
+| Countersign agreements | Agreements the system issued: automatic under the approved policy (§4.3, POL-08; D-54 as qualified in §4.6). An agreement sent by hand: the owner | OWNER-DECIDED (2026-10-31; sent by hand: 2026-12-04, `catalyst-v2-t1x.12`) |
+| Approve mailbox provisioning for an applicant | Automatic release after the required agreements and details (§4.3, POL-11; D-54 as qualified in §4.6). A held message is cleared by a person with the qualification grant | OWNER-DECIDED (2026-10-31 and 2026-12-04) |
 | Create or change staff accounts and groups | owner (POL-13) | PROPOSED |
 | Pause or resume automation for one application | staff in a group the owner names (POL-13) | PROPOSED |
 | MiniMax assessment output | advisory only; never an authorization | OWNER-DECIDED (D-04) |

@@ -665,13 +665,16 @@ def receipt_source_present() -> bool:
 def owned_conditions(application) -> list:
     """The case-level conditions that have their own record and clear by themselves, as codes: a held stage, the
     restore hold, an automation pause or a stop, an open staff item that is about the case (a hard bounce included;
-    internal bookkeeping items never count, owner rule 2026-12-04) and the case's own pending address change."""
+    internal bookkeeping items never count, owner rule 2026-12-04) and the case's own pending address change. The
+    automatic release's item about its own refusal never counts either: it records this very wait (9kg.78.9)."""
     from agreements.completion import stopped
     from correspondence.staff_items import (
         INTERNAL_ONLY,
         hard_bounce_open,
         holding_items,
     )
+
+    from .onboarding_continuation import AUTO_RELEASE_REFUSED
 
     found = []
     if application.stage == Stage.ON_HOLD:
@@ -686,7 +689,11 @@ def owned_conditions(application) -> list:
         found.append("case_stopped")
     if hard_bounce_open(application):
         found.append("hard_bounce")
-    if holding_items(application).exclude(reason_code__in=INTERNAL_ONLY).exists():
+    if (
+        holding_items(application)
+        .exclude(reason_code__in=INTERNAL_ONLY | {AUTO_RELEASE_REFUSED})
+        .exists()
+    ):
         found.append("open_staff_item")
     if (
         AddressChange.objects.filter(

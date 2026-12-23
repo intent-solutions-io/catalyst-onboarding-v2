@@ -84,7 +84,7 @@ transition.
 
 | Stage | Observed and judged |
 | --- | --- |
-| preflight | Image label and identity are the approved revision and target; the serving pointer and the release's services (web, worker, fetcher and egress) are the baseline image and all four are up (the database and the proxy run their own images and are not judged; egress is a release service since dy7.16.7, so the first release after it needs egress recreated on the baseline image beforehand, see Egress below); free space and storage identity match the evidence; fresh backup and restore-drill receipts; the Compose definition's digest; the activation fences in the target's code equal the approved set; the publication mode (below); the maintenance window. |
+| preflight | Image label and identity are the approved revision and target; the serving pointer and the release's services (web, worker, fetcher and egress) are the baseline image and all four are up (the database and the proxy run their own images and are not judged; egress is a release service since dy7.16.7, so the first release after it needs egress recreated on the baseline image beforehand, see Egress below); free space and storage identity match the evidence; a fresh backup receipt and a fresh restore receipt for the live effect journal ([how one is written](production-restore.md)); the Compose definition's digest; the activation fences in the target's code equal the approved set; the publication mode (below); the maintenance window. |
 | fenced | No worker, fetcher, web or egress process; nothing attached to the mail network and nothing but the (stopped) egress proxy on the provider networks; the pending record is this release's; zero running ledger rows; the set of uncertain effects (every source below) is exactly the accepted number; the effect journal readable. The ledger's highest id and the database time of the fence, the journal's identity, position and head, the identities of the uncertain effects, and the effect evidence (the highest id of each table that records a provider call, and the guarded ledger rows already retried, as digests) are saved as the baseline. |
 | migrated | Every Catalyst database role exists with no elevated attribute and no membership in another; the runtime and retention grants of the release contract; the read-only `catalyst_source` role holds no write privilege; custody and journal health codes are on the allow-list; the target's commit, no pending migration and no forward-only blocker; the pointer and Compose digest unchanged. |
 | before-start | Still fenced; the target's rendered configuration names the target image for web, worker, fetcher and egress; the publication mode again; the activation fences again. |
@@ -107,9 +107,10 @@ mail attempts still `sending` (an outbound attempt whose ledger action is runnin
 live lease is a send in flight, an exempt confirmation the serving worker is making now,
 and is not counted; an expired lease or any other ledger state is); credential rounds left `*_uncertain` or
 `invitation_sending`; and journal records begun and not done (a countersignature, an
-erasure intent). `accepted_uncertain.count` in the evidence is the total across these
-sources. A set larger than 500 per source is refused, never truncated. A table this
-release does not have holds no rows.
+erasure with no completion entry). `accepted_uncertain.count` in the evidence is the total
+across these sources, as the target image counts them: read it with that image before the
+window, never from the last release's evidence. A set larger than 500 per source is refused,
+never truncated. A table this release does not have holds no rows.
 
 **What finished since the fence.** The effects readback takes the baseline and
 classifies every ledger row that is newer than the fenced highest id or last changed at
@@ -237,10 +238,13 @@ approves the allow-list at deploy time.
 
 ## Owner exception for a missing or stale restore-drill receipt
 
-The preflight refuses with `restore_drill_receipt_stale_or_missing` unless the host holds a fresh restore-drill
-receipt. That stays the rule for every release. Owner decision `owner-2026-12-18-catalyst-production-first` allows one
-deployment to proceed without the receipt, under a recorded exception, because no production drill can be run until
-the off-host journal copy exists.
+The preflight refuses with `restore_drill_receipt_stale_or_missing` unless the host holds a restore receipt no older
+than 35 days. [`scripts/production_restore.sh`](production-restore.md) writes it after it has restored a real backup set.
+The receipt names the effect journal that set came from, and the preflight compares it with the journal it just read from
+the live system. A receipt from a synthetic drill, a failed run or another system does not count. That stays the rule for
+every release. Owner decision `owner-2026-12-18-catalyst-production-first` allows one deployment to proceed without the
+receipt, under a recorded exception, because the monthly procedure needs the off-host journal copy, which does not exist
+yet. That is a rule of the procedure: the command cannot see where a copy came from.
 
 **What it covers.** The drill receipt only. The recovery (backup) receipt, the window, the storage check, the fence,
 the publication mode and every other check are judged as before. An exception never changes `backup_ok`, so

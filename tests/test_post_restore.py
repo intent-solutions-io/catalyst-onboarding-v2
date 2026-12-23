@@ -1900,6 +1900,35 @@ def test_9kg_33_the_post_restore_step_runs_as_the_reconcile_kind_and_never_as_a_
     )
 
 
+def test_9kg_78_9_a_database_error_shows_its_class_and_code_and_never_the_row(
+    monkeypatch,
+):
+    """As catalyst_restore and catalyst_erasure_replay: the detail of a constraint error quotes the restored row."""
+    from io import StringIO
+
+    import psycopg
+    from django.core.management import call_command
+    from django.db import IntegrityError
+
+    from config import runtime
+
+    def failing(*_):
+        quoted = "Key (email_key)=(someone@example.test) already exists."
+        raise IntegrityError(quoted) from psycopg.errors.UniqueViolation(quoted)
+
+    monkeypatch.setattr(step, "run", failing)
+    monkeypatch.setattr(runtime, "declare_process", lambda kind: None)
+    err = StringIO()
+    with pytest.raises(SystemExit) as stopped:
+        call_command(
+            "catalyst_post_restore",
+            confirm_database=connection.settings_dict["NAME"],
+            stderr=err,
+        )
+    assert stopped.value.code == 1
+    assert err.getvalue().strip() == "post-restore failed: IntegrityError 23505"
+
+
 def test_9kg_33_the_restore_drill_pins_its_shape_for_the_effect_reconciliation():
     """The drill carries the behaviour (TEST-P6-22, 29) and is run on the dev box; this gate pins its shape only: an
     effect after the backup, the carried journal, the refused lift, the owner's resolution, the lift, the empty

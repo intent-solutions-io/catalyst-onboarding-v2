@@ -32,6 +32,7 @@ from provisioning import services as provisioning_services
 from provisioning.models import ProvisioningRequest
 from tests.documenso_fake import TOKEN
 from tests.test_agreement_completion import reads_now
+from tests.test_v2_records_mode import clock, mode  # noqa: F401
 from tests.test_provisioning import (  # noqa: F401  (fixture chain and helpers)
     a,
     c,
@@ -49,7 +50,7 @@ from tests.test_provisioning import (  # noqa: F401  (fixture chain and helpers)
     sign_and_settle,
     tls,
 )
-from workflow import journal, ledger
+from workflow import journal, ledger, onboarding_guard
 from workflow.models import PendingAction
 
 COMPANY = "company.countersigner@example.test"
@@ -740,6 +741,78 @@ def test_bgl9_the_release_runs_once_without_a_person_and_queues_the_welcome(
         ).count()
         == 1
     )
+
+
+@pytest.mark.parametrize("step", ["release", "approval"])
+def test_9kg789_a_native_release_waiting_on_new_mail_backs_off_and_then_runs(
+    pv, monkeypatch, settings, request, step
+):
+    app = complete(pv, monkeypatch)
+    settings.CATALYST_RELEASE_MODE = "automatic"
+    schedule()
+    if step == "approval":
+        assert (
+            provisioning_services.release(
+                handoff_of(app).pk,
+                auto_release.ACTIVATION_VERSION,
+                auto_release.APPROVAL_REF,
+                actor=auto_release.ACTOR,
+            )
+            == "released"
+        )
+    message = _pending_message(app, "Thank you")
+    type(message).objects.filter(pk=message.pk).update(status="received")
+    request.getfixturevalue("mode")  # from here the guard answers on V2's records
+    action = PendingAction.objects.get(kind=auto_release.AUTO_RELEASE)
+    release = {auto_release.AUTO_RELEASE: ledger.handlers()[action.kind]}
+    assert ledger.run_one(release)
+    action.refresh_from_db()
+    # The guard is asked about the hand-off or the request, never "auto_release": the wait backs off.
+    assert (action.status, action.last_error, action.source_waits) == (
+        "queued",
+        onboarding_guard.HISTORY,
+        1,
+    )
+    type(message).objects.filter(pk=message.pk).update(status="processed")
+    due_now(auto_release.AUTO_RELEASE)
+    assert ledger.run_one(release)
+    assert (
+        ProvisioningRequest.objects.get(application=app).approved_by == "auto-release"
+    )
+
+
+def test_9kg789_a_native_release_stopped_only_by_an_internal_item_ends_held_at_the_limit(
+    pv, monkeypatch, settings, request
+):
+    """No record clears such a wait by itself. The release's own refusal item is open from the first look on, and it only
+    records the wait: counted as its cause, the row would be looked at for ever and never reach a person."""
+    app = complete(pv, monkeypatch)
+    settings.CATALYST_RELEASE_MODE = "automatic"
+    schedule()
+    open_item("agreement_address_quality", "synthetic-internal", application=app)
+    request.getfixturevalue("mode")
+    action = PendingAction.objects.get(kind=auto_release.AUTO_RELEASE)
+    release = {auto_release.AUTO_RELEASE: ledger.handlers()[action.kind]}
+    for looks in (1, 2):
+        assert ledger.run_one(release)
+        action.refresh_from_db()
+        assert (action.status, action.last_error, action.source_waits) == (
+            "queued",
+            onboarding_guard.HISTORY,
+            looks,
+        )
+        assert StaffItem.objects.filter(
+            application=app, reason_code=auto_release.ITEM, status="open"
+        ).exists()
+        due_now(auto_release.AUTO_RELEASE)
+    PendingAction.objects.filter(pk=action.pk).update(
+        source_wait_since=timezone.now()
+        - timedelta(seconds=settings.CATALYST_SOURCE_WAIT_LIMIT_SECONDS)
+    )
+    assert ledger.run_one(release)
+    action.refresh_from_db()
+    assert (action.status, action.last_error) == ("held", ledger.SOURCE_WAIT_EXCEEDED)
+    assert not ProvisioningRequest.objects.filter(application=app).exists()
 
 
 def test_bgl9_the_hand_off_queues_the_release_itself(pv, monkeypatch, settings):

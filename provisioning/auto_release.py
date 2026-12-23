@@ -120,6 +120,26 @@ def _resolve_refusals(application, code: str) -> None:
         resolve_item(item, code=code, actor_ref=ACTOR, actor_type="system")
 
 
+def _wait_cause(claim, application) -> str:
+    """Asked of the effect and input the guard refused: the held hand-off until it is released, then the request's
+    creation (`auto_release` is the ledger kind, never a guarded effect)."""
+    handoff = PendingAction.objects.get(pk=int(claim.input_ref))
+    if handoff.status == Status.HELD:
+        return onboarding_guard.wait_cause(
+            application, core.HANDOFF, input_ref=handoff.input_ref
+        )
+    request = (
+        application.provisioning_requests.filter(status="awaiting_approval")
+        .order_by("-id")
+        .first()
+    )
+    return onboarding_guard.wait_cause(
+        application,
+        core.CREATE,
+        input_ref=str(request.public_id) if request else "",
+    )
+
+
 class AutoRelease:
     kind = AUTO_RELEASE
     automated = False  # runs while paused, so a pause is recorded as a refusal (module docstring)
@@ -150,7 +170,7 @@ class AutoRelease:
                 self,
                 reason=reason,
                 write=lambda code: _refuse(application, code, claim.id),
-                cause=onboarding_guard.claim_wait_cause(claim, self.kind),
+                cause=_wait_cause(claim, application),
             )
             return
         if reason in TERMINAL:

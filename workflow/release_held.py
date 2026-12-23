@@ -179,6 +179,10 @@ def _live_sibling(row) -> bool:
     """Another row for the same obligation that is queued, running or itself releasable and older: releasing this one
     could run the obligation twice. Of two held siblings the older answers first, so the pair never blocks each other."""
     siblings = PendingAction.objects.filter(**_identity(row)).exclude(pk=row.pk)
+    if row.kind == "send_signing_link":
+        # 9kg.78.9: a queued later copy waits for this link by itself (`agreements.signing_mail.link_wait`). Counted
+        # here too, each would wait for the other without end.
+        siblings = siblings.exclude(status=Status.QUEUED, pk__gt=row.pk)
     releasable = Q(
         status=Status.HELD,
         last_error__in=[e for v in HOLDS.values() for e in v],

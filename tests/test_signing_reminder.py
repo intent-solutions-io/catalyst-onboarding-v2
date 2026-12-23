@@ -21,6 +21,7 @@ from correspondence.models import (
     MailboxCursor,
     MessageTemplate,
     MessageTemplateVersion,
+    OutboundMessage,
     StaffItem,
 )
 from correspondence.roles import OPERATOR, TEMPLATE_OWNER
@@ -41,7 +42,7 @@ from tests.test_agreements import (  # noqa: F401  (fixture chain and helpers)
     tls,
 )
 from tests.test_outbound import staff
-from workflow import business_days
+from workflow import business_days, ledger
 from workflow.models import PendingAction
 
 LAPSE_MIGRATION = import_module("correspondence.migrations.0023_lapse_note")
@@ -599,6 +600,225 @@ def test_bbl18_5_lapse_cancel_still_wins_over_hold(s, monkeypatch):
     assert Application.objects.get(pk=app.pk).stage == "agreements" and not held_events(
         app
     )
+
+
+def issued_with_its_link_waiting(env, monkeypatch):
+    """An issued envelope whose first link has not left: its row is not due yet."""
+    queue = signing_mail.enqueue_signing_link
+
+    def queue_for_later(instance, series=0):
+        row = queue(instance, series)
+        if series == 0:
+            PendingAction.objects.filter(pk=row.pk).update(
+                due_at=Now() + timedelta(days=1)
+            )
+        return row
+
+    monkeypatch.setattr(signing_mail, "enqueue_signing_link", queue_for_later)
+    app = issued(env, monkeypatch)
+    instance = nda(app)
+    first = PendingAction.objects.get(
+        idempotency_key=signing_mail.action_key(instance, 0)
+    )
+    assert (instance.issue_status, first.status) == ("issued", "queued")
+    assert not link_mails()
+    return app, instance, first
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_9kg789_the_reminder_counts_from_the_day_the_first_link_left(
+    service, monkeypatch, held
+):
+    """A first link that waited past the reminder's date must not arrive together with the reminder's copy of it. Both
+    the reminder and the closing it schedules follow the day the applicant got the link."""
+    app, instance, first = issued_with_its_link_waiting(service, monkeypatch)
+    if held:  # for source evidence: the sweep releases it
+        PendingAction.objects.filter(pk=first.pk).update(
+            status="held", last_error=ledger.SOURCE_WAIT_EXCEEDED
+        )
+    due_now("remind_signing")  # the link is still on its way
+    [reminder] = reminders_for(instance)
+    assert (reminder.status, reminder.last_error, reminder.attempts) == (
+        "queued",
+        "signing_link_pending",
+        0,
+    )
+    # It leaves a week after the issue the reminder was dated from.
+    PendingAction.objects.filter(pk=first.pk).update(status="queued", due_at=Now())
+    service.committed.connect("owner", autocommit=True).execute(
+        "UPDATE workflow_pendingaction SET created_at = created_at - interval '7 days' WHERE id = %s",
+        [reminder.pk],
+    )
+    run_worker()
+    assert len(link_mails()) == 1
+    due_now("remind_signing")
+    [reminder] = reminders_for(instance)
+    assert (reminder.status, reminder.last_error, reminder.attempts) == (
+        "queued",
+        "signing_link_recent",
+        0,
+    )
+    [mail] = app.outbound_messages.filter(pending_action=first)
+    late = reminder.due_at - business_days.after(mail.sent_at, 5)
+    assert timedelta(0) <= late < timedelta(minutes=1)
+    assert len(link_mails()) == 1 and not lapses()
+    # The applicant has had it for five business days: the reminder goes once, and the closing is dated from it.
+    app.outbound_messages.filter(pk=mail.pk).update(sent_at=Now() - timedelta(days=8))
+    due_now("remind_signing")
+    run_worker()
+    assert reminders_for(instance)[0].status == "done" and len(link_mails()) == 2
+    assert [row.status for row in lapses()] == ["queued"]
+
+
+@pytest.mark.parametrize(
+    "status, reason", [("failed", ""), ("held", "onboarding_source_evidence_invalid")]
+)
+def test_9kg789_a_first_link_that_never_leaves_does_not_stop_the_reminder(
+    service, monkeypatch, status, reason
+):
+    """It failed, or it is held for a reason nothing releases. Waiting for it would leave the applicant without any
+    link and nobody would hear of it: the reminder's own checks decide, and it brings the link."""
+    _, instance, first = issued_with_its_link_waiting(service, monkeypatch)
+    PendingAction.objects.filter(pk=first.pk).update(status=status, last_error=reason)
+    due_now("remind_signing")
+    run_worker()
+    assert reminders_for(instance)[0].status == "done" and len(link_mails()) == 1
+    first.refresh_from_db()
+    assert (first.status, first.last_error) == (status, reason)
+
+
+def step(kind):
+    [row] = PendingAction.objects.filter(kind=kind)
+    return row.status, row.last_error, row.attempts
+
+
+def queued_days_ago(env, days, *rows):
+    env.committed.connect("owner", autocommit=True).execute(
+        "UPDATE workflow_pendingaction SET created_at = created_at - make_interval(days => %s) WHERE id = ANY(%s)",
+        [days, [row.pk for row in rows]],
+    )
+
+
+def a_reminder_that_left_no_link(env, monkeypatch, **state):
+    """As the release before this one leaves it: the first link went out three weeks ago, the reminder queued its copy and
+    dated the closing two weeks ago, and the copy did not leave."""
+    app = issued(env, monkeypatch)
+    instance = nda(app)
+    app.outbound_messages.update(sent_at=Now() - timedelta(days=21))
+    again = signing_mail.enqueue_signing_link(instance, series=1)
+    PendingAction.objects.filter(pk=again.pk).update(
+        due_at=Now() + timedelta(days=1), **state
+    )
+    signing_reminder.schedule_lapse(instance)
+    queued_days_ago(env, 14, again, lapses()[0])
+    approve_lapse_wording(env)
+    collection_complete()
+    return app, again
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_9kg789_the_closing_counts_from_the_day_the_last_link_left(
+    service, monkeypatch, held
+):
+    """The reminder's link can leave long after the reminder dated the closing. The closing note must not follow it within
+    days: the applicant keeps the ten quiet days."""
+    app, again = a_reminder_that_left_no_link(
+        service,
+        monkeypatch,
+        **(
+            {"status": "held", "last_error": ledger.SOURCE_WAIT_EXCEEDED}
+            if held
+            else {}
+        ),
+    )
+    due_now("lapse")  # the link is still on its way
+    assert step("lapse") == ("queued", "signing_link_pending", 0)
+    PendingAction.objects.filter(pk=again.pk).update(status="queued", due_at=Now())
+    run_worker()  # freed: it leaves today
+    [mail] = app.outbound_messages.filter(pending_action=again)
+    due_now("lapse")
+    assert step("lapse") == ("queued", "signing_link_recent", 0)
+    late = lapses()[0].due_at - business_days.after(mail.sent_at, 10)
+    assert timedelta(0) <= late < timedelta(minutes=1)
+    assert Application.objects.get(pk=app.pk).stage == "agreements"
+    notes = ApprovedMessage.objects.filter(application=app, kind="lapse_note")
+    assert not notes.exists()
+    # Ten quiet business days after that link the case closes, with one note.
+    app.outbound_messages.filter(pk=mail.pk).update(sent_at=Now() - timedelta(days=15))
+    due_now("lapse")
+    assert Application.objects.get(pk=app.pk).stage == "lapsed" and notes.count() == 1
+
+
+def test_9kg789_a_link_with_no_known_outcome_counts_from_its_attempt(
+    service, monkeypatch
+):
+    """The mail server may have taken the reminder's link although its answer never came. The applicant may have it, so
+    the closing keeps ten quiet business days from that attempt. Then it runs: nothing waits for the answer."""
+    app, again = a_reminder_that_left_no_link(
+        service,
+        monkeypatch,
+        status="uncertain",
+        last_error="signing_link_outcome_unknown",
+    )
+    first = app.outbound_messages.get(pending_action__kind=signing_mail.KIND)
+    attempt = OutboundMessage.objects.create(
+        application=app,
+        pending_action=again,
+        attempt_number=1,
+        template_key=first.template_key,
+        template_version=first.template_version,
+        recipient=first.recipient,
+        status="unknown",
+    )
+    due_now("lapse")
+    assert step("lapse") == ("queued", "signing_link_recent", 0)
+    service.committed.connect("owner", autocommit=True).execute(
+        "UPDATE correspondence_outboundmessage SET created_at = created_at - interval '15 days' WHERE id = %s",
+        [attempt.pk],
+    )
+    due_now("lapse")
+    assert Application.objects.get(pk=app.pk).stage == "lapsed"
+
+
+@pytest.mark.parametrize(
+    "status, reason", [("failed", ""), ("held", "onboarding_source_evidence_invalid")]
+)
+def test_9kg789_a_repeated_link_that_never_leaves_does_not_hold_the_closing(
+    service, monkeypatch, status, reason
+):
+    """Waiting for it would keep the case open without end and nobody would hear of it: the closing counts from the
+    link that did leave."""
+    app, again = a_reminder_that_left_no_link(
+        service, monkeypatch, status=status, last_error=reason
+    )
+    due_now("lapse")
+    assert Application.objects.get(pk=app.pk).stage == "lapsed"
+    again.refresh_from_db()
+    assert (again.status, again.last_error) == (status, reason)
+
+
+def test_9kg789_a_repeated_link_never_leaves_together_with_the_first(
+    service, monkeypatch
+):
+    """The release before this one could queue the reminder's copy while the first link was still held. Once both can
+    leave, the copy follows the first link by the whole period."""
+    app, instance, first = issued_with_its_link_waiting(service, monkeypatch)
+    again = signing_mail.enqueue_signing_link(instance, series=1)
+
+    def look():
+        PendingAction.objects.filter(pk=again.pk).update(due_at=Now())
+        run_worker()
+        again.refresh_from_db()
+        return again.status, again.last_error, again.attempts, len(link_mails())
+
+    assert look() == ("queued", "signing_link_pending", 0, 0)
+    PendingAction.objects.filter(pk=first.pk).update(due_at=Now())  # the same day
+    run_worker()
+    assert look() == ("queued", "signing_link_recent", 0, 1)
+    app.outbound_messages.filter(pending_action=first).update(
+        sent_at=Now() - timedelta(days=8)
+    )
+    assert look()[::3] == ("done", 2)
 
 
 def test_bbl18_5_send_signing_link_series1_defers_when_reply_lands_after_reminder(

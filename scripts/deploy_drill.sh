@@ -17,6 +17,9 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 export CATALYST_STACK_ENV=staging  # the adapters require it (9kg.78.1); this drill runs the staging stack only
+# Open intake, as production runs it (9kg.78.8). An owner's invitation needs the seven-source history receipt, which this
+# synthetic stack does not have, so the invitation-only path can no longer bring an applicant in here.
+export CATALYST_INTAKE_MODE=open
 : "${DW_WRAPPER:?the path of the estate deploy wrapper}"
 
 project="catalyst-deploy-drill-$$"
@@ -60,26 +63,22 @@ applied_with() { CATALYST_IMAGE="$1" compose run --rm --no-deps -T web python ma
 in_web() { compose exec -T web python manage.py shell -c "$1" 2>/dev/null | tail -1; }
 drill_column() { in_web "from django.db import connection as c; cur = c.cursor(); cur.execute(\"select count(*) from information_schema.columns where table_name = 'workflow_pendingaction' and column_name = 'drill_note'\"); print(cur.fetchone()[0])"; }
 applications() { in_web "from applications.models import Application; print(Application.objects.count())"; }
-invite() {  # invite <email>: 9kg.63, intake is invitation-only (9kg.43), so the owner invites the address first, as
-  # restore_drill.sh does: the owner-run command on the serving image, as the migration owner.
-  CATALYST_IMAGE="$(serving)" compose run --rm --no-deps -T migrate python manage.py catalyst_invite "$1" \
-    --issued-by "deploy drill" --note "synthetic drill applicant" 2>/dev/null | grep -q '"issued": true'
-}
-submit() {  # submit <email>: the owner's invitation, then an applicant through the real form, via the proxy
-  local jar="$work/jar-$1" form csrf form_token
-  invite "$1" || return 1
+submit() {  # submit <email>: an applicant through the real form, via the proxy
+  # A refusal prints the form's answer (a status code, never data), so a broken applicant step says why it failed.
+  local jar="$work/jar-$1" form csrf form_token code
   form="$(curl -sk -c "$jar" --resolve catalyst.staging.test:18443:127.0.0.1 https://catalyst.staging.test:18443/request-access/)"
   csrf="$(grep -oE 'name="csrfmiddlewaretoken" value="[^"]+"' <<<"$form" | head -1 | sed 's/.*value="//; s/"$//')"
   form_token="$(grep -oE 'name="form_token" value="[^"]+"' <<<"$form" | head -1 | sed 's/.*value="//; s/"$//')"
-  [ -n "$csrf" ] && [ -n "$form_token" ] || return 1
+  [ -n "$csrf" ] && [ -n "$form_token" ] || { echo "  the form did not render its tokens"; return 1; }
   sleep 4  # bgl.2: submit the rendered token after the form's three-second minimum age
-  [ "$(curl -sk -b "$jar" -o /dev/null -w '%{http_code}' --resolve catalyst.staging.test:18443:127.0.0.1 \
+  code="$(curl -sk -b "$jar" -o /dev/null -w '%{http_code}' --resolve catalyst.staging.test:18443:127.0.0.1 \
     -H 'Referer: https://catalyst.staging.test:18443/request-access/' -H 'Origin: https://catalyst.staging.test:18443' \
     --data-urlencode "csrfmiddlewaretoken=$csrf" --data-urlencode "form_token=$form_token" \
     --data-urlencode 'name=Deploy Drill' --data-urlencode "email=$1" \
     --data-urlencode 'reason=Synthetic reason for access.' \
     --data-urlencode 'residence_country=GB' --data-urlencode 'phone_country=GB' --data-urlencode 'phone=+44 20 7946 0958' --data-urlencode 'interest_track=cert_only' --data-urlencode 'age_attested=on' --data-urlencode 'no_degree=on' --data-urlencode 'no_certifications=on' --data-urlencode 'verification_consent=on' \
-    https://catalyst.staging.test:18443/request-access/)" = 302 ]  # bgl.3: the answers the form requires
+    https://catalyst.staging.test:18443/request-access/)"  # bgl.3: the answers the form requires
+  [ "$code" = 302 ] || { echo "  the form answered $code"; return 1; }
 }
 
 install -d -m 0700 "$work/secrets" "$work/state" "$work/wrapper" "$work/backups"

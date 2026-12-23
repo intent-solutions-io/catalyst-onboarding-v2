@@ -2022,6 +2022,29 @@ P6_SUPPORTING = {
         "test_restore_drill::test_9kg_78_6_the_production_leg_measures_recovery_and_prints_what_it_did_not_prove",
         "test_restore_drill::test_9kg_78_6_the_staging_drill_follows_the_production_leg_and_holds_none_of_it",
     ],
+    "9kg.117 a completed erasure is not an uncertain effect that every release must accept by hand, and one without its completion still is": [
+        "test_release_readback::test_9kg_117_a_completed_erasure_is_no_uncertain_effect_and_an_open_one_still_is",
+    ],
+    "9kg.78.9 a restore of a real backup set writes the receipt the release gate and the production health check ask for, and nothing else satisfies them": [
+        "test_restore_drill::test_9kg_78_9_the_restore_of_a_real_set_refuses_a_bad_option",
+        "test_restore_drill::test_9kg_78_9_the_restore_of_a_real_set_refuses_an_option_without_its_value",
+        "test_restore_drill::test_9kg_78_9_the_restore_of_a_real_set_refuses_unsafe_or_unrecorded_material",
+        "test_restore_drill::test_9kg_78_9_the_restore_of_a_real_set_refuses_an_unapproved_machine",
+        "test_restore_drill::test_9kg_78_9_a_directory_an_interrupted_run_left_stops_the_next_one",
+        "test_restore_drill::test_9kg_78_9_a_run_that_passes_writes_one_receipt_the_release_gate_accepts",
+        "test_restore_drill::test_9kg_78_9_a_run_that_fails_at_any_step_writes_no_receipt",
+        "test_restore_drill::test_9kg_78_9_the_replay_alone_gets_the_erasure_keys_with_the_earlier_ones_after_a_rotation",
+        "test_restore_drill::test_9kg_78_9_an_error_on_restored_rows_shows_its_reason_or_its_name_and_never_a_row",
+        "test_restore_drill::test_9kg_78_9_an_interrupted_run_still_removes_everything_and_writes_no_receipt",
+        "test_restore_drill::test_9kg_78_9_the_receipt_is_written_only_after_every_check_and_the_removal",
+        "test_erasure_replay_orphans::test_9kg_78_9_a_set_taken_after_an_erasure_replays_without_the_erased_address",
+        "test_erasure::test_9kg_78_9_a_refused_resume_ends_an_erasure_only_when_nothing_was_committed",
+        "test_erasure_replay::test_9kg_78_9_a_resume_refused_by_the_restore_hold_leaves_the_erasure_for_the_replay",
+        "test_post_restore::test_9kg_78_9_a_database_error_shows_its_class_and_code_and_never_the_row",
+        "test_staging_alerts::test_9kg_78_9_only_a_real_restore_of_the_live_journals_lineage_counts_for_production",
+        "test_staging_alerts::test_9kg_78_9_the_production_health_check_asks_for_a_production_restore",
+        "test_or04_rollout::test_production_rollout_holds_at_each_failure",
+    ],
     "9kg.31.11 production is admitted in code with every live refusal in force, and its stack is staging's with reviewed inputs (026)": [
         "test_guards::test_only_the_four_named_environments_are_allowed",
         "test_guards::test_9kg_31_11_production_keeps_model_advice_fetching_agreements_and_provisioning_off",
@@ -4265,6 +4288,24 @@ P6_SUPPORTING = {
     "9kg.114 the guarded rollout runs every program of its private copy through an interpreter, so a noexec /run never stops it": [
         "test_or04_rollout::test_9kg114_nothing_in_the_private_copy_is_executed_directly",
     ],
+    "9kg.78.9 in the owner's V2-records mode the later steps V2 itself recorded for an envelope are not stranded: a signing reminder's copy of the link and a distribution a decision-maker ordered again clear once, while an unrecorded or look-alike row, a held, signed, cancelled or imported case and the mode off or lapsed still wait or refuse; a native mailbox release waiting for history backs off on the effect the guard refused": [
+        "test_v2_records_mode::test_9kg789_the_signing_reminders_copy_of_the_link_leaves_once_in_the_mode",
+        "test_v2_records_mode::test_9kg789_a_reminders_link_the_earlier_image_held_is_freed_by_the_sweep_and_leaves",
+        "test_v2_records_mode::test_9kg789_the_sweep_frees_a_first_link_while_its_queued_copy_waits_for_it",
+        "test_signing_reminder::test_9kg789_the_reminder_counts_from_the_day_the_first_link_left",
+        "test_signing_reminder::test_9kg789_a_first_link_that_never_leaves_does_not_stop_the_reminder",
+        "test_signing_reminder::test_9kg789_a_repeated_link_never_leaves_together_with_the_first",
+        "test_signing_reminder::test_9kg789_the_closing_counts_from_the_day_the_last_link_left",
+        "test_signing_reminder::test_9kg789_a_link_with_no_known_outcome_counts_from_its_attempt",
+        "test_signing_reminder::test_9kg789_a_repeated_link_that_never_leaves_does_not_hold_the_closing",
+        "test_v2_records_mode::test_9kg789_the_reminder_brings_the_link_when_the_first_one_was_held_for_good",
+        "test_v2_records_mode::test_9kg789_a_later_link_nothing_recorded_or_a_held_case_still_waits",
+        "test_v2_records_mode::test_9kg789_a_reminders_link_never_leaves_for_a_signed_or_cancelled_envelope",
+        "test_v2_records_mode::test_9kg789_a_distribution_ordered_again_by_a_person_clears_once_and_sends_only_a_draft",
+        "test_v2_records_mode::test_9kg789_a_second_distribution_row_with_no_recorded_decision_waits",
+        "test_countersign_release::test_9kg789_a_native_release_waiting_on_new_mail_backs_off_and_then_runs",
+        "test_countersign_release::test_9kg789_a_native_release_stopped_only_by_an_internal_item_ends_held_at_the_limit",
+    ],
     "9kg.111.1 (owner-2026-12-18-catalyst-temporary-v2-history-mode) a time-limited V2-records mode lets a V2-native case pass the onboarding guard on V2's own records, while imported cases, adoption and imported-assessment effects, closing notices outside their own stage, invitations with a superseded agreement or any address change, rows held at the source-wait limit (released by the guard's own answer only for a native case), members (superseded records included), repeat submissions, identity conflicts, address changes, pauses and the restore hold, hard bounces, withdrawn, closed, declined, lapsed and held cases, the operator hold and the dispatch sites' duplicate checks keep their refusals or waits; staff-approved replies keep member service but not a withdrawn case or the restore hold; the mode reverts to the seven-source policy at its last day and is recorded by health and the release readback": [
         "test_v2_records_mode::test_9kg1111_a_new_v2_native_applicant_clears_and_the_default_still_needs_the_receipt",
         "test_or04_rollout::test_9kg1111_fail_closed_with_the_v2_records_mode_reports_guarded_completions_and_refuses_them_without_it",
@@ -4562,17 +4603,19 @@ DRILLS = {
         "record": "026 section 16, 6B.11 part 1 (PR #75); the dark deploy at 2cb12cf (PR #79)",
     },
     "scripts/deploy_drill.sh": {
-        "revision": "74cbb53",
-        "record": "026 section 16, 6B.10 (PR #73); batch 2 at main (PRs #82 to #85); 9kg.63 under invitation-only intake",
+        "revision": "af81a41",
+        "record": "026 section 16, 6B.10 (PR #73); batch 2 at main (PRs #82 to #85); 9kg.63 under invitation-only intake; "
+        "re-run on af81a41 with the drill corrections of report 165, 60 PASS",
     },
     "scripts/alert_drill.sh": {
         "revision": "ae10624",
         "record": "026 section 16, 6B.12 (PR #77)",
     },
     "scripts/restore_drill.sh": {
-        "revision": "0211ce9",
+        "revision": "af81a41",
         "record": "026 section 16, 6B.13 (PR #78); the 9kg.34 custody leg; "
-        "the 9kg.25 erasure-replay legs (PR #103); re-run on main at 0211ce9, 76 PASS",
+        "the 9kg.25 erasure-replay legs (PR #103); re-run on main at 0211ce9, 76 PASS; "
+        "re-run on af81a41 with the drill corrections of report 165, 75 PASS",
     },
     "scripts/cutover_rehearsal.sh": {
         "revision": "2cb12cf",
@@ -4684,7 +4727,8 @@ P6_EVIDENCE = {
         "proofs": [RESTORE_DRILL, DEPLOY_DRILL, "pytest"],
         "pytest": "shape",
         "since_028": "9kg.38 (PR #84): the N+1 expand reverted to N on the expanded schema and a contract revert "
-        "refused, drilled 60 of 60; drilled 60 of 60 again under invitation-only intake (9kg.63)",
+        "refused, drilled 60 of 60; drilled 60 of 60 again under invitation-only intake (9kg.63) and under open "
+        "intake (9kg.78.8)",
     },
     "TEST-P6-26": {
         "proofs": [CUTOVER_ON_STAND_IN, "pytest"],

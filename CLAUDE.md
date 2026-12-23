@@ -10,7 +10,7 @@ Catalyst v2 is the Django-native Solution Catalyst onboarding platform. This rep
 `AGENTS.md` and `CLAUDE.md` are separate entry points; keep their shared guidance aligned and use the
 canonical documents below for detailed requirements and decisions.
 
-Apply document 009 §§2.4 and 5.7 for exceptional operators, risk-based local checks, evidence reuse and the engineering efficiency section required in every AAR. Record the verification rationale in Beads.
+Apply document 009 §§2.4 and 5.7 for exceptional operators, risk-based local checks, evidence reuse and the engineering efficiency section required in every AAR. Record the verification rationale in Beads. Open every AAR with the complete report the owner reads (009 §10).
 
 Numbered remediations from A05 stop at the published candidate by default. Follow [009 §2.3](000-docs/009-DR-STND-developer-workflow-and-quality-contract.md#23-numbered-remediation-pre-merge-acceptance) for exact-revision independent review and explicit owner authorization for that SHA, or for a later owner directive that specifically delegates a bounded intermediate merge. Keep the Bead open through guarded integration and verified main.
 
@@ -42,6 +42,7 @@ Before applicant-facing communication or automated onboarding, reconcile Flask v
 | Working agreement, publication policy and checks | `000-docs/009-DR-STND-developer-workflow-and-quality-contract.md` (section 2 is canonical) |
 | Hooks and memory responsibilities | `000-docs/010-DR-REFF-hook-and-memory-responsibility-register.md` |
 | Release and host evidence | `000-docs/032-OD-CHNG-release-control-and-host-requests.md` |
+| Monthly production restore, and the receipt every release needs | `deploy/production/production-restore.md` (only that command writes a receipt; never write, edit or copy one by hand) |
 | Who decides what: the four authority classes (class 4 stays with a person), production profile snapshot, promotion criteria | `000-docs/039-AT-DECR-autonomous-operating-model-and-authority-matrix.md` (sections 3, 10, 11 and 12) |
 | Launch decisions and their scope | `000-docs/033-AT-DECR-council-record-launch-decision-backlog-2026-10-28.md` |
 | First-generation parity work | `000-docs/034-RA-ANLY-first-generation-to-v2-drop-in-parity-inventory.md` |

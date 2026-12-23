@@ -123,8 +123,9 @@ def test_complete_rollout_releases_its_pending_record(world):
         for line in (world.host / "calls").read_text().splitlines()
         if "readback effects" in line
     ]
-    assert len(calls) == 2 and "--baseline" not in calls[0] and "--baseline" in calls[1]
-    sent = json.loads(calls[1].split("--baseline ", 1)[1])
+    # The first of the three reads names the live journal at preflight, for the restore receipt (9kg.78.9).
+    assert [("--baseline" in call) for call in calls] == [False, False, True]
+    sent = json.loads(calls[2].split("--baseline ", 1)[1])
     assert sent == {
         "ledger": baseline["ledger"],
         "journal": baseline["journal"],

@@ -231,7 +231,10 @@ production restore, external-effect reconciliation or handover drill.
 
 **Cadence:** before GATE-STAGING, monthly afterwards (precedent), and after any change to the backup tooling. Drills
 on staging use synthetic data only. **A drill with production data runs only on the production host, with no egress
-and a destroyed scratch volume, never on the dev box.**
+and a destroyed scratch volume, never on the dev box.** `scripts/production_restore.sh` makes that restore (`9kg.78.9`). It
+refuses a machine that does not run the production stack unless the operator names that machine and the owner's go for it;
+it records both and verifies neither. It writes its receipt only after the target is gone. The
+[monthly procedure](../deploy/production/production-restore.md) describes the run.
 
 **Erasure against backups (H4; a decision before GATE-PILOT, P6-D-13).** Retention on every backup leg exceeds an
 erasure request, and one leg has no automatic expiry (figures in the private backup record). Options:
@@ -2232,6 +2235,8 @@ hardened after the PR #102 security, release-operations and data reviews).**
     operator custody and pipe it on stdin, never in command arguments, Git, logs or the journal. Every supplied
     address must match its reference's signed subject hash; unknown references, malformed input and mismatches
     refuse. Losing the address does not authorize a bypass: the restore stays held until the evidence is recovered.
+    Since `9kg.78.9` a restore carries no counter over, so this refusal concerns only counters written after the
+    restore, or a database that `catalyst_restore` did not load.
   - An erasure still open at T (its completion never written) is replayed too, without the refusals: the owner
     authorized it and its intent names the person, so re-applying it is the restrictive direction.
   - The mailbox read leaves erased subjects out: their reserved name is a tombstone, so a read by it says nothing (the
@@ -2313,7 +2318,10 @@ hardened after the PR #102 security, release-operations and data reviews).**
   - `catalyst_restore --shipped-from <dir | none>` reads the copy's head from the provisioned destination; it is
     never typed. Before the load, it refuses a local journal that does not hold that head. The owner's override is
     `--accept-journal-behind-shipped`. The restore entry records `behind_shipped` and the copy's `shipped_seq`. A
-    live restore must name the copy; `none` (nothing was ever shipped) is accepted there only with the override.
+    live restore must name the copy; `none` (nothing was ever shipped) is accepted there only with the override, and
+    an empty copy counts as `none`. A restore made with the override can be loaded and reviewed, but its hold cannot be
+    lifted: the record of which address each case used is then incomplete. If the journal itself survived, ship it to
+    the provisioned destination first and name that copy.
 - **The host runbook after a host loss** (a `9kg.28` item):
   1. Mount the destination on the new host.
   2. Copy `effects.jsonl` from it into the new journal volume (directory 0700, file 0600, owned by the service user).

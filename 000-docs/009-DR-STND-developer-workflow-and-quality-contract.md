@@ -76,7 +76,7 @@ This is the single source for how work is authorized. `CLAUDE.md` and `AGENTS.md
 GitHub is the authoritative engineering report record. File each public-safe remediation report in
 `000-docs/000-aars/`, index it and integrate it into main through the reviewed PR. Link the PR,
 required checks, merge record, register 090 and shared Bead. Keep protected evidence under a durable
-restricted reference. Engineering reports are repository-only. For numbered remediations from A05, provide the candidate references under §2.3 before merge. Following an authorized merge provide the path, PR URL, merge SHA
+restricted reference. Engineering reports are repository-only, and each one carries the full owner report (§10). For numbered remediations from A05, provide the candidate references under §2.3 before merge. Following an authorized merge provide the path, PR URL, merge SHA
 and status in the current session. Do not email reports, create email editions or attachments, or perform SMTP
 acceptance or Sent-folder verification for them. Applicant correspondence and operational alerts retain their own contracts.
 
@@ -805,6 +805,11 @@ is preserved first (bundle or push) and reported, not deleted.
 - **Template:** `000-docs/000-AA-TMPL-after-action-report.md`, a snapshot of the canonical
   `/doc-filing` reference (v1.0.0, SemVer); the skill supplies the general layout; Catalyst-specific evidence, efficiency and review requirements in §§2 and 5.7 govern both lanes.
 - **Evidence:** section 4 is checked against the epic's acceptance test, with links.
+- **Owner report (owner decision, 2026-12-23):** every report opens with the complete report the owner reads in the
+  session: what changed for applicants, in counts; what was done and what was found; what failed or was not run; and each
+  open decision with a recommendation and the exact action needed. The owner never has to ask for a separate email.
+  Names, case references, correspondence and other restricted evidence stay in a private companion outside the repository.
+  The public report says that the companion exists.
 
 ## 11. Measured CI acceleration (2026-11-01, 9kg.95)
 

@@ -280,6 +280,91 @@ def test_6b13_a_failed_drill_never_counts_as_a_drill_done(tmp_path):
     )
 
 
+def production_restore(path, hours=1, **changes):
+    """The receipt scripts/production_restore.sh writes after a real set was restored (9kg.78.9)."""
+    at = datetime.fromtimestamp(time.time() - hours * 3600, timezone.utc)
+    path.write_text(
+        json.dumps(
+            {
+                "schema": "catalyst-production-restore.v1",
+                "result": "pass",
+                "at": at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "commit": "a" * 40,
+                "source_set": "catalyst-synthetic-set",
+                "manifest_sha256": "f" * 64,
+                "journal_id": "0" * 32,
+                "approval_ref": "owner:synthetic-restore-0001",
+                "host": "production",
+                "recovery_seconds": 60,
+                "restore_seconds": 20,
+                **changes,
+            }
+        )
+    )
+
+
+def receipt_accepted(*arguments):
+    """health_receipts.py as the release gate calls it: by its exit status alone."""
+    result = subprocess.run(
+        [sys.executable, "-I", str(ADAPTERS / "health_receipts.py"), *arguments],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert not result.stdout and not result.stderr, result.stderr
+    return result.returncode == 0
+
+
+def test_9kg_78_9_only_a_real_restore_of_the_live_journals_lineage_counts_for_production(
+    tmp_path,
+):
+    live, receipt = "0" * 32, tmp_path / "production-restore.json"
+    production_restore(receipt)
+    assert receipt_accepted("production-restore", str(tmp_path), live)
+    assert receipt_accepted("production-restore", str(tmp_path))  # the health check
+    # Another journal is another lineage (a rehearsal has one of its own); no identity at all matches nothing.
+    assert not receipt_accepted("production-restore", str(tmp_path), "1" * 32)
+    assert not receipt_accepted("production-restore", str(tmp_path), "")
+    for changes in (
+        {"hours": 24 * 35 + 1},
+        {"hours": -1},
+        {"result": "fail"},
+        {"commit": "main"},
+        {"schema": "catalyst-production-restore.v2"},
+        {"schema": None},
+        {"source_set": "../elsewhere"},
+        {"manifest_sha256": "short"},
+        {"journal_id": ""},
+        {"journal_id": None},
+        {"host": "recovery"},  # a receipt stays on the machine that wrote it
+        {"host": None},
+    ):
+        production_restore(receipt, **changes)
+        assert not receipt_accepted("production-restore", str(tmp_path), live), changes
+    # The staging stack's synthetic drill is refused for production, and still counts for staging.
+    drill_receipt(receipt, 1, "pass", scope="synthetic")
+    assert not receipt_accepted("production-restore", str(tmp_path), live)
+    assert not receipt_accepted("production-restore", str(tmp_path))
+    assert receipt_accepted("drill", str(tmp_path))
+    # The journal belongs to a production restore alone, and an unknown kind is never a pass.
+    assert not receipt_accepted("drill", str(tmp_path), live)
+    assert not receipt_accepted("restore", str(tmp_path))
+
+
+def test_9kg_78_9_the_production_health_check_asks_for_a_production_restore(tmp_path):
+    drills = tmp_path / "drills"
+    drills.mkdir()
+    production = {
+        "CATALYST_DRILL_RECEIPTS": str(drills),
+        "CATALYST_STACK_ENV": "production",
+    }
+    drill_receipt(drills / "drill.json", 1, "pass", scope="synthetic")
+    rc, alerts, _ = run_health(tmp_path, 0, '{"anomalies": []}', extra=production)
+    assert rc == 1 and alerts == "high catalyst production: restore_drill.overdue\n"
+    production_restore(drills / "production-restore.json")
+    assert run_health(tmp_path, 0, '{"anomalies": []}', extra=production)[0] == 0
+
+
 def test_offhost_backup_receipt_requires_its_ciphertext_and_matching_sidecar(tmp_path):
     backups = tmp_path / "outbox"
     backups.mkdir()

@@ -76,6 +76,16 @@ def _role_check(conn) -> None:
         raise Refused("not_the_retention_role")
 
 
+def _restored(conn) -> bool:
+    """Whether the restore hold is present: the tables are then a backup's, older than any run since. The hold is
+    committed with the load, so it is there even if the journal's `restore` entry could not be written."""
+    held = conn.execute(
+        "SELECT EXISTS (SELECT 1 FROM public.catalyst_retention_review_facts WHERE public_ref IS NULL)"
+    ).fetchone()[0]
+    conn.rollback()
+    return held
+
+
 def _email_key(conn, subject_ref):
     row = conn.execute(
         "SELECT email_key FROM applications_application WHERE public_ref = %s",
@@ -306,7 +316,11 @@ def _erase(conn, subject_ref, authority, reason, rows):
         )
         result = _call(conn, subject_ref, authority, reason, call_classes, commit=True)
     except Refused as refusal:
-        _complete(subject_ref, subject, kid, f"refused_{refusal.code}", 0, secret)
+        # 9kg.78.9: when the interrupted run had already committed, the erasure stays open until it is finished. A
+        # refusal recorded here would end it: a replay would skip the person and the release check would not see it.
+        # Restored tables say nothing about that run: the key can be back although the erasure was made.
+        if not resumed or (real_key and not _restored(conn)):
+            _complete(subject_ref, subject, kid, f"refused_{refusal.code}", 0, secret)
         raise
     if destroy and int(result.get("custody_plaintext") or 0):
         # Data review of PR #102, K2: the dry run's check rolled back with its locks, and a resumed run has no dry

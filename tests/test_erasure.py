@@ -954,6 +954,48 @@ def test_9kg_32_an_interrupted_erasure_resumes(privileged_reset, decided, monkey
     )
 
 
+def test_9kg_78_9_a_refused_resume_ends_an_erasure_only_when_nothing_was_committed(
+    privileged_reset, decided, monkeypatch
+):
+    """A hold placed after an interruption refuses the resume. What the interrupted run had committed must still be
+    finished, so it stays open: a replay after a restore reads the person from it. One that changed nothing is over."""
+    committed = subject("one@example.test", "Hedy Example")
+    untouched = subject("two@example.test", "Joan Example")
+    real_call, real_complete = service._call, record.append_complete
+
+    def stop_before_the_completion(*args, **kwargs):
+        raise record.RecordError("unwritable")
+
+    def stop_before_the_commit(conn, *args, commit):
+        if commit:
+            raise Crash("the operator's terminal closed")
+        return real_call(conn, *args, commit=commit)
+
+    def refuse(conn, *args, commit):
+        raise service.Refused("protective_hold")
+
+    monkeypatch.setattr(record, "append_complete", stop_before_the_completion)
+    with pytest.raises(service.Refused, match="record_unwritable_after_commit"):
+        erase(privileged_reset, committed.public_ref)
+    monkeypatch.setattr(record, "append_complete", real_complete)
+    monkeypatch.setattr(service, "_call", stop_before_the_commit)
+    with pytest.raises(Crash):
+        erase(privileged_reset, untouched.public_ref)
+    monkeypatch.setattr(service, "_call", refuse)
+    for app in (committed, untouched):
+        with pytest.raises(service.Refused, match="protective_hold"):
+            erase(privileged_reset, app.public_ref)
+    folded = record.fold(journal.read(), KEY.encode())
+    assert folded[str(committed.public_ref)].open
+    over = folded[str(untouched.public_ref)]
+    assert not over.open and not over.erased
+    monkeypatch.setattr(service, "_call", real_call)
+    done = erase(privileged_reset, committed.public_ref)
+    assert done.status == "already_erased" and done.resumed
+    folded = record.fold(journal.read(), KEY.encode())
+    assert folded[str(committed.public_ref)].erased
+
+
 def test_9kg_32_the_record_is_written_before_the_transaction_and_is_sensitive_and_minimal(
     privileged_reset, decided, tmp_path
 ):
