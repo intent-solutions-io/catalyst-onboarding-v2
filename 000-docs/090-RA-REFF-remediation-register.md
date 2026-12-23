@@ -88,6 +88,8 @@ Allowed status values are Not started, Authorized, In progress, Blocked, Awaitin
 
 ## Operational recovery integration
 
+[Report 162](000-aars/162-AA-AACR-reply-continuation-qualification-and-release-readiness.md) records the guarded integration, production pack incompatibility and qualification gates under catalyst-v2-bbl.24.
+
 [Report 161](000-aars/161-AA-AACR-autonomous-onboarding-operational-acceptance-and-applicant-backlog-recovery.md) records the ordinary path and the advisory clarification stop for `catalyst-v2-bbl.24`. All 24 company dependencies remain open.
 
 OR01 engineering was accepted and integrated at `9849b950e2163b049677e7fa1b0d62fe4d533aa4` on the reviewed tree `d09d0efcb1fabae23e7a19b858abdfa642813ae9`. The numbered register remains 33 of 33 integrated. Operational qualification continues under `catalyst-v2-9kg.78.4` and journal shipping under `catalyst-v2-bgl.18.14`. [Report 127](000-aars/127-AA-AACR-or01-independent-recovery-commissioning.md) · [Guarded merge receipt](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/274#issuecomment-7473471212)

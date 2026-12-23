@@ -9,29 +9,31 @@ tables) is in git history at `579255f`.
 | Document | `006-LS-STAT-status` |
 | Earlier snapshot | 2026-12-20T19:10Z (`catalyst_health` and named settings in the running worker, read-only counts, repository state) |
 | Classification | Public; aggregate counts only |
-| Latest operational review | 2026-12-23T00:03Z (production census and prior direct correspondence reconciliation) |
-| Milestone reports | [161](000-aars/161-AA-AACR-autonomous-onboarding-operational-acceptance-and-applicant-backlog-recovery.md), [160](000-aars/160-AA-AACR-staff-assistance-and-mail-verification.md), [159](000-aars/159-AA-AACR-private-staff-browser-access.md), [158](000-aars/158-AA-AACR-approved-admissions-and-applicant-progression.md), [157](000-aars/157-AA-AACR-applicant-operations-and-correspondence.md), [156](000-aars/156-AA-AACR-operational-recovery-and-applicant-obligations.md), [155](000-aars/155-AA-AACR-production-release-and-applicant-recovery.md), [154](000-aars/154-AA-AACR-applicant-recovery-and-automation-integrity.md) |
+| Latest operational review | 2026-12-23T01:54Z (production census and prior direct correspondence reconciliation) |
+| Milestone reports | [162](000-aars/162-AA-AACR-reply-continuation-qualification-and-release-readiness.md), [161](000-aars/161-AA-AACR-autonomous-onboarding-operational-acceptance-and-applicant-backlog-recovery.md), [160](000-aars/160-AA-AACR-staff-assistance-and-mail-verification.md), [159](000-aars/159-AA-AACR-private-staff-browser-access.md), [158](000-aars/158-AA-AACR-approved-admissions-and-applicant-progression.md), [157](000-aars/157-AA-AACR-applicant-operations-and-correspondence.md), [156](000-aars/156-AA-AACR-operational-recovery-and-applicant-obligations.md), [155](000-aars/155-AA-AACR-production-release-and-applicant-recovery.md), [154](000-aars/154-AA-AACR-applicant-recovery-and-automation-integrity.md) |
 
-## December 22 operational update
+## December 23 operational update
+
+PR 365 integrated at 6c1b98e. Production still serves a46a45b. Reply continuation requires a compatible approved pack and independent qualification.
 
 **Catalyst operational health — Attention required.** Of 207 application records,
 24 have a company dependency including a reported signing problem outside the staff
 projection. Another 15 are within normal applicant response windows after seven lapses. One of the
-original 22 obligations has a verified recovery. All 21 others remain. Recorded
+December 21 baseline of 22 obligations has a verified recovery. All 21 others remain. Recorded
 business intent alone cannot complete a protected application action.
 
 No original company obligation advanced. The ordinary synthetic journey reached activation. A trusted reply stopped at advisory review. Six
 messages across four paused applicants and one member require individual evidence
-review. The proposed review correction does not lift a pause. Keep
+review. The integrated review correction does not lift a pause. Keep
 `catalyst-v2-bbl.24` open through independent operational acceptance.
 
 ## Revisions
 
 | Item | Value |
 |---|---|
-| Main at review | `b98dc38` (#366, 2026-12-22) |
+| Main at review | `6c1b98e` (#365, 2026-12-23) |
 | Production | `a46a45b` (#362), index `sha256:538a6323d65e…c125`, deployment `20261221T210000Z-a46a45b-r1`, receipt 23:39:05 UTC, workflow through 0016 |
-| Gap | #363 integrated release tooling and policy. #364 recorded release evidence. #366 integrated staff access without commissioning it. The serving application stayed at #362. Agreement capture remains disabled. |
+| Gap | #363 integrated release tooling and policy. #364 recorded release evidence. #366 integrated staff access without commissioning it. #365 integrated protected reply review. The serving application stayed at #362. Agreement capture remains disabled. |
 | Released tag | `v0.2.0` (`21c29a5`) |
 
 ## Automation profile in production (named-setting readback)
@@ -59,8 +61,8 @@ grants off (not configured); hold notice off (wording not approved).
 ## Current initiative and blockers
 
 - **Milestone 1.5B** remains in progress. Review the restricted dispositions through authorized
-  staff channels. Nine advisory interpretations still require individual outcomes. An accepted
-  outbound email alone cannot prove it addressed an incoming request. The proposed correction
+  staff channels. Eleven advisory interpretations still require individual outcomes. An accepted
+  outbound email alone cannot prove it addressed an incoming request. The integrated correction
   restores human review for narrowly defined paused replies. It has no production effect yet.
 - **Model use** remains `minimax:MiniMax-M3` for all seven approved purposes. There is no
   independently qualified fallback route. See `catalyst-v2-9dx`.
