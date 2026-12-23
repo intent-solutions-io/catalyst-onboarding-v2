@@ -43,7 +43,8 @@ from urllib.parse import urlsplit
 from django.conf import settings
 from django.core.mail import EmailMultiAlternatives
 from django.db import IntegrityError, connection, transaction
-from django.db.models.functions import Now
+from django.db.models import Max, Q
+from django.db.models.functions import Coalesce, Now
 from django.views.decorators.debug import sensitive_variables
 
 from applications import notices
@@ -61,7 +62,7 @@ from correspondence.staff_items import (
     open_item,
     person_owes_applicant,
 )
-from workflow import ledger, onboarding_guard
+from workflow import business_days, ledger, onboarding_guard
 from workflow.models import AutomationPause, PendingAction
 
 from . import provider
@@ -124,6 +125,49 @@ def resend_link(instance, *, actor_ref: str, series: int = 1) -> str:
         )
     enqueue_signing_link(instance, series=series)
     return action_key(instance, series)
+
+
+def link_wait(claim, instance_ref, days: int, before: int | None = None):
+    """9kg.78.9: `(reason, delay)` while a step that counts `days` business days from a signing link is early, or None.
+
+    The reminder and a repeated link count from the links before theirs (`before`: their series), the closing note from
+    the last link. Each is dated from the moment it was queued, and a link can leave much later than that. So the step
+    waits while one of those links can still leave (it is queued, running, or held for source evidence, which the sweep
+    releases) and moves when the link left on a later day. Otherwise the copies would arrive together, or the closing
+    note right behind the link. A link that failed, or that is held for a reason nothing releases, never leaves: no step
+    waits for it, and the step's own checks decide. A link whose send has no known outcome counts from its attempt,
+    because the applicant may have it. `workflow.release_held` knows that a queued copy waits here: it still releases
+    the earlier link, or the two would wait for each other."""
+    links = PendingAction.objects.filter(kind=KIND, input_ref=str(instance_ref))
+    if before is not None:
+        links = links.filter(
+            idempotency_key__in=[f"{KIND}:{instance_ref}:{n}" for n in range(before)]
+        )
+    if links.filter(
+        Q(status__in=(Status.QUEUED, Status.RUNNING))
+        | Q(status=Status.HELD, last_error__in=ledger.SOURCE_WAIT_HELD)
+    ).exists():
+        return "signing_link_pending", timedelta(
+            seconds=settings.CATALYST_HARD_BOUNCE_RECHECK_SECONDS
+        )
+    left = (
+        OutboundMessage.objects.filter(pending_action__in=links)
+        .exclude(status=OutboundMessage.Status.FAILED)
+        .aggregate(at=Max(Coalesce("sent_at", "created_at")))["at"]
+    )
+    if left is None:
+        return None
+    queued = PendingAction.objects.values_list("created_at", flat=True).get(pk=claim.id)
+    due, now = business_days.after(left, days), business_days.db_now()
+    if claim.kind == KIND:
+        # A repeated link has no date of its own. It may leave at once only if that link had left when it was queued:
+        # the reminder that queued it decided then.
+        counted = left <= queued
+    else:
+        counted = due <= business_days.after(queued, days)
+    if counted or due <= now:
+        return None
+    return "signing_link_recent", due - now
 
 
 def signing_link(token: str) -> str:
@@ -481,6 +525,15 @@ class SendSigningLink:
                 return Stop(
                     Status.QUEUED, owed, settings.CATALYST_HARD_BOUNCE_RECHECK_SECONDS
                 )
+            early = series >= 1 and link_wait(
+                claim,
+                instance.public_id,
+                settings.CATALYST_SIGNING_REMINDER_BUSINESS_DAYS,
+                before=series,
+            )
+            if early:
+                reason, delay = early
+                return Stop(Status.QUEUED, reason, delay.total_seconds())
             if identity_held(application):
                 return Stop(
                     Status.QUEUED,

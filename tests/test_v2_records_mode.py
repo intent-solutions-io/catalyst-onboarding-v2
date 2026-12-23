@@ -1823,6 +1823,37 @@ def test_9kg789_a_reminders_link_the_earlier_image_held_is_freed_by_the_sweep_an
     assert link_mails_sent(app) == 2
 
 
+def test_9kg789_the_sweep_frees_a_first_link_while_its_queued_copy_waits_for_it(
+    otp, mode, settings, monkeypatch, runtime_agent
+):
+    """The image before this one queued the reminder's copy while the first link was held. The copy waits for that link,
+    so it must not stop the link's release: each would wait for the other, and the closing for both, without end."""
+    from tests.test_held_release import state, sweep
+
+    app, instance, copy = reminded(
+        otp, settings, monkeypatch, held="onboarding_source_evidence_invalid"
+    )
+    first = PendingAction.objects.get(
+        idempotency_key=f"send_signing_link:{instance.public_id}:0"
+    )
+    PendingAction.objects.filter(pk=first.pk).update(
+        last_error=ledger.SOURCE_WAIT_EXCEEDED, source_waits=9
+    )
+    assert due_and_run("send_signing_link", pk=copy.pk)
+    assert state(copy) == ("queued", "signing_link_pending")
+    sweep()
+    assert state(first) == ("queued", "")
+    assert due_and_run("send_signing_link", pk=first.pk)
+    assert state(first) == ("done", "") and link_mails_sent(app) == 1
+    assert due_and_run("send_signing_link", pk=copy.pk)
+    assert state(copy) == ("queued", "signing_link_recent")
+    OutboundMessage.objects.filter(pending_action=first).update(
+        sent_at=django_timezone.now() - timedelta(days=8)
+    )
+    assert due_and_run("send_signing_link", pk=copy.pk)
+    assert state(copy) == ("done", "") and link_mails_sent(app) == 2
+
+
 def test_9kg789_a_later_link_nothing_recorded_or_a_held_case_still_waits(
     otp, mode, settings, monkeypatch, clock
 ):

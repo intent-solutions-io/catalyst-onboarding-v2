@@ -4291,8 +4291,13 @@ P6_SUPPORTING = {
     "9kg.78.9 in the owner's V2-records mode the later steps V2 itself recorded for an envelope are not stranded: a signing reminder's copy of the link and a distribution a decision-maker ordered again clear once, while an unrecorded or look-alike row, a held, signed, cancelled or imported case and the mode off or lapsed still wait or refuse; a native mailbox release waiting for history backs off on the effect the guard refused": [
         "test_v2_records_mode::test_9kg789_the_signing_reminders_copy_of_the_link_leaves_once_in_the_mode",
         "test_v2_records_mode::test_9kg789_a_reminders_link_the_earlier_image_held_is_freed_by_the_sweep_and_leaves",
+        "test_v2_records_mode::test_9kg789_the_sweep_frees_a_first_link_while_its_queued_copy_waits_for_it",
         "test_signing_reminder::test_9kg789_the_reminder_counts_from_the_day_the_first_link_left",
         "test_signing_reminder::test_9kg789_a_first_link_that_never_leaves_does_not_stop_the_reminder",
+        "test_signing_reminder::test_9kg789_a_repeated_link_never_leaves_together_with_the_first",
+        "test_signing_reminder::test_9kg789_the_closing_counts_from_the_day_the_last_link_left",
+        "test_signing_reminder::test_9kg789_a_link_with_no_known_outcome_counts_from_its_attempt",
+        "test_signing_reminder::test_9kg789_a_repeated_link_that_never_leaves_does_not_hold_the_closing",
         "test_v2_records_mode::test_9kg789_the_reminder_brings_the_link_when_the_first_one_was_held_for_good",
         "test_v2_records_mode::test_9kg789_a_later_link_nothing_recorded_or_a_held_case_still_waits",
         "test_v2_records_mode::test_9kg789_a_reminders_link_never_leaves_for_a_signed_or_cancelled_envelope",
