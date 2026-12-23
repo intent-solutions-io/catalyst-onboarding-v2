@@ -3,6 +3,7 @@
 import json
 import os
 import time
+from types import SimpleNamespace
 
 import pytest
 from django.core.exceptions import PermissionDenied
@@ -227,3 +228,37 @@ def test_the_ordinary_forms_leave_no_item_that_would_hold_the_mailbox(approved_c
     left.refresh_from_db()
     assert left.resolution.effects == {"decision": str(decision.public_id)}
     assert not blocking_items(app).exists()
+
+
+@pytest.mark.parametrize("approved_case", ["cannot_reread"], indirect=True)
+def test_a_persons_decision_settles_an_instruction_the_worker_could_not_finish(
+    approved_case, monkeypatch, d
+):
+    """bbl.24.3: the worker started after the confirmation lapsed. A second confirmation is refused, so the decision form
+    is the only way on, and the held instruction's item would otherwise hold the NDA and the mailbox for good."""
+    message, reviewer, proposal = approved_case
+    app = message.application
+    monkeypatch.setattr(reviewer, "is_verified", lambda: True, raising=False)
+    token = execute.prepare(message, reviewer, proposal)
+    action = execute.capture(message, reviewer, proposal, token)
+    late = SimpleNamespace(time=lambda: time.time() + execute.MAX_AGE)
+    with monkeypatch.context() as patched:
+        patched.setattr(execute, "time", late)
+        run_worker()
+    action.refresh_from_db()
+    assert action.status == "held" and not app.qualification_decisions.exists()
+    item = blocking_items(app).get(reason_code="approved_admission_needs_review")
+    message.refresh_from_db()
+    with pytest.raises(Refused):
+        execute.prepare(message, reviewer, proposal)
+    app.refresh_from_db()
+    decision = decide(d, app, "admit", human_only_reason="Read every item myself.")
+    item.refresh_from_db()
+    assert (item.resolution.resolution_code, item.resolution.effects) == (
+        "decided_on_review",
+        {"decision": str(decision.public_id)},
+    )
+    assert not blocking_items(app).exists()
+    assert PendingAction.objects.filter(
+        idempotency_key=f"issue_nda:{app.public_ref}"
+    ).exists()

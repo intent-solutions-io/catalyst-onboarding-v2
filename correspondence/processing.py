@@ -151,12 +151,9 @@ RESOLUTIONS = {
     # bbl.22: the applicant was told a step was passed to the owner. Only a person records that it is done (the step
     # happens outside Catalyst and Bob cannot verify it); `resolve_item` refuses an agent actor for this reason too.
     "owner_action_promised": {"owner_action_recorded": "resolve_exception"},
-    # bbl.24.5: one email delivered twice arrives as two sets of bytes. Acknowledging the second copy only records that it
-    # was seen, and it keeps holding the person's case; `same_message` settles it once `earlier_copy` finds its twin.
-    "message_id_conflict": {
-        "same_message": "resolve_exception",
-        "acknowledge": "resolve_exception",
-    },
+    # bbl.24.5: one email delivered twice arrives as two sets of bytes. `same_message` settles the second copy once
+    # `earlier_copy` finds its twin. It is never only acknowledged: that closed the item and left the copy holding the case.
+    "message_id_conflict": {"same_message": "resolve_exception"},
 }
 # 9kg.100: how the owner-run re-check (`correspondence_retrust`) resolves a `reply_unverified` item whose reply passes
 # the trust rule now in force. A system resolution like `confirmed`: deliberately not in RESOLUTIONS, so no staff
@@ -1693,6 +1690,7 @@ MESSAGE_CONTENT = (
 def _complete(message) -> bool:
     return bool(
         message.message_id_header
+        and message.from_address  # empty when the headers name several senders
         and message.original_sha256
         and message.derived_text_sha256
         and message.identity_state == "established"

@@ -12,9 +12,8 @@ sender matches the verified address: {{ message.from_matches_verified_address|ye
 <p><a href="{% url 'correspondence_staff:reply' message.public_id %}">Read the message{% if item.reason_code == "reply_needs_review" %} and confirm its outcome{% endif %}</a> before deciding.</p>
 {% endif %}
 {% if item.reason_code == "message_id_conflict" and item.status == "open" %}
-{% if copy_of %}<p>This copy and <a href="{% url 'correspondence_staff:reply' copy_of.public_id %}">the earlier message</a> have the same sender, date, thread, text and attachments. Settling it leaves the earlier message as it is.</p>
-{% else %}<p>This copy differs from every earlier message with its Message-ID, or part of it is missing, so it cannot be settled as a second delivery.</p>{% endif %}
-<p>Acknowledging only records that you saw it: the copy keeps holding the sender's case.</p>
+{% if copy_of %}<p>This copy and <a href="{% url 'correspondence_staff:reply' copy_of.public_id %}">the earlier message</a> have the same sender, date, thread, text and attachments. The subject and any formatted version of the text are not compared here, so check them in the two originals first. Settling the copy leaves the earlier message as it is.</p>
+{% else %}<p>This copy differs from every earlier message with its Message-ID, or part of it is missing. It cannot be settled as a second delivery, and it keeps holding the sender's case.</p>{% endif %}
 {% endif %}
 {% if digest %}
 <h2>Unmatched correspondence review</h2>

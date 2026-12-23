@@ -329,6 +329,7 @@ P2_CASES = {
     ],
     "TEST-P2-13": [
         "test_inbound::test_bbl24_a_copy_that_differs_or_is_incomplete_is_never_settled_as_the_same_message",
+        "test_inbound::test_bbl24_copies_that_name_several_senders_are_never_called_the_same",
         "test_inbound::test_p2_13_the_same_message_id_with_different_bytes_is_kept_with_a_staff_item",
         "test_staff_screens::test_bbl24_a_second_delivery_of_one_email_is_settled_on_its_page_and_stops_holding_the_case",
     ],
@@ -629,6 +630,7 @@ P3_CASES = {
         "test_owner_execution::test_worker_executes_the_authenticated_instruction_once",
         "test_owner_execution::test_worker_holds_a_changed_or_unauthorized_instruction",
         "test_owner_execution::test_only_the_named_refusal_lets_the_recorded_decision_stand",
+        "test_owner_execution::test_a_persons_decision_settles_an_instruction_the_worker_could_not_finish",
         "test_decision::test_p3_04_no_decision_authority_refuses_everyone_including_superusers",
     ],
     "TEST-P3-05": [
@@ -2905,6 +2907,7 @@ P6_SUPPORTING = {
         "test_address_retention::test_bbl242_a_second_address_that_belongs_elsewhere_is_refused",
         "test_address_retention::test_bbl242_the_final_step_refuses_an_address_that_now_belongs_elsewhere",
         "test_address_retention::test_bbl242_duplicate_prevention_sees_the_proved_second_address",
+        "test_address_retention::test_bbl242_no_other_case_is_offered_a_move_to_the_second_address",
         "test_address_retention::test_bbl242_only_the_proved_address_settles_its_change_and_needs_both_acceptances",
         "test_address_retention::test_bbl242_the_restore_check_accepts_a_proved_retention",
         "test_address_retention::test_bbl242_a_restart_settles_only_the_retentions_own_expiry_item",

@@ -587,6 +587,21 @@ def test_bbl242_duplicate_prevention_sees_the_proved_second_address(mailbox):
 
 
 @pytest.mark.usefixtures("runtime_agent")
+@pytest.mark.parametrize("ending", ["proved", "expired"])
+def test_bbl242_no_other_case_is_offered_a_move_to_the_second_address(mailbox, ending):
+    _, _, retention = started(mailbox)
+    other = Application.objects.create(
+        email="someone@example.test",
+        email_key="someone@example.test",
+        display_name="Synthetic Other",
+    )
+    assert address_change.address_taken(other, NEW.upper())
+    (both if ending == "proved" else expire)(mailbox, retention)
+    assert address_change.address_taken(other, NEW) is (ending == "proved")
+    assert not address_change.address_taken(mailbox.app, NEW)
+
+
+@pytest.mark.usefixtures("runtime_agent")
 def test_bbl242_only_the_proved_address_settles_its_change_and_needs_both_acceptances(
     mailbox,
 ):

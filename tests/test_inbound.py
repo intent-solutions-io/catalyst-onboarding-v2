@@ -384,14 +384,13 @@ def _with_attachment(raw, content):
         "authentication",
         "attachment",
         "cut_short",
-        "only_seen",
     ],
 )
 def test_bbl24_a_copy_that_differs_or_is_incomplete_is_never_settled_as_the_same_message(
     mailbox, settings, difference
 ):
     """bbl.24.5: only a second delivery of the same email is settled. A difference in anything stored, or a copy that
-    was cut short, is refused and keeps holding the sender's case, as does an acknowledgement (`only_seen`)."""
+    was cut short, is refused. It cannot be acknowledged away either: its item stays open while it holds the case."""
     if difference == "cut_short":
         settings.CATALYST_MAIL_MAX_TEXT_CHARS = 10
     _, message = sent_question(mailbox)
@@ -412,11 +411,14 @@ def test_bbl24_a_copy_that_differs_or_is_incomplete_is_never_settled_as_the_same
     collect()
     original, copy = InboundMessage.objects.order_by("id")
     [item] = StaffItem.objects.filter(reason_code="message_id_conflict")
-    assert (processing.earlier_copy(copy) == original) is (difference == "only_seen")
-    if difference != "only_seen":
-        with pytest.raises(Refused, match="not_the_same_message"):
+    assert processing.earlier_copy(copy) is None
+    for code, refusal in (
+        ("same_message", "not_the_same_message"),
+        ("acknowledge", "resolution_not_allowed_for_this_reason"),
+    ):
+        with pytest.raises(Refused, match=refusal):
             processing.resolve_exception(
-                item.pk, "same_message", mailbox.operator, note="synthetic comparison"
+                item.pk, code, mailbox.operator, note="synthetic comparison"
             )
     # The earlier message is settled first, so only the copy can still hold the case.
     processing.resolve_exception(
@@ -424,10 +426,25 @@ def test_bbl24_a_copy_that_differs_or_is_incomplete_is_never_settled_as_the_same
         "dismiss",
         mailbox.operator,
     )
-    processing.resolve_exception(item.pk, "acknowledge", mailbox.operator)
     copy.refresh_from_db()
-    assert copy.status == "exception"
+    item.refresh_from_db()
+    assert (copy.status, item.status) == ("exception", "open")
     assert continuation_held(mailbox.app) is (difference != "sender")
+
+
+def test_bbl24_copies_that_name_several_senders_are_never_called_the_same(mailbox):
+    """No sender is stored when a header names several, so two different ones would compare equal."""
+    _, message = sent_question(mailbox)
+    for other in ("one", "two"):
+        senders = f"ada@example.test, {other}@example.test"
+        mailbox.imap.deliver(
+            reply(message, message_id="fixed-id", in_reply_to=False, sender=senders)
+        )
+    collect()
+    first, copy = InboundMessage.objects.order_by("id")
+    assert copy.exception_reason == "message_id_conflict"
+    assert first.from_address == copy.from_address == ""
+    assert processing.earlier_copy(copy) is None
 
 
 # --- TEST-P2-14, 15, 47: derivation ---------------------------------------------------------------------------

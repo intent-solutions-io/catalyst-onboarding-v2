@@ -15,6 +15,7 @@ from config import authority
 from . import association
 from .models import (
     AddressChange,
+    AddressRetention,
     ApprovedMessage,
     InboundMessage,
     Question,
@@ -123,10 +124,16 @@ def late_stage(application):
 
 
 def address_taken(application, address) -> bool:
-    """Another open case already holds the address: the check `start` makes, and `dispatch_allowed` repeats."""
+    """Another open case already holds the address, or another applicant proved it or is proving it as a second mailbox
+    (bbl.24.2): the check `start` makes, and `dispatch_allowed` repeats."""
     from applications.identity import current_address_cases
 
-    return current_address_cases(address).exclude(pk=application.pk).exists()
+    return (
+        current_address_cases(address).exclude(pk=application.pk).exists()
+        or AddressRetention.objects.exclude(application=application)
+        .filter(state__in=("pending", "confirmed"), other_address__iexact=address)
+        .exists()
+    )
 
 
 def send_identity_held(message, application) -> bool:

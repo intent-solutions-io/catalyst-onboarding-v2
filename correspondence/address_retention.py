@@ -158,12 +158,6 @@ def second_address_problem(application, address) -> str:
             new_address__iexact=key,
         )
         .exists()
-        or AddressRetention.objects.exclude(application=application)
-        .filter(
-            state__in=(PENDING, AddressRetention.State.CONFIRMED),
-            other_address__iexact=key,
-        )
-        .exists()
     ):
         return "address_taken"
     company = {*PRODUCTION_DOMAINS, settings.CATALYST_PROVISIONING_DOMAIN.lower()}

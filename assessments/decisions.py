@@ -600,26 +600,32 @@ def _record_authorized(
             actor,
             ApplicationEvent.ActorType.STAFF,
         )
-        if human_only:  # oc4.12: the suspended (or capped) item is answered by this decision; it must not page forever.
-            # A rerun refused before any request leaves `assessment_input_changed`: open, it would hold the mailbox
-            # release after both agreements are signed (provisioning.mail_holds).
-            for item in StaffItem.objects.filter(
-                application=application,
-                status=StaffItem.Status.OPEN,
-                reason_code__in=(
+        answered = {}  # the open items this decision answers: left open, they hold the NDA or the mailbox for good
+        if execution is None:
+            # bbl.24.3: an approved admission the worker could not finish asked for this review, and no screen closes it.
+            answered["approved_admission_needs_review"] = "decided_on_review"
+        if human_only:  # oc4.12: the suspended or capped item, and the one a rerun refused before any request leaves
+            answered |= dict.fromkeys(
+                (
                     "assessment_suspended",
                     "assessment_capped",
                     "assessment_input_changed",
                     "sanctions_concern",
                 ),
-            ):
-                resolve_item(
-                    item,
-                    code="human_only_decision",
-                    actor_ref=actor,
-                    effects={"decision": str(decision.public_id)},
-                    actor_type=ApplicationEvent.ActorType.STAFF,
-                )
+                "human_only_decision",
+            )
+        for item in StaffItem.objects.filter(
+            application=application,
+            status=StaffItem.Status.OPEN,
+            reason_code__in=list(answered),
+        ):
+            resolve_item(
+                item,
+                code=answered[item.reason_code],
+                actor_ref=actor,
+                effects={"decision": str(decision.public_id)},
+                actor_type=ApplicationEvent.ActorType.STAFF,
+            )
         if outcome == "hold":
             holds.schedule(
                 application, decision

@@ -759,6 +759,7 @@ def test_bbl24_a_second_delivery_of_one_email_is_settled_on_its_page_and_stops_h
     page = operator.get(url("item", item.public_id)).content.decode()
     assert url("reply", first.public_id) in page
     assert "Settle as a second delivery of the same email" in page
+    assert processing.RESOLUTION_LABELS["acknowledge"] not in page
     form = {"code": "same_message", "note": "Compared: only the route differs."}
     # A person records it with a reason: Bob's account and a short note are refused.
     with pytest.raises(PermissionDenied):
