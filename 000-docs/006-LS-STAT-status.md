@@ -9,20 +9,23 @@ tables) is in git history at `579255f`.
 | Document | `006-LS-STAT-status` |
 | Earlier snapshot | 2026-12-20T19:10Z (`catalyst_health` and named settings in the running worker, read-only counts, repository state) |
 | Classification | Public; aggregate counts only |
-| Latest operational review | 2026-12-23T01:54Z (production census and prior direct correspondence reconciliation) |
-| Milestone reports | [162](000-aars/162-AA-AACR-reply-continuation-qualification-and-release-readiness.md), [161](000-aars/161-AA-AACR-autonomous-onboarding-operational-acceptance-and-applicant-backlog-recovery.md), [160](000-aars/160-AA-AACR-staff-assistance-and-mail-verification.md), [159](000-aars/159-AA-AACR-private-staff-browser-access.md), [158](000-aars/158-AA-AACR-approved-admissions-and-applicant-progression.md), [157](000-aars/157-AA-AACR-applicant-operations-and-correspondence.md), [156](000-aars/156-AA-AACR-operational-recovery-and-applicant-obligations.md), [155](000-aars/155-AA-AACR-production-release-and-applicant-recovery.md), [154](000-aars/154-AA-AACR-applicant-recovery-and-automation-integrity.md) |
+| Latest operational review | 2026-12-23T21:39Z (read-only production census; the correspondence reconciliation is from 01:54Z) |
+| Milestone reports | [165](000-aars/165-AA-AACR-production-recovery-access-and-applicant-delivery.md), [164](000-aars/164-AA-AACR-permanent-journeys-and-reply-automation-readiness.md), [163](000-aars/163-AA-AACR-applicant-recovery-window-and-missing-operations.md), [162](000-aars/162-AA-AACR-reply-continuation-qualification-and-release-readiness.md), [161](000-aars/161-AA-AACR-autonomous-onboarding-operational-acceptance-and-applicant-backlog-recovery.md), [160](000-aars/160-AA-AACR-staff-assistance-and-mail-verification.md), [159](000-aars/159-AA-AACR-private-staff-browser-access.md), [158](000-aars/158-AA-AACR-approved-admissions-and-applicant-progression.md), [157](000-aars/157-AA-AACR-applicant-operations-and-correspondence.md), [156](000-aars/156-AA-AACR-operational-recovery-and-applicant-obligations.md), [155](000-aars/155-AA-AACR-production-release-and-applicant-recovery.md), [154](000-aars/154-AA-AACR-applicant-recovery-and-automation-integrity.md) |
 
 ## December 23 operational update
 
-PR 365 integrated at 6c1b98e. Production still serves a46a45b. Reply continuation requires a compatible approved pack and independent qualification.
+PRs 368 and 369 integrated at af81a41 and b4e1e84. Production still serves a46a45b. The release of af81a41 was built, attested and
+rehearsed. Its window ended at 20:30 UTC without the owner's approval, and the next candidate should carry the change of report
+165. Reply continuation requires a compatible approved pack and independent qualification. [Report 165](000-aars/165-AA-AACR-production-recovery-access-and-applicant-delivery.md) opens with the current counts, the
+open decisions and a recommendation for each.
 
-**Catalyst operational health — Attention required.** Of 207 application records,
-24 have a company dependency including a reported signing problem outside the staff
-projection. Another 15 are within normal applicant response windows after seven lapses. One of the
+**Catalyst operational health — Attention required.** Of 211 application records,
+24 wait for a company action and 18 wait for the applicant within normal response windows. Six more
+carry an older pause or staff review, and one is an existing member's second application. One of the
 December 21 baseline of 22 obligations has a verified recovery. All 21 others remain. Recorded
 business intent alone cannot complete a protected application action.
 
-No original company obligation advanced. The ordinary synthetic journey reached activation. A trusted reply stopped at advisory review. Six
+In the #365 milestone no original company obligation advanced. The ordinary synthetic journey reached activation. A trusted reply stopped at advisory review. Six
 messages across four paused applicants and one member require individual evidence
 review. The integrated review correction does not lift a pause. Keep
 `catalyst-v2-bbl.24` open through independent operational acceptance.
@@ -31,9 +34,9 @@ review. The integrated review correction does not lift a pause. Keep
 
 | Item | Value |
 |---|---|
-| Main at review | `6c1b98e` (#365, 2026-12-23) |
+| Main at review | `b4e1e84` (#369, 2026-12-23) |
 | Production | `a46a45b` (#362), index `sha256:538a6323d65e…c125`, deployment `20261221T210000Z-a46a45b-r1`, receipt 23:39:05 UTC, workflow through 0016 |
-| Gap | #363 integrated release tooling and policy. #364 recorded release evidence. #366 integrated staff access without commissioning it. #365 integrated protected reply review. The serving application stayed at #362. Agreement capture remains disabled. |
+| Gap | #363 integrated release tooling and policy. #364 recorded release evidence. #366 integrated staff access without commissioning it. #365 integrated protected reply review. #368 cleared five software stops and #369 added journey tests. The serving application stayed at #362. Agreement capture remains disabled. |
 | Released tag | `v0.2.0` (`21c29a5`) |
 
 ## Automation profile in production (named-setting readback)
