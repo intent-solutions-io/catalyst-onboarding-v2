@@ -3,20 +3,36 @@
 Synthetic only: the scripted IMAP and SMTP servers of tests/test_inbound.py, `example.test` addresses.
 """
 
+import hashlib
 import json
 import threading
 from datetime import timedelta
 from io import StringIO
+from types import SimpleNamespace
 
 import pytest
 from django.core.management import CommandError, call_command
-from django.db import connections
+from django.db import connections, transaction
 from django.test import Client
 from django.utils import timezone
 
+from agreements import services as agreement_services
+from agreements.models import (
+    AgreementRecipient,
+    AgreementTemplateVersion,
+    AgreementType,
+)
 from applications.identity import email_key
 from applications.models import Application
-from correspondence import address_change, address_retention, association, processing
+from correspondence import (
+    address_change,
+    address_retention,
+    association,
+    lapse,
+    processing,
+    proofs,
+    staff_actions,
+)
 from correspondence.messages import verified_address
 from correspondence.models import (
     AddressChange,
@@ -27,8 +43,11 @@ from correspondence.models import (
 )
 from correspondence.staff_items import event, identity_held
 from provisioning.models import WithdrawalConfirmation
+from tests.documenso_fake import FakeDocumenso
 from tests.mail_proof_helpers import confirm_delivered, delivered_path
 from tests.test_address_change import NEW, answer, held_change, set_column
+from tests.test_agreements import PDF, activate, configure, grant
+from tests.test_decision import decide
 from tests.test_inbound import (  # noqa: F401  (fixtures and helpers)
     collect,
     mailbox,
@@ -38,7 +57,7 @@ from tests.test_inbound import (  # noqa: F401  (fixtures and helpers)
     sent_question,
     tls,
 )
-from tests.test_outbound import run_worker
+from tests.test_outbound import run_worker, staff
 from workflow import onboarding_guard, onboarding_nda
 from workflow.models import AutomationPause, PendingAction
 from workflow.onboarding_continuation import _held as continuation_held
@@ -60,8 +79,117 @@ def retain(env, *args):
     return json.loads(out.getvalue())
 
 
-def apply(env):
-    return retain(env, "--apply", "--approval-ref", "owner-go-synthetic")
+def apply(env, ref="owner-go-synthetic"):
+    return retain(env, "--apply", "--approval-ref", ref)
+
+
+def both(env, retention):
+    confirm_delivered(env, retention.verified_request)
+    confirm_delivered(env, retention.other_challenge)
+    retention.refresh_from_db()
+
+
+def expire(env, retention):
+    owner_sql(
+        env,
+        "UPDATE correspondence_addressretention SET expires_at = %s WHERE id = %s",
+        [timezone.now() - timedelta(minutes=1), retention.pk],
+    )
+    assert address_retention.expire_due() == 1
+    retention.refresh_from_db()
+
+
+def expiry_item(retention):
+    return StaffItem.objects.get(
+        reason_code="identity_conflict",
+        dedupe_key=f"address_retention:{retention.public_id}",
+    )
+
+
+def lapsed_with_expired_change(env):
+    _, held, change = held_change(env)
+    set_column(env, "stage", "lapsed")
+    event(env.app, "application_lapsed", {"from": "awaiting_answers"})
+    past = timezone.now() - timedelta(minutes=1)
+    owner_sql(
+        env,
+        "UPDATE correspondence_addresschange SET expires_at = %s WHERE id = %s",
+        [past, change.pk],
+    )
+    assert address_change.expire_due() == 1
+    assert identity_held(env.app)
+    return held, change, past
+
+
+def admit_and_issue_nda(env, held, settings, monkeypatch, tls, others=()):
+    """A person confirms the outcome and admits; the guard clears the NDA and it goes to the original address."""
+    settings.CATALYST_ASSESSMENT_ROUNDS = 0  # no further round: a person decides next
+    for message in others:  # a proved reply that answers no question
+        processing.close_reply_without_outcome(
+            message.pk, env.operator, "no_question_outcome"
+        )
+    link = held.question_links.get(state="pending")
+    processing.confirm_question_outcome(
+        held.pk,
+        {link.question_id: "satisfied"},
+        env.operator,
+        legacy_staff_form=True,
+    )
+    app = Application.objects.get(pk=env.app.pk)
+    assert not onboarding_nda.protected(app)
+    assert not continuation_held(app)
+    assert onboarding_guard.owned_conditions(app) == []
+
+    settings.CATALYST_QUALIFICATION_AUTHORITY = "explicit_permission"
+    grant(env, env.decider, "record_qualification_decision")
+    decision = decide(
+        env,
+        app,
+        "admit",
+        user=env.decider,
+        human_only_reason="Synthetic review by a person.",
+    )
+    app.refresh_from_db()
+    assert app.stage == "admitted"
+
+    settings.CATALYST_ONBOARDING_HISTORY_MODE = "v2_records"
+    settings.CATALYST_ONBOARDING_HISTORY_MODE_UNTIL = "2027-01-15"
+    settings.CATALYST_ONBOARDING_HISTORY_MODE_REF = "owner-go-synthetic"
+    with monkeypatch.context() as patched:
+        patched.setattr(onboarding_guard, "_isolated_recipient", lambda aliases: False)
+        assert (
+            onboarding_guard.problem(
+                app, "issue_nda", input_ref=str(decision.public_id)
+            )
+            == ""
+        )
+
+    fake = FakeDocumenso(tls.documenso).start()
+    try:
+        configure(settings, fake, tls)
+        ref, number, slots = fake.template()
+        template = AgreementTemplateVersion.objects.create(
+            agreement_type=AgreementType.objects.get(key="nda"),
+            version=1,
+            provider_template_ref=ref,
+            provider_template_number=number,
+            recipient_slots=slots,
+            pdf_sha256=hashlib.sha256(PDF).hexdigest(),
+        )
+        owner = grant(env, staff(env, "agreement-owner"), "approve_agreement_template")
+        agreement_services.approve_template_version(
+            template.pk, owner, agreement_services.template_digest(template)
+        )
+        activate()
+        run_worker()
+        assert [
+            r.email
+            for r in AgreementRecipient.objects.filter(
+                instance__application=app, who="applicant"
+            )
+        ] == [OLD]
+    finally:
+        fake.stop()
 
 
 def started(env):
@@ -124,7 +252,11 @@ def test_bbl242_dry_run_writes_nothing_and_a_second_start_is_refused(mailbox):
     )
     assert apply(mailbox)["outcome"] == "started"
     sends = PendingAction.objects.count()
-    assert apply(mailbox)["outcome"] == "already_started"
+    assert apply(mailbox) == {
+        "applied": False,
+        "held_replies": 0,
+        "outcome": "already_started",
+    }
     assert (AddressRetention.objects.count(), PendingAction.objects.count()) == (
         1,
         sends,
@@ -204,24 +336,14 @@ def test_bbl242_both_confirm_the_address_stays_and_a_person_continues_to_the_nda
 
 
 @pytest.mark.usefixtures("runtime_agent")
-def test_bbl242_a_lapsed_case_with_its_expired_change_reopens_on_both_proofs(mailbox):
-    _, held, change = held_change(mailbox)
-    set_column(mailbox, "stage", "lapsed")
-    event(mailbox.app, "application_lapsed", {"from": "awaiting_answers"})
-    past = timezone.now() - timedelta(minutes=1)
-    owner_sql(
-        mailbox,
-        "UPDATE correspondence_addresschange SET expires_at = %s WHERE id = %s",
-        [past, change.pk],
-    )
-    assert address_change.expire_due() == 1
-    assert identity_held(mailbox.app)
+def test_bbl242_a_lapsed_case_with_its_expired_change_reaches_the_nda(
+    mailbox, settings, monkeypatch, tls
+):
+    held, change, past = lapsed_with_expired_change(mailbox)
     assert apply(mailbox)["outcome"] == "started"
     run_worker()
     retention = AddressRetention.objects.get()
-    confirm_delivered(mailbox, retention.verified_request)
-    confirm_delivered(mailbox, retention.other_challenge)
-    retention.refresh_from_db()
+    both(mailbox, retention)
     change.refresh_from_db()
     assert retention.state == "confirmed" and change.state == "superseded"
     assert change.expires_at == past  # never extended or reset
@@ -229,6 +351,278 @@ def test_bbl242_a_lapsed_case_with_its_expired_change_reopens_on_both_proofs(mai
     app = Application.objects.get(pk=mailbox.app.pk)
     assert app.stage == "awaiting_answers"
     assert verified_address(app) == OLD
+    run_worker()
+    held.refresh_from_db()
+    admit_and_issue_nda(mailbox, held, settings, monkeypatch, tls)
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_bbl242_two_held_replies_one_to_a_staff_message_reach_the_nda(
+    mailbox, settings, monkeypatch, tls
+):
+    set_column(mailbox, "stage", "awaiting_answers")
+    draft = staff_actions.preview_staff_message(
+        mailbox.app.pk,
+        mailbox.operator,
+        "Synthetic follow-up",
+        "A synthetic note from the team.",
+    )
+    note = staff_actions.confirm_staff_message(
+        draft.pk, draft.content_sha256, mailbox.operator
+    )
+    run_worker()
+    note.refresh_from_db()
+    _, held, change = held_change(mailbox)
+    answer(mailbox, note, NEW, "Thank you for the note.")
+    second = (
+        InboundMessage.objects.filter(from_normalized=NEW).exclude(pk=held.pk).get()
+    )
+    assert change.state == "pending" and change.expires_at > timezone.now()
+    assert second.approved_message_id == note.pk
+
+    assert apply(mailbox)["held_replies"] == 2
+    run_worker()
+    retention = AddressRetention.objects.get()
+    for sent in (retention.verified_request, retention.other_challenge):
+        assert "2 replies from that address, received on" in sent.frozen_body
+        page = Client().get(delivered_path(mailbox, sent)).content.decode()
+        assert "2 replies from that address, received on" in page
+        assert "Thank you for the note" not in page + sent.frozen_body
+    since = timezone.now()
+    assert not lapse.heard_from_since(mailbox.app, since)
+    both(mailbox, retention)
+    assert retention.state == "confirmed"
+    assert lapse.heard_from_since(mailbox.app, since)
+    run_worker()
+    for message in (held, second):
+        message.refresh_from_db()
+        assert message.trust_decision == association.PROVED
+    admit_and_issue_nda(mailbox, held, settings, monkeypatch, tls, others=[second])
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_bbl242_a_reply_after_a_confirmed_proof_needs_a_fresh_one(mailbox):
+    held, _, retention = started(mailbox)
+    both(mailbox, retention)
+    question = Question.objects.filter(application=mailbox.app).get()
+    approved = question.message_links.get(purpose="initial").approved_message
+    answer(mailbox, approved, NEW, "One more note.")
+    later = InboundMessage.objects.filter(from_normalized=NEW).exclude(pk=held.pk).get()
+    assert (later.status, later.trust_decision) == ("exception", "sender_mismatch")
+    assert AddressChange.objects.count() == 1  # no move is offered
+    assert apply(mailbox, "owner-go-again") == {
+        "applied": True,
+        "held_replies": 1,
+        "outcome": "started",
+    }
+    run_worker()
+    again = AddressRetention.objects.get(state="pending")
+    later.refresh_from_db()
+    assert later.trust_decision == "sender_mismatch"
+    both(mailbox, again)
+    later.refresh_from_db()
+    assert later.trust_decision == association.PROVED
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_bbl242_fully_proved_but_held_ends_in_an_item_that_says_so(mailbox):
+    held, _, retention = started(mailbox)
+    final = address_retention.complete_if_ready
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(address_retention, "complete_if_ready", lambda app: None)
+        confirm_delivered(mailbox, retention.verified_request)
+        confirm_delivered(mailbox, retention.other_challenge)
+    assert address_retention.complete_if_ready is final
+    _pause(mailbox)
+    expire(mailbox, retention)
+    assert (retention.state, retention.conflict_reason) == (
+        "expired",
+        "confirmed_but_held",
+    )
+    assert expiry_item(retention).status == "open"
+    unchanged(mailbox, held)
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_bbl242_links_voided_by_a_restore_end_in_an_item_and_restart(mailbox):
+    held, _, retention = started(mailbox)
+    confirm_delivered(mailbox, retention.verified_request)
+    with transaction.atomic():
+        proofs.invalidate_outstanding("restore")
+    retention.refresh_from_db()
+    assert (retention.state, retention.conflict_reason) == ("expired", "links_voided")
+    assert expiry_item(retention).status == "open"
+    unchanged(mailbox, held)
+    assert apply(mailbox, "owner-go-again")["outcome"] == "started"
+    assert expiry_item(retention).status == "resolved"
+
+
+@pytest.mark.usefixtures("runtime_agent")
+@pytest.mark.parametrize("expired", [False, True])
+def test_bbl242_a_denial_is_final_and_honoured_on_a_new_reply(mailbox, expired):
+    held, _, retention = started(mailbox)
+    if expired:
+        expire(mailbox, retention)
+    answer(mailbox, retention.verified_request, OLD, "I never sent that. Not me.")
+    retention.refresh_from_db()
+    assert (retention.state, retention.conflict_reason) == (
+        "conflict",
+        "denied_by_verified_address",
+    )
+    assert expiry_item(retention).status == "open"
+    # A person closes the item; a new reply from the denied address is still not offered anything.
+    owner_sql(
+        mailbox,
+        "UPDATE correspondence_staffitem SET status = 'resolved' WHERE id = %s",
+        [expiry_item(retention).pk],
+    )
+    question = Question.objects.filter(application=mailbox.app).get()
+    approved = question.message_links.get(purpose="initial").approved_message
+    changes = AddressChange.objects.count()
+    answer(mailbox, approved, NEW, "Another note.")
+    assert AddressChange.objects.count() == changes
+    assert apply(mailbox, "owner-go-again")["outcome"] == "retention_refused"
+    unchanged(mailbox, held)
+
+
+def _other_case(env, settings):
+    Application.objects.create(
+        email=NEW,
+        email_key=email_key(NEW),
+        display_name="Synthetic Other",
+        stage="closed",
+    )
+
+
+def _member(env, settings):
+    owner_sql(
+        env,
+        "INSERT INTO applications_memberagreementonfile (public_id, email_key, covers, completion_verified,"
+        " recorded_by) VALUES (gen_random_uuid(), %s, %s, true, 'synthetic')",
+        [email_key(NEW), json.dumps({"nda": "synthetic"})],
+    )
+
+
+def _staff_address(env, settings):
+    owner_sql(
+        env,
+        "UPDATE accounts_user SET email = %s WHERE id = %s",
+        [NEW, env.operator.pk],
+    )
+
+
+def _company_mailbox(env, settings):
+    settings.CATALYST_PROVISIONING_DOMAIN = NEW.rpartition("@")[2]
+
+
+@pytest.mark.usefixtures("runtime_agent")
+@pytest.mark.parametrize(
+    "claim,outcome,reason",
+    [
+        (_other_case, "address_taken", "address_in_use"),
+        (_member, "existing_member", "address_is_member"),
+        (_staff_address, "existing_member", "address_is_member"),
+        (_company_mailbox, "existing_member", "address_is_member"),
+    ],
+)
+def test_bbl242_a_second_address_that_belongs_elsewhere_is_refused(
+    mailbox, settings, claim, outcome, reason
+):
+    _, held, _ = held_change(mailbox)
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(
+            address_retention, "second_address_problem", lambda app, address: ""
+        )
+        assert retain(mailbox)["outcome"] == "would_start"
+    claim(mailbox, settings)
+    assert apply(mailbox) == {
+        "applied": False,
+        "held_replies": 0,
+        "outcome": outcome,
+    }
+    assert not AddressRetention.objects.exists()
+
+
+@pytest.mark.usefixtures("runtime_agent")
+@pytest.mark.parametrize(
+    "claim,reason",
+    [
+        (_other_case, "address_in_use"),
+        (_member, "address_is_member"),
+        (_staff_address, "address_is_member"),
+    ],
+)
+def test_bbl242_the_final_step_refuses_an_address_that_now_belongs_elsewhere(
+    mailbox, settings, claim, reason
+):
+    held, _, retention = started(mailbox)
+    confirm_delivered(mailbox, retention.verified_request)
+    claim(mailbox, settings)
+    confirm_delivered(mailbox, retention.other_challenge)
+    retention.refresh_from_db()
+    assert (retention.state, retention.conflict_reason) == ("conflict", reason)
+    unchanged(mailbox, held)
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_bbl242_duplicate_prevention_sees_the_proved_second_address(mailbox):
+    _, _, retention = started(mailbox)
+    both(mailbox, retention)
+    app = Application.objects.get(pk=mailbox.app.pk)
+    # The case does not collide with itself.
+    assert onboarding_guard.problem(app, "issue_nda", input_ref="synthetic") == ""
+    with transaction.atomic():
+        assert (
+            onboarding_guard.invitation_problem(email_key(NEW), None)
+            == "onboarding_prior_application"
+        )
+    twin = Application.objects.create(
+        email=NEW, email_key=email_key(NEW), display_name="Synthetic Other"
+    )
+    for case in (app, twin):
+        assert (
+            onboarding_guard.problem(case, "issue_nda", input_ref="synthetic")
+            == onboarding_guard.AMBIGUOUS
+        )
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_bbl242_only_the_proved_address_settles_its_change_and_needs_both_acceptances(
+    mailbox,
+):
+    _, change, retention = started(mailbox)
+    entry = SimpleNamespace(
+        kind="recipient_retention",
+        key=f"case:{mailbox.app.public_ref}",
+        data={"retention": str(retention.public_id)},
+    )
+    # A row marked confirmed without both applicant events is not proof.
+    owner_sql(
+        mailbox,
+        "UPDATE correspondence_addressretention SET state = 'confirmed', verified_confirmed_at = now(),"
+        " other_confirmed_at = now() WHERE id = %s",
+        [retention.pk],
+    )
+    assert proofs.missing_recipient_proofs([entry])
+    assert not AddressChange.unsettled().filter(pk=change.pk).exists()
+    owner_sql(
+        mailbox,
+        "UPDATE correspondence_addresschange SET new_address = %s WHERE id = %s",
+        [THIRD, change.pk],
+    )
+    assert AddressChange.unsettled().filter(pk=change.pk).exists()
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_bbl242_the_restore_check_accepts_a_proved_retention(mailbox):
+    _, _, retention = started(mailbox)
+    both(mailbox, retention)
+    entry = SimpleNamespace(
+        kind="recipient_retention",
+        key=f"case:{mailbox.app.public_ref}",
+        data={"retention": str(retention.public_id)},
+    )
+    assert not proofs.missing_recipient_proofs([entry])
 
 
 @pytest.mark.usefixtures("runtime_agent")
@@ -265,10 +659,33 @@ def test_bbl242_one_side_only_expires_without_approving(mailbox):
     assert post(path) == 410
     assert address_retention.expire_due() == 1
     retention.refresh_from_db()
-    assert retention.state == "expired"
+    assert (retention.state, retention.conflict_reason) == (
+        "expired",
+        "not_confirmed_in_time",
+    )
+    assert expiry_item(retention).status == "open"
     unchanged(mailbox, held)
     assert onboarding_nda.protected(mailbox.app)
-    assert apply(mailbox)["outcome"] == "already_started"  # one per held reply
+
+    # No resend on its own, and the same reference restarts nothing.
+    sends = PendingAction.objects.count()
+    assert address_retention.expire_due() == 0
+    assert apply(mailbox)["outcome"] == "approval_ref_used"
+    assert (AddressRetention.objects.count(), PendingAction.objects.count()) == (
+        1,
+        sends,
+    )
+    assert retain(mailbox)["outcome"] == "would_start"
+    assert apply(mailbox, "owner-go-again")["outcome"] == "started"
+    assert expiry_item(retention).status == "resolved"
+    assert apply(mailbox, "owner-go-third")["outcome"] == "already_started"
+    run_worker()
+    again = AddressRetention.objects.get(state="pending")
+    both(mailbox, again)
+    assert again.state == "confirmed"
+    held.refresh_from_db()
+    assert held.trust_decision == association.PROVED
+    assert not identity_held(mailbox.app)
 
 
 @pytest.mark.usefixtures("runtime_agent")
@@ -478,3 +895,23 @@ def test_bbl242_concurrent_confirmations_admit_exactly_once(mailbox):
         ).count()
         == 1
     )
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_bbl242_a_restart_settles_only_the_retentions_own_expiry_item(mailbox):
+    _, change, _ = lapsed_with_expired_change(mailbox)
+    assert apply(mailbox)["outcome"] == "started"
+    run_worker()
+    first = AddressRetention.objects.get()
+    expire(mailbox, first)
+    changes_item = StaffItem.objects.get(
+        dedupe_key=f"address_change:{change.public_id}"
+    )
+    assert apply(mailbox, "owner-go-again")["outcome"] == "started"
+    changes_item.refresh_from_db()
+    assert (expiry_item(first).status, changes_item.status) == ("resolved", "open")
+    run_worker()
+    both(mailbox, AddressRetention.objects.get(state="pending"))
+    changes_item.refresh_from_db()
+    assert changes_item.status == "resolved"
+    assert not identity_held(mailbox.app)

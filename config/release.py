@@ -140,7 +140,10 @@ EXPAND_SAFE: dict[str, str] = {
     "correspondence.0033_address_retention": (
         "widens the address-change state check to admit 'superseded' (bbl.24.2), which every row the previous image "
         "writes still satisfies, and adds the new retention table with its grants, which the previous image never "
-        "reads or writes; a superseded row is neither pending nor confirmed to it, so it sends and moves nothing"
+        "reads or writes. The schema is compatible; the queued work is not. Do not roll the image back while a "
+        "retention message is still queued: the previous image does not know it, so it can send the verified-address "
+        "request with its link placeholder unfilled. It also does not act on a reply already marked "
+        "'proved_both_mailboxes'."
     ),
     "assessments.0015_agent_approval_purposes": (
         "widens the approval purpose column to 32 characters and the purpose check to a superset (the three slice F "

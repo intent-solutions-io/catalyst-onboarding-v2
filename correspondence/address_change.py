@@ -349,6 +349,8 @@ def start(message, application):
 
     if address_retention.retained(application, new_address):
         return None  # bbl.24.2: the applicant proved this address and kept the verified one
+    if address_retention.refused(application, new_address):
+        return None  # bbl.24.2: denied or refused; the reply stays held for a person
     if address_taken(application, new_address):
         open_item(
             CONFLICT_ITEM,
@@ -416,11 +418,20 @@ def observe(message, application) -> bool:
 
     retention = (
         AddressRetention.objects.select_for_update(of=("self",))
-        .filter(application=application, state=AddressRetention.State.PENDING)
+        .filter(
+            application=application,
+            state__in=(
+                AddressRetention.State.PENDING,
+                AddressRetention.State.EXPIRED,
+            ),
+        )
+        .order_by("-id")
         .first()
     )
     if retention is not None:
-        return address_retention.observe(retention, message, application)
+        kept = address_retention.observe(retention, message, application)
+        if retention.state == AddressRetention.State.PENDING:
+            return kept
     change = (
         AddressChange.objects.select_for_update(of=("self",))
         .filter(application=application, state=AddressChange.State.PENDING)

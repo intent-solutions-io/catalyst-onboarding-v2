@@ -20,7 +20,7 @@ application role; no role may delete these rows.
 import uuid
 
 from django.db import models
-from django.db.models import F, Q
+from django.db.models import Exists, F, OuterRef, Q
 from django.db.models.functions import Now
 
 # Variable names that carry a link or token. A template using any of them is secret-bearing (016 3.1):
@@ -957,14 +957,18 @@ class AddressChange(models.Model):
     @classmethod
     def unsettled(cls):
         """Every change that still says something about its case: all of them, except a superseded one whose case then
-        completed a two-mailbox retention of the verified address (bbl.24.2). A superseded change whose retention is
-        pending, refused or expired still counts, as before."""
+        completed a two-mailbox retention for that same proposed address (bbl.24.2). A superseded change whose
+        retention is pending, refused or expired still counts, as before."""
         return cls.objects.exclude(
             Q(state=cls.State.SUPERSEDED)
             & Q(
-                application_id__in=AddressRetention.objects.filter(
-                    state="confirmed"
-                ).values("application_id")
+                Exists(
+                    AddressRetention.objects.filter(
+                        state="confirmed",
+                        application_id=OuterRef("application_id"),
+                        other_address__iexact=OuterRef("new_address"),
+                    )
+                )
             )
         )
 
@@ -1008,8 +1012,11 @@ class AddressRetention(models.Model):
         on_delete=models.PROTECT,
         related_name="address_retentions",
     )
-    held_message = models.OneToOneField(
-        InboundMessage, on_delete=models.PROTECT, related_name="address_retention"
+    approval_ref = models.CharField(
+        max_length=64
+    )  # the owner's go; a restart needs a new one
+    held_message = models.ForeignKey(
+        InboundMessage, on_delete=models.PROTECT, related_name="address_retentions"
     )
     held_messages = models.JSONField()  # public ids, `held_message` included
     held_sha256 = models.CharField(max_length=64)  # over those ids and their text
@@ -1037,6 +1044,10 @@ class AddressRetention(models.Model):
                 fields=["application"],
                 condition=Q(state="pending"),
                 name="address_retention_one_pending_per_application",
+            ),
+            models.UniqueConstraint(
+                fields=["application", "approval_ref"],
+                name="address_retention_one_per_approval",
             ),
             models.CheckConstraint(
                 condition=Q(state__in=["pending", "confirmed", "conflict", "expired"]),

@@ -49,7 +49,7 @@ def reopen_binding(message, user):
         or app.email_key.startswith("erased:")
         or message.status != "awaiting_processing"
         or message.classification != "human"
-        or message.trust_decision not in ("trusted", "staff_associated", PROVED)
+        or message.trust_decision not in ("trusted", "staff_associated")
         or message.auth_evidence in ("fail", "conflict")
         or message.identity_state != "established"
         or not message.original_sha256
@@ -76,13 +76,6 @@ def reopen_binding(message, user):
                 kind="inbound_associated_by_staff",
                 actor_type=ApplicationEvent.ActorType.STAFF,
                 data__message=str(message.public_id),
-            ).exists()
-        )
-        or (
-            message.trust_decision == PROVED
-            and not app.events.filter(
-                kind="address_retention_confirmed",
-                data__released__contains=str(message.public_id),
             ).exists()
         )
         or app.events.filter(

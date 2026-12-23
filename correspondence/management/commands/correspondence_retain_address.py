@@ -2,7 +2,7 @@
 `correspondence.address_retention`): the applicant answered from a second address and keeps the verified one.
 
 A dry run by default. `--apply` needs `--approval-ref` (the owner's go for this run). Idempotent: a second `--apply`
-reports `already_started` and writes nothing. Prints a code and a count only: never an address, a subject or a name."""
+reports `already_started` and writes nothing. After an expiry, only a new reference restarts it. Prints a code and a count only: never an address, a subject or a name."""
 
 import json
 import re
@@ -45,7 +45,7 @@ class Command(BaseCommand):
         )
         self.stdout.write(
             json.dumps(
-                {"applied": apply, "held_replies": held, "outcome": code},
+                {"applied": code == "started", "held_replies": held, "outcome": code},
                 sort_keys=True,
             )
         )

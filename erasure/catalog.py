@@ -362,7 +362,7 @@ TABLES = {
         selector=APP,
         subject={"other_address": S("mail_derivatives")},
         other=(
-            "id public_id state conflict_reason created_at expires_at verified_confirmed_at other_confirmed_at"
+            "id public_id state conflict_reason created_at expires_at verified_confirmed_at other_confirmed_at approval_ref"
             " resolved_at application_id held_message_id held_messages held_sha256 evidence verified_request_id"
             " other_challenge_id"
         ),

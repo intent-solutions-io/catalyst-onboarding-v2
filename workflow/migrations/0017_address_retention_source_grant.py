@@ -1,13 +1,16 @@
-"""bbl.24.2: the source role reads which cases have a pending or confirmed address retention, because the holds its
-observer recomputes (`onboarding_continuation._held`, `onboarding_nda.protected` and the journey's own checks) read it.
-Two columns, no address, no write. The reverse revokes exactly these."""
+"""bbl.24.2: the source role reads which cases have a pending or confirmed address retention and the proved second
+address, because the holds and identity checks its observer recomputes (`onboarding_guard.problem`,
+`onboarding_continuation._held`, `onboarding_nda.protected` and `AddressChange.unsettled`) read them, as it already
+reads an address change's proposed address. Three columns, no write. The reverse revokes exactly these."""
 
 from django.conf import settings
 from django.db import migrations
 
 from config.db_roles import apply_grants
 
-COLUMNS = {"correspondence_addressretention": ("application_id", "state")}
+COLUMNS = {
+    "correspondence_addressretention": ("application_id", "state", "other_address")
+}
 
 
 def _select(columns) -> str:

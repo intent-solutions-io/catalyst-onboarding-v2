@@ -6,8 +6,8 @@
 {% elif renew %}<h1>Your confirmation expired</h1><form method="post">{% csrf_token %}<button name="renew" value="yes">Request a fresh confirmation</button></form>
 {% elif purpose %}<h1>Confirm your onboarding request</h1>
 {% if purpose == "answers" %}<p>Confirm that you supplied these answers and authorize their use for this request.</p><ul>{% for question in questions %}<li>{{ question }}</li>{% endfor %}</ul><blockquote>{{ answer|linebreaksbr }}</blockquote>
-{% elif purpose == "retain_original" %}<p>Confirm that you sent the reply from {{ other }}, and that we should keep using {{ original }} for this request. Both mailboxes must confirm.</p>
-{% elif purpose == "retain_other" %}<p>Confirm that you control this mailbox ({{ other }}). Your correspondence will not move here. Both mailboxes must confirm.</p>
+{% elif purpose == "retain_original" %}<p>Confirm that you sent the reply from {{ other }}, and that we should keep using {{ original }} for this request. This covers {{ covered }}. Both mailboxes must confirm.</p>
+{% elif purpose == "retain_other" %}<p>Confirm that you control this mailbox ({{ other }}). Your correspondence will not move here. This covers {{ covered }}. Both mailboxes must confirm.</p>
 {% else %}<p>Confirm that you control this mailbox and want to use {{ destination }} for this request. Both mailboxes must confirm.</p>{% endif %}
 <form method="post">{% csrf_token %}<button>Confirm this request</button></form>
 {% else %}<h1>This confirmation is unavailable</h1><p>Reply to the onboarding team if you need help.</p>{% endif %}</main></html>

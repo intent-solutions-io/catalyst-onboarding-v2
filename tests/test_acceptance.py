@@ -456,6 +456,7 @@ DATABASE_CONSTRAINTS = {
     "address_change_state_valid",
     "address_change_confirmed_needs_both_sides",
     "address_retention_confirmed_needs_both_sides",
+    "address_retention_one_per_approval",
     "address_retention_one_pending_per_application",
     "address_retention_state_valid",
     "evidence_source_version_unique",

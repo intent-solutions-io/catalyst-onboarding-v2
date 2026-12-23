@@ -87,6 +87,7 @@ class Migration(migrations.Migration):
                     "public_id",
                     models.UUIDField(default=uuid.uuid4, editable=False, unique=True),
                 ),
+                ("approval_ref", models.CharField(max_length=64)),
                 ("held_messages", models.JSONField()),
                 ("held_sha256", models.CharField(max_length=64)),
                 ("evidence", models.JSONField()),
@@ -128,9 +129,9 @@ class Migration(migrations.Migration):
                 ),
                 (
                     "held_message",
-                    models.OneToOneField(
+                    models.ForeignKey(
                         on_delete=django.db.models.deletion.PROTECT,
-                        related_name="address_retention",
+                        related_name="address_retentions",
                         to="correspondence.inboundmessage",
                     ),
                 ),
@@ -157,6 +158,10 @@ class Migration(migrations.Migration):
                         condition=models.Q(("state", "pending")),
                         fields=("application",),
                         name="address_retention_one_pending_per_application",
+                    ),
+                    models.UniqueConstraint(
+                        fields=("application", "approval_ref"),
+                        name="address_retention_one_per_approval",
                     ),
                     models.CheckConstraint(
                         condition=models.Q(

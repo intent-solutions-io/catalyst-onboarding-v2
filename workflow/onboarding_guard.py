@@ -525,6 +525,10 @@ def _v2_records_disposition(application, effect, scope, aliases, *, service_repl
         .annotate(normalized=Lower("new_address"))
         .filter(normalized__in=aliases)
         .exists()
+        or AddressRetention.objects.exclude(application=application)
+        .annotate(normalized=Lower("other_address"))
+        .filter(normalized__in=aliases)
+        .exists()
     ):
         return AMBIGUOUS
     if (
@@ -563,6 +567,9 @@ def invitation_problem(key, mail):
         or AddressChange.objects.filter(
             state="confirmed", new_address__iexact=key
         ).exists()
+        or AddressRetention.objects.filter(
+            state="confirmed", other_address__iexact=key
+        ).exists()
         or MemberAgreementOnFile.objects.filter(
             email_key=key, superseded_at__isnull=True
         ).exists()
@@ -578,6 +585,7 @@ def invitation_problem(key, mail):
         if (
             MemberAgreementOnFile.objects.filter(email_key=key).exists()
             or AddressChange.objects.filter(new_address__iexact=key).exists()
+            or AddressRetention.objects.filter(other_address__iexact=key).exists()
         ):
             return "onboarding_prior_application"
         if _restore_hold():
@@ -801,6 +809,13 @@ def problem(
             email_key(address)
             for address in changes.values_list("new_address", flat=True)
         )
+        # bbl.24.2: a second mailbox the person proved is theirs, so duplicate prevention must see it.
+        aliases.update(
+            email_key(address)
+            for address in AddressRetention.objects.filter(
+                application=application, state="confirmed"
+            ).values_list("other_address", flat=True)
+        )
     except ValueError:
         return "onboarding_identity_unverified"
     if connection.in_atomic_block:
@@ -817,6 +832,11 @@ def problem(
         .filter(email_key__in=aliases)
         .exists()
         or competing_changes.exists()
+        or AddressRetention.objects.exclude(application=application)
+        .filter(state="confirmed")
+        .annotate(normalized=Lower("other_address"))
+        .filter(normalized__in=aliases)
+        .exists()
     ):
         return AMBIGUOUS
     if category(effect) == "exempt":

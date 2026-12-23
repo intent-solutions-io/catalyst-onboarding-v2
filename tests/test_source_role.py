@@ -56,7 +56,7 @@ ATTEMPT_COLUMNS = {
 }
 # bbl.14.1: the one column of the link mode's reveal pair the observer's whole-row ORM reads of a series select
 # (provisioning 0011; `reveal_ciphertext` is never granted and the series manager never selects it).
-# bbl.24.2: whether a case has a pending or confirmed address retention (workflow 0017); no address.
+# bbl.24.2: a case's pending or confirmed address retention and its proved second address (workflow 0017).
 RETENTION_GRANTS = importlib.import_module(
     "workflow.migrations.0017_address_retention_source_grant"
 )

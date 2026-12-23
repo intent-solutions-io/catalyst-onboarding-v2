@@ -9,22 +9,33 @@ email key and verified address stay, `from_matches_verified_address` stays false
 reads it and no policy applies it).
 
 Starting supersedes a pending change, whose links then do nothing. A change that expired unconfirmed (and the
-`identity_conflict` item that expiry opened) does not stop a start, and only a completed proof settles exactly that
-item. A denial, a collision, changed evidence or changed held text stops the retention; expiry stops it without ever
-approving."""
+`identity_conflict` item that expiry opened) does not stop a start, and only a completed proof of that same address
+settles that item. A denial, a collision, changed evidence or changed held text stops the retention for good. Expiry,
+or a link voided by a restore, ends it without approving and opens its own `identity_conflict` item; only another
+owner-run `--apply` under a new approval reference restarts it, and nothing is ever resent on its own."""
 
 import hashlib
 import json
 from datetime import timedelta
 
+from django.conf import settings
 from django.db import transaction
+from django.db.models import Q
 from django.db.models.functions import Now
 from django.utils import timezone
 
 from accounts import principals
-from applications.models import TERMINAL_STAGES, Application, ApplicationEvent
+from applications.identity import email_key, lock_recipient
+from applications.models import (
+    TERMINAL_STAGES,
+    Application,
+    ApplicationEvent,
+    Invitation,
+    MemberAgreementOnFile,
+)
 from config import authority
 from config.backup import RESTORE_HOLD
+from config.guards import PRODUCTION_DOMAINS
 
 from . import address_change, association
 from .models import AddressChange, AddressRetention, InboundMessage, Question, StaffItem
@@ -41,6 +52,7 @@ COMMAND_ACTOR = "owner_command:correspondence_retain_address"
 ORIGINAL, OTHER = "retain_original", "retain_other"
 PURPOSES = (ORIGINAL, OTHER)
 RESOLUTION = "address_retention_confirmed"
+RESTARTED = "address_retention_restarted"
 PENDING = AddressRetention.State.PENDING
 
 
@@ -66,15 +78,30 @@ def retained(application, address) -> bool:
     ).exists()
 
 
+def refused(application, address) -> bool:
+    return AddressRetention.objects.filter(
+        application=application,
+        state=AddressRetention.State.CONFLICT,
+        other_address=address,
+    ).exists()
+
+
 def _expired_changes(application):
     return application.address_changes.filter(
         state=AddressChange.State.CONFLICT, conflict_reason="not_confirmed_in_time"
     )
 
 
+def _expired_retentions(application):
+    return application.address_retentions.filter(state=AddressRetention.State.EXPIRED)
+
+
 def identity_blocked(application) -> bool:
-    """Any identity hold except the one opened only because the case's own change expired unconfirmed."""
+    """Any identity hold except those opened only because the case's own change or retention expired unproved."""
     own = [f"address_change:{c.public_id}" for c in _expired_changes(application)]
+    own += [
+        f"address_retention:{r.public_id}" for r in _expired_retentions(application)
+    ]
     return (
         StaffItem.objects.filter(
             application=application,
@@ -111,6 +138,65 @@ def _case_problem(application) -> str:
     if identity_blocked(application):
         return "identity_held"
     return ""
+
+
+def second_address_problem(application, address) -> str:
+    """Why `address` cannot be this person's second mailbox: it belongs to another case (open or closed), or to an
+    existing member, an agreement on file or a company mailbox. The case's own records never count against it."""
+    from agreements.models import AgreementRecipient
+    from django.contrib.auth import get_user_model
+    from provisioning.models import AddressReservation
+
+    key = email_key(address)
+    local, _, domain = key.rpartition("@")
+    if (
+        address_change.address_taken(application, key)
+        or Application.objects.exclude(pk=application.pk).filter(email_key=key).exists()
+        or AddressChange.objects.exclude(application=application)
+        .filter(
+            state__in=(AddressChange.State.PENDING, AddressChange.State.CONFIRMED),
+            new_address__iexact=key,
+        )
+        .exists()
+        or AddressRetention.objects.exclude(application=application)
+        .filter(
+            state__in=(PENDING, AddressRetention.State.CONFIRMED),
+            other_address__iexact=key,
+        )
+        .exists()
+    ):
+        return "address_taken"
+    company = {*PRODUCTION_DOMAINS, settings.CATALYST_PROVISIONING_DOMAIN.lower()}
+    if (
+        domain in company
+        or AddressReservation.objects.filter(
+            local_part__iexact=local, domain__iexact=domain
+        ).exists()
+        or MemberAgreementOnFile.objects.filter(email_key=key).exists()
+        or AgreementRecipient.objects.exclude(instance__application=application)
+        .filter(email__iexact=key)
+        .exists()
+        or Invitation.objects.filter(email_key=key, used_at__isnull=False).exists()
+        or get_user_model().objects.filter(email__iexact=key).exists()
+    ):
+        return "existing_member"
+    return ""
+
+
+def _covered(messages) -> str:
+    """How many replies a proof covers and when they arrived. Never their text."""
+    dates = sorted({timezone.localtime(m.received_at).date() for m in messages})
+    days = ", ".join(f"{d.day} {d:%B %Y}" for d in dates)
+    n = len(messages)
+    return (
+        f"{n} {'reply' if n == 1 else 'replies'} from that address, received on {days}"
+    )
+
+
+def covered(retention) -> str:
+    return _covered(
+        list(InboundMessage.objects.filter(public_id__in=retention.held_messages))
+    )
 
 
 def _digest(messages) -> str:
@@ -178,25 +264,37 @@ def start(
     ).exclude(conflict_reason="not_confirmed_in_time")
     if refused.exists():
         return "change_refused", 0
+    if application.address_retentions.filter(state=AddressRetention.State.CONFLICT):
+        return "retention_refused", 0
     if problem := _case_problem(application):
         return problem, 0
     verified = verified_address(application)
     if verified is None:
         return "no_verified_address", 0
+    if apply and application.address_retentions.filter(approval_ref=approval_ref):
+        return "approval_ref_used", 0
     change = application.address_changes.filter(state=PENDING).first()
-    change = change or _expired_changes(application).order_by("-id").first()
-    covered = {
-        ref
-        for row in application.address_retentions.values_list(
-            "held_messages", flat=True
+    change = change or (
+        AddressChange.unsettled()
+        .filter(application=application)
+        .filter(
+            Q(state=AddressChange.State.SUPERSEDED)
+            | Q(
+                state=AddressChange.State.CONFLICT,
+                conflict_reason="not_confirmed_in_time",
+            )
         )
-        for ref in row
-    }
-    items = StaffItem.objects.filter(
-        application=application,
-        status=StaffItem.Status.OPEN,
-        reason_code="sender_mismatch",
-    ).values_list("dedupe_key", flat=True)
+        .order_by("-id")
+        .first()
+    )
+    earlier = _expired_retentions(application).order_by("-id").first()
+    items = set(
+        StaffItem.objects.filter(
+            application=application,
+            status=StaffItem.Status.OPEN,
+            reason_code="sender_mismatch",
+        ).values_list("dedupe_key", flat=True)
+    )
     held = [
         m
         for m in InboundMessage.objects.filter(
@@ -204,21 +302,19 @@ def start(
             status=InboundMessage.Status.EXCEPTION,
             exception_reason="sender_mismatch",
         ).order_by("pk")
-        if f"inbound:{m.public_id}" in set(items)
+        if f"inbound:{m.public_id}" in items
         and (address := address_change.proposed_address(m, application))
         and _still_held(m, application, address)
     ]
-    addresses = (
-        {change.new_address.lower()}
-        if change
-        else {address_change.safe_address(m.from_address).lower() for m in held}
-    )
+    if change:
+        addresses = {change.new_address.lower()}
+    elif earlier:
+        addresses = {earlier.other_address.lower()}
+    else:
+        addresses = {address_change.safe_address(m.from_address).lower() for m in held}
     if len(addresses) > 1:
         return "ambiguous_sender", 0
     held = [m for m in held if m.from_address.strip().lower() in addresses]
-    if held and all(str(m.public_id) in covered for m in held):
-        return "already_started", 0
-    held = [m for m in held if str(m.public_id) not in covered]
     if not held:
         return "no_held_reply", 0
     if any(
@@ -229,12 +325,9 @@ def start(
     ):
         return "already_processed", 0
     other = address_change.safe_address(held[0].from_address)
-    if address_change.address_taken(application, other) or (
-        AddressRetention.objects.filter(state=PENDING, other_address__iexact=other)
-        .exclude(application=application)
-        .exists()
-    ):
-        return "address_taken", 0
+    lock_recipient(other)
+    if problem := second_address_problem(application, other):
+        return problem, 0
     questions = _questions(held)
     if not any(q.status in ANSWERABLE for rows in questions.values() for q in rows):
         return "question_answered_elsewhere", 0
@@ -244,12 +337,13 @@ def start(
         (application.display_name or "").split()[0] if application.display_name else ""
     )
     greeting = f"Hello {name}," if name else "Hello,"
+    replies = f"This covers {_covered(held)}."
     asked = address_change._freeze(
         application,
         verified,
         "Please confirm a reply sent from another address",
         f"{greeting}\n\nWe received a reply to our message from {other}. We will keep using this address. Open the "
-        "link and confirm only if you sent that reply. Reply to this message if you did not.\n\n"
+        f"link and confirm only if you sent what it covers. Reply to this message if you did not.\n\n{replies}\n\n"
         + proofs.PLACEHOLDER
         + address_change.SIGNATURE,
     )
@@ -258,14 +352,14 @@ def start(
         other,
         "Please confirm this email address",
         "Hello,\n\nPlease confirm control of this mailbox for an onboarding request. Your correspondence will not move "
-        "here. Both addresses must confirm.\n\n"
+        f"here. Both addresses must confirm.\n\n{replies}\n\n"
         + proofs.PLACEHOLDER
         + address_change.SIGNATURE,
     )
-    anchor = held[0]
     retention = AddressRetention.objects.create(
         application=application,
-        held_message=anchor,
+        approval_ref=approval_ref,
+        held_message=held[0],
         held_messages=[str(m.public_id) for m in held],
         held_sha256=_digest(held),
         evidence=proofs.current_evidence(application),
@@ -273,6 +367,16 @@ def start(
         other_challenge=challenge,
         other_address=other,
         expires_at=timezone.now() + timedelta(days=address_change.days()),
+    )
+    # A restart settles the expiry item of this address's earlier attempts, and no other.
+    _settle(
+        application,
+        [
+            f"address_retention:{r.public_id}"
+            for r in _expired_retentions(application).filter(other_address=other)
+        ],
+        RESTARTED,
+        {"retention": str(retention.public_id)},
     )
     AddressChange.objects.filter(application=application, state=PENDING).update(
         state=AddressChange.State.SUPERSEDED, resolved_at=Now()
@@ -336,12 +440,10 @@ def confirm(application, message, record) -> bool:
 
 
 def observe(retention, message, application) -> bool:
-    """As `address_change.observe`: a denial from the verified address stops it; a reply to the challenge is kept for
-    a person and never counts as a confirmation."""
+    """As `address_change.observe`: a denial from the verified address stops it for good, even after it expired; a
+    reply to the challenge of a live one is kept for a person and never counts as a confirmation."""
     from .processing import strip_quotes
 
-    if retention.expires_at <= timezone.now():
-        return False
     message = InboundMessage.objects.get(pk=message.pk)
     if (
         message.auth_evidence in address_change.BAD_EVIDENCE
@@ -371,7 +473,9 @@ def observe(retention, message, application) -> bool:
             )
         return False
     return (
-        message.trust_decision == association.SENDER_MISMATCH
+        retention.state == PENDING
+        and retention.expires_at > timezone.now()
+        and message.trust_decision == association.SENDER_MISMATCH
         and message.approved_message_id == retention.other_challenge_id
         and association.from_matches(
             [message.from_address] if message.from_address else [],
@@ -380,13 +484,31 @@ def observe(retention, message, application) -> bool:
     )
 
 
-def conflict(retention, reason: str) -> None:
-    if not AddressRetention.objects.filter(pk=retention.pk, state=PENDING).update(
-        state=AddressRetention.State.CONFLICT,
-        conflict_reason=reason[:32],
-        resolved_at=Now(),
+def _settle(application, keys, code, effects) -> None:
+    for item in StaffItem.objects.select_for_update(of=("self",)).filter(
+        application=application,
+        status=StaffItem.Status.OPEN,
+        reason_code=address_change.CONFLICT_ITEM,
+        dedupe_key__in=keys,
     ):
-        return
+        resolve_item(
+            item,
+            code=code,
+            actor_ref=ACTOR,
+            effects=effects,
+            actor_type=ApplicationEvent.ActorType.AGENT,
+        )
+
+
+def _stop(retention, state, reason: str, kind: str, decision: str) -> bool:
+    if (
+        not AddressRetention.objects.filter(
+            pk=retention.pk, state__in=(PENDING, AddressRetention.State.EXPIRED)
+        )
+        .exclude(state=state)
+        .update(state=state, conflict_reason=reason[:32], resolved_at=Now())
+    ):
+        return False
     application = retention.application
     open_item(
         address_change.CONFLICT_ITEM,
@@ -395,17 +517,59 @@ def conflict(retention, reason: str) -> None:
     )
     event(
         application,
-        "address_retention_conflict",
+        kind,
         {
             "retention": str(retention.public_id),
             "reason": reason,
             "recommendation": "keep the verified address; contact the applicant there before trusting another",
-            "decision_needed": "whether the other address belongs to the applicant",
+            "decision_needed": decision,
             "authority_version": authority.VERSION,
         },
         actor_type=ApplicationEvent.ActorType.AGENT,
         actor_ref=ACTOR,
     )
+    return True
+
+
+def conflict(retention, reason: str) -> None:
+    """Refused for good: no later run restarts it."""
+    _stop(
+        retention,
+        AddressRetention.State.CONFLICT,
+        reason,
+        "address_retention_conflict",
+        "whether the other address belongs to the applicant",
+    )
+
+
+def end_unproved(retention, reason: str) -> bool:
+    """Out of time or out of links, without approving anything. A person sees it; an explicit new run may restart."""
+    return _stop(
+        retention,
+        AddressRetention.State.EXPIRED,
+        reason,
+        "address_retention_expired",
+        "whether to ask both mailboxes again",
+    )
+
+
+def links_voided() -> None:
+    """A retention one of whose links can no longer be used (`proofs.invalidate_outstanding`) can never complete."""
+    from .proofs import VOID
+
+    for retention in (
+        AddressRetention.objects.filter(state=PENDING)
+        .select_related("application", "verified_request", "other_challenge")
+        .order_by("pk")
+    ):
+        if retention.application.events.filter(
+            kind=VOID,
+            data__send__in=[
+                str(retention.verified_request.send_ref),
+                str(retention.other_challenge.send_ref),
+            ],
+        ).exists():
+            end_unproved(retention, "links_voided")
 
 
 @transaction.atomic
@@ -414,8 +578,6 @@ def complete_if_ready(application) -> None:
     hold, bounce) leaves it pending for the sweep until it expires; a changed fact stops it."""
     from workflow import journal
     from workflow.models import PendingAction
-
-    from applications.identity import lock_recipient
 
     from . import proofs
     from .inbound import PROCESS_REPLY, admit_trusted_reply
@@ -448,8 +610,11 @@ def complete_if_ready(application) -> None:
         ).exists():
             return
     lock_recipient(retention.other_address)
-    if address_change.address_taken(application, retention.other_address):
-        conflict(retention, "address_in_use")
+    if problem := second_address_problem(application, retention.other_address):
+        conflict(
+            retention,
+            "address_in_use" if problem == "address_taken" else "address_is_member",
+        )
         return
     if (
         verified_address(application) != retention.verified_request.recipient
@@ -495,24 +660,13 @@ def complete_if_ready(application) -> None:
         state=AddressRetention.State.CONFIRMED, resolved_at=Now()
     )
     effects = {"retention": str(retention.public_id)}
-    # The expired change and its item are settled by this proof, and only those.
-    for change in _expired_changes(application):
-        AddressChange.objects.filter(pk=change.pk).update(
-            state=AddressChange.State.SUPERSEDED
-        )
-        for item in StaffItem.objects.select_for_update(of=("self",)).filter(
-            application=application,
-            status=StaffItem.Status.OPEN,
-            reason_code=address_change.CONFLICT_ITEM,
-            dedupe_key=f"address_change:{change.public_id}",
-        ):
-            resolve_item(
-                item,
-                code=RESOLUTION,
-                actor_ref=ACTOR,
-                effects=effects,
-                actor_type=ApplicationEvent.ActorType.AGENT,
-            )
+    # This address's expired change and its item are settled by this proof, and only those.
+    expired = _expired_changes(application).filter(
+        new_address__iexact=retention.other_address
+    )
+    keys = [f"address_change:{c.public_id}" for c in expired]
+    expired.update(state=AddressChange.State.SUPERSEDED)
+    _settle(application, keys, RESOLUTION, effects)
     for message in held:
         InboundMessage.objects.filter(pk=message.pk).update(
             trust_decision=association.PROVED
@@ -544,7 +698,7 @@ def complete_if_ready(application) -> None:
 
 
 def expire_due(limit: int = 100) -> int:
-    """From the verification sweep: retry a fully proved retention that was held, then stop the expired ones."""
+    """From the verification sweep: retry a fully proved retention that was held, then end the expired ones."""
     for row in (
         AddressRetention.objects.filter(
             state=PENDING,
@@ -564,18 +718,18 @@ def expire_due(limit: int = 100) -> int:
         .values_list("pk", "application_id")[:limit]
     ):
         with transaction.atomic():
-            application = Application.objects.select_for_update(of=("self",)).get(
-                pk=application_id
+            Application.objects.select_for_update(of=("self",)).get(pk=application_id)
+            retention = (
+                AddressRetention.objects.select_for_update(of=("self",))
+                .filter(pk=pk, state=PENDING)
+                .first()
             )
-            if AddressRetention.objects.filter(pk=pk, state=PENDING).update(
-                state=AddressRetention.State.EXPIRED, resolved_at=Now()
-            ):
-                event(
-                    application,
-                    "address_retention_expired",
-                    {"retention": str(AddressRetention.objects.get(pk=pk).public_id)},
-                    actor_type=ApplicationEvent.ActorType.AGENT,
-                    actor_ref=ACTOR,
-                )
-                n += 1
+            if retention is None:
+                continue
+            reason = (
+                "confirmed_but_held"
+                if retention.verified_confirmed_at and retention.other_confirmed_at
+                else "not_confirmed_in_time"
+            )
+            n += end_unproved(retention, reason)
     return n
