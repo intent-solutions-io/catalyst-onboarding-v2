@@ -358,6 +358,15 @@ TABLES = {
             " resolved_at application_id held_message_id verified_request_id new_address_challenge_id"
         ),
     ),
+    "correspondence_addressretention": Table(  # bbl.24.2
+        selector=APP,
+        subject={"other_address": S("mail_derivatives")},
+        other=(
+            "id public_id state conflict_reason created_at expires_at verified_confirmed_at other_confirmed_at approval_ref"
+            " resolved_at application_id held_message_id held_messages held_sha256 evidence verified_request_id"
+            " other_challenge_id"
+        ),
+    ),
     "correspondence_approvedmessagequestion": Table(
         other="id purpose approved_message_id question_id"
     ),
@@ -869,12 +878,12 @@ SUBJECT_SCOPE = """
     v_retained := v_retained || 'imported_identity_review'::text;
   END IF;
   SELECT ARRAY(SELECT DISTINCT lower(c.new_address) FROM public.correspondence_addresschange c
-         WHERE c.application_id = ANY(v_apps) AND c.state = 'confirmed' AND strpos(c.new_address,'@') > 0
+         WHERE c.application_id = ANY(v_apps) AND c.state = 'confirmed' AND strpos(c.new_address,'@') > 0/*retained:history*/
          ORDER BY 1) INTO v_history;
   IF EXISTS (SELECT 1 FROM public.applications_application a WHERE NOT (a.id = ANY(v_apps))
              AND (a.email_key = ANY(v_history) OR a.email_key = v_key))
      OR EXISTS (SELECT 1 FROM public.correspondence_addresschange c WHERE NOT (c.application_id = ANY(v_apps))
-             AND c.state = 'confirmed' AND (lower(c.new_address) = ANY(v_history) OR lower(c.new_address) = v_key)) THEN
+             AND c.state = 'confirmed' AND (lower(c.new_address) = ANY(v_history) OR lower(c.new_address) = v_key))/*retained:other_case*/ THEN
     RAISE EXCEPTION 'erasure: identity also appears on another case' USING ERRCODE = 'CE009';
   END IF;
   SELECT ARRAY(
@@ -892,7 +901,7 @@ SUBJECT_SCOPE = """
           WHERE NOT EXISTS (SELECT 1 FROM public.applications_applicationevent e WHERE e.application_id = c.application_id
             AND e.actor_type = 'applicant' AND e.kind = 'mail_action_proof_confirmed'
             AND e.data->>'subject' = c.public_id::text AND e.data->>'purpose' = side.purpose
-            AND e.data->>'send' = side.send_ref::text))
+            AND e.data->>'send' = side.send_ref::text))/*retained:identities*/
       ORDER BY 1) INTO v_identities;
   SELECT ARRAY(SELECT m.public_id FROM public.correspondence_inboundmessage m
     WHERE m.application_id IS NULL AND (m.from_normalized = v_key OR m.from_normalized = ANY(v_history))
@@ -934,6 +943,39 @@ SUBJECT_SCOPE = """
     v_retained := v_retained || 'historical_identity_review'::text;
   END IF;
 """
+
+# bbl.24.2: a second address proved by a confirmed retention is the person's as a confirmed change's is. The markers
+# vanish while the schema has no retention table, so a rolled-back schema gets the preceding function text exactly.
+RETAINED_SCOPE = {
+    "/*retained:history*/": """
+         UNION SELECT lower(r.other_address) FROM public.correspondence_addressretention r
+         WHERE r.application_id = ANY(v_apps) AND r.state = 'confirmed' AND strpos(r.other_address,'@') > 0""",
+    "/*retained:other_case*/": """
+     OR EXISTS (SELECT 1 FROM public.correspondence_addressretention r WHERE NOT (r.application_id = ANY(v_apps))
+             AND r.state = 'confirmed' AND (lower(r.other_address) = ANY(v_history) OR lower(r.other_address) = v_key))""",
+    "/*retained:identities*/": """
+    UNION
+    SELECT lower(r.other_address) FROM public.correspondence_addressretention r
+      JOIN public.correspondence_approvedmessage o ON o.id = r.verified_request_id AND o.application_id = r.application_id
+      JOIN public.correspondence_approvedmessage n ON n.id = r.other_challenge_id AND n.application_id = r.application_id
+      WHERE r.application_id = ANY(v_apps) AND r.state = 'confirmed' AND lower(n.recipient) = lower(r.other_address)
+        AND strpos(r.other_address,'@') > 0
+        AND NOT EXISTS (SELECT 1 FROM (VALUES ('retain_original',o.send_ref),('retain_other',n.send_ref)) AS side(purpose,send_ref)
+          WHERE NOT EXISTS (SELECT 1 FROM public.applications_applicationevent e WHERE e.application_id = r.application_id
+            AND e.actor_type = 'applicant' AND e.kind = 'mail_action_proof_confirmed'
+            AND e.data->>'subject' = r.public_id::text AND e.data->>'purpose' = side.purpose
+            AND e.data->>'send' = side.send_ref::text))""",
+}
+
+
+def subject_scope(existing: dict) -> str:
+    text = SUBJECT_SCOPE
+    for marker, clause in RETAINED_SCOPE.items():
+        text = text.replace(
+            marker, clause if "correspondence_addressretention" in existing else ""
+        )
+    return text
+
 
 CASE_HOLDS = """
   IF EXISTS (SELECT 1 FROM public.workflow_automationpause h WHERE h.subject_type = 'application'
@@ -1078,7 +1120,7 @@ def erase_sql(retention_literal: str, existing: dict, replay: bool = False) -> s
   v_unlinked text[];
   v_linked uuid[];
 """
-        scope_gate = SUBJECT_SCOPE + CASE_HOLDS
+        scope_gate = subject_scope(existing) + CASE_HOLDS
         scope_result = """, 'mail_addresses', pg_catalog.to_jsonb(v_identities),
           'address_history', pg_catalog.to_jsonb(v_history), 'unattributed_mail', pg_catalog.to_jsonb(v_orphans),
           'unlinked_records', pg_catalog.to_jsonb(v_unlinked), 'linked_mail', pg_catalog.to_jsonb(v_linked)"""

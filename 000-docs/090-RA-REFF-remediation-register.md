@@ -88,6 +88,8 @@ Allowed status values are Not started, Authorized, In progress, Blocked, Awaitin
 
 ## Operational recovery integration
 
+[Report 163](000-aars/163-AA-AACR-applicant-recovery-window-and-missing-operations.md) records the retained-address command, the admission and duplicate-delivery corrections, and what still waits on a release and a signed-in person under catalyst-v2-bbl.24.
+
 [Report 162](000-aars/162-AA-AACR-reply-continuation-qualification-and-release-readiness.md) records the guarded integration, production pack incompatibility and qualification gates under catalyst-v2-bbl.24.
 
 [Report 161](000-aars/161-AA-AACR-autonomous-onboarding-operational-acceptance-and-applicant-backlog-recovery.md) records the ordinary path and the advisory clarification stop for `catalyst-v2-bbl.24`. All 24 company dependencies remain open.

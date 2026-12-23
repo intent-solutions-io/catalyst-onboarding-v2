@@ -24,7 +24,12 @@ from applications.models import Application, MemberAgreementOnFile, Stage
 from config import guards, runtime
 from config.backup import RESTORE_HOLD
 from assessments import coordinator
-from correspondence.models import AddressChange, ApprovedMessage, OutboundMessage
+from correspondence.models import (
+    AddressChange,
+    AddressRetention,
+    ApprovedMessage,
+    OutboundMessage,
+)
 from correspondence.outbound import SEND_STAFF
 from provisioning import core
 from provisioning.credentials import recipient_problem
@@ -391,8 +396,13 @@ def native(request):
                     .exists()
                 )
                 sources.require(
-                    not AddressChange.objects.filter(
-                        Q(application=app) | Q(new_address__iexact=app.email_key)
+                    not AddressChange.unsettled()
+                    .filter(Q(application=app) | Q(new_address__iexact=app.email_key))
+                    .exists()
+                )
+                sources.require(
+                    not AddressRetention.objects.filter(
+                        application=app, state="pending"
                     ).exists()
                 )
                 sources.require(

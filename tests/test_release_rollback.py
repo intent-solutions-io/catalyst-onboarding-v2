@@ -390,7 +390,8 @@ def test_9kg111_a_mail_erasure_scope_refuses_correspondence_0031s_own_reverse_an
         assert "function:catalyst_mail_scope_retire()" in now
     finally:
         # Put erasure 0010 and 0011 back as applied (their schema was never touched), then everything else.
-        migrate(database, "--fake", "erasure")
+        # Not past 0011: erasure 0012 depends on correspondence 0033, whose table this rehearsal really removed.
+        migrate(database, "--fake", "erasure", "0011")
         restore_head(database)
     assert not differences(head, catalog(owner))
     assert scope_rows(owner) == 1

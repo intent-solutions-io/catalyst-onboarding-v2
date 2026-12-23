@@ -151,6 +151,9 @@ RESOLUTIONS = {
     # bbl.22: the applicant was told a step was passed to the owner. Only a person records that it is done (the step
     # happens outside Catalyst and Bob cannot verify it); `resolve_item` refuses an agent actor for this reason too.
     "owner_action_promised": {"owner_action_recorded": "resolve_exception"},
+    # bbl.24.5: one email delivered twice arrives as two sets of bytes. `same_message` settles the second copy once
+    # `earlier_copy` finds its twin. It is never only acknowledged: that closed the item and left the copy holding the case.
+    "message_id_conflict": {"same_message": "resolve_exception"},
 }
 # 9kg.100: how the owner-run re-check (`correspondence_retrust`) resolves a `reply_unverified` item whose reply passes
 # the trust rule now in force. A system resolution like `confirmed`: deliberately not in RESOLUTIONS, so no staff
@@ -167,7 +170,6 @@ AGREEMENT_SCREEN_ITEMS = {
 }  # duplicate envelopes: no screen action yet (9kg.53)
 ACKNOWLEDGE_ONLY = {
     "processing_error",
-    "message_id_conflict",
     "mailbox_uidvalidity_changed",
     "collector_stale",
     "filed_copy_failed",
@@ -247,6 +249,7 @@ RESOLUTION_LABELS = {
     "mark_spoof": "Mark the message as spoofed",
     "acknowledge": "Acknowledge as seen",
     "owner_action_recorded": "Record that the owner's action is done",
+    "same_message": "Settle as a second delivery of the same email",
 }
 
 
@@ -380,7 +383,8 @@ def eligible(message) -> bool:
     return (
         message.identity_state == "established"
         and message.classification == "human"
-        and message.trust_decision in ("trusted", "staff_associated")
+        and message.trust_decision
+        in ("trusted", "staff_associated", association.PROVED)
         and message.status == InboundMessage.Status.AWAITING_PROCESSING
         and bool(message.derived_text.strip())
         and not message.truncated
@@ -1300,6 +1304,7 @@ def _decidable(message) -> None:
     if message.classification != "human" or message.trust_decision not in (
         "trusted",
         "staff_associated",
+        association.PROVED,
     ):
         raise Refused("only_a_trusted_or_associated_reply_is_decided_by_staff")
 
@@ -1664,6 +1669,59 @@ def review_digest(item, public_ids, disposition, user):
     return open_item(*UNMATCHED_DIGEST)
 
 
+# bbl.24.5: every stored part of a message that a person reads or that says who wrote it.
+MESSAGE_CONTENT = (
+    "from_address",
+    "from_normalized",
+    "in_reply_to",
+    "references",
+    "date_header",
+    "derived_text",
+    "derived_text_sha256",
+    "derivation_version",
+    "redaction_version",
+    "redactions",
+    "attachments",
+    "auto_markers",
+    "auth_evidence",
+)
+
+
+def _complete(message) -> bool:
+    return bool(
+        message.message_id_header
+        and message.from_address  # empty when the headers name several senders
+        and message.original_sha256
+        and message.derived_text_sha256
+        and message.identity_state == "established"
+        and not message.truncated
+        and not message.omitted_parts
+    )
+
+
+def earlier_copy(message):
+    """The earlier message this conflicting copy repeats, or None. Both must be stored whole and every part in
+    `MESSAGE_CONTENT` must be equal, so a difference or a missing part leaves the copy held."""
+    if (
+        message is None
+        or message.status != Inbound.EXCEPTION
+        or message.exception_reason != "message_id_conflict"
+        or not _complete(message)
+    ):
+        return None
+    for earlier in InboundMessage.objects.filter(
+        mailbox_ref=message.mailbox_ref,
+        message_id_header=message.message_id_header,
+        pk__lt=message.pk,
+    ).order_by("pk"):
+        if _complete(earlier) and all(
+            getattr(earlier, field) == getattr(message, field)
+            for field in MESSAGE_CONTENT
+        ):
+            return earlier
+    return None
+
+
 def resolve_exception(
     item_id: int,
     code: str,
@@ -1706,6 +1764,24 @@ def resolve_exception(
             if len(clean_note(note)) < HARD_BOUNCE_REASON_MIN:
                 raise Refused("reason_needed")
             note = clean_note(note)
+        elif code == "same_message":
+            # The subject and an unused alternative part are not stored, so the note says how the originals compared.
+            if len(clean_note(note)) < HARD_BOUNCE_REASON_MIN:
+                raise Refused("reason_needed")
+            note = clean_note(note)
+            earlier = earlier_copy(message)
+            if earlier is None:
+                raise Refused("not_the_same_message")
+            # The earlier message keeps its own state and its own item: only the second copy is settled.
+            InboundMessage.objects.filter(pk=message.pk).update(
+                status=Inbound.PROCESSED, processed_at=Now()
+            )
+            effects.update(
+                message=str(message.public_id),
+                same_as=str(earlier.public_id),
+                originals=[earlier.original_sha256, message.original_sha256],
+                text=message.derived_text_sha256,
+            )
         elif code == "address_usable_again":
             if len(clean_note(note)) < HARD_BOUNCE_REASON_MIN:
                 raise Refused("reason_needed")

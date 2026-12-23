@@ -87,6 +87,13 @@ REGISTRY = {
             ("recipient_change",),
         ),
     },
+    "correspondence.address_retention:complete_if_ready": {
+        "journal": Site(
+            JOURNALED_BEFORE,
+            "A durable opaque retention intent blocks a restore that lost the two-mailbox proof.",
+            ("recipient_retention",),
+        ),
+    },
     # Staff accounts (accounts.journal_hooks): a deactivation or a group removal is prepared before its commit.
     "accounts.journal_hooks:_remember_active": {
         "journal": Site(

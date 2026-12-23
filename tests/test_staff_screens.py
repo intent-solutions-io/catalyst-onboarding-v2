@@ -5,15 +5,22 @@ Synthetic only."""
 from pathlib import Path
 
 import pytest
+from django.core.exceptions import PermissionDenied
 from django.test import Client
 from django.urls import reverse
 
-from correspondence import staff_actions
-from correspondence.models import InboundMessage, Question, StaffItem
+from correspondence import processing, staff_actions
+from correspondence.models import (
+    InboundMessage,
+    Question,
+    StaffItem,
+    StaffItemResolution,
+)
 from tests import support
 from tests.test_inbound import collect, mailbox, reply, sent_question, tls  # noqa: F401  (fixtures and helpers)
 from tests.test_outbound import ask, p2, ready, run_worker, staff  # noqa: F401
-from workflow.models import AutomationPause
+from workflow.models import AutomationPause, PendingAction
+from workflow.onboarding_continuation import _held as continuation_held
 
 HOSTILE = (
     '<script>alert(1)</script> "><img src=x onerror=alert(2)> ‮evil⁦ zero​width ؜ done'
@@ -727,6 +734,63 @@ def test_9kg_67_every_resolution_and_decision_button_shows_a_plain_label_and_sub
     assert (
         shown == raw
     )  # every code was offered on some page, so every label was rendered and checked
+
+
+def test_bbl24_a_second_delivery_of_one_email_is_settled_on_its_page_and_stops_holding_the_case(
+    mailbox, runtime_agent
+):
+    """bbl.24.5: the provider delivered one email twice, so the route headers differ. Dismissing the first copy left the
+    second holding the case for good; a person who compared the originals settles it here, and nothing else changes."""
+    _, message = sent_question(mailbox)
+    raw = reply(message, in_reply_to=False, message_id="fixed-id")
+    mailbox.imap.deliver(raw)
+    mailbox.imap.deliver(b"Received: from synthetic.example.test\r\n" + raw)
+    collect()
+    first, copy = InboundMessage.objects.order_by("id")
+    assert (first.exception_reason, copy.exception_reason) == (
+        "unmatched_known_applicant",
+        "message_id_conflict",
+    )
+    operator = client(mailbox.operator)
+    known = StaffItem.objects.get(reason_code="unmatched_known_applicant")
+    operator.post(url("resolve", known.public_id), {"code": "dismiss"})
+    item = StaffItem.objects.get(reason_code="message_id_conflict")
+    assert continuation_held(mailbox.app)  # by the copy alone
+    page = operator.get(url("item", item.public_id)).content.decode()
+    assert url("reply", first.public_id) in page
+    assert "Settle as a second delivery of the same email" in page
+    assert processing.RESOLUTION_LABELS["acknowledge"] not in page
+    form = {"code": "same_message", "note": "Compared: only the route differs."}
+    # A person records it with a reason: Bob's account and a short note are refused.
+    with pytest.raises(PermissionDenied):
+        processing.resolve_exception(
+            item.pk, form["code"], runtime_agent, note=form["note"]
+        )
+    operator.post(url("resolve", item.public_id), {**form, "note": "same"})
+    item.refresh_from_db()
+    assert item.status == "open" and continuation_held(mailbox.app)
+    actions = PendingAction.objects.count()
+    for _ in range(2):  # a second press changes nothing
+        operator.post(url("resolve", item.public_id), form)
+    first.refresh_from_db()
+    copy.refresh_from_db()
+    assert (first.status, copy.status) == ("processed", "processed")
+    assert copy.application_id is None and copy.processed_at is not None
+    resolution = StaffItemResolution.objects.get(item=item)
+    assert (resolution.resolution_code, resolution.resolved_by, resolution.note) == (
+        "same_message",
+        f"user:{mailbox.operator.pk}",
+        form["note"],
+    )
+    assert resolution.effects == {
+        "reason": "message_id_conflict",
+        "message": str(copy.public_id),
+        "same_as": str(first.public_id),
+        "originals": [first.original_sha256, copy.original_sha256],
+        "text": first.derived_text_sha256,
+    }
+    assert not continuation_held(mailbox.app)
+    assert PendingAction.objects.count() == actions  # nothing was queued or sent
 
 
 def test_clarification_review_acknowledges_current_evidence_once_and_records_outcomes(

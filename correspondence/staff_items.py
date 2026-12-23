@@ -367,7 +367,7 @@ def unowned_human_replies(application=None, *, open_cases_only: bool = False):
     messages = InboundMessage.objects.filter(
         status=InboundMessage.Status.AWAITING_PROCESSING,
         classification="human",
-        trust_decision__in=("trusted", "staff_associated"),
+        trust_decision__in=("trusted", "staff_associated", "proved_both_mailboxes"),
         application__isnull=False,
     )
     if application is not None:
@@ -429,7 +429,7 @@ def person_owed(application) -> tuple[str, str]:
                 InboundMessage.Status.AWAITING_PROCESSING,
             ),
             classification="human",
-            trust_decision__in=("trusted", "staff_associated"),
+            trust_decision__in=("trusted", "staff_associated", "proved_both_mailboxes"),
         )
         .order_by("pk")
         .first()

@@ -39,6 +39,9 @@ CONSUME = "owner_admission_executed"
 SALT = "assessments.owner-admission.review.v1"
 MAX_AGE = 900
 ACTOR = authority.actor_ref(KIND)
+# The live assessment version cannot reread confirmed answers, so it refuses the rerun without a model request.
+CANNOT_REREAD = "answer_provenance_pack_required"
+UNSENT = approval.APPROVAL_REFUSALS | {"model_not_authorized", CANNOT_REREAD}
 FIELDS = {
     "action",
     "case",
@@ -58,6 +61,14 @@ FIELDS = {
 
 class Waiting(Exception):
     """The exact native reassessment authorized in the captured instruction is pending."""
+
+
+def _rerun_items(run_ref):
+    """The item the bound rerun opened itself: a consequence of this instruction, never a new concern."""
+    return Q(
+        dedupe_key=f"run:{run_ref}",
+        reason_code__in=("assessment_suspended", "assessment_input_changed"),
+    )
 
 
 def _signer_grants(user):
@@ -109,9 +120,7 @@ def _inputs(message, proposal, *, run_ref=""):
         reason_code="reply_needs_review", dedupe_key=f"inbound:{message.public_id}"
     )
     if run_ref:
-        blockers = blockers.exclude(
-            reason_code="assessment_suspended", dedupe_key=f"run:{run_ref}"
-        )
+        blockers = blockers.exclude(_rerun_items(run_ref))
     if (
         not app.contact_verified_at
         or email_key(app.email) != app.email_key
@@ -125,6 +134,7 @@ def _inputs(message, proposal, *, run_ref=""):
         or app.qualification_decisions.exists()
         or app.withdrawals.filter(state__in=("pending", "sent", "uncertain")).exists()
         or app.address_changes.filter(state__in=("pending", "conflict")).exists()
+        or app.address_retentions.filter(state="pending").exists()
         or app.inbound_messages.filter(classification="human")
         .exclude(pk=message.pk)
         .exclude(status="processed")
@@ -249,9 +259,7 @@ def _post_snapshot(message, state, run_ref):
         raise Refused("clarification_evidence_changed")
     items = app.staff_items.filter(status="open")
     if run_ref:
-        items = items.exclude(
-            dedupe_key=f"run:{run_ref}", reason_code="assessment_suspended"
-        )
+        items = items.exclude(_rerun_items(run_ref))
     return digest(
         [
             _identity(message),
@@ -435,28 +443,31 @@ def _eligible(execution):
     run_ref = receipt.data["run"]
     if _post_snapshot(message, state, run_ref) != receipt.data["post"]:
         raise Refused("admission_evidence_changed")
+    human_only = {
+        "advice_suspended",
+        "model_approval_unavailable",
+        "returned_without_reassessment",
+    }
     if run_ref:
         run = app.assessment_runs.get(public_id=run_ref)
         if run.status in ("queued", "reserved"):
             raise Waiting
         if (
             run.status != "refused"
-            or run.error_code
-            not in approval.APPROVAL_REFUSALS | {"model_not_authorized"}
+            or run.error_code not in UNSENT
             or run.requests_used != 0
             or run.snapshot_sha256 != state["snapshot"]
             or run.trigger != "answers_confirmed"
         ):
             raise Refused("new_assessment_requires_review")
+        if run.error_code == CANNOT_REREAD:
+            # Only this refusal: any other failed run needs a new review.
+            human_only.add("run_failed")
     if state["run"] is not None:
         if run_ref or str(state["run"].public_id) != receipt.data["reviewed_run"]:
             raise Refused("new_assessment_requires_review")
         return state["digest"], ""
-    if state["human_only_code"] not in (
-        "advice_suspended",
-        "model_approval_unavailable",
-        "returned_without_reassessment",
-    ):
+    if state["human_only_code"] not in human_only:
         raise Refused("human_only_admission_unavailable")
     return state["digest"], proposal["human_only_reason"]
 
@@ -495,6 +506,10 @@ class ExecuteRecordedAdmission:
 
     def record(self, claim, kind, data):
         app = Application.objects.get(public_ref=claim.subject_id)
+        if app.qualification_decisions.filter(
+            outcome__in=("admit", "decline")
+        ).exists():
+            return  # a person decided on the ordinary form first: nothing is left to review, and no screen closes this
         open_item(
             "approved_admission_needs_review",
             f"approved-admission:{claim.id}",

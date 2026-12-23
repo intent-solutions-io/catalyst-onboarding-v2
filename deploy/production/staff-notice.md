@@ -18,6 +18,8 @@ Use the release overlay `owner-proposals.compose.yaml` with the protected operat
 
 Give the named reviewer the private staff URL `/staff/p2/replies/<reply-uuid>/approved-admission/`. The reviewer uses ordinary staff MFA, reads the prepared instruction and confirms once. The original email supplies evidence. Only the authenticated scoped capture authorizes the worker to consume it. The resulting case records distinguish the human instruction, runtime execution, unique NDA obligation, provider dispatch and signature. If execution is held, inspect that original action and its reason before attempting any recovery.
 
+The assessment version in use may refuse to reread confirmed answers (`answer_provenance_pack_required`), which sends no model request. The captured decision then stands on the reviewer's recorded human-only reason, and the refused run's staff item is settled by it. Any other end of that rerun holds the decision for a new review. The page serves only a reply to the original question with every open answer satisfied. A reply to a reminder, a partial answer and an admission without a pending reply use the ordinary reply and decision forms.
+
 ## Onboarding routing check
 
 Follow 039 §4. Check the published individual contact, worker sender, Reply-To, actual inbox collection

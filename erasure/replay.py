@@ -281,7 +281,9 @@ def replay(conn, expected_head: str, rows=None, *, recovery_addresses=None) -> d
     counts = {"erased": 0, "already": 0, "absent": 0}
     matched = 0
     changed_recipients = {
-        e.key.removeprefix("case:") for e in entries if e.kind == "recipient_change"
+        e.key.removeprefix("case:")
+        for e in entries
+        if e.kind in ("recipient_change", "recipient_retention")
     }
     for ref, subject in sorted(subjects.items(), key=lambda item: item[1].intent.seq):
         intent = subject.intent.data

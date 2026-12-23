@@ -14,7 +14,7 @@ from django.views.decorators.http import require_http_methods
 
 from applications.models import Application
 from workflow.models import AutomationPause
-from . import address_change
+from . import address_change, address_retention
 from .messages import verified_address
 from .models import (
     ApprovedMessage,
@@ -150,7 +150,7 @@ def active(message, record, *, allow_expired=False):
             ).exists()
         )
         or paused(app)
-        or address_change.identity_held(app)
+        or address_change.send_identity_held(message, app)
         or hard_bounce_open(app)
     ):
         return False
@@ -176,6 +176,7 @@ def active(message, record, *, allow_expired=False):
     return record.data["purpose"] in (
         "old_address",
         "new_address",
+        *address_retention.PURPOSES,
     ) and address_change.send_allowed(message, app)
 
 
@@ -195,6 +196,8 @@ def wire_body(message, body):
 def _act(message, record):
     app = message.application
     purpose = record.data["purpose"]
+    if purpose in address_retention.PURPOSES:
+        return address_retention.confirm(app, message, record)
     if purpose in ("old_address", "new_address"):
         change = AddressChange.objects.select_for_update().get(
             application=app, public_id=record.data["subject"], state="pending"
@@ -291,6 +294,11 @@ def confirm(request, token):
                     .filter(inbound_message=reading.message, state="pending")
                     .order_by("question_id")
                 ]
+            elif context["purpose"] in address_retention.PURPOSES:
+                retention = address_retention.owning(message)
+                context["other"] = retention.other_address
+                context["original"] = retention.verified_request.recipient
+                context["covered"] = address_retention.covered(retention)
             else:
                 change = AddressChange.objects.get(
                     application=app, public_id=record.data["subject"]
@@ -362,19 +370,53 @@ def invalidate_outstanding(cause):
             kind__in=[ACCEPT, VOID], data__send=req.data["send"]
         ).exists():
             event(req.application, VOID, {"send": req.data["send"], "reason": cause})
+    address_retention.links_voided()
+
+
+def _both_accepted(application, subject, sides) -> bool:
+    return all(
+        application.events.filter(
+            kind=ACCEPT,
+            actor_type="applicant",
+            data__subject=str(subject),
+            data__purpose=purpose,
+            data__send=str(sent.send_ref),
+        ).exists()
+        for purpose, sent in sides
+    )
 
 
 def missing_recipient_proofs(entries):
     """Only opaque intent identifiers survive outside the backup. An intent alone never changes an address."""
-    from .models import AddressChange
+    from .models import AddressChange, AddressRetention
 
     for entry in entries:
-        if entry.kind != "recipient_change":
+        if entry.kind not in ("recipient_change", "recipient_retention"):
             continue
         ref = entry.key.removeprefix("case:")
         from config.post_restore import erased
 
         if Application.objects.filter(erased(), public_ref=ref).exists():
+            continue
+        if entry.kind == "recipient_retention":
+            retention = (
+                AddressRetention.objects.filter(
+                    application__public_ref=ref,
+                    public_id=entry.data["retention"],
+                    state="confirmed",
+                )
+                .select_related("application")
+                .first()
+            )
+            if not retention or not _both_accepted(
+                retention.application,
+                retention.public_id,
+                (
+                    (address_retention.ORIGINAL, retention.verified_request),
+                    (address_retention.OTHER, retention.other_challenge),
+                ),
+            ):
+                return True
             continue
         change = (
             AddressChange.objects.filter(
@@ -385,18 +427,13 @@ def missing_recipient_proofs(entries):
             .select_related("application")
             .first()
         )
-        if not change or not all(
-            change.application.events.filter(
-                kind=ACCEPT,
-                actor_type="applicant",
-                data__subject=str(change.public_id),
-                data__purpose=purpose,
-                data__send=str(sent.send_ref),
-            ).exists()
-            for purpose, sent in (
+        if not change or not _both_accepted(
+            change.application,
+            change.public_id,
+            (
                 ("old_address", change.verified_request),
                 ("new_address", change.new_address_challenge),
-            )
+            ),
         ):
             return True
     return False

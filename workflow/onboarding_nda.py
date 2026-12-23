@@ -25,6 +25,7 @@ from applications.models import Application, MemberAgreementOnFile, Stage
 from config.backup import RESTORE_HOLD
 from correspondence.models import (
     AddressChange,
+    AddressRetention,
     InboundMessage,
     OutboundMessage,
 )
@@ -57,9 +58,10 @@ def protected(app):
             state__in=("pending", "sent", "used", "uncertain")
         ).exists()
         or holding_items(app).exists()
-        or AddressChange.objects.filter(
-            Q(application=app) | Q(new_address__iexact=app.email_key)
-        ).exists()
+        or AddressChange.unsettled()
+        .filter(Q(application=app) | Q(new_address__iexact=app.email_key))
+        .exists()
+        or AddressRetention.objects.filter(application=app, state="pending").exists()
         or AutomationPause.objects.filter(
             Q(subject_type="application", subject_id=app.public_ref)
             | Q(subject_type=RESTORE_HOLD[0], subject_id=RESTORE_HOLD[1])

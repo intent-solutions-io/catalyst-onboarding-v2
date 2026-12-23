@@ -1110,6 +1110,7 @@ STAFF_WEB_WRITERS = {
     "accounts.journal_hooks",
     "assessments.interpret",
     "correspondence.address_change",
+    "correspondence.address_retention",
     "correspondence.staff_actions",
     "correspondence.staff_items",
     "provisioning.community",

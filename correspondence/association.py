@@ -32,6 +32,8 @@ TRUSTED = "trusted"
 AUTH_FAILED = "auth_failed"
 UNVERIFIED = "unverified"
 SENDER_MISMATCH = "sender_mismatch"
+# bbl.24.2: sent from another address, then both mailboxes proved (address_retention). Read like `staff_associated`.
+PROVED = "proved_both_mailboxes"
 # CATALYST_REPLY_TRUST: which C3 table is in force. Any other value behaves as the stricter one.
 SENDER_AND_THREAD = "sender_and_thread"
 PROVIDER_DMARC = "provider_dmarc"

@@ -12,7 +12,7 @@ from workflow.models import AutomationPause
 from workflow.onboarding_receipts import digest
 
 from . import processing
-from .association import from_matches
+from .association import PROVED, from_matches
 from .common import Refused, actor_ref, require
 from .models import (
     ApprovedMessage,
@@ -176,6 +176,8 @@ def scoped_item(message):
         or message.approved_message.kind != ApprovedMessage.Kind.QUESTION
     ):
         return None
+    if message.trust_decision == PROVED:
+        return None  # admitted on the applicant's own two-mailbox proof; a person confirms it on the ordinary form
     if (
         message.trust_decision == "staff_associated"
         and message.application.events.filter(

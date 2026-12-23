@@ -20,7 +20,7 @@ application role; no role may delete these rows.
 import uuid
 
 from django.db import models
-from django.db.models import F, Q
+from django.db.models import Exists, F, OuterRef, Q
 from django.db.models.functions import Now
 
 # Variable names that carry a link or token. A template using any of them is secret-bearing (016 3.1):
@@ -925,6 +925,8 @@ class AddressChange(models.Model):
         PENDING = "pending"
         CONFIRMED = "confirmed"
         CONFLICT = "conflict"  # denied, expired or contradictory: a Tier 3 `identity_conflict` item is open
+        # bbl.24.2: replaced by an `AddressRetention` (the applicant keeps the verified address). Its links are dead.
+        SUPERSEDED = "superseded"
 
     public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     application = models.ForeignKey(
@@ -952,6 +954,24 @@ class AddressChange(models.Model):
     new_confirmed_at = models.DateTimeField(null=True, blank=True)
     resolved_at = models.DateTimeField(null=True, blank=True)
 
+    @classmethod
+    def unsettled(cls):
+        """Every change that still says something about its case: all of them, except a superseded one whose case then
+        completed a two-mailbox retention for that same proposed address (bbl.24.2). A superseded change whose
+        retention is pending, refused or expired still counts, as before."""
+        return cls.objects.exclude(
+            Q(state=cls.State.SUPERSEDED)
+            & Q(
+                Exists(
+                    AddressRetention.objects.filter(
+                        state="confirmed",
+                        application_id=OuterRef("application_id"),
+                        other_address__iexact=OuterRef("new_address"),
+                    )
+                )
+            )
+        )
+
     class Meta:
         constraints = [
             models.UniqueConstraint(
@@ -960,7 +980,9 @@ class AddressChange(models.Model):
                 name="address_change_one_pending_per_application",
             ),
             models.CheckConstraint(
-                condition=Q(state__in=["pending", "confirmed", "conflict"]),
+                condition=Q(
+                    state__in=["pending", "confirmed", "conflict", "superseded"]
+                ),
                 name="address_change_state_valid",
             ),
             models.CheckConstraint(
@@ -969,6 +991,75 @@ class AddressChange(models.Model):
                     verified_confirmed_at__isnull=False, new_confirmed_at__isnull=False
                 ),
                 name="address_change_confirmed_needs_both_sides",
+            ),
+        ]
+
+
+class AddressRetention(models.Model):
+    """bbl.24.2: the applicant answered from a second address and keeps the verified one. Both mailboxes are proved,
+    then the held reply or replies count as the applicant's (`correspondence.address_retention`). This is never an
+    address change: no recipient, email key or contact record moves. `other_address` is personal data."""
+
+    class State(models.TextChoices):
+        PENDING = "pending"
+        CONFIRMED = "confirmed"
+        CONFLICT = "conflict"
+        EXPIRED = "expired"
+
+    public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    application = models.ForeignKey(
+        "applications.Application",
+        on_delete=models.PROTECT,
+        related_name="address_retentions",
+    )
+    approval_ref = models.CharField(
+        max_length=64
+    )  # the owner's go; a restart needs a new one
+    held_message = models.ForeignKey(
+        InboundMessage, on_delete=models.PROTECT, related_name="address_retentions"
+    )
+    held_messages = models.JSONField()  # public ids, `held_message` included
+    held_sha256 = models.CharField(max_length=64)  # over those ids and their text
+    evidence = models.JSONField()  # the submission version and recipient generation
+    verified_request = models.ForeignKey(
+        ApprovedMessage, on_delete=models.PROTECT, related_name="+"
+    )
+    other_challenge = models.ForeignKey(
+        ApprovedMessage, on_delete=models.PROTECT, related_name="+"
+    )
+    other_address = models.CharField(max_length=254)
+    state = models.CharField(
+        max_length=16, choices=State.choices, default=State.PENDING
+    )
+    conflict_reason = models.CharField(max_length=32, blank=True, default="")
+    created_at = models.DateTimeField(db_default=Now())
+    expires_at = models.DateTimeField()
+    verified_confirmed_at = models.DateTimeField(null=True, blank=True)
+    other_confirmed_at = models.DateTimeField(null=True, blank=True)
+    resolved_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["application"],
+                condition=Q(state="pending"),
+                name="address_retention_one_pending_per_application",
+            ),
+            models.UniqueConstraint(
+                fields=["application", "approval_ref"],
+                name="address_retention_one_per_approval",
+            ),
+            models.CheckConstraint(
+                condition=Q(state__in=["pending", "confirmed", "conflict", "expired"]),
+                name="address_retention_state_valid",
+            ),
+            models.CheckConstraint(
+                condition=~Q(state="confirmed")
+                | Q(
+                    verified_confirmed_at__isnull=False,
+                    other_confirmed_at__isnull=False,
+                ),
+                name="address_retention_confirmed_needs_both_sides",
             ),
         ]
 

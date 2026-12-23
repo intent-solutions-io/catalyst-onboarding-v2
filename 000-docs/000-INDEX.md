@@ -134,6 +134,7 @@ Every document in this directory is **preliminary and subject to review** until 
 | [158-AA-AACR-approved-admissions-and-applicant-progression.md](000-aars/158-AA-AACR-approved-admissions-and-applicant-progression.md) | December 22 admission capture, individual signing, applicant progression and remaining recovery actions | Candidate, incident open |
 | [159-AA-AACR-private-staff-browser-access.md](000-aars/159-AA-AACR-private-staff-browser-access.md) | Private staff browser enrollment, recovery and mobile verification | Merged, commissioning pending |
 | [160-AA-AACR-staff-assistance-and-mail-verification.md](000-aars/160-AA-AACR-staff-assistance-and-mail-verification.md) | Onboarding routing and staff assistance | Partial verification |
+| [163-AA-AACR-applicant-recovery-window-and-missing-operations.md](000-aars/163-AA-AACR-applicant-recovery-window-and-missing-operations.md) | Applicant recovery window, four software gaps closed and the access determination | Candidate, incident open |
 | [162-AA-AACR-reply-continuation-qualification-and-release-readiness.md](000-aars/162-AA-AACR-reply-continuation-qualification-and-release-readiness.md) | Reply continuation qualification | Guarded integration complete, promotion withheld |
 | [161-AA-AACR-autonomous-onboarding-operational-acceptance-and-applicant-backlog-recovery.md](000-aars/161-AA-AACR-autonomous-onboarding-operational-acceptance-and-applicant-backlog-recovery.md) | Autonomous onboarding and applicant recovery | Ordinary path demonstrated, incident open |
 

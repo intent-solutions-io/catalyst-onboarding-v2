@@ -21,7 +21,7 @@ from django.db.models.functions import Lower
 
 from applications.identity import email_key, lock_recipient
 from applications.models import Application, Invitation, MemberAgreementOnFile, Stage
-from correspondence.models import AddressChange, ApprovedMessage
+from correspondence.models import AddressChange, AddressRetention, ApprovedMessage
 from config import guards
 from firstgen.models import ImportedCase, ImportedRecord
 from provisioning.models import CredentialSetup, ProvisioningRequest
@@ -525,11 +525,20 @@ def _v2_records_disposition(application, effect, scope, aliases, *, service_repl
         .annotate(normalized=Lower("new_address"))
         .filter(normalized__in=aliases)
         .exists()
+        or AddressRetention.objects.exclude(application=application)
+        .annotate(normalized=Lower("other_address"))
+        .filter(normalized__in=aliases)
+        .exists()
     ):
         return AMBIGUOUS
-    if AddressChange.objects.filter(
-        application=application, state=AddressChange.State.PENDING
-    ).exists():
+    if (
+        AddressChange.objects.filter(
+            application=application, state=AddressChange.State.PENDING
+        ).exists()
+        or AddressRetention.objects.filter(
+            application=application, state="pending"
+        ).exists()
+    ):
         return HISTORY  # the case's own identity is still changing
     from correspondence.staff_items import hard_bounce_open, holding_items
 
@@ -558,6 +567,9 @@ def invitation_problem(key, mail):
         or AddressChange.objects.filter(
             state="confirmed", new_address__iexact=key
         ).exists()
+        or AddressRetention.objects.filter(
+            state="confirmed", other_address__iexact=key
+        ).exists()
         or MemberAgreementOnFile.objects.filter(
             email_key=key, superseded_at__isnull=True
         ).exists()
@@ -573,6 +585,7 @@ def invitation_problem(key, mail):
         if (
             MemberAgreementOnFile.objects.filter(email_key=key).exists()
             or AddressChange.objects.filter(new_address__iexact=key).exists()
+            or AddressRetention.objects.filter(other_address__iexact=key).exists()
         ):
             return "onboarding_prior_application"
         if _restore_hold():
@@ -675,9 +688,14 @@ def owned_conditions(application) -> list:
         found.append("hard_bounce")
     if holding_items(application).exclude(reason_code__in=INTERNAL_ONLY).exists():
         found.append("open_staff_item")
-    if AddressChange.objects.filter(
-        application=application, state=AddressChange.State.PENDING
-    ).exists():
+    if (
+        AddressChange.objects.filter(
+            application=application, state=AddressChange.State.PENDING
+        ).exists()
+        or AddressRetention.objects.filter(
+            application=application, state="pending"
+        ).exists()
+    ):
         found.append("pending_address_change")
     return found
 
@@ -712,10 +730,13 @@ def _unowned_cause(application, effect, scope) -> bool:
         or application.withdrawals.filter(
             state__in=("pending", "sent", "used", "uncertain")
         ).exists()
-        or AddressChange.objects.filter(
+        or AddressChange.unsettled()
+        .filter(
             Q(application=application) | Q(new_address__iexact=application.email_key)
         )
-        .exclude(state=AddressChange.State.PENDING)
+        .exclude(
+            state__in=(AddressChange.State.PENDING, AddressChange.State.SUPERSEDED)
+        )
         .exists()
     )
 
@@ -788,6 +809,13 @@ def problem(
             email_key(address)
             for address in changes.values_list("new_address", flat=True)
         )
+        # bbl.24.2: a second mailbox the person proved is theirs, so duplicate prevention must see it.
+        aliases.update(
+            email_key(address)
+            for address in AddressRetention.objects.filter(
+                application=application, state="confirmed"
+            ).values_list("other_address", flat=True)
+        )
     except ValueError:
         return "onboarding_identity_unverified"
     if connection.in_atomic_block:
@@ -804,6 +832,11 @@ def problem(
         .filter(email_key__in=aliases)
         .exists()
         or competing_changes.exists()
+        or AddressRetention.objects.exclude(application=application)
+        .filter(state="confirmed")
+        .annotate(normalized=Lower("other_address"))
+        .filter(normalized__in=aliases)
+        .exists()
     ):
         return AMBIGUOUS
     if category(effect) == "exempt":

@@ -244,6 +244,9 @@ APPROVED_MIGRATIONS = {
     ("correspondence", "0029_agent_reply"),
     ("correspondence", "0030_address_change"),
     ("correspondence", "0031_mail_erasure_scope"),
+    ("correspondence", "0033_address_retention"),  # bbl.24.2
+    ("erasure", "0012_address_retention"),
+    ("workflow", "0017_address_retention_source_grant"),
     (
         "correspondence",
         "0032_link_welcome_template",

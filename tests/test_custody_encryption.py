@@ -1637,6 +1637,7 @@ def test_9kg_34_erasure_0003_reverses_to_exactly_the_function_0002_installs(
             "crm_twentylink",
             "provisioning_communityaccess",
             "correspondence_addresschange",
+            "correspondence_addressretention",
         ):
             assert table in with_all_extensions and table not in at_0004, table
         manage_as_owner("migrate", "erasure", "0002", "--verbosity", "0")

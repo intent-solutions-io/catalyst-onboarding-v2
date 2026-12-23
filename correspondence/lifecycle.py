@@ -225,6 +225,7 @@ def _without_open_closure_concerns(cases):
     return (
         cases.filter(~Exists(disputed), ~Exists(incoming))
         .exclude(address_changes__state="pending")
+        .exclude(address_retentions__state="pending")
         .exclude(withdrawals__state__in=("pending", "sent", "uncertain", "expired"))
     )
 

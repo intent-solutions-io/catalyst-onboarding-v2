@@ -83,7 +83,9 @@ def heard_from_since(application, since) -> bool:
             received_at__gt=since,
         ).exists()
         or application.events.filter(
-            kind=association.RETRUSTED_EVENT, occurred_at__gt=since
+            # bbl.24.2: a reply proved by both mailboxes counts from the proof, as a released one does.
+            kind__in=(association.RETRUSTED_EVENT, "address_retention_confirmed"),
+            occurred_at__gt=since,
         ).exists()
     )
 

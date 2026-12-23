@@ -215,6 +215,7 @@ def item_detail(request, public_id):
             "digest": digest,
             "message": message,
             "cursor": cursor,
+            "copy_of": processing.earlier_copy(message) if is_open else None,
             "decide": decide,
             "codes": labelled(
                 resolutions_for(request.user, item) if is_open else [],
