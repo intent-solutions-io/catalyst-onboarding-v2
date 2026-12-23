@@ -631,6 +631,7 @@ P3_CASES = {
         "test_owner_execution::test_worker_holds_a_changed_or_unauthorized_instruction",
         "test_owner_execution::test_only_the_named_refusal_lets_the_recorded_decision_stand",
         "test_owner_execution::test_a_persons_decision_settles_an_instruction_the_worker_could_not_finish",
+        "test_owner_execution::test_an_instruction_left_after_a_persons_final_decision_asks_for_no_review",
         "test_decision::test_p3_04_no_decision_authority_refuses_everyone_including_superusers",
     ],
     "TEST-P3-05": [
@@ -2908,6 +2909,7 @@ P6_SUPPORTING = {
         "test_address_retention::test_bbl242_the_final_step_refuses_an_address_that_now_belongs_elsewhere",
         "test_address_retention::test_bbl242_duplicate_prevention_sees_the_proved_second_address",
         "test_address_retention::test_bbl242_no_other_case_is_offered_a_move_to_the_second_address",
+        "test_address_change::test_bbl242_the_last_step_refuses_an_address_another_applicant_is_proving",
         "test_address_retention::test_bbl242_only_the_proved_address_settles_its_change_and_needs_both_acceptances",
         "test_address_retention::test_bbl242_the_restore_check_accepts_a_proved_retention",
         "test_address_retention::test_bbl242_a_restart_settles_only_the_retentions_own_expiry_item",

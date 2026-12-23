@@ -506,6 +506,10 @@ class ExecuteRecordedAdmission:
 
     def record(self, claim, kind, data):
         app = Application.objects.get(public_ref=claim.subject_id)
+        if app.qualification_decisions.filter(
+            outcome__in=("admit", "decline")
+        ).exists():
+            return  # a person decided on the ordinary form first: nothing is left to review, and no screen closes this
         open_item(
             "approved_admission_needs_review",
             f"approved-admission:{claim.id}",

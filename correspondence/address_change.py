@@ -125,7 +125,7 @@ def late_stage(application):
 
 def address_taken(application, address) -> bool:
     """Another open case already holds the address, or another applicant proved it or is proving it as a second mailbox
-    (bbl.24.2): the check `start` makes, and `dispatch_allowed` repeats."""
+    (bbl.24.2): the check `start` makes, and `dispatch_allowed` and `complete_if_ready` repeat."""
     from applications.identity import current_address_cases
 
     return (
@@ -511,10 +511,10 @@ def complete_if_ready(application) -> None:
         or not (change.verified_confirmed_at and change.new_confirmed_at)
     ):
         return
-    from applications.identity import current_address_cases, lock_recipient
+    from applications.identity import lock_recipient
 
     lock_recipient(change.new_address)
-    if current_address_cases(change.new_address).exclude(pk=application.pk).exists():
+    if address_taken(application, change.new_address):
         conflict(change, "address_in_use")
         return
     from . import proofs

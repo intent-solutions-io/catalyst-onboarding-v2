@@ -3,10 +3,12 @@
 import json
 import os
 import time
+from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
 from django.core.exceptions import PermissionDenied
+from django.db.models.functions import Now
 
 from assessments import owner_proposals
 from workflow import owner_execution as execute
@@ -262,3 +264,31 @@ def test_a_persons_decision_settles_an_instruction_the_worker_could_not_finish(
     assert PendingAction.objects.filter(
         idempotency_key=f"issue_nda:{app.public_ref}"
     ).exists()
+
+
+@pytest.mark.parametrize("approved_case", ["cannot_reread"], indirect=True)
+@pytest.mark.parametrize("outcome", ["admit", "hold"])
+def test_an_instruction_left_after_a_persons_final_decision_asks_for_no_review(
+    approved_case, monkeypatch, d, outcome
+):
+    """bbl.24.3: a person decided on the ordinary form while the confirmed instruction still waited for the worker. No
+    screen closes the review item, so a final decision leaves none open. A hold still leaves a decision to make."""
+    message, reviewer, proposal = approved_case
+    app = message.application
+    monkeypatch.setattr(reviewer, "is_verified", lambda: True, raising=False)
+    token = execute.prepare(message, reviewer, proposal)
+    action = execute.capture(message, reviewer, proposal, token)
+    instruction = PendingAction.objects.filter(pk=action.pk)
+    instruction.update(due_at=Now() + timedelta(hours=1))
+    run_worker()  # the reassessment ends first
+    app.refresh_from_db()
+    decide(d, app, outcome, human_only_reason="Read every item myself.")
+    assert not blocking_items(app).exists()
+    instruction.update(due_at=Now())
+    run_worker()
+    action.refresh_from_db()
+    assert (action.status, action.last_error) == ("held", "admission_case_held")
+    assert app.qualification_decisions.get().outcome == outcome
+    assert list(blocking_items(app).values_list("reason_code", flat=True)) == (
+        ["approved_admission_needs_review"] if outcome == "hold" else []
+    )

@@ -44,7 +44,7 @@ move most of the queue.
 | The live assessment version refuses to reread a confirmed answer and makes no model request. The one-confirmation admission page took that refusal, which its own instruction caused, for a new concern and held the decision. | Cases with confirmed answers | For this named refusal only, the signed-in person's recorded decision stands. Any other failed run still needs a new review. |
 | The same refusal left an alert open after the decision. The mailbox step stops on any open alert, so each person would have stalled again after signing both agreements. | The same cases, weeks later | Recording the human-only decision settles the alert it answers. A failed run's own alert stays open. |
 | The mail provider delivered one email twice. The second copy could only be acknowledged, which closed the alert and left the copy holding the case with no way to clear it. | One member with both agreements signed and stored | A person who compared the originals can settle the copy as a second delivery. The server refuses unless everything stored is equal, and the acknowledgement that stranded the case is gone. |
-| An approved admission can be interrupted by a new email or a late worker. That opened an alert no screen could close, so a later admission on the ordinary form would still have been held. | None yet. Any of the prepared one-confirmation cases could have met it | A person's decision on the case settles the alert. |
+| An approved admission can be interrupted by a new email or a late worker. That opened an alert no screen could close, so a later admission on the ordinary form would still have been held. | None yet. Any of the prepared one-confirmation cases could have met it | A person's decision on the case settles the alert, and an instruction that reaches the worker after a final decision no longer opens one. |
 
 The fourth gap was checked against the two originals in the role mailbox. Both stored digests matched, the bodies were
 identical byte for byte, and only delivery-route headers differed. After that copy and the case's three ordinary messages
@@ -101,18 +101,22 @@ exception is to enroll that custodian and schedule the drill, under beads 9kg.78
 | Second delivery: inbound mail and register, then staff screens and item resolver, in two parallel lanes | 182 passed. In the second lane 77 passed and one new test failed because it lacked the agent fixture that production has. Corrected, it passed |
 | Test selector, register and admission modules on the final tree, in three parallel lanes | The first run failed: a new test import made one package select the whole suite. The import was removed, then 55 passed |
 | Restore rehearsal, drill and journal modules on this tree | Not run locally. A duplicate lane was stopped at 33 percent and is not a result. The hosted run covers them |
-| Deployment drill on the address commit | Not a result. The local checkout holds a settings file the image user cannot read |
+| Deployment drill | Not a result on the address commit: the local checkout holds a settings file the image user cannot read. Repeated from a clean clone of the third published commit, with its result on the pull request |
 | Hosted run of the first published commit | Three of four shards passed, with the restore, drill and journal modules in them. One test of 1,474 failed in the fourth: a source-text rule that keeps signing vocabulary out of the decision module met that word in a comment. The comment is reworded |
 | Corrections after review: recorded admission with register and selector, staff screens and item resolver, duplicate delivery, and the whole address module, in five parallel lanes | 183 passed in about 6 min |
-| Other modules the corrections reach: address change, human-only and geographic decisions, release notes and rollback, live safety, staff walkthrough and assessment rerun, in four parallel lanes | Running at commit time without a failure. Results are recorded on the pull request |
+| Other modules the corrections reach: address change; human-only, geographic and ordinary decisions; release notes, rollback and live safety; staff walkthrough and assessment rerun; every test that scans source text | 48, 86, 73, 68 and 146 passed in separate lanes |
+| Last correction: an instruction that runs after a decision, and the duplicate check at the final step of an address change | 5 passed. Without the correction the two new tests fail on exactly those two points |
 | Hosted checks and independent reviews of the final head | Recorded on the pull request |
 
 Two independent reviewers examined the first address commit and found no blocker. Their findings on silent endings,
 duplicate prevention and evidence binding are corrected in the second commit. Three then reviewed the combined commit.
-Two approved it and one refused it, because the rollback note promised more than the previous image can do. The last commit
-corrects that note, the fifth gap, the stranding acknowledgement and a duplicate-prevention gap. The same tests also exercise
-the opposite case each time: another refusal code, another address owner, a changed body, sender, date, thread,
-authentication result or attachment, a copy that was cut short and one that names several senders all keep the case held.
+Two approved it and one refused it, because the rollback note promised more than the previous image can do. The third
+commit corrects that note, the fifth gap, the stranding acknowledgement and a duplicate-prevention gap. All three then
+approved that head, and each saw that an instruction still waiting for the worker could open the same alert after the
+decision. The last commit closes that order too and repeats the duplicate check at the final step of an address change.
+The same tests also exercise the opposite case each time: another refusal code, another address owner, a changed body,
+sender, date, thread, authentication result or attachment, a copy that was cut short and one that names several senders all
+keep the case held.
 
 All checks used isolated PostgreSQL and fake mail, signing and mailbox providers. Production reads were read-only.
 One operational email went to the assistant, none to an applicant.
@@ -132,11 +136,11 @@ decision forms after their confirmation.
 
 ## Engineering efficiency and accountability
 
-Window 06:26 to 07:46 UTC, from session records and the local logs above.
+Window 06:26 to 07:55 UTC, from session records and the local logs above.
 
 | Measure | Observed |
 |---|---|
-| Hosted runs | Two: one for the first published commit, one for the corrected head |
+| Hosted runs | Three: the first published commit, the corrected head and the final head. The second was replaced before it finished, because reviewers found one more order of events |
 | Longest local lane | 57 min 47 s in one serial process, longer than the whole four-part hosted run at about 22 min |
 | Work in parallel lanes | 107 tests in under 4 min, later 183 in about 6 min |
 | Duplicate or void work | One lane stopped at 33 percent. Two lanes selected almost nothing because of a quoting mistake and were run again |

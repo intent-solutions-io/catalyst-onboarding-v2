@@ -27,6 +27,7 @@ from correspondence import address_change, association, staff_actions
 from correspondence.messages import verified_address
 from correspondence.models import (
     AddressChange,
+    AddressRetention,
     InboundMessage,
     OutboundMessage,
     Question,
@@ -534,6 +535,35 @@ def test_address_change_refuses_destination_verified_on_another_open_case(
         Client().get(delivered_path(mailbox, change.new_address_challenge)).status_code
         == 410
     )
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_bbl242_the_last_step_refuses_an_address_another_applicant_is_proving(mailbox):
+    """`start` checks this first; another case can begin proving the same mailbox before the final click."""
+    from applications.models import Application
+
+    original, held, change = held_change(mailbox)
+    confirm_delivered(mailbox, change.verified_request)
+    AddressRetention.objects.create(
+        application=Application.objects.create(
+            email="someone@example.test",
+            email_key="someone@example.test",
+            display_name="Synthetic Other",
+        ),
+        approval_ref="owner-go-synthetic",
+        held_message=held,
+        held_messages=[str(held.public_id)],
+        held_sha256="0" * 64,
+        evidence={},
+        verified_request=original,
+        other_challenge=original,
+        other_address=NEW,
+        expires_at=timezone.now() + timedelta(days=1),
+    )
+    confirm_delivered(mailbox, change.new_address_challenge)
+    change.refresh_from_db()
+    assert (change.state, change.conflict_reason) == ("conflict", "address_in_use")
+    assert verified_address(mailbox.app) == "ada@example.test"
 
 
 def test_native_confirmation_keeps_a_new_case_distinct_from_a_confirmed_recipient(
