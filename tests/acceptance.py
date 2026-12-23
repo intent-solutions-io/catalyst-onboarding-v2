@@ -2884,6 +2884,12 @@ P6_SUPPORTING = {
         "test_address_change::test_t1x8_a_late_stage_mismatch_escalates_instead_of_starting",
         "test_address_change::test_t1x8_only_a_conservative_ascii_address_is_accepted",
     ],
+    "bbl.24.9 the autonomous journeys reach activation without staff and the reply journey stops where it must": [
+        "test_autonomous_journeys::test_the_ordinary_journey_reaches_activation_without_staff",
+        "test_autonomous_journeys::test_a_confirmed_clarification_reaches_activation_without_staff",
+        "test_autonomous_journeys::test_a_confirmed_answer_the_pack_cannot_reread_waits_for_a_person",
+        "test_autonomous_journeys::test_reply_level_1_leaves_the_reading_advisory",
+    ],
     "bbl.24.2 both mailboxes prove a reply from a second address and the verified address stays": [
         "test_address_retention::test_bbl242_dry_run_writes_nothing_and_a_second_start_is_refused",
         "test_address_retention::test_bbl242_both_confirm_the_address_stays_and_a_person_continues_to_the_nda",
