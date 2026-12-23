@@ -441,7 +441,13 @@ def test_9kg_78_9_the_restore_of_a_real_set_refuses_unsafe_or_unrecorded_materia
             {"DRILL_SERVING": "web", "DRILL_LEFT_ERROR": "1"},
             "cannot tell whether an earlier run left something behind",
         ),
-        (os.uname().nodename, {}, "not of the commit that took the set"),
+        # A fixed id: the machine's name differs per CI shard, and every shard must collect the same tests.
+        pytest.param(
+            os.uname().nodename,
+            {},
+            "not of the commit that took the set",
+            id="this-machine-named",
+        ),
         (
             None,
             {"DRILL_SERVING": "web", "DRILL_REVISION": "b" * 40},
