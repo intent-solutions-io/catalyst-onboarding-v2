@@ -29,8 +29,8 @@ def test_bgl24_the_public_pages_state_the_terms_of_joining_the_next_email_and_th
     form = client.get(FORM).content.decode()
     assert (
         "Applying is free. Requests are reviewed. Accepted members sign a mutual NDA and a User Agreement, receive a "
-        "company mailbox, and use it to register for Claude Certified Architect (CCA): Foundations. The exam fee is "
-        "paid by the member. Joining creates no employment relationship and guarantees no work, no certification and "
+        "company mailbox, and use it to register for the Claude certification exams (Associate, Developer and "
+        "Architect). Exam fees are paid by the member. Joining creates no employment relationship and guarantees no work, no certification and "
         "no partner-program standing."
     ) in form
     assert (
