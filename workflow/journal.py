@@ -82,6 +82,7 @@ KINDS = {
     },
     "repair": {"discarded_bytes", "last_good_hash"},
     "recipient_change": {"change"},
+    "recipient_retention": {"retention"},
     "application_closed": {"outcome", "phase"},
     "community_revoked": {"revision", "phase"},
     "community_restricted": {"revision", "roles", "phase"},

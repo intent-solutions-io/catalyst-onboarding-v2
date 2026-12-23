@@ -44,7 +44,7 @@ TRIGGERS = (
     "catalyst_audit_immutable",
     "catalyst_adoption_immutable",
 )
-TRIGGER_COUNT = 65  # 8 from S1, 2 on evidence captures (P3 3B.1), 2 on qualification decisions (P3 3B.4),
+TRIGGER_COUNT = 66  # 8 from S1, 2 on evidence captures (P3 3B.1), 2 on qualification decisions (P3 3B.4),
 # 2 on agreement recipients (P4 4B.1), 2 on provider observations (P4 4B.2), 5 on custody and details (4B.3),
 # 8 on correspondence evidence (9kg.1), 3 no-truncate on inbound messages, outbound attempts and reply links (9kg.5),
 # 5 on provisioning records (P5 5B.1), 1 on credential setups (5B.2),
@@ -58,7 +58,8 @@ TRIGGER_COUNT = 65  # 8 from S1, 2 on evidence captures (P3 3B.1), 2 on qualific
 # 2 on the custody envelope (9kg.34; agreements 0010),
 # 6 on the first-generation import's provenance tables (bgl.16; firstgen 0002, brought back by erasure 0005),
 # 1 no-truncate on address changes (039 slice G; correspondence 0030),
-# 4 on captured mail scopes and separate UID decisions (A11; correspondence 0031).
+# 4 on captured mail scopes and separate UID decisions (A11; correspondence 0031),
+# 1 no-truncate on address retentions (bbl.24.2; correspondence 0033).
 SLICE_TABLES = [
     "applications_application",
     "applications_submissionversion",
@@ -640,14 +641,14 @@ def test_history_protection_migrations_reverse_and_reapply_and_keep_data(connect
         # stayed reversed, as did the invitation table (applications 0005, 9kg.43), the staff role grants (accounts 0007,
         # 9kg.30), the pause guard (workflow 0005, on applications 0006) and the member-on-file table (applications 0008)
         assert (
-            count() == TRIGGER_COUNT - 57
+            count() == TRIGGER_COUNT - 58
         )  # the model-use approvals (assessments 0011, oc4.9), the custody envelope (agreements 0010, 9kg.34), correspondence (9kg.1, 9kg.5), provisioning (5B.1), the invitation and member-on-file tables, the grant record, the pause guard and the erasure audit (9kg.32) stayed reversed
         manage_as_owner("migrate", "assessments", "--verbosity", "0")
         assert (
-            count() == TRIGGER_COUNT - 51
+            count() == TRIGGER_COUNT - 52
         )  # the model-use approvals came back with assessments; the custody envelope (agreements 0010) waits on agreements
         manage_as_owner("migrate", "agreements", "0013", "--verbosity", "0")
-        assert count() == TRIGGER_COUNT - 40
+        assert count() == TRIGGER_COUNT - 41
         manage_as_owner("migrate", "correspondence", "--verbosity", "0")
         assert count() == TRIGGER_COUNT - 24
         manage_as_owner(

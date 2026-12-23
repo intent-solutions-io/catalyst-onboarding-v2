@@ -11,7 +11,12 @@ from applications.models import (
 )
 from assessments.models import AssessmentRun
 from config.backup import RESTORE_HOLD
-from correspondence.models import AddressChange, ApprovedMessage, Question
+from correspondence.models import (
+    AddressChange,
+    AddressRetention,
+    ApprovedMessage,
+    Question,
+)
 from correspondence.outbound import earlier_exchange, send_key
 from correspondence.rendering import canonical_digest
 from correspondence.staff_items import holding_items
@@ -50,8 +55,13 @@ def question_evidence(action, application):
         or Application.objects.filter(email_key=application.email_key)
         .exclude(pk=application.pk)
         .exists()
-        or AddressChange.objects.filter(
+        or AddressChange.unsettled()
+        .filter(
             Q(application=application) | Q(new_address__iexact=application.email_key)
+        )
+        .exists()
+        or AddressRetention.objects.filter(
+            application=application, state="pending"
         ).exists()
         or MemberAgreementOnFile.objects.filter(
             email_key=application.email_key

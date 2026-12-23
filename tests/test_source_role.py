@@ -56,11 +56,15 @@ ATTEMPT_COLUMNS = {
 }
 # bbl.14.1: the one column of the link mode's reveal pair the observer's whole-row ORM reads of a series select
 # (provisioning 0011; `reveal_ciphertext` is never granted and the series manager never selects it).
+# bbl.24.2: whether a case has a pending or confirmed address retention (workflow 0017); no address.
+RETENTION_GRANTS = importlib.import_module(
+    "workflow.migrations.0017_address_retention_source_grant"
+)
 REVEAL_GRANTS = {("provisioning_credentialsetup", "revealed_at")}
 GRANTED = (
     {
         (t, c)
-        for module in (GRANTS, JOURNEY_GRANTS, WAIT_GRANTS)
+        for module in (GRANTS, JOURNEY_GRANTS, WAIT_GRANTS, RETENTION_GRANTS)
         for t, columns in module.COLUMNS.items()
         for c in columns
     }
@@ -1213,8 +1217,12 @@ def test_dy7112_migration_0010_grants_exactly_its_columns_and_reverses_to_0009(c
     assert ATTEMPT_COLUMNS.isdisjoint(
         nine | ten | eleven
     )  # 0015 adds only what no earlier migration granted
+    retention = {
+        (t, c) for t, columns in RETENTION_GRANTS.COLUMNS.items() for c in columns
+    }  # workflow 0017, reversed with the leaves before it
     assert (
-        _source_readable(owner) == nine | ten | eleven | REVEAL_GRANTS | ATTEMPT_COLUMNS
+        _source_readable(owner)
+        == nine | ten | eleven | retention | REVEAL_GRANTS | ATTEMPT_COLUMNS
     )
     try:
         manage_as_owner("migrate", "workflow", "0009", "--verbosity", "0")
@@ -1228,7 +1236,8 @@ def test_dy7112_migration_0010_grants_exactly_its_columns_and_reverses_to_0009(c
     finally:
         manage_as_owner("migrate", "--verbosity", "0")
     assert (
-        _source_readable(owner) == nine | ten | eleven | REVEAL_GRANTS | ATTEMPT_COLUMNS
+        _source_readable(owner)
+        == nine | ten | eleven | retention | REVEAL_GRANTS | ATTEMPT_COLUMNS
     )
 
 

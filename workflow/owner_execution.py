@@ -125,6 +125,7 @@ def _inputs(message, proposal, *, run_ref=""):
         or app.qualification_decisions.exists()
         or app.withdrawals.filter(state__in=("pending", "sent", "uncertain")).exists()
         or app.address_changes.filter(state__in=("pending", "conflict")).exists()
+        or app.address_retentions.filter(state="pending").exists()
         or app.inbound_messages.filter(classification="human")
         .exclude(pk=message.pk)
         .exclude(status="processed")

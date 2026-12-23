@@ -23,7 +23,7 @@ from applications.models import (
 from applications.services import send_receipt_key
 from assessments.models import AssessmentRun, QualificationDecision
 from config.backup import RESTORE_HOLD
-from correspondence.models import AddressChange, ApprovedMessage
+from correspondence.models import AddressChange, AddressRetention, ApprovedMessage
 from correspondence.outbound import SEND_STAFF, earlier_exchange, send_key
 from correspondence.rendering import canonical_digest
 from correspondence.staff_items import blocking_items, hard_bounce_open
@@ -84,8 +84,13 @@ def native_journey(application, action, *, retriable=False, staff=False):
         .exists()
     )
     require(
-        not AddressChange.objects.filter(
-            Q(application=application) | Q(new_address__iexact=key)
+        not AddressChange.unsettled()
+        .filter(Q(application=application) | Q(new_address__iexact=key))
+        .exists()
+    )
+    require(
+        not AddressRetention.objects.filter(
+            application=application, state="pending"
         ).exists()
     )
     require(not MemberAgreementOnFile.objects.filter(email_key=key).exists())

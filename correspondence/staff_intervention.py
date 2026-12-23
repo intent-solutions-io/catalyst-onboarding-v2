@@ -12,7 +12,7 @@ from workflow.models import AutomationPause
 from workflow.onboarding_receipts import digest
 
 from . import processing
-from .association import from_matches
+from .association import PROVED, from_matches
 from .common import Refused, actor_ref, require
 from .models import (
     ApprovedMessage,
@@ -49,7 +49,7 @@ def reopen_binding(message, user):
         or app.email_key.startswith("erased:")
         or message.status != "awaiting_processing"
         or message.classification != "human"
-        or message.trust_decision not in ("trusted", "staff_associated")
+        or message.trust_decision not in ("trusted", "staff_associated", PROVED)
         or message.auth_evidence in ("fail", "conflict")
         or message.identity_state != "established"
         or not message.original_sha256
@@ -76,6 +76,13 @@ def reopen_binding(message, user):
                 kind="inbound_associated_by_staff",
                 actor_type=ApplicationEvent.ActorType.STAFF,
                 data__message=str(message.public_id),
+            ).exists()
+        )
+        or (
+            message.trust_decision == PROVED
+            and not app.events.filter(
+                kind="address_retention_confirmed",
+                data__released__contains=str(message.public_id),
             ).exists()
         )
         or app.events.filter(
@@ -176,6 +183,8 @@ def scoped_item(message):
         or message.approved_message.kind != ApprovedMessage.Kind.QUESTION
     ):
         return None
+    if message.trust_decision == PROVED:
+        return None  # admitted on the applicant's own two-mailbox proof; a person confirms it on the ordinary form
     if (
         message.trust_decision == "staff_associated"
         and message.application.events.filter(

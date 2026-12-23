@@ -777,7 +777,7 @@ class SendMessage:
                         "reply_pending",
                         settings.CATALYST_REMINDER_STALE_RETRY_SECONDS,
                     )
-            if address_change.identity_held(application):
+            if address_change.send_identity_held(message, application):
                 return Stop(
                     Status.QUEUED,
                     "identity_held",

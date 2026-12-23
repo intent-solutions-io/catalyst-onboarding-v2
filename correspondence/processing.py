@@ -380,7 +380,8 @@ def eligible(message) -> bool:
     return (
         message.identity_state == "established"
         and message.classification == "human"
-        and message.trust_decision in ("trusted", "staff_associated")
+        and message.trust_decision
+        in ("trusted", "staff_associated", association.PROVED)
         and message.status == InboundMessage.Status.AWAITING_PROCESSING
         and bool(message.derived_text.strip())
         and not message.truncated
@@ -1300,6 +1301,7 @@ def _decidable(message) -> None:
     if message.classification != "human" or message.trust_decision not in (
         "trusted",
         "staff_associated",
+        association.PROVED,
     ):
         raise Refused("only_a_trusted_or_associated_reply_is_decided_by_staff")
 

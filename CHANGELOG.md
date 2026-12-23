@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- An applicant who answered from a second address can keep the verified one: an owner-run command (`correspondence_retain_address`, dry run by default) asks both mailboxes to confirm, then the held reply goes to a person. Nothing about the contact record moves (bead bbl.24.2).
+
 - [Reply continuation qualification](000-docs/000-aars/162-AA-AACR-reply-continuation-qualification-and-release-readiness.md) records the combined release candidate and the separate production promotion gates.
 
 - [Autonomous onboarding acceptance](000-docs/000-aars/161-AA-AACR-autonomous-onboarding-operational-acceptance-and-applicant-backlog-recovery.md) verifies ordinary activation and records the remaining reply and operational blockers.

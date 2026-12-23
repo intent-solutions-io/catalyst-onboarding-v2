@@ -221,7 +221,8 @@ UNCERTAIN_SOURCES = {"ledger", "envelope_attempt", "provisioning_attempt", "outb
 EXPECTED_JOURNAL = {
     "automation_pause", "staff_item_resolved", "staff_role_changed", "question_approved", "staff_message_confirmed",
     "question_withdrawn", "uncertain_send_decided", "reply_link_outcome", "community_revoked", "community_restricted",
-    "recipient_change", "model_usage", "send_begun", "reminder_queued", "mail_erasure_effect", "community_effect",
+    "recipient_change", "recipient_retention", "model_usage", "send_begun", "reminder_queued", "mail_erasure_effect",
+    "community_effect",
     "application_closed", "access_revocation", "erasure_intent", "erasure_complete", "erasure_handoff",
 }
 GENESIS_HASH = "0" * 64

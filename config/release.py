@@ -137,6 +137,11 @@ EXPAND_SAFE: dict[str, str] = {
         "agent-reply table with its grants and result-once trigger, which the previous image never reads or writes; "
         "no existing column, grant or trigger changes."
     ),
+    "correspondence.0033_address_retention": (
+        "widens the address-change state check to admit 'superseded' (bbl.24.2), which every row the previous image "
+        "writes still satisfies, and adds the new retention table with its grants, which the previous image never "
+        "reads or writes; a superseded row is neither pending nor confirmed to it, so it sends and moves nothing"
+    ),
     "assessments.0015_agent_approval_purposes": (
         "widens the approval purpose column to 32 characters and the purpose check to a superset (the three slice F "
         "purposes); every row a previous image writes still satisfies both, and nothing is removed or renamed."

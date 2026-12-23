@@ -104,9 +104,12 @@ def confirmed_address(application) -> str | None:
 
 def is_change_message(message) -> bool:
     """Whether an approved message is one of Bob's address-change messages (held by an automation pause)."""
+    from . import address_retention
+
     return (
         AddressChange.objects.filter(verified_request=message).exists()
         or AddressChange.objects.filter(new_address_challenge=message).exists()
+        or address_retention.owning(message) is not None
     )
 
 
@@ -126,10 +129,22 @@ def address_taken(application, address) -> bool:
     return current_address_cases(address).exclude(pk=application.pk).exists()
 
 
+def send_identity_held(message, application) -> bool:
+    """`identity_held` for one message: a retention's own messages may pass the one item its proof can settle."""
+    from . import address_retention
+
+    if address_retention.owning(message) is not None:
+        return address_retention.identity_blocked(application)
+    return identity_held(application)
+
+
 def send_allowed(message, application):
     from django.db.models import Q
     from .messages import verified_address
+    from . import address_retention
 
+    if retention := address_retention.owning(message):
+        return address_retention.send_allowed(retention, application)
     return (
         principals.delegated("challenge_new_address")
         and not identity_held(application)
@@ -151,8 +166,12 @@ def dispatch_allowed(message, application):
     case may have appeared at the proposed address, or been verified there, since the change started."""
     from django.db.models import Q
 
+    from . import address_retention
+
     if not send_allowed(message, application):
         return False
+    if retention := address_retention.owning(message):
+        return not address_taken(application, retention.other_address)
     change = (
         AddressChange.objects.filter(
             application=application, state=AddressChange.State.PENDING
@@ -165,11 +184,20 @@ def dispatch_allowed(message, application):
 
 def challenge_allows(message) -> bool:
     """The P2 sender's recipient re-check (outbound): the one message sent to the new address of a pending change."""
-    return AddressChange.objects.filter(
-        new_address_challenge=message,
-        state=AddressChange.State.PENDING,
-        new_address=message.recipient,
-    ).exists()
+    from .models import AddressRetention
+
+    return (
+        AddressChange.objects.filter(
+            new_address_challenge=message,
+            state=AddressChange.State.PENDING,
+            new_address=message.recipient,
+        ).exists()
+        or AddressRetention.objects.filter(
+            other_challenge=message,
+            state=AddressRetention.State.PENDING,
+            other_address=message.recipient,
+        ).exists()
+    )
 
 
 def _freeze(application, recipient, subject, body, *, actor=ACTOR):
@@ -280,8 +308,12 @@ def missing_proof_requests(application=None):
 
 def change_block(application) -> str | None:
     """`change_pending` or `change_limit` when the case may not start another change, else None."""
+    from . import address_retention
+
     changes = AddressChange.objects.filter(application=application)
-    if changes.filter(state=AddressChange.State.PENDING).exists():
+    if changes.filter(
+        state=AddressChange.State.PENDING
+    ).exists() or address_retention.pending(application):
         return "change_pending"
     if changes.count() >= MAX_CHANGES:
         return "change_limit"
@@ -313,6 +345,10 @@ def start(message, application):
     new_address = proposed_address(message, application)
     if new_address is None:
         return None
+    from . import address_retention
+
+    if address_retention.retained(application, new_address):
+        return None  # bbl.24.2: the applicant proved this address and kept the verified one
     if address_taken(application, new_address):
         open_item(
             CONFLICT_ITEM,
@@ -375,7 +411,16 @@ def start(message, application):
 def observe(message, application) -> bool:
     """Record negative responses and retain other replies to the proposed address challenge for review."""
     from .processing import strip_quotes
+    from . import address_retention
+    from .models import AddressRetention
 
+    retention = (
+        AddressRetention.objects.select_for_update(of=("self",))
+        .filter(application=application, state=AddressRetention.State.PENDING)
+        .first()
+    )
+    if retention is not None:
+        return address_retention.observe(retention, message, application)
     change = (
         AddressChange.objects.select_for_update(of=("self",))
         .filter(application=application, state=AddressChange.State.PENDING)

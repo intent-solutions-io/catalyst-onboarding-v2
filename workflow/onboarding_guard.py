@@ -21,7 +21,7 @@ from django.db.models.functions import Lower
 
 from applications.identity import email_key, lock_recipient
 from applications.models import Application, Invitation, MemberAgreementOnFile, Stage
-from correspondence.models import AddressChange, ApprovedMessage
+from correspondence.models import AddressChange, AddressRetention, ApprovedMessage
 from config import guards
 from firstgen.models import ImportedCase, ImportedRecord
 from provisioning.models import CredentialSetup, ProvisioningRequest
@@ -527,9 +527,14 @@ def _v2_records_disposition(application, effect, scope, aliases, *, service_repl
         .exists()
     ):
         return AMBIGUOUS
-    if AddressChange.objects.filter(
-        application=application, state=AddressChange.State.PENDING
-    ).exists():
+    if (
+        AddressChange.objects.filter(
+            application=application, state=AddressChange.State.PENDING
+        ).exists()
+        or AddressRetention.objects.filter(
+            application=application, state="pending"
+        ).exists()
+    ):
         return HISTORY  # the case's own identity is still changing
     from correspondence.staff_items import hard_bounce_open, holding_items
 
@@ -675,9 +680,14 @@ def owned_conditions(application) -> list:
         found.append("hard_bounce")
     if holding_items(application).exclude(reason_code__in=INTERNAL_ONLY).exists():
         found.append("open_staff_item")
-    if AddressChange.objects.filter(
-        application=application, state=AddressChange.State.PENDING
-    ).exists():
+    if (
+        AddressChange.objects.filter(
+            application=application, state=AddressChange.State.PENDING
+        ).exists()
+        or AddressRetention.objects.filter(
+            application=application, state="pending"
+        ).exists()
+    ):
         found.append("pending_address_change")
     return found
 
@@ -712,10 +722,13 @@ def _unowned_cause(application, effect, scope) -> bool:
         or application.withdrawals.filter(
             state__in=("pending", "sent", "used", "uncertain")
         ).exists()
-        or AddressChange.objects.filter(
+        or AddressChange.unsettled()
+        .filter(
             Q(application=application) | Q(new_address__iexact=application.email_key)
         )
-        .exclude(state=AddressChange.State.PENDING)
+        .exclude(
+            state__in=(AddressChange.State.PENDING, AddressChange.State.SUPERSEDED)
+        )
         .exists()
     )
 

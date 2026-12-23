@@ -219,6 +219,7 @@ EXPECTED_JOURNAL_KINDS = frozenset(
         "community_revoked",
         "community_restricted",
         "recipient_change",
+        "recipient_retention",
         "model_usage",
         # the allowed handlers (and the shared approve and pause helpers)
         "automation_pause",
@@ -498,6 +499,11 @@ def _identity_parts(cursor) -> tuple[str, str]:
             "EXISTS (SELECT 1 FROM correspondence_addresschange c "
             "WHERE c.verified_request_id = m.id OR c.new_address_challenge_id = m.id)"
         )
+        if _exists(cursor, "correspondence_addressretention"):
+            identity += (
+                " OR EXISTS (SELECT 1 FROM correspondence_addressretention r "
+                "WHERE r.verified_request_id = m.id OR r.other_challenge_id = m.id)"
+            )
         join = (
             "LEFT JOIN correspondence_approvedmessage m "
             "ON a.kind = ANY(%(messages)s) AND m.send_ref::text = a.input_ref"
