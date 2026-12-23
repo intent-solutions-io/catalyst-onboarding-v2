@@ -177,6 +177,9 @@ system. They were found by hand and are in the counts above. The correction of t
 | Final code: reminder, repeated link and closing note, register, test selection | 87 passed |
 | Final code: reminder and repeated links under the records rule | 10 passed |
 | Final code: release of held steps | 44 passed |
+| Final code: rollout drill | 176 of 176 rehearsals held, controls and staged faults together |
+| Final code: restore drill, production definition | 49 of 49 checks |
+| First hosted run of the final code, `4682ee7` | 1 test failed, everything else passed. An older test of erasure keys still expected the restore to carry a request counter, which this change stops. Its setup is corrected and its checks are as strict as before. That module and its sibling: 14 passed |
 | Seven tests of the last corrections on the code before them | 5 failed, as they should. The two that passed cover behaviour that does not change |
 | The test for the first link and its waiting copy, on the correction that had the fault | Failed, as it should: the first link was never released |
 | Before the last three corrections: applicant instructions, imported signing timers, lifecycle, company signature | 102 passed |
@@ -236,7 +239,7 @@ Window 16:28 to 20:12 UTC, and from 21:06 UTC to publish, from session records a
 |---|---|
 | Parallel work | Up to four test lanes or drills at once, beside two background builders and eight groups of reviewers |
 | Longest local lane | 33 min 22 s, longer than a hosted run at about 22 min. It repeated modules that the hosted run covers |
-| Void or repeated work | One lane lost to a time limit. One staging drill void because it sent a form before the proxy listened. One drill repeated because template directories in the local checkout were not readable by the image. The restore drills ran again after each round of corrections that touched them |
+| Void or repeated work | One lane lost to a time limit. One staging drill void because it sent a form before the proxy listened. One drill repeated because template directories in the local checkout were not readable by the image. The restore drills ran again after each round of corrections that touched them. One hosted run of 21 minutes was repeated: I had picked the test modules around the backup by hand and missed one. The test selector has no entry for that file and answers with the whole suite |
 | Slow machine | Other work on the shared machine kept its load between 10 and 50 on 8 cores. A lane took two to three times as long as on a quiet one |
 | Wrong first answers | An early message overstated which reminders were at risk. The independent rule check overturned four draft recommendations. Five of my own corrections needed another one |
 | Billed cost and agent compute | Not measured |

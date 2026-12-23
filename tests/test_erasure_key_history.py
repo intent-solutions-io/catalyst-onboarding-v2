@@ -194,6 +194,16 @@ def test_key_history_real_restore_replays_old_orphan_and_current_subject(
     try:
         restored = run_restore(database, sets / "set", tmp_path / "restored")
         assert restored.returncode == 0, restored.stderr
+        with admin(database) as conn:
+            # 9kg.78.9: the restore carries no counter. One that is there at the replay still goes with its person.
+            assert conn.execute(
+                "SELECT count(*) FROM accounts_requestthrottle"
+            ).fetchone() == (0,)
+            conn.execute(
+                "INSERT INTO accounts_requestthrottle (key, count, window_start, updated_at)"
+                " VALUES (%s, 1, now(), now())",
+                [bucket],
+            )
         result = support.run(
             [
                 sys.executable,
