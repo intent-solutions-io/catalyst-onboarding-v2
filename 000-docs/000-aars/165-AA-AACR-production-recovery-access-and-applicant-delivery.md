@@ -62,7 +62,8 @@ new service account that can only read it. Only the owner can create them. This 
 
 **The external assistant.** It can keep a checklist and track dates. It cannot work unattended, send results by itself, hold a
 recovery key or act in Catalyst. It has no Catalyst account and needs none today. A practice review with invented data was
-requested at 18:12 UTC and had no answer at the time of the check. What was tested is in the private companion.
+requested at 18:12 UTC and had no answer at the time of the check. The owner has since decided to use it only when it is needed.
+Nothing in this work needs it. What was tested is in the private companion.
 
 **Independent recovery.** No technical step depends on the nontechnical custodian any more. The tasks and the draft request
 that did are changed. This change adds the missing part: a command that restores a real backup, checks it, removes it and
@@ -130,7 +131,7 @@ went to another provider, no threshold changed and no model was promoted.
 
 | # | Decision | Recommendation | Exact action |
 |---|---|---|---|
-| 1 | One release | Approve one release of main after this change is merged. It replaces `af81a41`, whose window has passed | One line in the session that names this change's reviewed commit and accepts, for one use, that no real restore has been proved yet and that the system shows six known health warnings. The warnings are listed before the line is given |
+| 1 | One release | Approve one release of main after this change is merged. It replaces `af81a41`, whose window has passed | One line in the session: one release of the main commit that contains this change, accepting for one use that no real restore has been proved yet and that the system shows six known health warnings. The warnings are listed before the line is given |
 | 2 | First staff sign-in | Today. On the running version it already lets two approvals and one follow-up question move | Before the release: two commands on the server, in the owner's own terminal, a sign-in over the private network, then three staff forms. After it: about five minutes on the phone, once the operator has switched browser access on |
 | 3 | Programme questions that wait for an answer: the use of AI tools, naming the company on a CV, reuse of an answer already given, how the company benefits | Yes to all, as drafted | Reply to the drafts in the session. One of the people concerned also needs the sign-in |
 | 4 | The records rule ends on January 15. The decision is due today | One dated extension for people who started in this system. Imported cases keep the full check | One sentence with a date. The end is also fixed in the code, so a change and a release must follow before January 15. Without them the same steps are held again |
@@ -140,7 +141,7 @@ went to another provider, no threshold changed and no model was promoted.
 | 8 | Recording a written approval | Let the operator record it with the owner named as the one who decided, after the same checks | One sentence |
 | 9 | One person holds every decision right | Name one second reviewer | A name |
 | 10 | One model, no fallback | Qualify one independent route on invented data | Approve the cost and the provider |
-| 11 | This change | Merge after review and green checks | Name the reviewed commit. The same line can carry item 1 |
+| 11 | This change | Merge after review and green checks | Nothing more. The owner approved the merges on December 23 |
 | 12 | A second application form from the same person | Count it as a new version of the same case | Yes or no. A yes alone moves nobody: the duplicate check needs a small change, a review and a release, and then the sign-in |
 
 ## What was found and corrected
