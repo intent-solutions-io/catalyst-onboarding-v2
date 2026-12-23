@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- [Reply continuation qualification](000-docs/000-aars/162-AA-AACR-reply-continuation-qualification-and-release-readiness.md) records the combined release candidate and the separate production promotion gates.
+
 - [Autonomous onboarding acceptance](000-docs/000-aars/161-AA-AACR-autonomous-onboarding-operational-acceptance-and-applicant-backlog-recovery.md) verifies ordinary activation and records the remaining reply and operational blockers.
 
 ## [v0.2.0] - 2026-12-11

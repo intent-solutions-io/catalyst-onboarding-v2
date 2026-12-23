@@ -134,6 +134,7 @@ Every document in this directory is **preliminary and subject to review** until 
 | [158-AA-AACR-approved-admissions-and-applicant-progression.md](000-aars/158-AA-AACR-approved-admissions-and-applicant-progression.md) | December 22 admission capture, individual signing, applicant progression and remaining recovery actions | Candidate, incident open |
 | [159-AA-AACR-private-staff-browser-access.md](000-aars/159-AA-AACR-private-staff-browser-access.md) | Private staff browser enrollment, recovery and mobile verification | Merged, commissioning pending |
 | [160-AA-AACR-staff-assistance-and-mail-verification.md](000-aars/160-AA-AACR-staff-assistance-and-mail-verification.md) | Onboarding routing and staff assistance | Partial verification |
+| [162-AA-AACR-reply-continuation-qualification-and-release-readiness.md](000-aars/162-AA-AACR-reply-continuation-qualification-and-release-readiness.md) | Reply continuation qualification | Guarded integration complete, promotion withheld |
 | [161-AA-AACR-autonomous-onboarding-operational-acceptance-and-applicant-backlog-recovery.md](000-aars/161-AA-AACR-autonomous-onboarding-operational-acceptance-and-applicant-backlog-recovery.md) | Autonomous onboarding and applicant recovery | Ordinary path demonstrated, incident open |
 
 Allocate the next global number after the highest filed or reserved document. Check the final numbered row above and the reservations in [register 090](090-RA-REFF-remediation-register.md) before assigning it. Numbers 040–086 belong to the historical audit, including restricted originals.

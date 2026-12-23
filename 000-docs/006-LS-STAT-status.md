@@ -9,15 +9,17 @@ tables) is in git history at `579255f`.
 | Document | `006-LS-STAT-status` |
 | Earlier snapshot | 2026-12-20T19:10Z (`catalyst_health` and named settings in the running worker, read-only counts, repository state) |
 | Classification | Public; aggregate counts only |
-| Latest operational review | 2026-12-23T00:03Z (production census and prior direct correspondence reconciliation) |
-| Milestone reports | [161](000-aars/161-AA-AACR-autonomous-onboarding-operational-acceptance-and-applicant-backlog-recovery.md), [160](000-aars/160-AA-AACR-staff-assistance-and-mail-verification.md), [159](000-aars/159-AA-AACR-private-staff-browser-access.md), [158](000-aars/158-AA-AACR-approved-admissions-and-applicant-progression.md), [157](000-aars/157-AA-AACR-applicant-operations-and-correspondence.md), [156](000-aars/156-AA-AACR-operational-recovery-and-applicant-obligations.md), [155](000-aars/155-AA-AACR-production-release-and-applicant-recovery.md), [154](000-aars/154-AA-AACR-applicant-recovery-and-automation-integrity.md) |
+| Latest operational review | 2026-12-23T01:54Z (production census and prior direct correspondence reconciliation) |
+| Milestone reports | [162](000-aars/162-AA-AACR-reply-continuation-qualification-and-release-readiness.md), [161](000-aars/161-AA-AACR-autonomous-onboarding-operational-acceptance-and-applicant-backlog-recovery.md), [160](000-aars/160-AA-AACR-staff-assistance-and-mail-verification.md), [159](000-aars/159-AA-AACR-private-staff-browser-access.md), [158](000-aars/158-AA-AACR-approved-admissions-and-applicant-progression.md), [157](000-aars/157-AA-AACR-applicant-operations-and-correspondence.md), [156](000-aars/156-AA-AACR-operational-recovery-and-applicant-obligations.md), [155](000-aars/155-AA-AACR-production-release-and-applicant-recovery.md), [154](000-aars/154-AA-AACR-applicant-recovery-and-automation-integrity.md) |
 
-## December 22 operational update
+## December 23 operational update
+
+PR 365 integrated at 6c1b98e. Production still serves a46a45b. Reply continuation requires a compatible approved pack and independent qualification.
 
 **Catalyst operational health — Attention required.** Of 207 application records,
 24 have a company dependency including a reported signing problem outside the staff
 projection. Another 15 are within normal applicant response windows after seven lapses. One of the
-original 22 obligations has a verified recovery. All 21 others remain. Recorded
+December 21 baseline of 22 obligations has a verified recovery. All 21 others remain. Recorded
 business intent alone cannot complete a protected application action.
 
 No original company obligation advanced. The ordinary synthetic journey reached activation. A trusted reply stopped at advisory review. Six
