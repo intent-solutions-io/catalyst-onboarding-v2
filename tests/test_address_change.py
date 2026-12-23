@@ -1035,3 +1035,66 @@ def test_t1x8_address_proof_gap_is_visible_without_releasing_mail(
     assert change.state == "pending"
     assert held.exception_reason == "sender_mismatch"
     assert OutboundMessage.objects.count() == before
+
+
+@pytest.mark.usefixtures("runtime_agent")
+@pytest.mark.parametrize("lapsed", [False, True])
+def test_original_thread_answer_does_not_transfer_or_release_an_unproved_change(
+    mailbox, monkeypatch, lapsed
+):
+    from correspondence import processing, proofs
+    from workflow import onboarding_nda
+    from workflow.onboarding_guard import owned_conditions
+
+    # Simulate the two original offers that predate bound action requests.
+    monkeypatch.setattr(proofs, "register", lambda *args, **kwargs: None)
+    original, held = hold(mailbox)
+    app = mailbox.app
+    set_column(mailbox, "stage", "lapsed" if lapsed else "awaiting_answers")
+    if lapsed:
+        event(app, "application_lapsed", {"from": "awaiting_answers"})
+    change = AddressChange.objects.get(held_message=held)
+    assert list(address_change.missing_proof_requests()) == [change]
+    assert address_change.offer_for_held(held.pk, apply=False) == "already_offered"
+
+    # The applicant supplies the answer directly. No staff transfer or proof is inferred.
+    answer(mailbox, original, original.recipient, "I built a synthetic test harness.")
+    run_worker()
+    fresh = InboundMessage.objects.get(from_normalized=original.recipient)
+    assert fresh.trust_decision == "trusted"
+    link = fresh.question_links.get(state="pending")
+    processing.confirm_question_outcome(
+        fresh.pk, {link.question_id: "satisfied"}, mailbox.operator
+    )
+    app.refresh_from_db()
+    fresh.refresh_from_db()
+    held.refresh_from_db()
+    change.refresh_from_db()
+    assert fresh.status == "processed"
+    assert app.stage != "lapsed"
+    assert change.state == "pending"
+    assert "pending_address_change" in owned_conditions(app)
+    assert verified_address(app) == original.recipient
+    assert (held.status, held.exception_reason) == ("exception", "sender_mismatch")
+    assert not held.question_links.exists()
+    assert not app.events.filter(kind=proofs.ACCEPT).exists()
+    assert not app.agreements.exists()
+
+    # Disposition of a mismatch and acknowledgement of a timed-out change
+    # are not identity decisions. Neither grants permission to issue an NDA.
+    mailbox.committed.connect("owner", autocommit=True).execute(
+        "UPDATE correspondence_addresschange SET expires_at = %s WHERE id = %s",
+        [timezone.now() - timedelta(minutes=1), change.pk],
+    )
+    assert address_change.expire_due() == 1
+    for reason, code in (
+        ("sender_mismatch", "dismiss"),
+        ("identity_conflict", "acknowledge"),
+    ):
+        item = app.staff_items.get(reason_code=reason, status="open")
+        processing.resolve_exception(item.pk, code, mailbox.decider)
+    change.refresh_from_db()
+    assert change.state == "conflict"
+    assert verified_address(app) == original.recipient
+    assert onboarding_nda.protected(app)
+    assert not app.agreements.exists()

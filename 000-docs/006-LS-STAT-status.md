@@ -9,24 +9,29 @@ tables) is in git history at `579255f`.
 | Document | `006-LS-STAT-status` |
 | Earlier snapshot | 2026-12-20T19:10Z (`catalyst_health` and named settings in the running worker, read-only counts, repository state) |
 | Classification | Public; aggregate counts only |
-| Latest operational review | 2026-12-21T23:39Z (production receipt and activation follow-up) |
-| Latest milestone AAR | [155](000-aars/155-AA-AACR-production-release-and-applicant-recovery.md) and [154](000-aars/154-AA-AACR-applicant-recovery-and-automation-integrity.md) (earlier reports include [153](000-aars/153-AA-AACR-december-21-milestone-1-correspondence-retry-and-agreements-history-capture.md), [152](000-aars/152-AA-AACR-december-20-milestone-capture-producers-released-census-and-january-15-risk.md), [151](000-aars/151-AA-AACR-december-20-release-approval-health-routine-requeue-and-the-receipt-step-root-cause.md), [150](000-aars/150-AA-AACR-december-19-second-release-containment-recoveries-and-link-welcome.md), [149](000-aars/149-AA-AACR-december-19-production-release-and-bob-activation.md)) |
+| Latest operational review | 2026-12-23T00:03Z (production census and prior direct correspondence reconciliation) |
+| Milestone reports | [161](000-aars/161-AA-AACR-autonomous-onboarding-operational-acceptance-and-applicant-backlog-recovery.md), [160](000-aars/160-AA-AACR-staff-assistance-and-mail-verification.md), [159](000-aars/159-AA-AACR-private-staff-browser-access.md), [158](000-aars/158-AA-AACR-approved-admissions-and-applicant-progression.md), [157](000-aars/157-AA-AACR-applicant-operations-and-correspondence.md), [156](000-aars/156-AA-AACR-operational-recovery-and-applicant-obligations.md), [155](000-aars/155-AA-AACR-production-release-and-applicant-recovery.md), [154](000-aars/154-AA-AACR-applicant-recovery-and-automation-integrity.md) |
 
-## December 21 operational update
+## December 22 operational update
 
-**Catalyst operational health — Attention required.** [Report 155](000-aars/155-AA-AACR-production-release-and-applicant-recovery.md)
-records one verified activation, leaving 21 of 22 company obligations including three owner
-decisions and two missing proof cases. Another 26 are within normal response windows, 13 have
-lapsed and six have restrictions or historical review. No closure was due. Keep
-`catalyst-v2-bbl.24` open through operational acceptance. Milestone 2 remains paused.
+**Catalyst operational health — Attention required.** Of 207 application records,
+24 have a company dependency including a reported signing problem outside the staff
+projection. Another 15 are within normal applicant response windows after seven lapses. One of the
+original 22 obligations has a verified recovery. All 21 others remain. Recorded
+business intent alone cannot complete a protected application action.
+
+No original company obligation advanced. The ordinary synthetic journey reached activation. A trusted reply stopped at advisory review. Six
+messages across four paused applicants and one member require individual evidence
+review. The proposed review correction does not lift a pause. Keep
+`catalyst-v2-bbl.24` open through independent operational acceptance.
 
 ## Revisions
 
 | Item | Value |
 |---|---|
-| Main | `0fdde52` (#363, 2026-12-21) |
+| Main at review | `b98dc38` (#366, 2026-12-22) |
 | Production | `a46a45b` (#362), index `sha256:538a6323d65e…c125`, deployment `20261221T210000Z-a46a45b-r1`, receipt 23:39:05 UTC, workflow through 0016 |
-| Gap | #363 provided release tooling and policy documentation. The approved application stayed at #362. Agreement capture remains disabled. |
+| Gap | #363 integrated release tooling and policy. #364 recorded release evidence. #366 integrated staff access without commissioning it. The serving application stayed at #362. Agreement capture remains disabled. |
 | Released tag | `v0.2.0` (`21c29a5`) |
 
 ## Automation profile in production (named-setting readback)
@@ -46,32 +51,34 @@ grants off (not configured); hold notice off (wording not approved).
 | Services | web, worker, fetcher, egress, proxy and database running on the serving image; worker heartbeat current; collector clean |
 | Applicant flow | 107 active members; 64 open cases: 35 with an item waiting on Intent Solutions (oldest 44 days), 26 waiting only on the applicant (oldest 17 days), 3 in provisioning (each holding a live one-time link sent 2026-12-19); 0 waiting on a provider, a model or an unowned item (AAR 152 section 10) |
 | Health anomalies | aged issued agreements, replies awaiting processing (25), unowned human replies (6), owed erasure handoffs (3), effect journal never shipped. The provisioning problem cleared with the three reissues |
-| Staff queue | 71 open items |
+| Internal queue | 71 operational records with overlapping responsibilities. See report 160 for the later operational review. |
 | Stored credentials | contained: the 6 quoted initial passwords were all already dead (login-only check), and the purge removed them from the database on 2026-12-19 (bead `9kg.119`) |
 | Backups | protected pre-deploy backup taken inside the release window, finished 2026-12-20T18:34:32Z and bound to the operation |
 | Recovery | not proven: journal never shipped off-host; no production restore drill; owner accepted this risk until 2027-01-15 |
 
-## December 20 initiative and blockers
+## Current initiative and blockers
 
-- **Active initiative:** stabilize production on `e53b4e3`: watch the first link welcomes (gate g), measure reply
-  readings on the corrected check, and settle how the January 15 transition is met.
-- **Model use:** production runs `minimax:MiniMax-M3`; all seven purposes are approved for it and read `approved`.
-  MiniMax-M4 is neither configured nor approved, and there is no independent fallback route (epic
-  `catalyst-v2-9dx`, research and backlog only).
-- **January 15 (at risk):** after 2027-01-15 every onboarding effect needs a receipt from all seven history
-  sources. The identity and correspondence producers are released but not commissioned; the first-generation,
-  membership, mailbox and agreements producers do not exist; no source has input suppliers; production has no
-  receipt mount (Inferred from the production profile, not read on the host). The owner's decision between commissioning all seven and amending the temporary mode is due
-  2026-12-23 (bead `catalyst-v2-dy7.21.3`; AAR 152 section 14).
-- **Owner actions waiting:** that decision; model key posture and routes (`catalyst-v2-9dx.1`); and, from AAR 149,
-  the hold-notice wording, one member's admin approval in the external organization, 4 qualification decisions
-  and 1 Tier 3 item.
+- **Milestone 1.5B** remains in progress. Review the restricted dispositions through authorized
+  staff channels. Nine advisory interpretations still require individual outcomes. An accepted
+  outbound email alone cannot prove it addressed an incoming request. The proposed correction
+  restores human review for narrowly defined paused replies. It has no production effect yet.
+- **Model use** remains `minimax:MiniMax-M3` for all seven approved purposes. There is no
+  independently qualified fallback route. See `catalyst-v2-9dx`.
+- **January 15** remains the existing deadline for temporary V2 history. Agreement capture is
+  deployed and disabled. Seven-source commissioning, independent recovery proof and journal
+  shipment remain open. Preserve the separate December 23 owner decision on commissioning or amending the temporary mode in
+  `catalyst-v2-dy7.21.3`
+  and recovery work in `catalyst-v2-9kg.127`.
+- **Inactivity** uses the existing production intervals. The prospective shorter intervals
+  require a separate rollout protecting existing commitments.
+- **Earlier business matters** in report 149 include hold-notice wording and an external
+  organization approval. This review supplies no evidence of closure for those matters.
 
-## Next recommended milestone
+## Next milestone
 
-The owner's January 15 decision, then the remaining producers, the signing-link derivation and the Sent supplier
-under it; gate g on the link welcome (the three live links expire near 2026-12-20T22:00Z); independent recovery by
-2027-01-15 (bead `catalyst-v2-9kg.127`).
+Preserve Milestone 2 at `e12315b`. Resume `dy7.9.20` and `dy7.9.21` only after operational
+acceptance, independent review and new owner direction. Review [register 090](090-RA-REFF-remediation-register.md)
+before any new implementation.
 
 ## Authoritative evidence
 
@@ -82,6 +89,6 @@ under it; gate g on the link welcome (the three live links expire near 2026-12-2
 | Release control and exceptions | [032](032-OD-CHNG-release-control-and-host-requests.md), [`deploy/production/guarded-rollout.md`](../deploy/production/guarded-rollout.md) |
 | Engineering reports | [000-INDEX](000-INDEX.md), register [090](090-RA-REFF-remediation-register.md) |
 | Live production state | `catalyst_health`, `catalyst_owner_digest`, `catalyst_case_status` on the production host (read-only) |
-| Work state | Beads (`bd ready`, `bd show catalyst-v2-dy7.21.3`) |
+| Work state | Beads (`bd ready`, `bd show catalyst-v2-bbl.24`) |
 
 Refresh this page at each material milestone. Do not add history here; history belongs in AARs.

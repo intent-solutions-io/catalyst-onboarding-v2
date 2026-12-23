@@ -1,5 +1,7 @@
 # AGENTS.md
 
+Bob owns individual onboarding at agreements@intentsolutions.io. Use 039 §4 for Ops Desk assistance and escalation. Keep routine mail and replies out of the owner inbox. An assistant email is advisory and cannot authenticate a case action.
+
 Use the PRD (002 §7) for requirements, the blueprint (011 §4.6) for controlling decisions and 039 §9 for delegated actions. Engineering reports are repository-only under 009 §2.1. Publish the indexed AAR through its implementation PR, link register 090 and shared Beads, and report the revision and gate status for the current stage under 009 §2.3. This rule covers engineering reports only.
 
 Entry point for Codex and other coding agents. Claude Code uses `CLAUDE.md`.

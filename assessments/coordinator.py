@@ -75,6 +75,7 @@ from correspondence import item_resolver
 from correspondence.models import MailboxCursor, Question, StaffItem
 from correspondence.staff_items import (
     INTERNAL_ONLY,
+    REOWN_EVENT,
     blocking_items,
     event as staff_event,
     open_item,
@@ -910,9 +911,6 @@ def _continue_imported(application, claim=None):
     except review.Refused as exc:
         return str(exc)
     return "queued"
-
-
-REOWN_EVENT = "reply_review_reopened"
 
 
 def _reown_reply(application) -> str:

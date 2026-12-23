@@ -311,6 +311,8 @@ def agent_reply_resolution_refusal(item, code: str, effects: dict) -> str:
 # `reply_needs_review` counts: an `unmatched_known_applicant` message is held as `exception`, never
 # `awaiting_processing`, so it has nothing to settle, and the response evidence below reads no other reason.
 REPLY_REVIEW_REASONS = frozenset({"reply_needs_review"})
+# The coordinator and staff share the one-reopening limit for each message.
+REOWN_EVENT = "reply_review_reopened"
 
 # bbl.22: the obligation left when the applicant was told a step was passed to the owner (close reason `passed_to_owner`).
 # Keyed `owner_action:<reply public id>`, so `reply_unowned` reads it as owning that reply (every key for a reply carries its

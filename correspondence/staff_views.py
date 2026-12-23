@@ -417,6 +417,11 @@ def reply_detail(request, public_id):
         if frozen and can(request.user, "confirm_question_outcome")
         else None
     )
+    reopen = (
+        staff_intervention.reopen_binding(message, request.user)
+        if not links and can(request.user, "confirm_question_outcome")
+        else None
+    )
     return render(
         request,
         "correspondence/staff/reply.html",
@@ -426,6 +431,9 @@ def reply_detail(request, public_id):
             "sent_question": frozen.frozen_body if frozen else None,
             "review_token": signing.dumps(binding, salt=staff_intervention.SALT)
             if binding
+            else "",
+            "reopen_token": signing.dumps(reopen, salt=staff_intervention.REOPEN_SALT)
+            if reopen
             else "",
             "acknowledged": bool(
                 binding
@@ -652,6 +660,15 @@ def restart(request, public_id):
 def review_intervention(request, public_id):
     message = get_object_or_404(InboundMessage, public_id=public_id)
     operation = request.POST.get("operation")
+    if operation == "reopen":
+        return act(
+            request,
+            reverse("correspondence_staff:reply", args=[public_id]),
+            lambda: staff_intervention.reopen_review(
+                message.pk, request.user, request.POST.get("review_token", "")
+            ),
+            "Reply review reopened. The pause remains in place.",
+        )
     if operation not in ("acknowledge", "confirm"):
         raise PermissionDenied
     outcomes = None

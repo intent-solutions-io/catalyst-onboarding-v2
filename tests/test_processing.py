@@ -2113,6 +2113,250 @@ def _owner_items(app):
     )
 
 
+def _paused_legacy_reply(mailbox, monkeypatch):
+    from correspondence import staff_actions
+    from tests.test_coordinator import set_stage
+
+    message = associated_reply_without_questions(mailbox, monkeypatch)
+    item = mailbox.app.staff_items.get(reason_code="reply_needs_review")
+    _pre_bbl1_resolution(item, **ANSWERED_BY_AGENT)
+    set_stage(mailbox, mailbox.app, "agreements")
+    pause = staff_actions.pause(
+        mailbox.app.pk, mailbox.decider, "Synthetic protective review before signing"
+    )
+    message.refresh_from_db()
+    return message, item, pause
+
+
+@pytest.mark.parametrize(
+    ("stage", "reason"),
+    [("agreements", "staff_response_accepted"), ("active", "passed_to_owner")],
+)
+def test_paused_legacy_reply_reopens_for_a_separate_evidenced_staff_decision(
+    mailbox, monkeypatch, settings, reconciled_synthetic_sources, stage, reason
+):
+    from correspondence.models import OutboundMessage
+    from tests.test_coordinator import set_stage
+    from tests.test_staff_screens import client, url
+
+    message, old, pause = _paused_legacy_reply(mailbox, monkeypatch)
+    answer = _accepted_staff_answer(mailbox, settings)
+    # The sent response predates activation in the member case.
+    set_stage(mailbox, mailbox.app, stage)
+    assert _command()["outcomes"] == {"no_response_evidence": 1}
+    with pytest.raises(Refused, match="open_reply_review_required"):
+        processing.close_reply_without_outcome(
+            message.pk, mailbox.operator, reason, send_ref=str(answer.send_ref)
+        )
+    counts = (OutboundMessage.objects.count(), PendingAction.objects.count())
+    page = url("reply", message.public_id)
+    endpoint = url("review_intervention", message.public_id)
+    viewer = client(mailbox.operator)
+    shown = viewer.get(page)
+    assert b"Reopen reply review" in shown.content
+    assert b"Close without an outcome" not in shown.content
+    form = {"operation": "reopen", "review_token": shown.context["reopen_token"]}
+    assert client(mailbox.operator, csrf=True).post(endpoint, form).status_code == 403
+    assert viewer.get(endpoint).status_code == 405
+    assert not mailbox.app.staff_items.filter(status="open").exists()
+    for _ in range(2):
+        assert viewer.post(endpoint, form).status_code == 302
+    message.refresh_from_db()
+    assert message.status == "awaiting_processing"
+    assert (
+        reply_review.response_evidence(message)["response"]
+        == "unknown_historical_handling"
+    )
+    current = mailbox.app.staff_items.get(
+        status="open", reason_code="reply_needs_review"
+    )
+    assert current.dedupe_key == old.dedupe_key and current.pk != old.pk
+    assert old.resolution.resolution_code == "answered_by_agent"
+    [audit] = mailbox.app.events.filter(kind="reply_review_reopened")
+    assert (
+        audit.actor_type == "staff" and audit.actor_ref == f"user:{mailbox.operator.pk}"
+    )
+    assert audit.data["message"] == str(message.public_id)
+    assert audit.data["previous"] == str(old.public_id)
+    assert audit.data["item"] == str(current.public_id)
+    assert not _owner_items(mailbox.app).exists()
+    assert b"Close without an outcome" in viewer.get(page).content
+    with pytest.raises(Refused, match="accepted_staff_response_required"):
+        processing.close_reply_without_outcome(
+            message.pk, mailbox.operator, reason, send_ref=str(uuid.uuid4())
+        )
+    processing.close_reply_without_outcome(
+        message.pk, mailbox.operator, reason, send_ref=str(answer.send_ref)
+    )
+    message.refresh_from_db()
+    mailbox.app.refresh_from_db()
+    assert message.status == "processed"
+    assert current.resolution.effects["send_ref"] == str(answer.send_ref)
+    assert _owner_items(mailbox.app).count() == (reason == "passed_to_owner")
+    assert AutomationPause.objects.get(pk=pause.pk).actor_ref == pause.actor_ref
+    assert mailbox.app.stage == stage
+    assert counts == (OutboundMessage.objects.count(), PendingAction.objects.count())
+
+
+def test_paused_legacy_review_rechecks_user_message_pause_and_ownership(
+    mailbox, monkeypatch
+):
+    from django.db import transaction
+    from correspondence import staff_intervention as review
+    from correspondence.roles import OPERATOR
+    from correspondence.staff_items import open_item
+    from tests.test_coordinator import set_stage
+    from tests.test_staff_screens import client, url
+
+    message, old, pause = _paused_legacy_reply(mailbox, monkeypatch)
+    actor = mailbox.operator
+    page = url("reply", message.public_id)
+    endpoint = url("review_intervention", message.public_id)
+    token = client(actor).get(page).context["reopen_token"]
+    assert token
+    other = staff(mailbox, "another-reviewer", OPERATOR)
+    assert (
+        client(mailbox.owner)
+        .post(endpoint, {"operation": "reopen", "review_token": token})
+        .status_code
+        == 403
+    )
+    with pytest.raises(PermissionDenied):
+        review.reopen_review(message.pk, mailbox.owner, token)
+    with pytest.raises(Refused, match="review_changed"):
+        review.reopen_review(message.pk, other, token)
+    with pytest.raises(Refused, match="review_expired_or_invalid"):
+        review.reopen_review(message.pk, actor, token + "x")
+    with pytest.raises(Refused, match="review_expired_or_invalid"):
+        review.record_review(message.pk, actor, token)
+
+    # The application role cannot update immutable sender or authentication columns.
+    for field, value in (
+        ("from_normalized", "other@example.test"),
+        ("from_normalized", ""),
+        ("auth_evidence", "conflict"),
+        ("trust_decision", "sender_mismatch"),
+        ("identity_state", "unestablished"),
+    ):
+        with monkeypatch.context() as patch:
+            patch.setattr(message, field, value)
+            assert review.reopen_binding(message, actor) is None
+    changes = InboundMessage.objects.filter(pk=message.pk)
+    for mutate in (
+        lambda: changes.update(derivation_version=message.derivation_version + 1),
+        lambda: changes.update(derived_text="Changed without a matching digest"),
+        lambda: changes.update(status="processed"),
+        lambda: AutomationPause.objects.filter(pk=pause.pk).delete(),
+        lambda: mailbox.app.withdrawals.create(
+            recipient=mailbox.app.email_key, requested_by="user:synthetic"
+        ),
+        lambda: open_item("identity_conflict", "synthetic", application=mailbox.app),
+        lambda: open_item(
+            "reply_needs_review", old.dedupe_key, application=mailbox.app
+        ),
+        lambda: PendingAction.objects.filter(kind="process_reply").update(
+            status="held"
+        ),
+    ):
+        with transaction.atomic():
+            mutate()
+            with pytest.raises(Refused, match="review_changed"):
+                review.reopen_review(message.pk, actor, token)
+            transaction.set_rollback(True)
+    set_stage(mailbox, mailbox.app, "withdrawn")
+    with pytest.raises(Refused, match="review_changed"):
+        review.reopen_review(message.pk, actor, token)
+    set_stage(mailbox, mailbox.app, "agreements")
+    assert review.reopen_binding(message, actor)
+    support.place_restore_hold()  # The application role cannot place a system hold.
+    with pytest.raises(Refused, match="review_changed"):
+        review.reopen_review(message.pk, actor, token)
+    assert not mailbox.app.events.filter(kind="reply_review_reopened").exists()
+    assert not mailbox.app.staff_items.filter(status="open").exists()
+    assert paused(mailbox)
+
+
+def test_paused_trusted_reply_needs_the_exact_legacy_record_and_a_fresh_form(
+    ready, monkeypatch
+):
+    import time
+    from django.core import signing
+    from correspondence import staff_actions, staff_intervention
+    from correspondence.staff_items import open_item
+    from tests.test_coordinator import set_stage, unowned_reply
+
+    app = set_stage(ready, ready.app, "agreements")
+    actor = ready.operator
+    staff_actions.pause(app.pk, ready.decider, "Synthetic review")
+    text = "Can I keep using my current tools?"
+    for index, previous in enumerate(
+        (
+            REPLAYED_ANSWERED_BY_AGENT,
+            INFORMATIONAL,
+            {**ANSWERED_BY_AGENT, "effects": {"message": "prior evidence"}},
+            ANSWERED_BY_AGENT,
+        )
+    ):
+        message = unowned_reply(
+            app,
+            from_normalized=app.email_key,
+            original_sha256=f"{index + 1:064x}",
+            derived_text=text,
+            derived_text_sha256=processing.text_sha256(text),
+        )
+        item = open_item(
+            "reply_needs_review", f"inbound:{message.public_id}", application=app
+        )
+        _pre_bbl1_resolution(item, **previous)
+        binding = staff_intervention.reopen_binding(message, actor)
+        if previous is not ANSWERED_BY_AGENT:
+            assert binding is None
+    assert binding and binding["message"] == str(message.public_id)
+    with monkeypatch.context() as patch:
+        then = time.time() - 901
+        patch.setattr(time, "time", lambda: then)
+        stale = signing.dumps(binding, salt=staff_intervention.REOPEN_SALT)
+    with pytest.raises(Refused, match="review_expired_or_invalid"):
+        staff_intervention.reopen_review(message.pk, actor, stale)
+    assert not app.staff_items.filter(status="open").exists()
+    token = signing.dumps(binding, salt=staff_intervention.REOPEN_SALT)
+    staff_intervention.reopen_review(message.pk, actor, token)
+    assert app.staff_items.get(status="open").dedupe_key == item.dedupe_key
+    assert paused(ready)
+
+
+def test_paused_legacy_review_only_reopens_once_even_when_staff_race(
+    mailbox, monkeypatch
+):
+    from correspondence import staff_intervention
+    from tests.test_staff_screens import client, url
+
+    message, old, _ = _paused_legacy_reply(mailbox, monkeypatch)
+    actor = mailbox.operator
+    token = client(actor).get(url("reply", message.public_id)).context["reopen_token"]
+    assert token
+    barrier = threading.Barrier(2)
+    results = []
+
+    def restore_review():
+        barrier.wait(10)
+        try:
+            staff_intervention.reopen_review(message.pk, actor, token)
+            results.append("opened")
+        except Refused as exc:
+            results.append(str(exc))
+
+    for thread in [mailbox.committed.thread(restore_review) for _ in range(2)]:
+        thread.join(30)
+    assert sorted(results) == ["opened", "review_changed"]
+    assert mailbox.app.events.filter(kind="reply_review_reopened").count() == 1
+    current = mailbox.app.staff_items.get(status="open")
+    assert current.dedupe_key == old.dedupe_key
+    _pre_bbl1_resolution(current, **ANSWERED_BY_AGENT)
+    assert staff_intervention.reopen_binding(message, actor) is None
+    assert paused(mailbox)
+
+
 def test_bbl22_passed_to_owner_needs_the_accepted_staff_send_and_changes_nothing_without_it(
     mailbox, monkeypatch, settings, reconciled_synthetic_sources
 ):

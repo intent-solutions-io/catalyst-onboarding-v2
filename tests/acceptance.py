@@ -2862,6 +2862,7 @@ P6_SUPPORTING = {
     ],
     "t1x.8 an address change is trusted only when the verified address and the new address both confirm (039 slice G)": [
         "test_address_change::test_t1x8_address_proof_gap_is_visible_without_releasing_mail",
+        "test_address_change::test_original_thread_answer_does_not_transfer_or_release_an_unproved_change",
         "test_address_change::test_t1x8_both_confirmations_move_the_case_and_release_the_held_reply",
         "test_address_change::test_t1x8_a_forged_sender_that_never_received_the_message_is_never_trusted",
         "test_address_change::test_t1x8_a_denial_from_the_verified_address_is_a_tier_3_conflict",
@@ -3956,6 +3957,12 @@ P6_SUPPORTING = {
         "test_injection_markers::test_bbl20_the_helper_fails_a_quadratic_python_scan_by_step_count_and_passes_a_linear_one",
         "test_injection_markers::test_bbl20_the_helper_fails_quadratic_work_done_in_c_by_cpu_growth",
         "test_injection_markers::test_bbl20_the_monitoring_tool_id_is_freed_after_every_count_even_when_the_scan_raises",
+    ],
+    "bbl.24 a staff-paused reply with a historical unsubstantiated answer can return to human review once without releasing a pause, sending or deciding anything": [
+        "test_processing::test_paused_legacy_reply_reopens_for_a_separate_evidenced_staff_decision",
+        "test_processing::test_paused_legacy_review_rechecks_user_message_pause_and_ownership",
+        "test_processing::test_paused_trusted_reply_needs_the_exact_legacy_record_and_a_fresh_form",
+        "test_processing::test_paused_legacy_review_only_reopens_once_even_when_staff_race",
     ],
     "bbl.22 (a promise to pass a step to the owner stays owned) the staff close reason passed_to_owner needs the accepted staff send, settles the reply and opens one owner_action_promised item that only a person resolves, and the coordinator re-owns an active case's orphaned reply once and reads nothing else for it": [
         "test_processing::test_bbl22_passed_to_owner_needs_the_accepted_staff_send_and_changes_nothing_without_it",

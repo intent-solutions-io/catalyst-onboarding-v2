@@ -88,6 +88,8 @@ Allowed status values are Not started, Authorized, In progress, Blocked, Awaitin
 
 ## Operational recovery integration
 
+[Report 161](000-aars/161-AA-AACR-autonomous-onboarding-operational-acceptance-and-applicant-backlog-recovery.md) records the ordinary path and the advisory clarification stop for `catalyst-v2-bbl.24`. All 24 company dependencies remain open.
+
 OR01 engineering was accepted and integrated at `9849b950e2163b049677e7fa1b0d62fe4d533aa4` on the reviewed tree `d09d0efcb1fabae23e7a19b858abdfa642813ae9`. The numbered register remains 33 of 33 integrated. Operational qualification continues under `catalyst-v2-9kg.78.4` and journal shipping under `catalyst-v2-bgl.18.14`. [Report 127](000-aars/127-AA-AACR-or01-independent-recovery-commissioning.md) · [Guarded merge receipt](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/274#issuecomment-7473471212)
 
 OR02 installed the integrated source gateway. The serving key mirror shares the primary disk, and the installed source audit omitted command exit status. The recovery and journal obligations remain open. [Report 128](000-aars/128-AA-AACR-or02-independent-recovery-qualification.md) OR02 engineering subsequently integrated at `55a268664363aa654af4e97a8adba9a93579b9a0` on the reviewed tree. [Guarded merge receipt](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/275#issuecomment-7492981205)
@@ -122,6 +124,23 @@ Two follow-ups to that release were released on 2026-12-20 with main `46ed92c` (
 
 The receipt-step fix (#354, `c8c92bc`, `catalyst-v2-0es.3`), the capture kit with the identity source's producer (#355, `d0185f5`, `catalyst-v2-dy7.9.3`) and the correspondence source's producer (#356, `e53b4e33b713fe14aaf93f3512bef9452da33b6f`, `catalyst-v2-dy7.9.7`) were released on 2026-12-20 as `e53b4e3` in one guarded attempt with no intervention, under owner directive `owner-2026-12-20-release-e53b4e3` and its single-use restore-drill exception. `catalyst-v2-0es.3` closed with that production evidence. Both producers are deployed and not commissioned. Report [152](000-aars/152-AA-AACR-december-20-milestone-capture-producers-released-census-and-january-15-risk.md) records the release, a census of open cases, the business baselines and the risk to the January 15 transition.
 
+[Report 158](000-aars/158-AA-AACR-approved-admissions-and-applicant-progression.md) records the December 22 follow-up under `catalyst-v2-bbl.24`.
+One prior activation remains verified. No other original obligation advanced. Two more applicants submitted answers
+and one received signing instructions. Their three cases are separate from the original 21. The authenticated actions
+and narrow recovery proposals await review. No change to PR 365, production or delegated authority was made.
+
+[Report 157](000-aars/157-AA-AACR-applicant-operations-and-correspondence.md) records the December 22 production operations pass under `catalyst-v2-bbl.24`.
+All 21 applicants received individual attention. The transport accepted 26 service emails to 25 contacts including four active members.
+All 21 primary company obligations still require verified progression or disposition. The incident remains open.
+The operations assignment preserved [PR 365](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/365) and made no release.
+
+[Report 156](000-aars/156-AA-AACR-operational-recovery-and-applicant-obligations.md) continues `catalyst-v2-bbl.24`.
+[PR 364](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/364) integrated report 155 at
+`c33074731d33bc7b1d6b542f44b2514d2e2ee36c` with reviewed tree `f57bb9a23d46e268054366dad017371085234059`.
+One further normal activation occurred during the December 22 review. All 21 outstanding company
+duties remain. Authenticated reopening of paused reply reviews is a candidate change only.
+Keep the incident open and Milestone 2 parked pending operational acceptance.
+
 [Milestone 1.5](000-aars/154-AA-AACR-applicant-recovery-and-automation-integrity.md) (`catalyst-v2-bbl.24`) covers missing address proofs and
 activation after a replacement link. Jeremy Longshore confirmed independent ChatGPT acceptance of
 `f543c55e61dd0956f054b6dff040dc40173d58ea` and authorized its guarded integration. [PR 362](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/362#issuecomment-7925322112)
@@ -129,6 +148,8 @@ merged at 2026-12-21 20:18:28 UTC as [`a46a45b`](https://github.com/intent-solut
 on `cad486e` with the reviewed tree `3dd900b2e8b61e74bc9ee0b3c0df30d13d3a88ad`.
 [Report 155](000-aars/155-AA-AACR-production-release-and-applicant-recovery.md) records production deployment with #363 tooling and one verified activation. Operational acceptance remains open. See [011 §4.6](011-PP-PLAN-master-blueprint.md#46-controlling-decisions-and-historical-authority)
 for the separately approved prospective inactivity policy.
+
+[Report 160](000-aars/160-AA-AACR-staff-assistance-and-mail-verification.md) records the routing gap and incomplete assistant round trip for `catalyst-v2-bbl.24`.
 
 [Report 159](000-aars/159-AA-AACR-private-staff-browser-access.md) records the private staff access candidate for `catalyst-v2-bbl.24`.
 Review, release and actual sign-in remain distinct. Earlier reports 156–158 retain their reserved numbers.
