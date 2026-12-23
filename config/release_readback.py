@@ -263,11 +263,14 @@ UNCERTAIN_SOURCES = (
         "right(state, 10) = '_uncertain' OR state = 'invitation_sending'",
     ),
 )
-# Journal kinds written begun-then-done under one key: still open when the last phase is the begun one.
+# Journal kinds written begun-then-done under one key: still open when the last phase is the begun one. An erasure is
+# completed by an entry of its own kind under the same key (erasure/record.py). A release process holds no erasure key, so
+# it reads that entry without verifying its mac: `catalyst_erasure_record --list-open`, run with the key, does.
 JOURNAL_OPEN_PHASES = {
     "agreement_countersign": "begun",
     "erasure_intent": "intent",
 }
+JOURNAL_COMPLETES = {"erasure_complete": "erasure_intent"}
 MAX_UNCERTAIN = (
     500  # per source; a larger set is reported as such, never silently truncated
 )
@@ -425,8 +428,9 @@ def journal_state(baseline=None):
     }
     last = {}
     for entry in entries:
-        if entry.kind in JOURNAL_OPEN_PHASES:
-            last[(entry.kind, entry.key)] = entry.data.get("phase")
+        kind = JOURNAL_COMPLETES.get(entry.kind, entry.kind)
+        if kind in JOURNAL_OPEN_PHASES:
+            last[(kind, entry.key)] = entry.data.get("phase")
     open_ = sorted(
         _digest("journal", kind, key)
         for (kind, key), phase in last.items()

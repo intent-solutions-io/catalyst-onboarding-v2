@@ -160,7 +160,18 @@ def test_9kg_60_the_restore_check_reads_the_copy_and_refuses_a_journal_behind_it
         backup.check_shipped(
             str(unmarked), False
         )  # never a typed head, never an unmarked directory
+    empty = offhost.parent / "empty"
+    empty.mkdir(mode=0o700)
+    shipping.provision(str(empty))
+    assert backup.check_shipped(str(empty), False) == (False, 0)
     settings.CATALYST_ENV = "production"
+    # 9kg.78.9: an empty copy is not a copy. It needs the same recorded acceptance as saying nothing was ever shipped.
+    with pytest.raises(
+        backup.BackupError,
+        match="empty off-host copy needs --accept-journal-behind-shipped",
+    ):
+        backup.check_shipped(str(empty), False)
+    assert backup.check_shipped(str(empty), True) == (True, 0)
     with pytest.raises(backup.BackupError, match="names the journal's off-host copy"):
         backup.check_shipped("", False)
     with pytest.raises(

@@ -306,7 +306,10 @@ def _erase(conn, subject_ref, authority, reason, rows):
         )
         result = _call(conn, subject_ref, authority, reason, call_classes, commit=True)
     except Refused as refusal:
-        _complete(subject_ref, subject, kid, f"refused_{refusal.code}", 0, secret)
+        # 9kg.78.9: when the interrupted run had already committed, the erasure stays open until it is finished. A
+        # refusal recorded here would end it: a replay would skip the person and the release check would not see it.
+        if not resumed or real_key:
+            _complete(subject_ref, subject, kid, f"refused_{refusal.code}", 0, secret)
         raise
     if destroy and int(result.get("custody_plaintext") or 0):
         # Data review of PR #102, K2: the dry run's check rolled back with its locks, and a resumed run has no dry

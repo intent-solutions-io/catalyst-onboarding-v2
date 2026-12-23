@@ -65,12 +65,27 @@ def test_9kg_71_real_restore_replays_unmatched_mail_and_its_counter(
                 "applications_application",
                 "applications_invitation",
                 "applications_memberagreementonfile",
+                "accounts_requestthrottle",  # 9kg.78.9: the restore carries no counter
             ):
                 assert conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
             assert conn.execute(
                 "SELECT from_normalized FROM correspondence_inboundmessage WHERE id = %s",
                 [erased_mail],
             ).fetchone() == ("orphan@example.test",)
+        # As restored, with no counter: the replay still finds the person by the unmatched message, not as "absent".
+        as_restored = printed(replay_command(database, head))
+        assert [as_restored[k] for k in ("already", "absent", "matched_by_key")] == [
+            1,
+            0,
+            1,
+        ]
+        with admin(database) as conn:
+            # And it removes the person's counter wherever one is present, and no one else's.
+            conn.cursor().executemany(
+                "INSERT INTO accounts_requestthrottle (key, count, window_start, updated_at)"
+                " VALUES (%s, 1, now(), now())",
+                [[erased_bucket], [control_bucket]],
+            )
         result = replay_command(database, head)
         assert result.returncode == 0, result.stderr
         report = printed(result)
@@ -111,6 +126,38 @@ def test_9kg_71_real_restore_replays_unmatched_mail_and_its_counter(
         repeated = replay_command(database, head)
         assert repeated.returncode == 0, repeated.stderr
         assert printed(repeated)["erased"] == 0
+    finally:
+        drop(database)
+
+
+def test_9kg_78_9_a_set_taken_after_an_erasure_replays_without_the_erased_address(
+    privileged_reset, decided, tmp_path
+):
+    """The ordinary case for a monthly restore: the person was erased before the backup, so the set holds a tombstone and
+    no address, and strangers' request counters. A counter is a digest and could be anyone's, so one carried over
+    would stop the replay until somebody supplied the erased address."""
+    owner = privileged_reset.connect("owner", autocommit=True)
+    person = subject("erased@example.test", "Erased Example")
+    assert erase(privileged_reset, person.public_ref).status == "erased"
+    head = record.head_string()
+    owner.execute(
+        "INSERT INTO accounts_requestthrottle (key, count, window_start, updated_at) VALUES (%s, 1, now(), now())",
+        [hashlib.sha256(b"intake-client:192.0.2.1").hexdigest()],
+    )
+    sets, custody = tmp_path / "sets", tmp_path / "custody"
+    sets.mkdir()
+    custody.mkdir(mode=0o700)
+    saved = run_backup(sets, custody)
+    assert saved.returncode == 0, saved.stderr
+    assert (sets / "set" / "accounts_requestthrottle.copy").read_bytes()
+    database = new_database()
+    try:
+        restored = run_restore(database, sets / "set", tmp_path / "restored")
+        assert restored.returncode == 0, restored.stderr
+        result = replay_command(database, head)
+        assert result.returncode == 0, result.stderr
+        report = printed(result)
+        assert (report["subjects"], report["already"], report["absent"]) == (1, 1, 0)
     finally:
         drop(database)
 

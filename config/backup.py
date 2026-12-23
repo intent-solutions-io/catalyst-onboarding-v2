@@ -468,6 +468,11 @@ def restore(
                     raise BackupError(
                         f"the loaded table does not match the manifest: {table}"
                     )
+            # 9kg.78.9: no request counter is carried over. A counter holds only the digest of an address, so one left
+            # here would stop the erasure replay for every person erased before the backup (replay_address_required). An
+            # address or client window is minutes long. The model provider's back-off, which can last hours, is in this
+            # table too: without it the first request is refused by the provider and records the back-off again.
+            admin_conn.execute("DELETE FROM accounts_requestthrottle")
             # 9kg.33: the hold carries the backup anchor (journal identity, seq, head), so the post-restore step can
             # verify the journal even when the journal itself was replaced or emptied (PR #89 review).
             anchor = "|".join(
@@ -545,7 +550,12 @@ def check_shipped(shipped_from: str, accept_behind: bool) -> tuple[bool, int | N
             f"the journal's off-host copy cannot be read ({exc.code})"
         ) from None
     if head is None:
-        return False, 0
+        # 9kg.78.9: an empty copy says nothing was ever shipped, as `none` does.
+        if live and not accept_behind:
+            raise BackupError(
+                "a live restore with an empty off-host copy needs --accept-journal-behind-shipped"
+            )
+        return live, 0
     try:
         journal.verify_anchor(
             journal.read(), head["identity"], head["seq"], head["hash"]

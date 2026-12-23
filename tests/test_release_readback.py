@@ -756,6 +756,44 @@ def test_dy7161_uncertainty_is_reported_as_digests_of_identity_from_every_source
 
 
 @pytest.mark.django_db
+def test_9kg_117_a_completed_erasure_is_no_uncertain_effect_and_an_open_one_still_is(
+    effect_journal,
+):
+    """The completion is an entry of its own kind. While it was not read, each finished erasure stayed an uncertain effect
+    that every later release had to accept by hand. An erasure begun again is open until it is completed again. A refusal
+    ends one that changed nothing (erasure/service.py writes none after a commit)."""
+    from erasure import record
+    from workflow import journal
+
+    journal.ensure_genesis()
+    secret, kid = b"synthetic-erasure-key-" + b"k" * 32, "0" * 16
+    finished, begun = uuid.uuid4(), uuid.uuid4()
+
+    def intent(ref):
+        record.append_intent(
+            ref, "0" * 64, kid, "synthetic-ref", "synthetic", [], [], [], secret
+        )
+
+    def open_erasures():
+        return facts("effects")[0]["uncertain"]["sets"]["journal"]
+
+    def digest(ref):
+        return readback._digest("journal", "erasure_intent", record.entry_key(ref))
+
+    intent(finished)
+    intent(begun)
+    assert open_erasures() == sorted([digest(finished), digest(begun)])
+    record.append_complete(finished, "0" * 64, kid, "erased", 1, secret)
+    assert open_erasures() == [digest(begun)]
+    intent(finished)
+    assert open_erasures() == sorted([digest(finished), digest(begun)])
+    record.append_complete(finished, "0" * 64, kid, "already_erased", 0, secret)
+    assert open_erasures() == [digest(begun)]
+    record.append_complete(begun, "0" * 64, kid, "refused_protective_hold", 0, secret)
+    assert open_erasures() == []
+
+
+@pytest.mark.django_db
 def test_dy7161_a_source_table_this_release_does_not_have_holds_no_rows(monkeypatch):
     monkeypatch.setattr(
         readback,
