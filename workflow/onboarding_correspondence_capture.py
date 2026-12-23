@@ -53,9 +53,10 @@ reads and compares, and a difference is refused (`binding_mismatch`, no pin), ne
 - Stage: a link is attested only for a case whose stored stage is `agreements` and equals the stage the request carries;
   otherwise a `suppression` row `{kind: "stage", state: <stage>}` is reported (a lapsed, declined, closed or active case,
   or one that moved), which `qualify` holds, with the reason recorded rather than a refusal.
-- Series: only the first send (series 0) has a binding. `first_provider_action` gives a series above 0 (a signing
-  reminder) and a reissue no `provider` binding, so such a request carries none and is refused (`binding_mismatch`); and a
-  link already sent to the case, on whatever instance (a replaced one included), is a prior link and holds.
+- Series: here only the first send (series 0) has a binding. `own_provider_action` gives a series above 0 (a signing
+  reminder) a `provider` binding only in the owner's V2-records mode, where no receipt is asked for; otherwise it and a
+  reissue carry none and are refused (`binding_mismatch`); and a link already sent to the case, on whatever instance (a
+  replaced one included), is a prior link and holds.
 Only an NDA's link is derived: any other agreement kind is `not_derivable`, so no User Agreement link is attested here and
 the NDA is always the first signing link a case is sent. A signing link, a credential or a welcome already sent to the case
 or to one of its addresses is an earlier equivalent send (`PASSED` below, the same set a clarification question holds on), so

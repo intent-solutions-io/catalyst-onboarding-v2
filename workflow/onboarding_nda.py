@@ -295,8 +295,57 @@ def first_provider_action(instance, effect, action_id):
     ).exists()
 
 
+def own_provider_action(instance, effect, action_id):
+    """The first provider action or, in the owner's V2-records mode only, a later step V2 itself recorded for the same
+    envelope: a signing reminder's copy of the link, or a distribution a decision-maker ordered again. The seven-source
+    path still attests the first step only (provider_evidence).
+    """
+    if first_provider_action(instance, effect, action_id):
+        return True
+    # Imported here: the guard imports this module.
+    from workflow.onboarding_guard import v2_native, v2_records_in_force
+
+    case = instance.application
+    if not action_id or not v2_records_in_force() or not v2_native(case):
+        return False
+    ref = str(instance.public_id)
+    rows = PendingAction.objects.filter(
+        kind=effect,
+        input_ref=ref,
+        subject_type="application",
+        subject_id=case.public_ref,
+    )
+    key = rows.filter(pk=action_id).values_list("idempotency_key", flat=True).first()
+    later = re.fullmatch(re.escape(f"{effect}:{ref}:") + "([1-9][0-9]*)", key or "")
+    original = (
+        rows.filter(idempotency_key=f"{effect}:{ref}:0")
+        .values_list("pk", flat=True)
+        .first()
+    )
+    if not later or not first_provider_action(instance, effect, original):
+        return False
+    number = int(later[1])
+    if effect == "send_signing_link":
+        # The reminder writes this event in the transaction that queues its copy of the link.
+        return (
+            number <= settings.CATALYST_SIGNING_REMINDER_MAX
+            and case.events.filter(
+                kind="signing_reminder_queued", data__instance=ref, data__n=number
+            ).exists()
+        )
+    if effect == "distribute_agreement":
+        # Each decision queues one row, numbered by the rows before it: row n needs n decisions.
+        decisions = case.events.filter(
+            kind="agreement_distribute_decided",
+            data__instance=ref,
+            data__choice="redistribute",
+        )
+        return decisions.count() >= number
+    return False  # an envelope is created once
+
+
 def envelope_expectation(instance, effect, action_id):
-    if not first_provider_action(instance, effect, action_id):
+    if not own_provider_action(instance, effect, action_id):
         return None
     participants = tuple(
         sorted(
@@ -312,7 +361,7 @@ def provider_binding(app, effect, ref, action_id):
     instance = app.agreements.select_related("agreement_type", "template_version").get(
         public_id=ref
     )
-    if not first_provider_action(instance, effect, action_id):
+    if not own_provider_action(instance, effect, action_id):
         return None
     version = instance.template_version
     kind = instance.agreement_type.key

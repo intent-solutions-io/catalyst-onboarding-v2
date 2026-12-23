@@ -18,10 +18,11 @@ import pytest
 from django.db import transaction
 from django.utils import timezone as django_timezone
 
+from agreements import handlers
 from applications.identity import email_key
 from applications.models import Application, ApplicationEvent, Stage
 from config import guards, system_health
-from correspondence.models import AddressChange
+from correspondence.models import AddressChange, OutboundMessage, StaffItem
 from correspondence.staff_items import open_item
 from tests.test_outbound import (  # noqa: F401
     ask,
@@ -1038,18 +1039,23 @@ def test_9kg1111_without_the_mode_the_same_question_waits_and_sends_nothing(
     assert ready.server.messages == []
 
 
-def test_9kg1111_a_retried_provider_step_makes_no_second_envelope_in_the_mode(
-    otp, mode, settings, monkeypatch
-):
-    """The first NDA's provider steps run on V2's records alone; a done row requeued, and a second row for the same
-    obligation, are stopped by the dispatch sites (the envelope custodian), not by the guard, which clears them."""
+PROVIDER_STEPS = (
+    "issue_nda",
+    "create_agreement",
+    "distribute_agreement",
+    "send_signing_link",
+)
+
+
+def admitted_for_the_first_nda(otp, settings, monkeypatch):
+    """A native admitted case with the service sending its own signing link, activated and not yet issued."""
     from agreements import signing_mail
     from correspondence.models import MessageTemplate, MessageTemplateVersion
-    from tests.test_agreements import activate as activate_nda, admitted, nda
+    from tests.test_agreements import activate as activate_nda, admitted
     from tests.test_countersign_release import COMPANY, PDF, company_templates
     from tests.test_intake_notice import real_version
     from tests.test_onboarding_sources import TENANT
-    from workflow import ledger, onboarding_nda
+    from workflow import onboarding_nda
 
     settings.CATALYST_AGREEMENT_DISTRIBUTION = "service"
     settings.CATALYST_AGREEMENT_SIGNING_BASE_URL = "https://sign.example.test"
@@ -1069,21 +1075,32 @@ def test_9kg1111_a_retried_provider_step_makes_no_second_envelope_in_the_mode(
     )
     app = admitted(otp, monkeypatch)
     activate_nda()
-    steps = (
-        "issue_nda",
-        "create_agreement",
-        "distribute_agreement",
-        "send_signing_link",
-    )
-    handlers = {kind: ledger.handlers()[kind] for kind in steps}
+    return app
+
+
+def run_guarded(app, *steps):
+    """Each step's row clears the guard on V2's records and is run once by its real handler."""
     for kind in steps:
         row = PendingAction.objects.get(kind=kind, subject_id=app.public_ref)
         assert guard.problem(app, kind, input_ref=row.input_ref, claim=row) == "", (
             kind
         )  # V2's records, no receipt
-        assert ledger.run_one({kind: handlers[kind]})
+        assert ledger.run_one({kind: ledger.handlers()[kind]})
         row.refresh_from_db()
         assert (row.status, row.attempts) == ("done", 1), row.last_error
+
+
+def test_9kg1111_a_retried_provider_step_makes_no_second_envelope_in_the_mode(
+    otp, mode, settings, monkeypatch
+):
+    """The first NDA's provider steps run on V2's records alone; a done row requeued, and a second row for the same
+    obligation, are stopped by the dispatch sites (the envelope custodian), not by the guard, which clears them."""
+    from tests.test_agreements import nda
+
+    app = admitted_for_the_first_nda(otp, settings, monkeypatch)
+    steps = PROVIDER_STEPS
+    handlers = {kind: ledger.handlers()[kind] for kind in steps}
+    run_guarded(app, *steps)
     assert len(otp.fake.calls("POST", "/envelope/use")) == 1
     assert len(otp.fake.calls("POST", "/envelope/distribute")) == 1
     envelope = nda(app).envelope_id
@@ -1689,3 +1706,234 @@ def settings_limit():
     from django.conf import settings
 
     return settings.CATALYST_SOURCE_WAIT_LIMIT_SECONDS
+
+
+# --- the later provider steps V2 itself records (9kg.78.9) ------------------------------------------------------------
+
+
+def due_and_run(kind, **match):
+    PendingAction.objects.filter(kind=kind, status="queued", **match).update(
+        due_at=django_timezone.now()
+    )
+    return ledger.run_one({kind: ledger.handlers()[kind]})
+
+
+def link_mails_sent(app):
+    return OutboundMessage.objects.filter(
+        application=app,
+        template_key="agreement_link_nda",
+        status__in=("accepted", "accepted_by_server"),
+    ).count()
+
+
+def link_row(instance, suffix):
+    """A queued link row under the given key suffix: the one the reminder wrote, or one nothing recorded."""
+    key = f"send_signing_link:{instance.public_id}:{suffix}"
+    row = PendingAction.objects.filter(idempotency_key=key).first()
+    return row or PendingAction.objects.create(
+        kind="send_signing_link",
+        subject_type="application",
+        subject_id=instance.application.public_ref,
+        input_ref=str(instance.public_id),
+        idempotency_key=key,
+        max_attempts=3,
+    )
+
+
+def link_answer(app, instance, row):
+    return guard.problem(
+        app, "send_signing_link", input_ref=str(instance.public_id), claim=row
+    )
+
+
+def reminded(otp, settings, monkeypatch):
+    """The first link sent, then the real signing reminder run, so that its copy of the link is queued."""
+    from tests.test_agreements import nda
+
+    settings.CATALYST_SIGNING_REMINDER_MAX = 1
+    settings.CATALYST_SIGNING_REMINDER_BUSINESS_DAYS = 5
+    settings.CATALYST_LAPSE_AFTER_BUSINESS_DAYS = 10
+    settings.CATALYST_REMINDER_QUIET_START_HOUR = 0
+    settings.CATALYST_REMINDER_QUIET_END_HOUR = 0
+    app = admitted_for_the_first_nda(otp, settings, monkeypatch)
+    run_guarded(app, *PROVIDER_STEPS)
+    assert link_mails_sent(app) == 1
+    assert due_and_run("remind_signing", subject_id=app.public_ref)
+    instance = nda(app)
+    row = PendingAction.objects.get(
+        idempotency_key=f"send_signing_link:{instance.public_id}:1"
+    )
+    assert row.status == "queued"
+    return app, instance, row
+
+
+def test_9kg789_the_signing_reminders_copy_of_the_link_leaves_once_in_the_mode(
+    otp, mode, settings, monkeypatch
+):
+    app, instance, row = reminded(otp, settings, monkeypatch)
+    assert link_answer(app, instance, row) == ""
+    assert due_and_run("send_signing_link", pk=row.pk)
+    row.refresh_from_db()
+    assert (row.status, row.attempts, row.source_waits) == ("done", 1, 0), (
+        row.last_error
+    )
+    assert link_mails_sent(app) == 2
+    assert not PendingAction.objects.filter(
+        kind="send_signing_link", subject_id=app.public_ref, status="queued"
+    ).exists()
+    assert len(otp.fake.calls("POST", "/envelope/use")) == 1
+    assert len(otp.fake.calls("POST", "/envelope/distribute")) == 1
+
+
+def test_9kg789_a_reminders_link_the_earlier_image_held_is_freed_by_the_sweep_and_leaves(
+    otp, mode, settings, monkeypatch, runtime_agent
+):
+    """The image before this one knew no reminder: its link waited to the limit and was held."""
+    from tests.test_held_release import state, sweep
+
+    app, _, row = reminded(otp, settings, monkeypatch)
+    PendingAction.objects.filter(pk=row.pk).update(
+        status="held", last_error=ledger.SOURCE_WAIT_EXCEEDED, source_waits=9
+    )
+    sweep()
+    assert state(row) == ("queued", "")
+    assert due_and_run("send_signing_link", pk=row.pk)
+    assert state(row) == ("done", "")
+    assert link_mails_sent(app) == 2
+
+
+def test_9kg789_a_later_link_nothing_recorded_or_a_held_case_still_waits(
+    otp, mode, settings, monkeypatch, clock
+):
+    app, instance, row = reminded(otp, settings, monkeypatch)
+    assert link_answer(app, instance, row) == ""  # the positive control
+    # Above the maximum, whatever the case recorded.
+    settings.CATALYST_SIGNING_REMINDER_MAX = 0
+    assert link_answer(app, instance, row) == guard.HISTORY
+    settings.CATALYST_SIGNING_REMINDER_MAX = 1
+    above = link_row(instance, "2")
+    ApplicationEvent.objects.create(
+        application=app,
+        kind="signing_reminder_queued",
+        actor_type="system",
+        actor_ref="synthetic",
+        data={"instance": str(instance.public_id), "n": 2},
+    )
+    assert link_answer(app, instance, above) == guard.HISTORY
+    # Inside the maximum, but no reminder recorded this number.
+    settings.CATALYST_SIGNING_REMINDER_MAX = 3
+    assert link_answer(app, instance, link_row(instance, "3")) == guard.HISTORY
+    # A key that only looks right.
+    for suffix in ("1:twin", "01"):
+        assert link_answer(app, instance, link_row(instance, suffix)) == guard.HISTORY
+    # An open item holds the case, and clears it again once resolved.
+    item = open_item("synthetic_review", "synthetic-hold", application=app)
+    assert link_answer(app, instance, row) == guard.HISTORY
+    StaffItem.objects.filter(pk=item.pk).update(status="resolved")
+    assert link_answer(app, instance, row) == ""
+    # Off, and past the last day.
+    seven_sources(settings)
+    assert link_answer(app, instance, row) == guard.HISTORY
+    settings.CATALYST_ONBOARDING_HISTORY_MODE = "v2_records"
+    clock.at = NOON.replace(year=2027, month=1, day=16)
+    assert link_answer(app, instance, row) == guard.HISTORY
+    clock.at = NOON
+    assert link_answer(app, instance, row) == ""
+    # First-generation history: the receipt decides, and none exists.
+    imported(otp, app, "onboarding_case")
+    assert link_answer(app, instance, row) == guard.HISTORY
+    assert link_mails_sent(app) == 1
+
+
+@pytest.mark.parametrize("ended", ["signed", "cancelled"])
+def test_9kg789_a_reminders_link_never_leaves_for_a_signed_or_cancelled_envelope(
+    otp, mode, settings, monkeypatch, ended
+):
+    app, instance, row = reminded(otp, settings, monkeypatch)
+    if ended == "signed":
+        otp.fake.sign(instance.envelope_id, 0)
+    else:
+        type(instance).objects.filter(pk=instance.pk).update(
+            cancel_requested_at=django_timezone.now()
+        )
+    assert due_and_run("send_signing_link", pk=row.pk)
+    row.refresh_from_db()
+    assert (row.status, row.last_error) == (
+        "cancelled",
+        "onboarding_signer_already_signed"
+        if ended == "signed"
+        else "agreements_stopped",
+    )
+    assert link_mails_sent(app) == 1
+
+
+def undistributed(otp, settings, monkeypatch):
+    """Issued and created: the envelope is a draft and its first distribution is queued."""
+    from tests.test_agreements import nda
+
+    app = admitted_for_the_first_nda(otp, settings, monkeypatch)
+    run_guarded(app, "issue_nda", "create_agreement")
+    return app, nda(app)
+
+
+@pytest.mark.parametrize("provider_state", ["draft", "already_sent"])
+def test_9kg789_a_distribution_ordered_again_by_a_person_clears_once_and_sends_only_a_draft(
+    otp, mode, settings, monkeypatch, provider_state
+):
+    from agreements import services
+
+    app, instance = undistributed(otp, settings, monkeypatch)
+    otp.fake.fault("POST /envelope/distribute", ("drop_before",))
+    assert due_and_run("distribute_agreement", subject_id=app.public_ref)
+    while due_and_run("reconcile_agreement", subject_id=app.public_ref):
+        pass
+    instance.refresh_from_db()
+    assert instance.issue_status == "distribute_uncertain"
+    services.decide_uncertain_distribute(
+        instance.pk, otp.agreement_decider, "redistribute"
+    )
+    again = PendingAction.objects.get(
+        idempotency_key=f"distribute_agreement:{instance.public_id}:1"
+    )
+
+    def answer(row):
+        return guard.problem(
+            app, "distribute_agreement", input_ref=row.input_ref, claim=row
+        )
+
+    assert answer(again) == ""
+    if provider_state == "already_sent":
+        otp.fake.envelopes[instance.envelope_id]["status"] = "PENDING"
+    assert due_and_run("distribute_agreement", pk=again.pk)
+    again.refresh_from_db()
+    assert (again.status, again.attempts, again.source_waits) == ("done", 1, 0), (
+        again.last_error
+    )
+    # The dropped call, and one more only for an envelope that was still a draft.
+    assert len(otp.fake.calls("POST", "/envelope/distribute")) == (
+        2 if provider_state == "draft" else 1
+    )
+    instance.refresh_from_db()
+    assert instance.issue_status == "issued"
+    # One decision is one row: the next number waits.
+    handlers.enqueue_distribute(instance, 2)
+    assert (
+        answer(
+            PendingAction.objects.get(
+                idempotency_key=f"distribute_agreement:{instance.public_id}:2"
+            )
+        )
+        == guard.HISTORY
+    )
+
+
+def test_9kg789_a_second_distribution_row_with_no_recorded_decision_waits(
+    otp, mode, settings, monkeypatch
+):
+    app, instance = undistributed(otp, settings, monkeypatch)
+    row = handlers.enqueue_distribute(instance, 1)
+    assert (
+        guard.problem(app, "distribute_agreement", input_ref=row.input_ref, claim=row)
+        == guard.HISTORY
+    )
+    assert not otp.fake.calls("POST", "/envelope/distribute")
