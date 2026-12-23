@@ -152,12 +152,14 @@ nothing_left() {  # the target held real data: the receipt is only for a run tha
     && docker network ls -q --filter "label=com.docker.compose.project=$project")" || return 1
   [ -z "$found" ] && [ ! -e "$work" ] && [ ! -e "$keys" ]
 }
+bound_docker() {  # for the removal: a daemon that never answers must not keep the operator from the line that says what may
+  # be left. A Docker command takes a signal from the terminal whatever this shell ignores, so it gets a session of its own.
+  docker() { setsid timeout -k 10 120 docker "$@"; }
+}
 exec 3>&1 4>&2  # the operator's own output: a signal can arrive while a step's output goes to a file that is then removed
 finish() {
-  trap "" HUP INT TERM  # a second signal must not stop the removal of real data. The Docker commands take a signal from the
-  # terminal whatever this shell ignores, so here they run in sessions of their own. A daemon that never answers must not
-  # keep the operator from the line that says what may be left.
-  docker() { setsid timeout -k 10 120 docker "$@"; }
+  trap "" HUP INT TERM  # a second signal must not stop the removal of real data
+  bound_docker
   exec >&3 2>&4
   cleanup
   nothing_left || echo "LEFT BEHIND: a container, volume or network named $drill*, or a directory $work or $keys, may hold real data. Remove it now." >&2
@@ -216,6 +218,7 @@ from config.backup import RESTORE_HOLD
 from workflow.models import AutomationPause
 print(AutomationPause.objects.filter(subject_type=RESTORE_HOLD[0], subject_id=RESTORE_HOLD[1]).count())" 2>/dev/null | tail -1)" = 1
 finished=$(date +%s)
+bound_docker
 cleanup
 step "the target and everything restored into it are gone" nothing_left
 

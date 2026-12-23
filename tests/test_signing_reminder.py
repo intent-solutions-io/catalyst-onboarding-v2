@@ -41,7 +41,7 @@ from tests.test_agreements import (  # noqa: F401  (fixture chain and helpers)
     tls,
 )
 from tests.test_outbound import staff
-from workflow import business_days
+from workflow import business_days, ledger
 from workflow.models import PendingAction
 
 LAPSE_MIGRATION = import_module("correspondence.migrations.0023_lapse_note")
@@ -631,8 +631,10 @@ def test_9kg789_the_reminder_counts_from_the_day_the_first_link_left(
     """A first link that waited past the reminder's date must not arrive together with the reminder's copy of it. Both
     the reminder and the closing it schedules follow the day the applicant got the link."""
     app, instance, first = issued_with_its_link_waiting(service, monkeypatch)
-    if held:
-        PendingAction.objects.filter(pk=first.pk).update(status="held")
+    if held:  # for source evidence: the sweep releases it
+        PendingAction.objects.filter(pk=first.pk).update(
+            status="held", last_error=ledger.SOURCE_WAIT_EXCEEDED
+        )
     due_now("remind_signing")  # the link is still on its way
     [reminder] = reminders_for(instance)
     assert (reminder.status, reminder.last_error, reminder.attempts) == (
@@ -667,14 +669,21 @@ def test_9kg789_the_reminder_counts_from_the_day_the_first_link_left(
     assert [row.status for row in lapses()] == ["queued"]
 
 
-def test_9kg789_a_first_link_that_failed_does_not_stop_the_reminder(
-    service, monkeypatch
+@pytest.mark.parametrize(
+    "status, reason", [("failed", ""), ("held", "onboarding_source_evidence_invalid")]
+)
+def test_9kg789_a_first_link_that_never_leaves_does_not_stop_the_reminder(
+    service, monkeypatch, status, reason
 ):
+    """It failed, or it is held for a reason nothing releases. Waiting for it would leave the applicant without any
+    link and nobody would hear of it: the reminder's own checks decide, and it brings the link."""
     _, instance, first = issued_with_its_link_waiting(service, monkeypatch)
-    PendingAction.objects.filter(pk=first.pk).update(status="failed")
+    PendingAction.objects.filter(pk=first.pk).update(status=status, last_error=reason)
     due_now("remind_signing")
     run_worker()
     assert reminders_for(instance)[0].status == "done" and len(link_mails()) == 1
+    first.refresh_from_db()
+    assert (first.status, first.last_error) == (status, reason)
 
 
 def test_bbl18_5_send_signing_link_series1_defers_when_reply_lands_after_reminder(

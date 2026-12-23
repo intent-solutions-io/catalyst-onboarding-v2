@@ -1746,8 +1746,9 @@ def link_answer(app, instance, row):
     )
 
 
-def reminded(otp, settings, monkeypatch):
-    """The first link sent, then the real signing reminder run, so that its copy of the link is queued."""
+def reminded(otp, settings, monkeypatch, held=""):
+    """The first link sent, or held for the given reason, then the real signing reminder run, so that its copy of the
+    link is queued."""
     from tests.test_agreements import nda
 
     settings.CATALYST_SIGNING_REMINDER_MAX = 1
@@ -1756,8 +1757,13 @@ def reminded(otp, settings, monkeypatch):
     settings.CATALYST_REMINDER_QUIET_START_HOUR = 0
     settings.CATALYST_REMINDER_QUIET_END_HOUR = 0
     app = admitted_for_the_first_nda(otp, settings, monkeypatch)
-    run_guarded(app, *PROVIDER_STEPS)
-    assert link_mails_sent(app) == 1
+    run_guarded(app, *(PROVIDER_STEPS[:-1] if held else PROVIDER_STEPS))
+    if held:
+        first = PendingAction.objects.filter(
+            kind="send_signing_link", subject_id=app.public_ref, status="queued"
+        )
+        assert first.update(status="held", last_error=held) == 1
+    assert link_mails_sent(app) == (0 if held else 1)
     assert due_and_run("remind_signing", subject_id=app.public_ref)
     instance = nda(app)
     row = PendingAction.objects.get(
@@ -1783,6 +1789,21 @@ def test_9kg789_the_signing_reminders_copy_of_the_link_leaves_once_in_the_mode(
     ).exists()
     assert len(otp.fake.calls("POST", "/envelope/use")) == 1
     assert len(otp.fake.calls("POST", "/envelope/distribute")) == 1
+
+
+def test_9kg789_the_reminder_brings_the_link_when_the_first_one_was_held_for_good(
+    otp, mode, settings, monkeypatch
+):
+    """A protective hold was present when the first link was due, and nothing releases a link held for that. The hold is
+    gone when the reminder is due, so its copy is the first link the applicant gets."""
+    app, instance, row = reminded(
+        otp, settings, monkeypatch, held="onboarding_source_evidence_invalid"
+    )
+    assert link_answer(app, instance, row) == ""
+    assert due_and_run("send_signing_link", pk=row.pk)
+    row.refresh_from_db()
+    assert row.status == "done", row.last_error
+    assert link_mails_sent(app) == 1
 
 
 def test_9kg789_a_reminders_link_the_earlier_image_held_is_freed_by_the_sweep_and_leaves(

@@ -465,11 +465,13 @@ def test_9kg_25_an_interrupted_replay_writes_no_marker_and_the_next_run_finishes
     assert replay.current_state() == "replayed"
 
 
+@pytest.mark.parametrize("marked", [True, False])
 def test_9kg_78_9_a_resume_refused_by_the_restore_hold_leaves_the_erasure_for_the_replay(
-    privileged_reset, decided, monkeypatch
+    privileged_reset, decided, monkeypatch, marked
 ):
     """The run was interrupted after its commit and an older backup restored: the row has its real key again, so it no
-    longer shows that anything was committed. A resume is refused under the hold and must not end the erasure."""
+    longer shows that anything was committed. A resume is refused under the hold and must not end the erasure, also when
+    the restore could not write its journal entry and has to be run again."""
     app = subject("hedy@example.test", "Hedy Example")
     real_call = service._call
 
@@ -483,7 +485,8 @@ def test_9kg_78_9_a_resume_refused_by_the_restore_hold_leaves_the_erasure_for_th
     with pytest.raises(Crash):
         erase(privileged_reset, app.public_ref)
     monkeypatch.setattr(service, "_call", real_call)
-    assert journal.append("restore", "restore:synthetic-set", {})
+    if marked:
+        assert journal.append("restore", "restore:synthetic-set", {})
     place_hold(privileged_reset)
     head = record.head_string()
 
@@ -491,6 +494,8 @@ def test_9kg_78_9_a_resume_refused_by_the_restore_hold_leaves_the_erasure_for_th
         erase(privileged_reset, app.public_ref)
     assert record.fold(journal.read(), KEY.encode())[str(app.public_ref)].open
     assert record.head_string() == head  # the refusal recorded nothing
+    if not marked:
+        assert journal.append("restore", "restore:synthetic-set", {})
     report = replay.replay(privileged_reset.connect("retention"), head, rows=DECIDED)
     assert (report["subjects"], report["erased"]) == (1, 1)
     assert Application.objects.get(pk=app.pk).email == "[erased]"

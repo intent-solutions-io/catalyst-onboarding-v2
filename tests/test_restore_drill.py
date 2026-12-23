@@ -516,6 +516,7 @@ def test_9kg_78_9_a_run_that_passes_writes_one_receipt_the_release_gate_accepts(
 ):
     result, receipts = restored(tmp_path)
     assert result.returncode == 0, result.stdout + result.stderr
+    assert removed_in_a_session_of_its_own(tmp_path)
     (receipt,) = receipts
     assert stat.S_IMODE(receipt.stat().st_mode) == 0o600
     written = json.loads(receipt.read_text())
@@ -633,6 +634,14 @@ def test_9kg_78_9_an_error_on_restored_rows_shows_its_reason_or_its_name_and_nev
     assert "example.test" not in result.stdout + result.stderr
 
 
+def removed_in_a_session_of_its_own(tmp_path):
+    """A terminal signals every command in its session. The one that removes real data has its own, with a time limit."""
+    up, down = (
+        (tmp_path / f"docker.log-{step}").read_text() for step in ("up", "down")
+    )
+    return up != down
+
+
 def test_9kg_78_9_an_interrupted_run_still_removes_everything_and_writes_no_receipt(
     tmp_path,
 ):
@@ -641,11 +650,7 @@ def test_9kg_78_9_an_interrupted_run_still_removes_everything_and_writes_no_rece
     assert result.returncode == 1 and not receipts
     assert "PASS an empty database starts" not in result.stdout
     assert "LEFT BEHIND" not in result.stderr
-    # A terminal signals every command in its session. The one that removes real data runs in a session of its own.
-    sessions = [
-        (tmp_path / f"docker.log-{step}").read_text() for step in ("up", "down")
-    ]
-    assert sessions[0] != sessions[1]
+    assert removed_in_a_session_of_its_own(tmp_path)
 
 
 def test_9kg_78_9_the_receipt_is_written_only_after_every_check_and_the_removal():

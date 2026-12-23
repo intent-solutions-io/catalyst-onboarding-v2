@@ -12,7 +12,7 @@ still waits in `agreements`, agreements are not stopped and automation is not pa
 the verified address, no hard bounce is open and it is not quiet hours. bbl.18.5: while a person owes the applicant an
 answer (a reply of theirs awaits processing, or a reserved staff item is open: staff_items.person_owes_applicant) the
 reminder waits as it does for a pause (queued, attempt refunded, nothing sent), with one event per hold episode. 9kg.78.9: it
-waits as well while the first link has not left, and until the applicant has had that link for the whole period. The mail itself goes through
+waits as well while the first link can still leave, and until the applicant has had that link for the whole period. The mail itself goes through
 agreements.signing_mail, the seam bead bgl.8 fills: under distribution "service" it queues the link mail once more
 (`send_signing_link`, series n); under "provider" it reports `NOT_AVAILABLE` and the reminder records that the
 applicant was not reminded (`signing_reminder_withheld`, one `signing_reminder_unavailable` staff item) and schedules
@@ -104,14 +104,19 @@ def schedule_lapse(instance) -> bool:
 
 def first_link_wait(claim, instance) -> Decision | None:
     """9kg.78.9: the applicant's days to sign start when the first link leaves. The reminder is dated from the issue, so
-    it waits while that link is on its way, and moves when the link left on a later day. Otherwise a link that was held
-    and the reminder's copy of it would arrive together. None when the service sent no first link itself."""
+    it waits while that link can still leave (it is queued, or held for source evidence, which the sweep releases), and
+    moves when the link left on a later day. Otherwise a link that was held and the reminder's copy of it would arrive
+    together. A first link that failed, or that is held for a reason nothing releases, never leaves: the reminder then
+    does not wait for it, its own checks decide, and it can bring the link. None as well when the service sent no first
+    link itself."""
     first = PendingAction.objects.filter(
         idempotency_key=signing_mail.action_key(instance, 0)
     ).first()
     if first is None:
         return None
-    if first.status in (Status.QUEUED, Status.RUNNING, Status.HELD):
+    if first.status in (Status.QUEUED, Status.RUNNING) or (
+        first.status == Status.HELD and first.last_error in ledger.SOURCE_WAIT_HELD
+    ):
         return Decision(
             Status.QUEUED,
             "first_link_pending",
@@ -120,7 +125,7 @@ def first_link_wait(claim, instance) -> Decision | None:
         )
     left = first.outbound_messages.aggregate(at=Max("sent_at"))["at"]
     if left is None:
-        return None  # it failed: the reminder can still bring the link
+        return None
     created = PendingAction.objects.values_list("created_at", flat=True)
     dated, due = (
         business_days.after(start, settings.CATALYST_SIGNING_REMINDER_BUSINESS_DAYS)
