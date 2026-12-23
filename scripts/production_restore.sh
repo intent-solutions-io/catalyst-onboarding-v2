@@ -28,8 +28,9 @@
 # accepted.
 #
 # The receipt holds references, digests, times and durations: no name, address, count or key. It carries the identity of
-# the effect journal the set came from. The release gate compares that with the live journal, so the receipt of a
-# rehearsal can never stand in for a production one. A failed check, a target that could not be removed and an
+# the effect journal the set names. The release gate compares that with the live journal, so the receipt of a rehearsal
+# does not pass for a production one. The set names its journal in its own receipt.json, which the manifest digest does
+# not cover: give this tool only a set whose origin you know. A failed check, a target that could not be removed and an
 # interruption all leave no receipt. Exit 0 with a receipt, 1 without one, 2 refused before anything was started. On every
 # way out it removes the target, and says LEFT BEHIND if it could not show that all of it is gone.
 set -uo pipefail
@@ -113,7 +114,8 @@ if [ -z "$serving" ]; then
   [ -n "$recovery_host" ] || refuse "this is not the production host, and no owner go names this machine (--recovery-host)"
   host=recovery
 fi
-tag=catalyst-production-restore scratch="${TMPDIR:-/tmp}"
+# Never a name the serving project gives a container of its own: a one-off restore there is catalyst-production-restore-run-*.
+tag=catalyst-restorecheck scratch="${TMPDIR:-/tmp}"
 left="$(docker ps -aq --filter "name=$tag-" && docker volume ls -q --filter "name=$tag-" && docker network ls -q --filter "name=$tag-" \
   && find "$scratch" /dev/shm -maxdepth 1 -name "$tag.*")" || refuse "cannot tell whether an earlier run left something behind"
 [ -z "$left" ] || refuse "an interrupted run left containers, volumes, networks or directories (in $scratch and /dev/shm) named $tag*, which hold real data: remove them first"
@@ -130,16 +132,22 @@ drill="$tag-$$-$RANDOM"
 project="$drill" effects="$drill-effects" work="" keys="" real_rows=""
 export CATALYST_IMAGE="$image"
 tgt() { docker compose --project-name "$project" -f "$work/tgt.json" "$@"; }
-as_root() { docker run --rm --network none --memory 2g --oom-score-adj 1000 --user 0 "$@"; }  # the containers' files belong to 10001
+as_root() {  # the containers' files belong to 10001
+  docker run --rm --name "$drill-root-$RANDOM" --label "catalyst.restore-drill=$drill" --network none --memory 2g --oom-score-adj 1000 --user 0 "$@"
+}
 cleanup() {
+  local copying
+  rm -rf "$keys"  # the real erasure keys go first: nothing below needs them
+  copying="$(docker ps -aq --filter "label=catalyst.restore-drill=$drill" 2>/dev/null)"  # a copy step can outlive its client
+  [ -z "$copying" ] || docker rm -f $copying >/dev/null 2>&1
   [ -f "$work/tgt.json" ] && tgt --profile provision --profile ops down -v --remove-orphans >/dev/null 2>&1
   for volume in $created_volumes; do ours "$volume" && docker volume rm "$volume" >/dev/null 2>&1; done
   [ -d "$work" ] && as_root -v "$work:/w" "$image" sh -c 'rm -rf /w/archive /w/shipped' >/dev/null 2>&1
-  rm -rf "$work" "$keys"
+  rm -rf "$work"
 }
 nothing_left() {  # the target held real data: the receipt is only for a run that removed all of it, and Docker must say so
   local found
-  found="$(docker ps -aq --filter "label=com.docker.compose.project=$project" \
+  found="$(docker ps -aq --filter "label=com.docker.compose.project=$project" && docker ps -aq --filter "label=catalyst.restore-drill=$drill" \
     && docker volume ls -q --filter "label=com.docker.compose.project=$project" && docker volume ls -q --filter "name=$effects" \
     && docker network ls -q --filter "label=com.docker.compose.project=$project")" || return 1
   [ -z "$found" ] && [ ! -e "$work" ] && [ ! -e "$keys" ]
@@ -147,11 +155,13 @@ nothing_left() {  # the target held real data: the receipt is only for a run tha
 exec 3>&1 4>&2  # the operator's own output: a signal can arrive while a step's output goes to a file that is then removed
 finish() {
   trap "" HUP INT TERM  # a second signal must not stop the removal of real data. The Docker commands take a signal from the
-  docker() { setsid docker "$@"; }  # terminal whatever this shell ignores, so here they run in sessions of their own
+  # terminal whatever this shell ignores, so here they run in sessions of their own. A daemon that never answers must not
+  # keep the operator from the line that says what may be left.
+  docker() { setsid timeout -k 10 120 docker "$@"; }
   exec >&3 2>&4
   cleanup
   nothing_left || echo "LEFT BEHIND: a container, volume or network named $drill*, or a directory $work or $keys, may hold real data. Remove it now." >&2
-  echo "REMOVE the decrypted set, the journal copy and the erasure keys you gave this run: it deletes only its own copies"
+  echo "REMOVE the private copies you made for this run, of the set, the journal and the erasure keys: it deletes only its own. Never remove the backup set itself"
 }
 trap finish EXIT
 trap 'exit 1' HUP INT TERM

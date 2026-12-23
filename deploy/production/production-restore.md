@@ -14,24 +14,25 @@ the command still needs an [owner exception](guarded-rollout.md#owner-exception-
 
 | Proved by a receipt | Not proved by it |
 |---|---|
-| The set's manifest has the digest you gave, and every table and document matches it | The set's age and commit: both come from its own `receipt.json`, which that digest does not cover |
-| The effect journal put back is a complete copy, of the journal the set was anchored to, and no older than the set | That this copy, or the set, came from off the host: that rests on steps 1 and 3 |
+| The set's manifest has the digest you gave, and every table and document matches it | The set's name, age and commit, and the journal it names: all come from its own `receipt.json`, which that digest does not cover |
+| The effect journal put back is a complete copy, of the journal the set names, and no older than the set | That this copy, or the set, came from off the host: that rests on steps 1 and 3 |
 | Recorded erasures were applied again and the post-restore review ran | An application serving the restored data |
 | The target and everything restored into it were removed | The opening of a sealed agreement: its key is never in a backup |
 | | A release of the restore hold, or the rebuild of a lost host |
 
 A receipt holds references, digests, times and durations. It has no name, address, count or key. It carries the identity
-of the effect journal the set came from, and `check-rollout` compares that with the live journal. A receipt from a
-synthetic drill, a failed run or another system is refused. The approval and the machine are recorded as the operator
-gave them; nothing verifies them.
+of the effect journal the set names, and `check-rollout` compares that with the live journal. So a receipt from a
+synthetic drill, a failed run or another system is refused, as long as nobody altered the set's `receipt.json`. The
+approval and the machine are recorded as the operator gave them; nothing verifies them.
 
 ## Who does what
 
 | Part | Who |
 |---|---|
 | Approve restoring production data, with a recorded go for each run (011 section 5). One standing go for the monthly run is proposed and not yet given | The owner |
-| Decrypt a set or a journal copy that comes from the off-host store | The isolated verifier. No other machine holds that key |
-| Run the command, check the receipt and remove the inputs | The engineering agent |
+| Decrypt the journal copy that comes from the off-host store | The isolated verifier. No other machine holds that key |
+| Decrypt a set that comes from the off-host store, which has a different key | Not settled. No approved procedure yet brings one to the production host, and its plaintext may exist nowhere else |
+| Run the command, check the receipt and remove the private copies made for the run | The engineering agent |
 | Track the next due date and the checklist, with nothing secret in either | The operations assistant |
 | Keep an independent recovery key for the journal copy | A person the owner names. The owner may do it |
 
@@ -60,8 +61,9 @@ once a year.
 The release gate accepts a receipt for 35 days. A run every 28 days leaves a week to repair one that failed.
 
 1. Choose the newest completed set, taken in the last 7 days. Read its manifest digest from the receipt kept with the
-   off-host copy, never from the set. At least every third run, use a set recovered from the off-host copy: only that
-   shows a recovery works after the host is lost.
+   off-host copy, never from the set. The command only reads the set, so give it one that is on the host where it is.
+   Once a procedure brings an off-host set to this host, use one at least every third run: only that shows a recovery
+   works after the host is lost. Until then, report that part as not run.
 2. Put the tool in a private directory on the production host. The two scripts and the receipt check come from the
    reviewed commit that holds them. The stack definition comes from the commit that took the set, which the set's
    `receipt.json` names. It is normally the commit production serves:
@@ -78,12 +80,12 @@ The release gate accepts a receipt for 35 days. A run every 28 days leaves a wee
    complete copy and not where the copy was kept.
 4. Put the erasure key in a private file under `/dev/shm`, and the earlier keys in a second one if there are any.
 5. Run the command as root, from the directory of step 2, with the image of the commit that took the set and the recorded
-   approval. `CATALYST_DRILL_RECEIPTS` is in the protected stack environment, which the health check reads too. Add
-   `--erasure-previous-keys` if there are earlier keys. The command needs 5 GB free, or four times the set's size if that
-   is more, both in the temporary directory and in Docker's own:
+   approval. `CATALYST_DRILL_RECEIPTS` is in the protected stack environment. The health check reads that directory too,
+   so one that exists keeps its owner and mode. Add `--erasure-previous-keys` if there are earlier keys. The command
+   needs 5 GB free, or four times the set's size if that is more, both in the temporary directory and in Docker's own:
 
    ```bash
-   cd "$DIR" && install -d -m 0700 "$CATALYST_DRILL_RECEIPTS"
+   cd "$DIR" && { [ -d "$CATALYST_DRILL_RECEIPTS" ] || install -d -m 0700 "$CATALYST_DRILL_RECEIPTS"; }
    scripts/production_restore.sh --image "$SET_IMAGE" --set "$SET" --manifest-sha256 "$DIGEST" \
      --journal "$COPY" --erasure-key "$KEY" --erasure-head "$HEAD" --approval-ref "$APPROVAL" \
      --receipts "$CATALYST_DRILL_RECEIPTS"
@@ -96,8 +98,8 @@ The release gate accepts a receipt for 35 days. A run every 28 days leaves a wee
    python3 deploy/staging/adapters/health_receipts.py production-restore "$CATALYST_DRILL_RECEIPTS" "$LIVE_JOURNAL_ID"
    ```
 
-7. Remove the inputs you gave it: any recovered set, the journal copy and the erasure keys. The command removes only its
-   own copies, and says so on every way out.
+7. Remove the private copies you made for the run: a decrypted off-host set, the journal copy and the erasure keys. The
+   command removes only its own copies, and says so on every way out. Never remove one of the host's own backup sets.
 
 Keep the output private. It holds no row and no address, but a refused erasure replay names the internal references of the
 cases it stopped at. Never paste it into a pull request, an issue or the shared task record.
@@ -114,8 +116,8 @@ off-host set, so add that time before you compare it with the recovery objective
 - **Exit 2.** It refused before it started anything, and the message says why.
 - **Exit 1.** A check failed or the run was interrupted. No receipt was written. The command still removes its target, and
   prints `LEFT BEHIND` if it could not show that all of it is gone. After that line, or after a kill it could not catch,
-  containers, volumes and networks named `catalyst-production-restore-*` can remain, and directories named
-  `catalyst-production-restore.*` in the temporary directory and in `/dev/shm`. They hold real data and the erasure keys:
+  containers, volumes and networks named `catalyst-restorecheck-*` can remain, and directories named
+  `catalyst-restorecheck.*` in the temporary directory and in `/dev/shm`. They hold real data and the erasure keys:
   remove them before the next run, which refuses to start until they are gone.
 - Never write, edit or copy a receipt by hand, and never use one from a rehearsal.
 - A release that cannot wait for a repaired run needs a new

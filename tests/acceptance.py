@@ -2039,6 +2039,7 @@ P6_SUPPORTING = {
         "test_restore_drill::test_9kg_78_9_the_receipt_is_written_only_after_every_check_and_the_removal",
         "test_erasure_replay_orphans::test_9kg_78_9_a_set_taken_after_an_erasure_replays_without_the_erased_address",
         "test_erasure::test_9kg_78_9_a_refused_resume_ends_an_erasure_only_when_nothing_was_committed",
+        "test_erasure_replay::test_9kg_78_9_a_resume_refused_by_the_restore_hold_leaves_the_erasure_for_the_replay",
         "test_post_restore::test_9kg_78_9_a_database_error_shows_its_class_and_code_and_never_the_row",
         "test_staging_alerts::test_9kg_78_9_only_a_real_restore_of_the_live_journals_lineage_counts_for_production",
         "test_staging_alerts::test_9kg_78_9_the_production_health_check_asks_for_a_production_restore",
@@ -4290,6 +4291,8 @@ P6_SUPPORTING = {
     "9kg.78.9 in the owner's V2-records mode the later steps V2 itself recorded for an envelope are not stranded: a signing reminder's copy of the link and a distribution a decision-maker ordered again clear once, while an unrecorded or look-alike row, a held, signed, cancelled or imported case and the mode off or lapsed still wait or refuse; a native mailbox release waiting for history backs off on the effect the guard refused": [
         "test_v2_records_mode::test_9kg789_the_signing_reminders_copy_of_the_link_leaves_once_in_the_mode",
         "test_v2_records_mode::test_9kg789_a_reminders_link_the_earlier_image_held_is_freed_by_the_sweep_and_leaves",
+        "test_signing_reminder::test_9kg789_the_reminder_counts_from_the_day_the_first_link_left",
+        "test_signing_reminder::test_9kg789_a_first_link_that_failed_does_not_stop_the_reminder",
         "test_v2_records_mode::test_9kg789_a_later_link_nothing_recorded_or_a_held_case_still_waits",
         "test_v2_records_mode::test_9kg789_a_reminders_link_never_leaves_for_a_signed_or_cancelled_envelope",
         "test_v2_records_mode::test_9kg789_a_distribution_ordered_again_by_a_person_clears_once_and_sends_only_a_draft",

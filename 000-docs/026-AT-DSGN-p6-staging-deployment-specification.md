@@ -2318,7 +2318,10 @@ hardened after the PR #102 security, release-operations and data reviews).**
   - `catalyst_restore --shipped-from <dir | none>` reads the copy's head from the provisioned destination; it is
     never typed. Before the load, it refuses a local journal that does not hold that head. The owner's override is
     `--accept-journal-behind-shipped`. The restore entry records `behind_shipped` and the copy's `shipped_seq`. A
-    live restore must name the copy; `none` (nothing was ever shipped) is accepted there only with the override.
+    live restore must name the copy; `none` (nothing was ever shipped) is accepted there only with the override, and
+    an empty copy counts as `none`. A restore made with the override can be loaded and reviewed, but its hold cannot be
+    lifted: the record of which address each case used is then incomplete. If the journal itself survived, ship it to
+    the provisioned destination first and name that copy.
 - **The host runbook after a host loss** (a `9kg.28` item):
   1. Mount the destination on the new host.
   2. Copy `effects.jsonl` from it into the new journal volume (directory 0700, file 0600, owned by the service user).

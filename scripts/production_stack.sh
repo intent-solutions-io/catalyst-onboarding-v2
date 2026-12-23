@@ -79,15 +79,15 @@ create_volume() {  # create_volume <name>: the journal is an external volume: th
 }
 
 render() {  # render <project> <effects volume> <file>: the production definition, the journal volume renamed to this
-  # run's and the memory of every container capped
+  # run's, the memory of every container capped and none started again by the daemon
   docker compose --project-name "$1" -f deploy/production/compose.yaml --profile provision --profile ops config --format json > "$work/rendered.json" || exit 1
   python3 - "$work/rendered.json" "$3" "$2" <<'PYCODE' || exit 1
 import json, sys
 from pathlib import Path
 config = json.loads(Path(sys.argv[1]).read_text())
 config["volumes"]["catalyst-effects"]["name"] = sys.argv[3]
-for service in config["services"].values():  # beside a serving stack: the first to be stopped when memory runs out
-    service.update(mem_limit="2g", oom_score_adj=1000)
+for service in config["services"].values():  # beside a serving stack: the first to be stopped when memory runs out, and
+    service.update(mem_limit="2g", oom_score_adj=1000, restart="no")  # not back by itself after a restart of the host
 Path(sys.argv[2]).write_text(json.dumps(config))
 PYCODE
 }

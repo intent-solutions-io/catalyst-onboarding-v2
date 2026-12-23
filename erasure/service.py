@@ -308,7 +308,10 @@ def _erase(conn, subject_ref, authority, reason, rows):
     except Refused as refusal:
         # 9kg.78.9: when the interrupted run had already committed, the erasure stays open until it is finished. A
         # refusal recorded here would end it: a replay would skip the person and the release check would not see it.
-        if not resumed or real_key:
+        # After a restore the row says nothing about that run: its key can be back although the erasure was made.
+        from erasure.replay import restore_seq  # it builds on this module
+
+        if not resumed or (real_key and restore_seq(entries) < state.intent.seq):
             _complete(subject_ref, subject, kid, f"refused_{refusal.code}", 0, secret)
         raise
     if destroy and int(result.get("custody_plaintext") or 0):

@@ -601,6 +601,82 @@ def test_bbl18_5_lapse_cancel_still_wins_over_hold(s, monkeypatch):
     )
 
 
+def issued_with_its_link_waiting(env, monkeypatch):
+    """An issued envelope whose first link has not left: its row is not due yet."""
+    queue = signing_mail.enqueue_signing_link
+
+    def queue_for_later(instance, series=0):
+        row = queue(instance, series)
+        if series == 0:
+            PendingAction.objects.filter(pk=row.pk).update(
+                due_at=Now() + timedelta(days=1)
+            )
+        return row
+
+    monkeypatch.setattr(signing_mail, "enqueue_signing_link", queue_for_later)
+    app = issued(env, monkeypatch)
+    instance = nda(app)
+    first = PendingAction.objects.get(
+        idempotency_key=signing_mail.action_key(instance, 0)
+    )
+    assert (instance.issue_status, first.status) == ("issued", "queued")
+    assert not link_mails()
+    return app, instance, first
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_9kg789_the_reminder_counts_from_the_day_the_first_link_left(
+    service, monkeypatch, held
+):
+    """A first link that waited past the reminder's date must not arrive together with the reminder's copy of it. Both
+    the reminder and the closing it schedules follow the day the applicant got the link."""
+    app, instance, first = issued_with_its_link_waiting(service, monkeypatch)
+    if held:
+        PendingAction.objects.filter(pk=first.pk).update(status="held")
+    due_now("remind_signing")  # the link is still on its way
+    [reminder] = reminders_for(instance)
+    assert (reminder.status, reminder.last_error, reminder.attempts) == (
+        "queued",
+        "first_link_pending",
+        0,
+    )
+    # It leaves a week after the issue the reminder was dated from.
+    PendingAction.objects.filter(pk=first.pk).update(status="queued", due_at=Now())
+    service.committed.connect("owner", autocommit=True).execute(
+        "UPDATE workflow_pendingaction SET created_at = created_at - interval '7 days' WHERE id = %s",
+        [reminder.pk],
+    )
+    run_worker()
+    assert len(link_mails()) == 1
+    due_now("remind_signing")
+    [reminder] = reminders_for(instance)
+    assert (reminder.status, reminder.last_error, reminder.attempts) == (
+        "queued",
+        "first_link_recent",
+        0,
+    )
+    [mail] = app.outbound_messages.filter(pending_action=first)
+    late = reminder.due_at - business_days.after(mail.sent_at, 5)
+    assert timedelta(0) <= late < timedelta(minutes=1)
+    assert len(link_mails()) == 1 and not lapses()
+    # The applicant has had it for five business days: the reminder goes once, and the closing is dated from it.
+    app.outbound_messages.filter(pk=mail.pk).update(sent_at=Now() - timedelta(days=8))
+    due_now("remind_signing")
+    run_worker()
+    assert reminders_for(instance)[0].status == "done" and len(link_mails()) == 2
+    assert [row.status for row in lapses()] == ["queued"]
+
+
+def test_9kg789_a_first_link_that_failed_does_not_stop_the_reminder(
+    service, monkeypatch
+):
+    _, instance, first = issued_with_its_link_waiting(service, monkeypatch)
+    PendingAction.objects.filter(pk=first.pk).update(status="failed")
+    due_now("remind_signing")
+    run_worker()
+    assert reminders_for(instance)[0].status == "done" and len(link_mails()) == 1
+
+
 def test_bbl18_5_send_signing_link_series1_defers_when_reply_lands_after_reminder(
     service, monkeypatch
 ):

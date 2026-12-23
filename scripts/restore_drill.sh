@@ -293,9 +293,9 @@ print(len(entries) >= head['seq'], any(entry.key == 'usage:2026-12-17' for entry
   check "the receipt holds no personal data and no count" bash -c \
     "! grep -q '@' '$work/receipts'/*.json && [ \"\$(python3 -c 'import json,sys;print(*sorted(json.load(open(sys.argv[1]))))' '$work/receipts'/*.json)\" = 'approval_ref at commit host journal_id manifest_sha256 recovery_seconds restore_seconds result schema source_set' ]"
   check "the procedure left no container, volume, network or directory of its own" bash -c \
-    'left="$(docker ps -aq --filter name=catalyst-production-restore- && docker volume ls -q --filter name=catalyst-production-restore- \
-      && docker network ls -q --filter name=catalyst-production-restore- \
-      && find "${TMPDIR:-/tmp}" /dev/shm -maxdepth 1 -name "catalyst-production-restore.*")" && [ -z "$left" ]'
+    'left="$(docker ps -aq --filter name=catalyst-restorecheck- && docker volume ls -q --filter name=catalyst-restorecheck- \
+      && docker network ls -q --filter name=catalyst-restorecheck- \
+      && find "${TMPDIR:-/tmp}" /dev/shm -maxdepth 1 -name "catalyst-restorecheck.*")" && [ -z "$left" ]'
 
   echo "MEASURED backup: $((backup_finished - backup_started)) s"
   echo "MEASURED recovery from an empty host to the reviewed restore (target prepared, refusals, journal, restore, replay, review): $((recovery_finished - recovery_started)) s"

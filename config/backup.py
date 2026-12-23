@@ -540,7 +540,8 @@ def check_shipped(shipped_from: str, accept_behind: bool) -> tuple[bool, int | N
     if shipped_from == "none":
         if live and not accept_behind:
             raise BackupError(
-                "a live restore with no off-host copy needs --accept-journal-behind-shipped"
+                "a live restore with no off-host copy needs --accept-journal-behind-shipped,"
+                " and its hold can then not be lifted"
             )
         return live, None
     try:
@@ -553,7 +554,8 @@ def check_shipped(shipped_from: str, accept_behind: bool) -> tuple[bool, int | N
         # 9kg.78.9: an empty copy says nothing was ever shipped, as `none` does.
         if live and not accept_behind:
             raise BackupError(
-                "a live restore with an empty off-host copy needs --accept-journal-behind-shipped"
+                "a live restore with an empty off-host copy needs --accept-journal-behind-shipped,"
+                " and its hold can then not be lifted: if the journal is intact, ship it there first"
             )
         return live, 0
     try:
@@ -565,7 +567,8 @@ def check_shipped(shipped_from: str, accept_behind: bool) -> tuple[bool, int | N
             return True, head["seq"]
         raise BackupError(
             "the effect journal does not hold the head of its off-host copy (journal_behind_shipped):"
-            " restore the journal from the copy, or record --accept-journal-behind-shipped"
+            " restore the journal from the copy, or record --accept-journal-behind-shipped,"
+            " and the hold can then not be lifted"
         ) from None
     return False, head["seq"]
 

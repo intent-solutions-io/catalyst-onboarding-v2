@@ -168,14 +168,15 @@ def test_9kg_60_the_restore_check_reads_the_copy_and_refuses_a_journal_behind_it
     # 9kg.78.9: an empty copy is not a copy. It needs the same recorded acceptance as saying nothing was ever shipped.
     with pytest.raises(
         backup.BackupError,
-        match="empty off-host copy needs --accept-journal-behind-shipped",
+        match="empty off-host copy needs --accept-journal-behind-shipped, and its hold can then not be lifted",
     ):
         backup.check_shipped(str(empty), False)
     assert backup.check_shipped(str(empty), True) == (True, 0)
     with pytest.raises(backup.BackupError, match="names the journal's off-host copy"):
         backup.check_shipped("", False)
     with pytest.raises(
-        backup.BackupError, match="needs --accept-journal-behind-shipped"
+        backup.BackupError,
+        match="no off-host copy needs --accept-journal-behind-shipped, and its hold can then not be lifted",
     ):
         backup.check_shipped("none", False)
     assert backup.check_shipped("none", True) == (True, None)

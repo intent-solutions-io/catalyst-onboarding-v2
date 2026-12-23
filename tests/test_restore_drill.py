@@ -33,7 +33,7 @@ STAGING = TEXT[TEXT.index('  exit "$fail"\nfi\n', START) :]
 DOCKER = """#!/bin/sh
 printf '%s\\n' "$*" >> "$DRILL_LOG"
 session() { cut -d' ' -f6 "/proc/$$/stat" > "$DRILL_LOG-$1"; }
-case "$*" in *' down -v --remove-orphans') session down ;; esac
+case "$*" in *' down -v --remove-orphans') session down; ls -d /dev/shm/catalyst-restorecheck.* >> "$DRILL_LOG-late" 2>/dev/null ;; esac
 case "$*" in *"${DRILL_FAIL:-no command fails}"*) printf '%s\\n' "$DRILL_SAYS" >&2; exit 1 ;; esac
 signal() { [ -z "${DRILL_SIGNAL:-}" ] || kill -TERM "$PPID"; }
 case "$*" in
@@ -43,9 +43,9 @@ case "$*" in
   'info --format '*) echo "$DRILL_DAEMON" ;;
   'ps -q '*) printf '%s' "${DRILL_SERVING:-}" ;;
   'ps -aq --filter name='*) printf '%s' "${DRILL_LEFT:-}"; exit "${DRILL_LEFT_ERROR:-0}" ;;
-  'ps -aq '*=catalyst-production-restore-*) printf '%s' "${DRILL_KEPT:-}"; exit "${DRILL_KEPT_ERROR:-0}" ;;
+  'ps -aq '*=catalyst-restorecheck-*) printf '%s' "${DRILL_KEPT:-}"; exit "${DRILL_KEPT_ERROR:-0}" ;;
   'ps -aq '*) printf '%s' "${DRILL_PROJECT:-}"; exit "${DRILL_LIST_ERROR:-0}" ;;
-  'volume ls '*=catalyst-production-restore-*|'network ls '*) : ;;
+  'volume ls '*=catalyst-restorecheck-*|'network ls '*) : ;;
   'volume ls '*) printf '%s' "${DRILL_VOLUMES:-}"; exit "${DRILL_VOLUME_ERROR:-0}" ;;
   'volume inspect catalyst-production-effects') test "${DRILL_JOURNAL:-}" = present ;;
   'volume create '*) printf '%s' "${4#*=}" > "$DRILL_LOG.$5" ;;
@@ -53,7 +53,7 @@ case "$*" in
   'volume inspect '*) test -e "$DRILL_LOG.$3" ;;
   'volume rm '*) rm "$DRILL_LOG.$3" ;;
   'image inspect '*) printf '%s' "${DRILL_REVISION:-}" ;;
-  'run --rm --network none '*) : ;;
+  'run --rm --name '*) : ;;
   'compose '*' config --format json')
     echo '{"services": {"db": {}, "restore": {}}, "volumes": {"catalyst-effects": {"name": "any"}}}' ;;
   'compose '*' up -d --wait db') cp "$5" "$DRILL_LOG-target"; session up; signal ;;
@@ -472,7 +472,7 @@ def test_9kg_78_9_the_restore_of_a_real_set_refuses_an_unapproved_machine(
 
 
 def test_9kg_78_9_a_directory_an_interrupted_run_left_stops_the_next_one(tmp_path):
-    (tmp_path / "scratch" / "catalyst-production-restore.left").mkdir(parents=True)
+    (tmp_path / "scratch" / "catalyst-restorecheck.left").mkdir(parents=True)
     refused(
         tmp_path,
         arguments(recovered(tmp_path)),
@@ -490,13 +490,23 @@ def restored(tmp_path, options=None, **overrides):
         arguments({**recovered(tmp_path), **(options or {})}),
         {"DRILL_SERVING": "web", "DRILL_REVISION": COMMIT, **overrides},
     )
-    assert result.stdout.splitlines()[-1].startswith("REMOVE the decrypted set")
+    last = result.stdout.splitlines()[-1]
+    assert last.startswith("REMOVE the private copies you made for this run")
+    assert last.endswith("Never remove the backup set itself")
     for call in calls:
-        assert (
-            not call.startswith("run ") or " --memory 2g --oom-score-adj 1000 " in call
-        )
+        if call.startswith(
+            "run "
+        ):  # named and labelled, so that one that outlives its client is found and removed
+            assert " --memory 2g --oom-score-adj 1000 " in call
+            assert " --label catalyst.restore-drill=catalyst-restorecheck-" in call
+        # The serving project names a one-off container catalyst-production-restore-run-*: never look for leftovers there.
+        assert "name=catalyst-production" not in call
+    late = (
+        tmp_path / "docker.log-late"
+    )  # the real erasure keys are gone before the slow part of the removal starts
+    assert late.read_text() == ""
     assert not list((tmp_path / "scratch").iterdir())
-    assert not list(Path("/dev/shm").glob("catalyst-production-restore.*"))
+    assert not list(Path("/dev/shm").glob("catalyst-restorecheck.*"))
     assert not list(tmp_path.glob("docker.log.*"))
     return result, list((tmp_path / "receipts").iterdir())
 
@@ -550,6 +560,7 @@ def test_9kg_78_9_a_run_that_passes_writes_one_receipt_the_release_gate_accepts(
     assert set(services) == {"db", "restore"}
     for service in services.values():
         assert (service["mem_limit"], service["oom_score_adj"]) == ("2g", 1000)
+        assert service["restart"] == "no"  # real data does not come back by itself
 
 
 @pytest.mark.parametrize(
