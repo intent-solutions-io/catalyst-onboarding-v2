@@ -231,7 +231,10 @@ production restore, external-effect reconciliation or handover drill.
 
 **Cadence:** before GATE-STAGING, monthly afterwards (precedent), and after any change to the backup tooling. Drills
 on staging use synthetic data only. **A drill with production data runs only on the production host, with no egress
-and a destroyed scratch volume, never on the dev box.**
+and a destroyed scratch volume, never on the dev box.** `scripts/production_restore.sh` makes that restore (`9kg.78.9`). It
+refuses a machine that does not run the production stack unless the operator names that machine and the owner's go for it;
+it records both and verifies neither. It writes its receipt only after the target is gone. The
+[monthly procedure](../deploy/production/production-restore.md) describes the run.
 
 **Erasure against backups (H4; a decision before GATE-PILOT, P6-D-13).** Retention on every backup leg exceeds an
 erasure request, and one leg has no automatic expiry (figures in the private backup record). Options:
@@ -2232,6 +2235,8 @@ hardened after the PR #102 security, release-operations and data reviews).**
     operator custody and pipe it on stdin, never in command arguments, Git, logs or the journal. Every supplied
     address must match its reference's signed subject hash; unknown references, malformed input and mismatches
     refuse. Losing the address does not authorize a bypass: the restore stays held until the evidence is recovered.
+    Since `9kg.78.9` a restore carries no counter over, so this refusal concerns only counters written after the
+    restore, or a database that `catalyst_restore` did not load.
   - An erasure still open at T (its completion never written) is replayed too, without the refusals: the owner
     authorized it and its intent names the person, so re-applying it is the restrictive direction.
   - The mailbox read leaves erased subjects out: their reserved name is a tombstone, so a read by it says nothing (the

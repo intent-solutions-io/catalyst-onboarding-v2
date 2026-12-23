@@ -562,9 +562,13 @@ fi
             "name": "synthetic-backup", "manifest_sha256": "f" * 64, "effect_journal_error": "",
         }))  # fmt: skip
 
-    def drill_receipt(self, days):
+    def drill_receipt(self, days, **changes):
+        """The receipt scripts/production_restore.sh writes for a real set, of the journal that is live on this host."""
         (self.root / "drills" / "drill.json").write_text(json.dumps({
-            "result": "pass", "commit": REVISION, "at": _stamp(_now() - timedelta(days=days)),
+            "schema": "catalyst-production-restore.v1", "result": "pass", "commit": REVISION,
+            "at": _stamp(_now() - timedelta(days=days)), "source_set": "catalyst-synthetic-set",
+            "manifest_sha256": "f" * 64, "journal_id": "journal-synthetic-0001", "host": "production",
+            "recovery_seconds": 60, "restore_seconds": 20, **changes,
         }))  # fmt: skip
 
     # ---- the manifest -------------------------------------------------------------------------------------------
@@ -655,6 +659,14 @@ def _stale_backup(w):
 
 def _stale_drill(w):
     w.drill_receipt(days=40)
+
+
+def _synthetic_drill(w):
+    """The receipt the staging stack's own synthetic drill writes (scripts/restore_drill.sh), put on this host."""
+    (w.root / "drills" / "drill.json").write_text(json.dumps({
+        "scope": "synthetic", "result": "pass", "commit": REVISION, "at": _stamp(_now() - timedelta(hours=1)),
+        "backup_seconds": 10, "recovery_seconds": 60,
+    }))  # fmt: skip
 
 
 def _drill_exception(w, minutes=30, owner_ref=None, stale=True, **extra):
@@ -912,6 +924,25 @@ FAULTS = {
     ),
     "stale_drill_receipt": Fault(
         "preflight", "restore_drill_receipt_stale_or_missing", _stale_drill
+    ),
+    # 9kg.78.9: only a real production restore counts, and only one of the journal that is live here.
+    "synthetic_drill_receipt": Fault(
+        "preflight", "restore_drill_receipt_stale_or_missing", _synthetic_drill
+    ),
+    "restore_receipt_of_another_journal": Fault(
+        "preflight",
+        "restore_drill_receipt_stale_or_missing",
+        lambda w: w.drill_receipt(days=1, journal_id="journal-synthetic-0002"),
+    ),
+    "restore_receipt_of_a_recovery_host": Fault(
+        "preflight",
+        "restore_drill_receipt_stale_or_missing",
+        lambda w: w.drill_receipt(days=1, host="recovery"),
+    ),
+    "restore_receipt_of_a_failed_restore": Fault(
+        "preflight",
+        "restore_drill_receipt_stale_or_missing",
+        lambda w: w.drill_receipt(days=1, result="fail"),
     ),
     "activation_unapproved": Fault(
         "preflight",
@@ -1861,7 +1892,9 @@ def _hostile_tmpdir(w):
 
 def _empty_journal_at_the_fence(w):
     """Nothing was ever journalled before the fence: it is fenced at the genesis hash with no identity, and the serving
-    release's first entry writes the journal's genesis (M2)."""
+    release's first entry writes the journal's genesis (M2). No restore can name such a journal, so this first release
+    runs under the owner's recorded exception."""
+    _drill_exception(w, stale=False)
     w.change(
         "readback-effects.json",
         lambda e: e["journal"].update(seq=0, hash="0" * 64, id=""),

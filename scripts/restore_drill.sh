@@ -44,50 +44,26 @@ case "$stack" in
   *) echo "CATALYST_STACK_ENV must be staging or production" >&2; exit 2 ;;
 esac
 if [ "$stack" = production ]; then
-  refuse() { echo "restore_drill: $1; refusing (dev box only)" >&2; exit 2; }
-  [ -z "${DOCKER_CONTEXT:-}" ] || [ "$DOCKER_CONTEXT" = default ] || refuse "DOCKER_CONTEXT names another daemon"
-  [ "$(docker context show 2>/dev/null)" = default ] || refuse "the current Docker context is not the default one"
-  case "${DOCKER_HOST:-unix:///var/run/docker.sock}" in
-    unix:///var/run/docker.sock|unix:///run/docker.sock) ;;
-    *) refuse "DOCKER_HOST is not the local socket" ;;
-  esac
-  [ "$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null)" = unix:///var/run/docker.sock ] \
-    || refuse "the default context does not use the local socket"
-  [ "$(docker info --format '{{.Name}}' 2>/dev/null)" = "$(uname -n)" ] || refuse "the Docker daemon is not this host's"
-  production_containers="$(docker ps -aq --filter label=com.docker.compose.project=catalyst-production)" || refuse "cannot inspect containers"
-  production_volumes="$(docker volume ls -q --filter label=com.docker.compose.project=catalyst-production)" || refuse "cannot inspect volumes"
-  [ -z "$production_containers$production_volumes" ] || refuse "a catalyst-production project exists on this daemon"
-  docker volume inspect catalyst-production-effects >/dev/null 2>&1 && refuse "the volume catalyst-production-effects exists"
+  tool=restore_drill
+  source scripts/production_stack.sh  # the daemon refusals, the environment, the secrets, the journal volume, the rendering
+  require_local_daemon
+  require_no_production
   [ -z "${CATALYST_DRILL_RECEIPTS:-}" ] || refuse "CATALYST_DRILL_RECEIPTS is set; a rehearsal never writes the host's drill receipt"
   drill="catalyst-restore-drill-$$-$RANDOM"
   src_project="$drill-src" tgt_project="$drill-tgt"
   src_effects="$src_project-effects" tgt_effects="$tgt_project-effects"
   work="$(mktemp -d)"
-  fail=0 created_volumes=""
-  export CATALYST_PUBLIC_HOST=catalyst-v2.production-check.test CATALYST_STAFF_HOST=staff-v2.production-check.test \
-    CATALYST_PUBLIC_PUBLISH=127.0.0.1 CATALYST_STAFF_PUBLISH=127.0.0.2 CATALYST_PUBLIC_PORT=18443 \
-    CATALYST_STAFF_PORT=18444 CATALYST_PRODUCTION_SECRETS="$work/secrets" CATALYST_IMAGE="catalyst-restore-drill:$$"
-  # Never inherit live receipt paths or trust overrides into this isolated drill.
-  unset CATALYST_BACKUP_RECEIPTS CATALYST_DRILL_RECEIPTS CATALYST_PROBE_CA_FILE
-  CATALYST_MAIL_USER_SHA256="$(printf '%s' v2-check@example.test | sha256sum | cut -d' ' -f1)" || exit 1
-  CATALYST_MAIL_DENIED_USER_SHA256="$(printf '%s' legacy-check@example.test | sha256sum | cut -d' ' -f1)" || exit 1
-  export CATALYST_MAIL_USER_SHA256 CATALYST_MAIL_DENIED_USER_SHA256
-  export CATALYST_CHALLENGE_LIFETIME_SECONDS=3600 \
-    CATALYST_MAIL_ALLOWED_HOSTS=mail.production-check.test CATALYST_MAIL_HOST=mail.production-check.test \
-    CATALYST_MAIL_PORT=587 CATALYST_MAIL_USER=v2-check@example.test CATALYST_MAIL_SENT_FOLDER=Sent \
-    CATALYST_MAIL_TRUSTED_AUTHSERV_ID=mail.production-check.test \
-    CATALYST_JOURNAL_SHIP_LAG_SECONDS=900 CATALYST_FROM_EMAIL=onboarding@catalyst-v2.production-check.test \
-    CATALYST_HEALTH_AGED_WAITS_PAGE=replies_awaiting_processing CATALYST_HEALTH_PENDING_AGE_SECONDS=3600 \
-    CATALYST_EGRESS_DENY_FILE="$PWD/deploy/staging/egress-deny" CATALYST_JOURNAL_SHIP_DIR="$work/ship"
+  fail=0
+  export CATALYST_IMAGE="catalyst-restore-drill:$$"
+  production_stack_env
   # One compose invocation per stack, from that stack's own rendering (the project name is baked into the rendering).
   src() { docker compose --project-name "$src_project" -f "$work/src.json" "$@"; }
   tgt() { docker compose --project-name "$tgt_project" -f "$work/tgt.json" "$@"; }
-  ours() { [ "$(docker volume inspect --format '{{index .Labels "catalyst.restore-drill"}}' "$1" 2>/dev/null)" = "$drill" ]; }
   cleanup() {
     src --profile provision --profile ops down -v --remove-orphans >/dev/null 2>&1
     tgt --profile provision --profile ops down -v --remove-orphans >/dev/null 2>&1
     for volume in $created_volumes; do ours "$volume" && docker volume rm "$volume" >/dev/null 2>&1; done
-    docker run --rm --user 0 -v "$work:/w" "$CATALYST_IMAGE" sh -c 'rm -rf /w/archive /w/shipped /w/erasure-secrets' >/dev/null 2>&1  # owned by 10001
+    docker run --rm --user 0 -v "$work:/w" "$CATALYST_IMAGE" sh -c 'rm -rf /w/archive /w/shipped /w/staged /w/erasure-secrets' >/dev/null 2>&1  # owned by 10001
     docker image rm "$CATALYST_IMAGE" >/dev/null 2>&1
     rm -rf "$work"
   }
@@ -96,22 +72,6 @@ if [ "$stack" = production ]; then
   as_root() { docker run --rm --user 0 "$@"; }  # the archive and the copy are owned by the containers' 10001
   field() { python3 -c 'import json,sys;print(json.loads(sys.argv[1]).get(sys.argv[2], ""))' "$1" "$2" 2>/dev/null; }
   refused_with() { grep -q "$1" "$work/refusal.out"; }  # this exact refusal, not any failure
-  create_volume() {  # create_volume <name>: the journal is an external volume: this run creates it, labels it and removes only it
-    docker volume inspect "$1" >/dev/null 2>&1 && refuse "the drill journal $1 already exists"
-    docker volume create --label "catalyst.restore-drill=$drill" "$1" >/dev/null || exit 1
-    ours "$1" || refuse "the journal $1 is not this run's"
-    created_volumes="$created_volumes $1"
-  }
-  render() {  # render <project> <effects volume> <file>: the production definition, the journal volume renamed to this run's
-    docker compose --project-name "$1" -f deploy/production/compose.yaml --profile provision --profile ops config --format json > "$work/rendered.json" || exit 1
-    python3 - "$work/rendered.json" "$3" "$2" <<'PYCODE' || exit 1
-import json, sys
-from pathlib import Path
-config = json.loads(Path(sys.argv[1]).read_text())
-config["volumes"]["catalyst-effects"]["name"] = sys.argv[3]
-Path(sys.argv[2]).write_text(json.dumps(config))
-PYCODE
-  }
   # The content-free state of a stack as the owner sees it: drill staff items, all pending actions, a digest of the drill
   # rows' keys, drill accounts and applications (the restore's own "not empty" test reads applications and pending actions).
   snapshot() {
@@ -153,24 +113,15 @@ for n in range($2):
     echo $?
   }
 
-  install -d -m 0700 "$work/secrets" "$work/archive" "$work/shipped" "$work/ship"
-  secret_names="secret_key verification_key admin_password owner_password app_password retention_password backup_password fetcher_password source_password capture_identity_password capture_correspondence_password capture_agreements_password mail_password"
-  for name in $secret_names; do
-    printf 'synthetic-%s-%s' "$name" "$(head -c 96 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 64)" > "$work/secrets/$name"
-  done
-  : > "$work/secrets/verification_fallback_keys"
-  printf 'synthetic-erasure-%s' "$(head -c 96 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 48)" > "$work/secrets/erasure_key"
-  chmod 0444 "$work/secrets"/*
-  # The erasure replay runs as the retention login with the erasure key, from a secrets directory of its own.
-  install -d -m 0755 "$work/erasure-secrets"
-  for name in secret_key verification_key verification_fallback_keys erasure_key; do cp "$work/secrets/$name" "$work/erasure-secrets/"; done
-  cp "$work/secrets/retention_password" "$work/erasure-secrets/db_password" && chmod 0444 "$work/erasure-secrets"/*
+  install -d -m 0700 "$work/archive" "$work/shipped" "$work/staged" "$work/ship"
+  throwaway_secrets
+  erasure_secrets "$work/secrets/erasure_key" "$work/erasure-secrets"  # the synthetic key made with the rest
   create_volume "$src_effects"
   create_volume "$tgt_effects"
   render "$src_project" "$src_effects" "$work/src.json"
   render "$tgt_project" "$tgt_effects" "$work/tgt.json"
   docker build -q --target production --build-arg "CATALYST_COMMIT=$(git rev-parse HEAD)" -t "$CATALYST_IMAGE" . >/dev/null || exit 1
-  as_root -v "$work:/w" "$CATALYST_IMAGE" sh -c 'chown 10001:10001 /w/archive /w/shipped && chmod 0700 /w/archive /w/shipped'
+  as_root -v "$work:/w" "$CATALYST_IMAGE" sh -c 'chown 10001:10001 /w/archive /w/shipped /w/staged && chmod 0700 /w/archive /w/shipped /w/staged'
 
   # --- the source: synthetic rows, a journal with its genesis, an account, the backup ---------------------------------
   src up -d --wait db >/dev/null 2>&1 || { echo "FAIL the source database did not start"; exit 1; }
@@ -206,13 +157,16 @@ for n in range($2):
   check "the production journal shipping command refuses a local directory" test $? = 1
   check "... for that reason (destination_not_off_host)" refused_with "journal shipping refused: destination_not_off_host"
   check "... and wrote nothing and recorded no ship" bash -c "[ -z \"\$(ls -A '$work/ship')\" ]"
-  # The stand-in for the receiver's recovered copy: the same library calls the command wraps, into its own directory.
-  shipped="$(src run --rm --no-deps -T -v "$work/shipped:/var/lib/catalyst/ship" migrate python manage.py shell -c "
+  # The stand-in for the receiver's recovered copy: the library calls the source and the receiver make, run on this host.
+  shipped="$(src run --rm --no-deps -T -v "$work/staged:/var/lib/catalyst/staged" -v "$work/shipped:/var/lib/catalyst/ship" migrate \
+    python manage.py shell -c "
 import json
-from workflow import shipping
-shipping.provision('/var/lib/catalyst/ship')
-print(json.dumps(shipping.ship('/var/lib/catalyst/ship')))" 2>/dev/null | tail -1)"
-  copy_seq="$(field "$shipped" shipped_seq)"
+from workflow import journal_pull, shipping
+for directory in ('/var/lib/catalyst/staged', '/var/lib/catalyst/ship'):
+    shipping.provision(directory)
+journal_pull.stage('/var/lib/catalyst/staged')
+print(json.dumps(journal_pull.receive('/var/lib/catalyst/staged', '/var/lib/catalyst/ship')))" 2>/dev/null | tail -1)"
+  copy_seq="$(field "$shipped" seq)"
   check "a synthetic copy of the journal and its head was made (the stand-in for the receiver's copy)" test -n "$copy_seq"
   # One more effect after the copy: lost with the host, the journal's recovery point gap.
   src run --rm --no-deps -T migrate python manage.py shell -c "
@@ -305,6 +259,44 @@ print(len(entries) >= head['seq'], any(entry.key == 'usage:2026-12-17' for entry
   check "no restore of this drill was given --accept-journal-behind-shipped" bash -c "! grep -q -e '--accept-journal-behind-shipped' '$work/restore-args.log'"
   check "every restore of this drill was given the manifest digest" bash -c "! grep -qv -e '--expect-manifest-sha256' '$work/restore-args.log'"
 
+  # --- the procedure for a real set (9kg.78.9), run on this drill's own set -------------------------------------------
+  # production_restore.sh restores a recovered set and writes the receipt the release gate asks for. Its receipt here names
+  # this drill's journal, not the live one, and a recovery host, not the production host: either is enough for a refusal.
+  tgt --profile provision --profile ops down -v --remove-orphans >/dev/null 2>&1  # its networks make room for the next stack
+  install -d -m 0700 "$work/recovered" "$work/receipts"
+  as_root -v "$work:/w" "$CATALYST_IMAGE" sh -c \
+    "cp -a '/w/archive/$set_name' /w/recovered/set && cp -a /w/shipped /w/recovered/journal && chown -R $(id -u):$(id -g) /w/recovered"
+  install -m 0600 "$work/secrets/erasure_key" "$work/recovered/erasure_key"
+  journal_id="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["effect_journal_id"])' "$work/recovered/set/receipt.json")"
+  recover() {  # recover <manifest digest>: the real procedure, its output kept
+    scripts/production_restore.sh --image "$CATALYST_IMAGE" --set "$work/recovered/set" --manifest-sha256 "$1" \
+      --journal "$work/recovered/journal" --erasure-key "$work/recovered/erasure_key" --erasure-head none \
+      --approval-ref restore-drill:synthetic --recovery-host "$(uname -n)" --receipts "$work/receipts" >"$work/recover.out" 2>&1
+  }
+  accepts() {  # accepts <host> <journal>: whether the gate takes this run's receipt, as if <host> had written it, for <journal>
+    install -d -m 0700 "$work/judged"
+    python3 -I -c 'import json,sys;from pathlib import Path;(r,)=Path(sys.argv[1]).iterdir();Path(sys.argv[2],"r.json").write_text(json.dumps({**json.loads(r.read_text()),"host":sys.argv[3]}))' \
+      "$work/receipts" "$work/judged" "$1" && python3 -I deploy/staging/adapters/health_receipts.py production-restore "$work/judged" "$2"
+  }
+  refuses() { ! accepts "$@"; }
+  recover "$(printf '0%.0s' $(seq 64))"
+  check "the procedure for a real set stops at a wrong manifest digest" test $? = 1
+  check "... for that reason, and writes no receipt" bash -c \
+    "grep -q 'the manifest does not match the digest given on the command line' '$work/recover.out' && [ -z \"\$(ls -A '$work/receipts')\" ]"
+  recover "$manifest"
+  check "the procedure for a real set restores, reviews, removes its target and writes a receipt" test $? = 0
+  [ "$(ls -A "$work/receipts")" ] || sed 's/^/  the procedure said: /' "$work/recover.out" | tail -4
+  check "the receipt says that a recovery host wrote it" grep -q '"host": "recovery"' "$work/receipts"/*.json
+  check "... so the gate refuses it" refuses recovery "$journal_id"
+  check "the same receipt from the production host is accepted for the journal the set came from" accepts production "$journal_id"
+  check "... and refused for any other journal, as the live one is" refuses production another-journal
+  check "the receipt holds no personal data and no count" bash -c \
+    "! grep -q '@' '$work/receipts'/*.json && [ \"\$(python3 -c 'import json,sys;print(*sorted(json.load(open(sys.argv[1]))))' '$work/receipts'/*.json)\" = 'approval_ref at commit host journal_id manifest_sha256 recovery_seconds restore_seconds result schema source_set' ]"
+  check "the procedure left no container, volume, network or directory of its own" bash -c \
+    'left="$(docker ps -aq --filter name=catalyst-production-restore- && docker volume ls -q --filter name=catalyst-production-restore- \
+      && docker network ls -q --filter name=catalyst-production-restore- \
+      && find "${TMPDIR:-/tmp}" /dev/shm -maxdepth 1 -name "catalyst-production-restore.*")" && [ -z "$left" ]'
+
   echo "MEASURED backup: $((backup_finished - backup_started)) s"
   echo "MEASURED recovery from an empty host to the reviewed restore (target prepared, refusals, journal, restore, replay, review): $((recovery_finished - recovery_started)) s"
   echo "MEASURED restore alone, with the review: $((recovery_finished - restore_started)) s"
@@ -323,6 +315,9 @@ export CATALYST_PUBLIC_HOST=catalyst.staging.test CATALYST_STAFF_HOST=staff.stag
   CATALYST_IMAGE="catalyst-restore-drill:$$"
 source_project="catalyst-restore-source-$$" target_project="catalyst-restore-target-$$"
 archive="$work/archive"
+# Open intake, as production runs it (9kg.78.8). An owner's invitation needs the seven-source history receipt, which this
+# synthetic stack does not have, so the invitation-only path can no longer bring an applicant in here.
+export CATALYST_INTAKE_MODE=open
 a() { CATALYST_PUBLIC_PORT=18443 CATALYST_STAFF_PORT=18444 docker compose --project-name "$source_project" -f deploy/staging/compose.yaml "$@"; }
 b() { CATALYST_PUBLIC_PORT=19443 CATALYST_STAFF_PORT=19444 docker compose --project-name "$target_project" -f deploy/staging/compose.yaml "$@"; }
 cleanup() {
@@ -343,9 +338,12 @@ count_applications() {  # count_applications <a|b>: the number of applications, 
   "$1" run --rm --no-deps -T migrate python manage.py shell -c \
     "from applications.models import Application; print(Application.objects.count())" 2>/dev/null | tail -1
 }
-invite() {  # invite <a|b> <email>: 9kg.43, intake is invitation-only, so the owner invites the synthetic address first
-  "$1" run --rm --no-deps -T migrate python manage.py catalyst_invite "$2" --issued-by "restore drill" \
-    --note "synthetic drill applicant" 2>/dev/null | grep -q '"issued": true'
+serving() {  # serving <port>: the form answers through the proxy, which has no health check for `up --wait` to wait for
+  for _ in $(seq 60); do
+    [ "$(curl -sk -o /dev/null -w '%{http_code}' --resolve "catalyst.staging.test:$1:127.0.0.1" "https://catalyst.staging.test:$1/request-access/")" = 200 ] && return 0
+    sleep 1
+  done
+  return 1
 }
 apply() {  # apply <port> <email>: one synthetic applicant through the public form; prints the response code
   local port="$1" jar="$work/jar" page csrf form_token url="https://catalyst.staging.test:$1"
@@ -353,6 +351,7 @@ apply() {  # apply <port> <email>: one synthetic applicant through the public fo
   page="$(curl -sk -c "$jar" --resolve "catalyst.staging.test:$port:127.0.0.1" "$url/request-access/")"
   csrf="$(grep -oE 'name="csrfmiddlewaretoken" value="[^"]+"' <<<"$page" | head -1 | sed 's/.*value="//; s/"$//')"
   form_token="$(grep -oE 'name="form_token" value="[^"]+"' <<<"$page" | head -1 | sed 's/.*value="//; s/"$//')"
+  [ -n "$csrf" ] && [ -n "$form_token" ] || { echo "with a page that holds no tokens"; return; }
   sleep 4  # bgl.2: the form refuses a submission faster than its minimum age (3 seconds) after rendering
   curl -sk -b "$jar" -o /dev/null -w '%{http_code}' --resolve "catalyst.staging.test:$port:127.0.0.1" \
     -H "Referer: $url/request-access/" -H "Origin: $url" --data-urlencode "csrfmiddlewaretoken=$csrf" \
@@ -361,6 +360,11 @@ apply() {  # apply <port> <email>: one synthetic applicant through the public fo
     --data-urlencode "reason=Synthetic reason for access." \
     --data-urlencode 'residence_country=GB' --data-urlencode 'phone_country=GB' --data-urlencode 'phone=+44 20 7946 0958' --data-urlencode 'interest_track=cert_only' --data-urlencode 'age_attested=on' --data-urlencode 'no_degree=on' --data-urlencode 'no_certifications=on' --data-urlencode 'verification_consent=on' \
     "$url/request-access/"  # bgl.3: the first-generation answers the form requires
+}
+accepted() {  # accepted <port> <email>: the form took the applicant; any other answer is printed (a status code, never data)
+  local code
+  code="$(apply "$@")"
+  [ "$code" = 302 ] || { echo "  the form answered ${code:-nothing}"; return 1; }
 }
 offered() {  # offered <port> <path>: whether the confirmation page offers its form (the link still opens)
   curl -sk --resolve "catalyst.staging.test:$1:127.0.0.1" "https://catalyst.staging.test:$1$2" | grep -q 'name="version"'
@@ -391,13 +395,14 @@ as_root "$CATALYST_IMAGE" sh -c 'chown 10001:10001 /archive && chmod 0700 /archi
 # --- the source: synthetic applicants, a confirmation link in hand, the backup ----------------------------------
 a up -d --wait db >/dev/null 2>&1
 a --profile provision run --rm provision-roles >/dev/null 2>&1
-a up -d --wait web worker fetcher egress proxy >/dev/null 2>&1 || { echo "FAIL the source stack did not come up"; exit 1; }
+a up -d --wait web worker fetcher egress proxy >/dev/null 2>&1 && serving 18443 || { echo "FAIL the source stack did not come up"; exit 1; }
 for n in 1 2 3; do
-  check "the owner invites synthetic applicant $n (invitation-only intake)" invite a "before-$n@example.test"
-  check "the source takes synthetic applicant $n through its form" test "$(apply 18443 "before-$n@example.test")" = 302
+  check "the source takes synthetic applicant $n through its form" accepted 18443 "before-$n@example.test"
 done
 for _ in $(seq 30); do
-  links="$(a exec -T worker sh -c 'cat /var/lib/catalyst/mail/* 2>/dev/null' | grep -oE '/confirm/[^/[:space:]]+/' | sort -u)"
+  # The link each confirmation mail would carry. The mail itself waits here, because the synthetic stack has no
+  # seven-source history receipt; the worker holds the key the link is made with.
+  links="$(a exec -T worker python manage.py shell -c "from applications.models import ContactChallenge as C; from applications.links import verification_link as v; [print(v(c.public_id)) for c in C.objects.all()]" 2>/dev/null | grep -oE '/confirm/[^/[:space:]]+/' | sort -u)"
   [ "$(wc -l <<<"$links")" -ge 3 ] && break; sleep 1
 done
 link="$(head -1 <<<"$links")"
@@ -410,8 +415,7 @@ manifest="$(python3 -c 'import json,sys;print(json.loads(sys.argv[1])["manifest_
 check "TEST-P6-21 the backup wrote a set with a manifest digest" test -n "$set_name" -a -n "$manifest"
 check_not "TEST-P6-35 the backup receipt holds no personal data" grep -q '@' <<<"$receipt"
 check "the source has three applications at the backup" test "$(count_applications a)" = 3
-invite a after-backup@example.test
-check "an applicant after the backup is accepted by the source" test "$(apply 18443 after-backup@example.test)" = 302
+check "an applicant after the backup is accepted by the source" accepted 18443 after-backup@example.test
 # 9kg.33: an effect after the backup point, journaled outside the backup (the owner-run command, as in production).
 check "9kg.33 a staff account created after the backup is an effect the backup cannot know" test "$(a run --rm --no-deps -T \
   -e CATALYST_DRILL_STAFF_PASSWORD="synthetic-drill-$(head -c 48 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24)" \
@@ -500,6 +504,16 @@ check "9kg.33 ... for that reason" grep -q "effects are unresolved" "$work/lift-
 b --profile ops run --rm --no-deps -T restore python manage.py catalyst_post_restore --confirm-database catalyst \
   --resolve "$effect_item" --note "Drill: the owner re-creates the account after the restore" >"$work/resolve.out" 2>&1
 check "9kg.33 the owner resolves the effect with a reason" test $? = 0
+# A mail still waiting for its history evidence at the backup is uncertain after the restore. The lift stays refused until
+# the owner has resolved every one of them, each with a reason.
+waiting=0 unresolved=0
+for item in $(grep -oE 'restore_effect_outward_action:[0-9a-f-]{36}' "$work/lift-refused.out" | cut -d: -f2 | sort -u); do
+  waiting=$((waiting + 1))
+  b --profile ops run --rm --no-deps -T restore python manage.py catalyst_post_restore --confirm-database catalyst \
+    --resolve "$item" --note "Drill: the confirmation mail never left, the applicant asks for a new one" >>"$work/resolve.out" 2>&1 \
+    || unresolved=$((unresolved + 1))
+done
+check "the owner resolves the three mails that were still waiting at the backup, one for each applicant" test "$waiting $unresolved" = "3 0"
 as_owner_with_key b python manage.py catalyst_post_restore --confirm-database catalyst --lift \
   --outward-checked --no-closures-after-backup >"$work/lift.out" 2>&1
 check "the post-restore lift runs once the effects are reconciled and resolved (effects reconciled)" test $? = 0
@@ -508,16 +522,12 @@ check "9kg.33 the restored stack has no account created after the backup (a gran
     "from accounts.models import User; print(User.objects.filter(username='after-backup-staff').count())" 2>/dev/null | tail -1)" = 0
 b up -d --wait web worker fetcher egress proxy >/dev/null 2>&1
 ready=""
-for _ in $(seq 60); do
-  [ "$(curl -sk -o /dev/null -w '%{http_code}' --resolve catalyst.staging.test:19443:127.0.0.1 https://catalyst.staging.test:19443/request-access/)" = 200 ] && ready=1 && break
-  sleep 1
-done
+serving 19443 && ready=1
 restore_finished=$(date +%s)
 check "TEST-P6-22 the restored stack serves the form" test -n "$ready"
 check "TEST-P6-22 the restored data is the backup's (three applications, not the later one)" test "$(count_applications b)" = 3
 check "TEST-P6-29 the confirmation link from before the backup is closed on the restored stack" closed 19443 "$link"
-invite b after-restore@example.test
-check "the restored stack takes a new applicant" test "$(apply 19443 after-restore@example.test)" = 302
+check "the restored stack takes a new applicant" accepted 19443 after-restore@example.test
 
 # The restored stack's checks are done: take it down first, so the third stack's networks fit the host's address pools
 # (a shared dev box can run out of predefined pools with three stacks up at once).
@@ -681,7 +691,8 @@ echo "MEASURED restore, post-restore and start alone: $((restore_finished - rest
 echo "BY DESIGN RPO: the backup's point (checked: the applicant accepted after the backup is absent from the restore)"
 if [ -n "${CATALYST_DRILL_RECEIPTS:-}" ]; then  # the drill receipt the health check watches (overdue after 35 days)
   install -d -m 0700 "$CATALYST_DRILL_RECEIPTS"
-  printf '{"at": "%s", "commit": "%s", "result": "%s", "backup_seconds": %d, "recovery_seconds": %d}\n' \
+  # It says it is synthetic, and production's gate asks for another schema (production_restore.sh).
+  printf '{"scope": "synthetic", "at": "%s", "commit": "%s", "result": "%s", "backup_seconds": %d, "recovery_seconds": %d}\n' \
     "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(git rev-parse HEAD)" "$([ "$fail" = 0 ] && echo pass || echo fail)" \
     "$((backup_finished - backup_started))" "$((restore_finished - recovery_started))" \
     > "$CATALYST_DRILL_RECEIPTS/$(date -u +%Y%m%dT%H%M%SZ).json"

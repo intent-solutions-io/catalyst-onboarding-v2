@@ -119,7 +119,11 @@ case "$stage" in
     df --output=source,avail -B1 -- "$storage" > "$obs/df"
     : "${CATALYST_BACKUP_RECEIPTS:?backup receipts directory}" "${CATALYST_DRILL_RECEIPTS:?restore-drill receipts directory}"
     python3 -I "$CATALYST_ROLLOUT_ADAPTERS/health_receipts.py" backup "$CATALYST_BACKUP_RECEIPTS" && echo 1 > "$obs/backup_ok" || echo 0 > "$obs/backup_ok"
-    python3 -I "$CATALYST_ROLLOUT_ADAPTERS/health_receipts.py" drill "$CATALYST_DRILL_RECEIPTS" && echo 1 > "$obs/drill_ok" || echo 0 > "$obs/drill_ok"
+    # Only a real production restore counts, and only one of the journal that is live here: a synthetic drill's receipt has
+    # another schema, and a rehearsal of the real procedure has a journal of its own (9kg.78.9).
+    readback_run effects
+    journal=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["journal"].get("id") or "")' "$obs/readback-effects.json") || fail "readback effects names no journal"
+    python3 -I "$CATALYST_ROLLOUT_ADAPTERS/health_receipts.py" production-restore "$CATALYST_DRILL_RECEIPTS" "$journal" && echo 1 > "$obs/drill_ok" || echo 0 > "$obs/drill_ok"
     readback_run fence
     readback_run publication
     readback_run roles  # existence only is judged here: the grants that follow the migration are judged after it

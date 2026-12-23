@@ -33,7 +33,10 @@ receipt_check="$(dirname "$0")/health_receipts.py"
 if [ -n "${CATALYST_BACKUP_RECEIPTS:-}" ] && ! python3 "$receipt_check" backup "$CATALYST_BACKUP_RECEIPTS"; then
   codes+=("backup.stale")
 fi
-if [ -n "${CATALYST_DRILL_RECEIPTS:-}" ] && ! python3 "$receipt_check" drill "$CATALYST_DRILL_RECEIPTS"; then
+# Production asks for a real production restore; the staging stack for its own synthetic drill (9kg.78.9). That the
+# receipt's effect journal is the live one is compared at a release (check-rollout), not here.
+drill_kind=drill; [ "$STACK" = production ] && drill_kind=production-restore
+if [ -n "${CATALYST_DRILL_RECEIPTS:-}" ] && ! python3 "$receipt_check" "$drill_kind" "$CATALYST_DRILL_RECEIPTS"; then
   codes+=("restore_drill.overdue")
 fi
 if [ -n "${CATALYST_SMOKE_URL:-}" ]; then
