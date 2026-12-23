@@ -1,0 +1,141 @@
+# Applicant recovery window and the missing operations behind it
+
+December 23, 2026 UTC • catalyst-v2-bbl.24 • [prior evidence](162-AA-AACR-reply-continuation-qualification-and-release-readiness.md)
+
+## Business outcome
+
+**Operational acceptance failed at this candidate's commit: no original applicant advanced.** Read-only production checks
+at 06:36 and 07:09 UTC found the same people waiting on the company as the December 22 baseline.
+
+| Metric | Before | After | Verified change |
+|---|---:|---:|---|
+| Applicants waiting on Intent Solutions | 24 | 24 | None |
+| Applicants advanced | 0 | 0 | None |
+| Existing approvals executed | 0 of 3 | 0 of 3 | None |
+| NDAs issued | 0 | 0 | None |
+| User Agreements issued | 0 | 0 | None |
+| Agreements completed | 0 | 0 | None |
+| Mailboxes provisioned | 0 | 0 | None |
+| Credentials redeemed | 0 | 0 | None |
+| Applicants activated | 0 | 0 | None |
+| Learning access independently verified | 0 | 0 | None |
+
+**Cause.** Every one of the 24 waits for a person signed in to the staff site, or for software that production does not run.
+The release that lets the owner sign in from a phone is merged and rehearsed. It is not deployed, because the release
+gate asks for a fresh restore receipt or a single-use exception from the owner, and neither existed at this commit.
+
+**What was removed.** Following each case to its next automatic step exposed four software gaps that the first sign-in
+would have met next. This change closes them, so one release and one sign-in can clear the queue.
+
+## Gaps found and closed
+
+| Gap | Who it stopped | Correction |
+|---|---|---|
+| An applicant answered from a second address, and the first mailbox could receive mail but not send it. The only confirmation path would have replaced the contact address. | Two identity cases, one with an approved admission | `correspondence_retain_address` asks both mailboxes to confirm and keeps the verified address. A person then reviews the held reply. |
+| The live assessment version refuses to reread a confirmed answer and makes no model request. The one-confirmation admission page took that refusal, which its own instruction caused, for a new concern and held the decision. | Cases with confirmed answers | For this named refusal only, the signed-in person's recorded decision stands. Any other failed run still needs a new review. |
+| The same refusal left an alert open after the decision. The mailbox step stops on any open alert, so each person would have stalled again after signing both agreements. | The same cases, weeks later | Recording the human-only decision settles the alert it answers. A failed run's own alert stays open. |
+| The mail provider delivered one email twice. The second copy could only be acknowledged, which closed the alert and left the copy holding the case with no way to clear it. | One member with both agreements signed and stored | A person who compared the originals can settle the copy as a second delivery. The server refuses unless everything stored is equal. |
+
+The fourth gap was checked against the two originals in the role mailbox. Both stored digests matched, the bodies were
+identical byte for byte, and only delivery-route headers differed. After that copy and the case's three ordinary messages
+are settled, no open message, alert, withdrawal, address change or pause remains on the case.
+
+One case stays blocked by design. Its applicant submitted twice, and the duplicate-prevention guard has no way to record
+that both submissions are the same admitted case. Changing that guard is the owner's decision, so nothing here touches it.
+
+## Access determination
+
+1. Browser activation is merged (#366) and not deployed.
+2. The owner's staff account exists, is active, holds the needed permissions and has no password or second factor yet.
+   It is eligible for browser enrollment after the release.
+3. The assistant has no Catalyst identity. Its mail reaches the role mailbox only when a person approves each send. A staff
+   account for it today would expose every application to an outside provider and would count as a human reviewer.
+4. Personal sign-in is needed to confirm reply outcomes, record a human-only admission, settle identity questions and
+   dismiss held mail. The code refuses the agent for each of these.
+5. After a decision is recorded, the worker issues the NDA and User Agreement, countersigns system-issued agreements,
+   creates the mailbox and sends the one-time credential link without a person.
+
+The company password manager was tested with a service identity. It signed in and could see no vault. Granting one would
+not have helped tonight: no Catalyst password exists to store. The dependency is an unenrolled account, and enrollment
+ends it.
+
+## Automation as running
+
+| Step | Production setting | Effect |
+|---|---|---|
+| Correspondence | 2 | Bob answers within approved policy |
+| Routine advance | 2 | Bob records routine admissions and follow-up questions |
+| Reply interpretation | 1 | Advisory. A person confirms every outcome |
+| Assessment | 1 | Live for the approved pack |
+| Agreement countersignature | Automatic | System-issued agreements only |
+| Mailbox release | Automatic | Stops on any open message or alert |
+
+Level 2 for reply interpretation is not ready. Report 162 lists the missing evidence under 039 section 12, and none was
+manufactured here. Assessment pack v6 would not have released anyone: at reply level 1 a person confirms each outcome
+with either pack. It stays a separate decision that needs two permanent journey tests, a reviewed evaluation set and
+the owner's model-use approvals. The approved model is listed as legacy by its provider, and no fallback is qualified.
+
+## Restore evidence
+
+The gate accepts a passing drill receipt no older than 35 days. None exists, and nothing in this change creates one. An
+honest receipt needs an independent custodian who holds a separate recovery key, a drill script that restores real data
+on the host, and a repeat inside 35 days. Until then each release needs its own exception. The proposed end to the recurring
+exception is to enroll that custodian and schedule the drill, under beads 9kg.78.4, 9kg.78.6, 9kg.127 and bgl.18.14.
+
+The gate also accepts an empty directory as shipped journal evidence. A future drill must require the receiver's own copy
+with a sequence above zero.
+
+## Verification
+
+| Check | Result |
+|---|---|
+| Address retention with 30 neighbouring modules, before the last grant edit | 1,606 passed in 57 min 47 s |
+| Database, roles, release, rollback, register and address modules, after it | 230 passed in 21 min 13 s, then 60 source-role tests |
+| Recorded admission and its staff forms, in three parallel lanes | 107 passed in under 4 min |
+| Second delivery: inbound mail and register, then staff screens and item resolver, in two parallel lanes | 182 passed. In the second lane 77 passed and one new test failed because it lacked the agent fixture that production has. Corrected, it passed |
+| Test selector, register and admission modules on the final tree, in three parallel lanes | The first run failed: a new test import made one package select the whole suite. The import was removed, then 55 passed |
+| Restore rehearsal, drill and journal modules on this tree | Not run locally. A duplicate lane was stopped at 33 percent and is not a result. The hosted run covers them |
+| Deployment drill on the address commit | Not a result. The local checkout holds a settings file the image user cannot read |
+| Hosted checks and independent reviews of the exact head | Recorded on the pull request |
+
+Two independent reviewers examined the first address commit and found no blocker. Their findings on silent endings,
+duplicate prevention and evidence binding are corrected in the second commit. The same tests also exercise the opposite
+case each time: another refusal code, another address owner, a changed body, sender, date, thread, authentication result
+or attachment, and a copy that was cut short all keep the case held.
+
+All checks used isolated PostgreSQL and fake mail, signing and mailbox providers. Production reads were read-only.
+One operational email went to the assistant, none to an applicant.
+
+## Release and undo
+
+The candidate adds three migrations. They create one table and its constraints, extend the erasure list and grant the
+history reader two columns. No row is rewritten. The previous image ignores the new table, so the undo is the previous
+image and compose file with the new command left unused. A pending address confirmation must be resolved or left to
+expire first. Do not restore over newer workflow evidence to undo application code.
+
+After release: enable browser access on web and worker, enroll the owner, publish the prepared admission proposals, run
+the address command for the two identity cases, then verify each applicant's next step from the ledger and the provider.
+
+## Engineering efficiency and accountability
+
+Window 06:26 to 07:20 UTC, from session records and the local logs above.
+
+| Measure | Observed |
+|---|---|
+| Hosted runs before publication | None. One complete run is expected for this head |
+| Longest local lane | 57 min 47 s in one serial process, longer than the whole four-part hosted run at about 22 min |
+| Same work in parallel lanes | 107 tests in under 4 min |
+| Duplicate work stopped | One lane at 33 percent |
+| Billed cost and agent compute | Not measured |
+
+The serial lane cost most of an hour and repeated modules the hosted run must cover anyway. A local lane expected to pass
+ten minutes should be split into parallel parts or left to the hosted run.
+
+The four gaps share one cause: tests stopped at the decision and did not follow the case to its next automatic step. The
+new tests assert the next step. The permanent journeys under bbl.24.9 should do the same through activation.
+
+## PR handoff
+
+Business acceptance: zero original cases advanced. The candidate is complete when the exact head has independent approvals
+and the required checks. Release, activation and live recovery are separate acts, recorded on the PR and in the shared Bead
+because a candidate cannot contain its own later receipts.

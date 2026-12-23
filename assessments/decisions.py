@@ -600,13 +600,16 @@ def _record_authorized(
             actor,
             ApplicationEvent.ActorType.STAFF,
         )
-        if human_only:  # oc4.12: the suspended (or capped) item is answered by this decision; it must not page forever
+        if human_only:  # oc4.12: the suspended (or capped) item is answered by this decision; it must not page forever.
+            # A rerun refused before any request leaves `assessment_input_changed`: open, it would hold the mailbox
+            # release after both agreements are signed (provisioning.mail_holds).
             for item in StaffItem.objects.filter(
                 application=application,
                 status=StaffItem.Status.OPEN,
                 reason_code__in=(
                     "assessment_suspended",
                     "assessment_capped",
+                    "assessment_input_changed",
                     "sanctions_concern",
                 ),
             ):

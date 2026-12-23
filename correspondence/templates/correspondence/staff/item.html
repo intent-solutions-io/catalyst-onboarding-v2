@@ -11,6 +11,11 @@ classification {{ message.classification }}; trust {{ message.trust_decision }};
 sender matches the verified address: {{ message.from_matches_verified_address|yesno:"yes,no,unknown" }}.</p>
 <p><a href="{% url 'correspondence_staff:reply' message.public_id %}">Read the message{% if item.reason_code == "reply_needs_review" %} and confirm its outcome{% endif %}</a> before deciding.</p>
 {% endif %}
+{% if item.reason_code == "message_id_conflict" and item.status == "open" %}
+{% if copy_of %}<p>This copy and <a href="{% url 'correspondence_staff:reply' copy_of.public_id %}">the earlier message</a> have the same sender, date, thread, text and attachments. Settling it leaves the earlier message as it is.</p>
+{% else %}<p>This copy differs from every earlier message with its Message-ID, or part of it is missing, so it cannot be settled as a second delivery.</p>{% endif %}
+<p>Acknowledging only records that you saw it: the copy keeps holding the sender's case.</p>
+{% endif %}
 {% if digest %}
 <h2>Unmatched correspondence review</h2>
 <p>The correspondence operator owns this queue. {{ digest.count }} unexamined.
@@ -39,6 +44,7 @@ sender matches the verified address: {{ message.from_matches_verified_address|ye
 {% if code == "associate" and not item.application %}<label>Application reference <input name="target" required></label>{% endif %}
 {% if code == "address_usable_again" %}<p>The address hard-bounced. Resolving this lets every held message to it go out again; the automation pause stays until it is resumed.</p>
 <label>Reason (at least 10 characters) <input name="note" maxlength="500" minlength="10" required></label>
+{% elif code == "same_message" %}<label>How the two originals compare (at least 10 characters) <input name="note" maxlength="500" minlength="10" required></label>
 {% else %}<label>Note <input name="note" maxlength="500"></label>{% endif %}
 <button>{{ label }}</button>{% if code == "mark_spoof" %} (records the message as spoofed; it changes no identity){% elif code == "associate" %} (links the message to the application; it changes no identity){% endif %}</form>
 {% endfor %}

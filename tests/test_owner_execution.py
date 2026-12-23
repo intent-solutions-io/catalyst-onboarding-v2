@@ -10,17 +10,22 @@ from django.core.exceptions import PermissionDenied
 from assessments import owner_proposals
 from workflow import owner_execution as execute
 from assessments.services import Refused
-from correspondence import outbound
+from correspondence import outbound, processing
 from correspondence.models import InboundMessage, Question
+from correspondence.staff_items import blocking_items
 from tests.test_clarification import ANSWER, assessed_with, proposal
-from tests.test_decision import a, c, d, ev, p2, rationale, tls, valid  # noqa: F401
+from tests.test_decision import a, c, d, decide, ev, p2, rationale, tls, valid  # noqa: F401
 from tests.test_inbound import collect, collecting_mailbox, reply
 from tests.test_outbound import run_worker
 from workflow.models import PendingAction
 
 
-@pytest.fixture
-def approved_case(d, tls, settings, monkeypatch, tmp_path, runtime_agent):
+# How the rerun over the confirmed answers ends: refused because model advice is suspended, or refused because the
+# live assessment version cannot reread answers (AAR 162). Neither makes a model request.
+@pytest.fixture(params=["advice_suspended", "cannot_reread"])
+def approved_case(request, d, tls, settings, monkeypatch, tmp_path, runtime_agent):
+    if request.param == "cannot_reread":
+        settings.CATALYST_ASSESSMENT_PROMPT_PACK = "assessment_v5"
     app, _ = assessed_with(d, monkeypatch, valid(proposed_questions=[proposal()]))
     question = Question.objects.get(application=app)
     frozen = outbound.approve_question(question.pk, d.author)
@@ -33,7 +38,8 @@ def approved_case(d, tls, settings, monkeypatch, tmp_path, runtime_agent):
         "INSERT INTO accounts_user_user_permissions (user_id,permission_id) SELECT %s,id FROM auth_permission WHERE codename='confirm_question_outcome'",
         [d.decider.pk],
     )
-    settings.CATALYST_ASSESSMENT_MODEL = "none"
+    if request.param == "advice_suspended":
+        settings.CATALYST_ASSESSMENT_MODEL = "none"
     settings.CATALYST_ACTION_HANDLERS = {
         **settings.CATALYST_ACTION_HANDLERS,
         execute.KIND: "workflow.owner_execution.ExecuteRecordedAdmission",
@@ -105,6 +111,13 @@ def test_worker_executes_the_authenticated_instruction_once(approved_case, monke
     assert app.events.get(kind=execute.CONSUME).actor_ref == execute.ACTOR
     assert decision.decision_inputs["authenticated_execution"]["capture"] == receipt.pk
     assert receipt.data["owner_reported_referral"] is True
+    rerun = app.assessment_runs.order_by("-id").first()
+    assert (rerun.status, rerun.requests_used, rerun.error_code, decision.basis) in (
+        ("refused", 0, "model_not_authorized", "human_only"),
+        ("refused", 0, execute.CANNOT_REREAD, "human_only"),
+    )
+    # The refused rerun leaves no open item behind: one would hold the mailbox after both agreements are signed.
+    assert not app.staff_items.filter(status="open").exists()
     run_worker()
     assert (
         PendingAction.objects.filter(
@@ -164,3 +177,53 @@ def test_worker_holds_a_changed_or_unauthorized_instruction(
     ).exists()
     assert not message.application.qualification_decisions.exists()
     assert not PendingAction.objects.filter(kind="issue_nda").exists()
+
+
+@pytest.mark.parametrize("approved_case", ["cannot_reread"], indirect=True)
+@pytest.mark.parametrize("ending", ["a new reading", "another refusal"])
+def test_only_the_named_refusal_lets_the_recorded_decision_stand(
+    approved_case, monkeypatch, settings, ending
+):
+    from assessments import pack
+
+    message, reviewer, proposal = approved_case
+    monkeypatch.setattr(reviewer, "is_verified", lambda: True, raising=False)
+    token = execute.prepare(message, reviewer, proposal)
+    action = execute.capture(message, reviewer, proposal, token)
+    if ending == "a new reading":  # the pack could read the answers after all
+        monkeypatch.setattr(
+            pack, "PER_ANSWER_PACKS", pack.PER_ANSWER_PACKS | {"assessment_v5"}
+        )
+    else:
+        monkeypatch.setattr(execute, "UNSENT", execute.UNSENT - {execute.CANNOT_REREAD})
+    run_worker()
+    action.refresh_from_db()
+    assert (action.status, action.last_error) == (
+        "held",
+        "new_assessment_requires_review",
+    )
+    assert not message.application.qualification_decisions.exists()
+    assert not PendingAction.objects.filter(kind="issue_nda").exists()
+
+
+@pytest.mark.parametrize("approved_case", ["cannot_reread"], indirect=True)
+def test_the_ordinary_forms_leave_no_item_that_would_hold_the_mailbox(approved_case, d):
+    """The same refusal on the reply page and the decision form, without a prepared proposal. The mailbox release stops
+    on any row of `blocking_items` (provisioning.mail_holds)."""
+    message, reviewer, _ = approved_case
+    app = message.application
+    question = Question.objects.get(application=app)
+    processing.confirm_question_outcome(
+        message.pk, {question.pk: "satisfied"}, reviewer
+    )
+    run_worker()
+    rerun = app.assessment_runs.order_by("-id").first()
+    assert (rerun.requests_used, rerun.error_code) == (0, execute.CANNOT_REREAD)
+    left = blocking_items(app).get()
+    assert left.reason_code == "assessment_input_changed"
+    app.refresh_from_db()
+    decision = decide(d, app, "admit", human_only_reason="Read every item myself.")
+    assert (decision.basis, decision.human_only_code) == ("human_only", "run_failed")
+    left.refresh_from_db()
+    assert left.resolution.effects == {"decision": str(decision.public_id)}
+    assert not blocking_items(app).exists()

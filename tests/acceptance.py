@@ -328,7 +328,9 @@ P2_CASES = {
         "test_outbound::test_p2_12_two_concurrent_approvals_freeze_one_message",
     ],
     "TEST-P2-13": [
+        "test_inbound::test_bbl24_a_copy_that_differs_or_is_incomplete_is_never_settled_as_the_same_message",
         "test_inbound::test_p2_13_the_same_message_id_with_different_bytes_is_kept_with_a_staff_item",
+        "test_staff_screens::test_bbl24_a_second_delivery_of_one_email_is_settled_on_its_page_and_stops_holding_the_case",
     ],
     "TEST-P2-14": [
         "test_inbound::test_p2_14_malformed_mime_is_recorded_and_the_cursor_passes_it",
@@ -626,6 +628,7 @@ P3_CASES = {
     "TEST-P3-04": [
         "test_owner_execution::test_worker_executes_the_authenticated_instruction_once",
         "test_owner_execution::test_worker_holds_a_changed_or_unauthorized_instruction",
+        "test_owner_execution::test_only_the_named_refusal_lets_the_recorded_decision_stand",
         "test_decision::test_p3_04_no_decision_authority_refuses_everyone_including_superusers",
     ],
     "TEST-P3-05": [
@@ -1913,6 +1916,7 @@ P6_SUPPORTING = {
         "test_human_only::test_the_digest_carries_the_policy_and_a_bound_policy_still_records_the_pack_and_rubric",
         "test_human_only::test_the_guard_refuses_a_policy_that_is_unbound_or_bound_to_a_synthetic_pack",
         "test_human_only::test_a_human_only_decision_never_rests_on_free_text_alone",
+        "test_owner_execution::test_the_ordinary_forms_leave_no_item_that_would_hold_the_mailbox",
         "test_human_only::test_human_only_decisions_are_counted_on_the_scorecard_without_identifiers",
         "test_selection_report::test_selection_report_refuses_other_roles_before_queries",
         "test_selection_report::test_selection_report_preserves_zero_unknowns_and_rejects_writes",

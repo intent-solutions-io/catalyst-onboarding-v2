@@ -21,7 +21,15 @@ from django.db.models.functions import Now
 from psycopg import errors
 
 from applications.models import ApplicationEvent
-from correspondence import association, inbound, mime, outbound, staff_actions
+from correspondence import (
+    association,
+    inbound,
+    mime,
+    outbound,
+    processing,
+    staff_actions,
+)
+from correspondence.common import Refused
 from correspondence.health import collector_health
 from correspondence.imap import MailboxClient, MailboxError
 from correspondence.models import (
@@ -50,6 +58,7 @@ from tests.test_outbound import (  # helpers only, never test functions
 from tests.tls_certs import generate
 from workflow import ledger
 from workflow.models import PendingAction
+from workflow.onboarding_continuation import _held as continuation_held
 
 TRUSTED = "mx.synthetic.example.test"
 
@@ -346,6 +355,79 @@ def test_p2_13_the_same_message_id_with_different_bytes_is_kept_with_a_staff_ite
         ).count()
         == 1
     )
+
+
+def _with_attachment(raw, content):
+    head, body = raw.split(b"\r\n\r\n", 1)
+    head = head.replace(
+        b"Content-Type: text/plain; charset=utf-8",
+        b"Content-Type: multipart/mixed; boundary=part",
+    )
+    return (
+        head
+        + b"\r\n\r\n--part\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n"
+        + body
+        + b"--part\r\nContent-Type: application/pdf\r\n"
+        + b"Content-Disposition: attachment; filename=work.pdf\r\n\r\n"
+        + content
+        + b"\r\n--part--\r\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "difference",
+    [
+        "text",
+        "sender",
+        "date",
+        "thread",
+        "authentication",
+        "attachment",
+        "cut_short",
+        "only_seen",
+    ],
+)
+def test_bbl24_a_copy_that_differs_or_is_incomplete_is_never_settled_as_the_same_message(
+    mailbox, settings, difference
+):
+    """bbl.24.5: only a second delivery of the same email is settled. A difference in anything stored, or a copy that
+    was cut short, is refused and keeps holding the sender's case, as does an acknowledgement (`only_seen`)."""
+    if difference == "cut_short":
+        settings.CATALYST_MAIL_MAX_TEXT_CHARS = 10
+    _, message = sent_question(mailbox)
+    plain = {"message_id": "fixed-id", "in_reply_to": False}
+    changed = {
+        "text": {"body": "Another synthetic answer."},
+        "sender": {"sender": "someone-else@example.test"},
+        "thread": {"headers": ["References: <other@synthetic.example.test>"]},
+        "authentication": {"auth": "dmarc=fail"},
+    }.get(difference, {})
+    first, second = reply(message, **plain), reply(message, **plain, **changed)
+    if difference == "date":
+        second = second.replace(b"10:00:00", b"11:00:00")
+    if difference == "attachment":
+        first, second = _with_attachment(first, b"AA"), _with_attachment(second, b"BB")
+    mailbox.imap.deliver(first)
+    mailbox.imap.deliver(b"Received: from synthetic.example.test\r\n" + second)
+    collect()
+    original, copy = InboundMessage.objects.order_by("id")
+    [item] = StaffItem.objects.filter(reason_code="message_id_conflict")
+    assert (processing.earlier_copy(copy) == original) is (difference == "only_seen")
+    if difference != "only_seen":
+        with pytest.raises(Refused, match="not_the_same_message"):
+            processing.resolve_exception(
+                item.pk, "same_message", mailbox.operator, note="synthetic comparison"
+            )
+    # The earlier message is settled first, so only the copy can still hold the case.
+    processing.resolve_exception(
+        StaffItem.objects.get(dedupe_key=f"inbound:{original.public_id}").pk,
+        "dismiss",
+        mailbox.operator,
+    )
+    processing.resolve_exception(item.pk, "acknowledge", mailbox.operator)
+    copy.refresh_from_db()
+    assert copy.status == "exception"
+    assert continuation_held(mailbox.app) is (difference != "sender")
 
 
 # --- TEST-P2-14, 15, 47: derivation ---------------------------------------------------------------------------
