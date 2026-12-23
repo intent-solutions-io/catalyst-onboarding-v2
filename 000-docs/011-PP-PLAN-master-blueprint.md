@@ -547,6 +547,24 @@ obligations would be shortened. Verify the worker settings, due dates and closur
 Only existing authorized services may act on eligible cases. This decision changes no permissions
 and does not activate the policy in the incident release.
 
+**Decision 2026-12-23-typed-approval.** Jeremy Longshore does not sign in to the staff site. His typed approval is his
+decision and his sign-off, and an agent may sign in and enter it. He said so in the operator session on December 23, 2026 at
+22:54 UTC (`catalyst-v2-bbl.24`). His exact words and the list of decisions he had in front of him are in the restricted
+operator record. This amends the rule that a reserved step needs a signed-in person (039 §§9 and 10.1) as follows.
+
+- The owner decides and an agent enters. The agent enters only what he approved for that case after it was shown to him.
+- He allowed an agent to sign in with his full authority. This record narrows that to one separate staff account,
+  `agent-entering-owner-decisions`, with three roles: correspondence decision-maker, assessment operator and qualification
+  decision-maker. The owner's own account is not used.
+- The system records these entries as made by staff. They are entries by an agent, and each rests on a typed approval of the
+  owner. The note or the reason text of an entry says so.
+- The account never declines, links a message to a person, settles an identity or address question, clears a mailbox hold,
+  decides about an agreement or sends an applicant a text that the owner has not approved. Those keep their own proof or authority.
+- It signs in with its own password and second factor, over the operator's connection to the server. The network gate in
+  front of the staff site stays as it is.
+- After each session its roles are revoked and its password, second factor and sessions are removed. The next session needs a
+  new typed approval.
+
 **Reading order (December 4, 2026).** PRD 002 §§4 and 7 owns business requirements and their
 implementation crosswalk. Document 003 owns architectural decisions. This register owns cross-domain
 scope and supersession. The recommendations in parity inventory 034 acquire authority only through a later decision. Domain decisions 037 and 039 apply within the scopes below.

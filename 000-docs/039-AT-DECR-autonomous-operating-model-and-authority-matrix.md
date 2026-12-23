@@ -218,7 +218,7 @@ participation, the authorized operating profile and each service's prerequisites
 Base routine and correspondence levels default to zero. Off, shadow and act have different effects;
 `config/guards.py` validates acting profiles. The coordinator writes an agent event; routine admission
 writes a versioned system-policy event. Preserve that difference when classifying unattended outcomes
-(092). Human qualification requires the direct grant on an eligible human staff principal. The same named grant on the designated runtime account permits only delegated imported routine admission under the acting policy. PR #237 explicitly
+(092). Human qualification requires the direct grant on an eligible human staff principal. Since December 23, 2026 the account that enters the owner's typed approvals may hold it for a session, within the limits of `011` §4.6. The same named grant on the designated runtime account permits only delegated imported routine admission under the acting policy. PR #237 explicitly
 excludes the agent from human mailbox-hold clearance. Clearance covers one case, message and hold;
 separate legal, security, identity, withdrawal, eligibility and pause conditions remain binding.
 The [A05 enforcement map](000-aars/095-AA-AACR-remediation-a05-bob-authority-and-case-ownership.md) records principal, final service, revocation and recovery for each action. Source availability in LIVE is an upper bound. The deployed profile, current database grants and case evidence govern each operation.
@@ -227,7 +227,7 @@ The [A05 enforcement map](000-aars/095-AA-AACR-remediation-a05-bob-authority-and
 
 ### 10.1 What stays with a person (class 4)
 
-Bob and the worker never decide these. Each is a hand-off with the facts, the policy and a recommendation
+The owner's typed approval is such a decision, and an agent may enter it (`011` §4.6, December 23, 2026). Bob and the worker never decide these. Each is a hand-off with the facts, the policy and a recommendation
 (section 4), not a defect to automate away. The acting CTO's delegation of 2026-12-10 does not extend to
 legally binding acts or applicant-facing wording, which keep their own owner go.
 
