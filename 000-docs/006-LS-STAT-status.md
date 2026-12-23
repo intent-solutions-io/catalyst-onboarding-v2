@@ -9,18 +9,18 @@ tables) is in git history at `579255f`.
 | Document | `006-LS-STAT-status` |
 | Earlier snapshot | 2026-12-20T19:10Z (`catalyst_health` and named settings in the running worker, read-only counts, repository state) |
 | Classification | Public; aggregate counts only |
-| Latest operational review | 2026-12-22T23:19Z (production census and prior direct correspondence reconciliation) |
-| Milestone reports | [160](000-aars/160-AA-AACR-staff-assistance-and-mail-verification.md), [159](000-aars/159-AA-AACR-private-staff-browser-access.md), [158](000-aars/158-AA-AACR-approved-admissions-and-applicant-progression.md), [157](000-aars/157-AA-AACR-applicant-operations-and-correspondence.md), [156](000-aars/156-AA-AACR-operational-recovery-and-applicant-obligations.md), [155](000-aars/155-AA-AACR-production-release-and-applicant-recovery.md), [154](000-aars/154-AA-AACR-applicant-recovery-and-automation-integrity.md) |
+| Latest operational review | 2026-12-23T00:03Z (production census and prior direct correspondence reconciliation) |
+| Milestone reports | [161](000-aars/161-AA-AACR-autonomous-onboarding-operational-acceptance-and-applicant-backlog-recovery.md), [160](000-aars/160-AA-AACR-staff-assistance-and-mail-verification.md), [159](000-aars/159-AA-AACR-private-staff-browser-access.md), [158](000-aars/158-AA-AACR-approved-admissions-and-applicant-progression.md), [157](000-aars/157-AA-AACR-applicant-operations-and-correspondence.md), [156](000-aars/156-AA-AACR-operational-recovery-and-applicant-obligations.md), [155](000-aars/155-AA-AACR-production-release-and-applicant-recovery.md), [154](000-aars/154-AA-AACR-applicant-recovery-and-automation-integrity.md) |
 
 ## December 22 operational update
 
 **Catalyst operational health — Attention required.** Of 207 application records,
 24 have a company dependency including a reported signing problem outside the staff
-projection. Another 22 are within normal applicant response windows. One of the
+projection. Another 15 are within normal applicant response windows after seven lapses. One of the
 original 22 obligations has a verified recovery. All 21 others remain. Recorded
 business intent alone cannot complete a protected application action.
 
-The census showed no additional movement since the earlier evening check. Six
+No original company obligation advanced. The ordinary synthetic journey reached activation. A trusted reply stopped at advisory review. Six
 messages across four paused applicants and one member require individual evidence
 review. The proposed review correction does not lift a pause. Keep
 `catalyst-v2-bbl.24` open through independent operational acceptance.

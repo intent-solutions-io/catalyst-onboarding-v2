@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- [Autonomous onboarding acceptance](000-docs/000-aars/161-AA-AACR-autonomous-onboarding-operational-acceptance-and-applicant-backlog-recovery.md) verifies ordinary activation and records the remaining reply and operational blockers.
+
 ## [v0.2.0] - 2026-12-11
 
 Everything below is merged code on `main` (PRs #3 to #314, 2026-10-09 to 2026-12-11), not a deployment. Production
