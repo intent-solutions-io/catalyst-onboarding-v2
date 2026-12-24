@@ -690,6 +690,12 @@ CATALYST_SIGNING_REMINDER_BUSINESS_DAYS = number(
 CATALYST_LAPSE_AFTER_BUSINESS_DAYS = number(
     "CATALYST_LAPSE_AFTER_BUSINESS_DAYS", "10", minimum=0
 )
+# bbl.25.10 (011 section 4.6, 2026-12-21-inactivity, prospective only): questions approved and agreements created from
+# this moment on have the approved shorter times (correspondence.cadence names the exceptions); empty, the default, means
+# nobody has. An ISO 8601 moment with a time zone that still lies ahead when the services restart with it, and after an
+# undo never the old one again: a moment in the past shortens the time of everybody asked since then, and the guard
+# (config.guards.follow_up_problems) cannot see that. It refuses only a moment before December 25, 2026.
+CATALYST_SHORTER_TIMES_FROM = os.environ.get("CATALYST_SHORTER_TIMES_FROM", "").strip()
 CATALYST_REMINDER_MIN_GAP_SECONDS = number(
     "CATALYST_REMINDER_MIN_GAP_SECONDS", "86400", minimum=0
 )

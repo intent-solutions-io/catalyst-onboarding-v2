@@ -2100,3 +2100,173 @@ def test_bbl17_an_open_collector_stale_item_does_not_hold_the_reminder_it_blocke
     assert len(reminder_mails(remind)) == 1
     item.refresh_from_db()
     assert item.status == "open"  # settling it is the resolver's job, not the handler's
+
+
+# --- bbl.25.10: the shorter times of the owner's decision of December 21, 2026, for what starts after the switch only
+
+
+def moment(**away) -> str:
+    return (reminders.db_now() + timedelta(**away)).isoformat()
+
+
+def test_bbl25_10_a_question_asked_after_the_switch_has_the_shorter_times(
+    parity, settings, clock
+):
+    settings.CATALYST_SHORTER_TIMES_FROM = moment(minutes=-5)
+    question, _ = sent_question(parity)
+    [action] = actions(question)
+    assert action.due_at == business_days.after(action.created_at, 3)
+    fire()
+    escalation = PendingAction.objects.get(kind="escalate_unanswered")
+    assert escalation.due_at == business_days.after(escalation.created_at, 3)
+    [lapse] = lapse_actions()
+    assert lapse.due_at == business_days.after(lapse.created_at, 5)
+    # A hold of ours that ends starts the same five quiet days again.
+    staff_actions.pause(parity.app.pk, parity.operator, "Checking a detail first")
+    staff_actions.resume(parity.app.pk, parity.operator, "Checked, carry on")
+    fire(kind="lapse")
+    [lapse] = lapse_actions()
+    resumed = parity.app.events.get(kind="automation_resumed").occurred_at
+    assert (lapse.status, lapse.last_error) == ("queued", "hold_ended")
+    assert abs(lapse.due_at - business_days.after(resumed, 5)) < timedelta(minutes=1)
+    clock.now = resumed + timedelta(days=9)
+    fire(kind="lapse")
+    assert stage(parity) == "lapsed"
+
+
+def test_bbl25_10_a_question_asked_before_the_switch_keeps_its_times_to_the_end(
+    parity, settings, clock
+):
+    question, _ = sent_question(parity)
+    [action] = actions(question)
+    assert action.due_at == business_days.after(action.created_at, 5)
+    settings.CATALYST_SHORTER_TIMES_FROM = moment()  # the switch comes now
+    fire()
+    escalation = PendingAction.objects.get(kind="escalate_unanswered")
+    assert escalation.due_at == business_days.after(escalation.created_at, 5)
+    [lapse] = lapse_actions()
+    assert lapse.due_at == business_days.after(lapse.created_at, 10)
+    staff_actions.pause(parity.app.pk, parity.operator, "Checking a detail first")
+    staff_actions.resume(parity.app.pk, parity.operator, "Checked, carry on")
+    resumed = parity.app.events.get(kind="automation_resumed").occurred_at
+    clock.now = resumed + timedelta(days=9)  # past five business days, short of ten
+    fire(kind="lapse")
+    [lapse] = lapse_actions()
+    assert (lapse.status, lapse.last_error) == ("queued", "hold_ended")
+    assert stage(parity) == "awaiting_answers"
+    clock.now = resumed + timedelta(days=16)
+    fire(kind="lapse")
+    assert stage(parity) == "lapsed"
+
+
+def test_bbl25_10_a_new_question_does_not_shorten_the_time_of_an_older_open_one(
+    parity, settings
+):
+    """A closing note closes the whole application, whichever question it belongs to."""
+    older, _ = sent_question(parity)
+    settings.CATALYST_SHORTER_TIMES_FROM = moment()  # the switch comes between the two
+    newer, _ = sent_question(parity, text="A second synthetic question?")
+    [reminder] = actions(newer)
+    assert reminder.due_at == business_days.after(reminder.created_at, 5)
+    fire()
+    for lapse in lapse_actions():
+        assert lapse.due_at == business_days.after(lapse.created_at, 10)
+    assert len(lapse_actions()) == 2
+    # Once the older one is settled, a question asked now has the shorter times.
+    Question.objects.filter(pk=older.pk).update(status="satisfied")
+    latest, _ = sent_question(parity, text="A third synthetic question?")
+    [reminder] = actions(latest)
+    assert reminder.due_at == business_days.after(reminder.created_at, 3)
+
+
+@pytest.mark.parametrize(
+    ("status", "asked", "days"),
+    [
+        ("open", True, (5, 10)),
+        ("partially_answered", True, (5, 10)),
+        ("reply_pending", True, (5, 10)),
+        ("satisfied", True, (3, 5)),
+        ("open", False, (3, 5)),  # a draft that nobody approved
+    ],
+)
+def test_bbl25_10_only_an_older_question_that_is_still_asked_keeps_the_longer_times(
+    parity, settings, status, asked, days
+):
+    from correspondence import cadence
+
+    older = Question.objects.create(
+        application=parity.app, text="Which synthetic project came first?"
+    )
+    if asked:
+        outbound.approve_question(older.pk, parity.operator)
+    Question.objects.filter(pk=older.pk).update(status=status)
+    settings.CATALYST_SHORTER_TIMES_FROM = moment()
+
+    def times(application_id):
+        newer = types.SimpleNamespace(
+            application_id=application_id, approved_at=reminders.db_now()
+        )
+        return cadence.question_reminder_days(newer), cadence.question_closing_days(
+            newer
+        )
+
+    assert times(parity.app.pk) == days
+    assert times(parity.app.pk + 1) == (3, 5)  # somebody else's question
+
+
+@pytest.mark.django_db
+def test_bbl25_10_the_shorter_times_never_lengthen_a_wait_and_never_switch_one_on(
+    settings,
+):
+    from correspondence import cadence
+
+    now = reminders.db_now()
+    asked = types.SimpleNamespace(approved_at=now, application_id=0)
+    ours = types.SimpleNamespace(external_key="ag_" + "0" * 32, created_at=now)
+    taken_over = types.SimpleNamespace(external_key="synthetic-v1-key", created_at=now)
+    never_approved = types.SimpleNamespace(approved_at=None)
+    names = (
+        "CATALYST_REMINDER_INTERVAL_BUSINESS_DAYS",
+        "CATALYST_SIGNING_REMINDER_BUSINESS_DAYS",
+        "CATALYST_LAPSE_AFTER_BUSINESS_DAYS",
+    )
+
+    def times(question, instance):
+        return (
+            cadence.question_reminder_days(question),
+            cadence.signing_reminder_days(instance),
+            cadence.question_closing_days(question),
+            cadence.signing_closing_days(instance),
+        )
+
+    for configured, start, expected in (
+        ((5, 5, 10), "", (5, 5, 10, 10)),  # the default: nobody has them
+        ((5, 5, 10), moment(minutes=5), (5, 5, 10, 10)),  # not yet
+        ((5, 5, 10), now.isoformat(), (3, 3, 5, 5)),  # from that very moment on
+        ((0, 0, 0), now.isoformat(), (0, 0, 0, 0)),  # off stays off
+        ((2, 2, 4), now.isoformat(), (2, 2, 4, 4)),  # shorter stays shorter
+    ):
+        for name, days in zip(names, configured, strict=True):
+            setattr(settings, name, days)
+        settings.CATALYST_SHORTER_TIMES_FROM = start
+        assert times(asked, ours) == expected, (configured, start)
+        # An agreement taken over from the first generation and a question without an approval time keep the others.
+        assert times(never_approved, taken_over) == (
+            configured[0],
+            configured[1],
+            configured[2],
+            configured[2],
+        )
+
+
+def test_bbl25_10_the_service_refuses_to_start_with_an_unusable_switch(settings):
+    from config import guards
+
+    for value in ("", "2026-12-28T09:00:00+00:00", "2026-12-28T09:00:00Z"):
+        settings.CATALYST_SHORTER_TIMES_FROM = value
+        assert guards.follow_up_problems(settings) == [], value
+    for value in ("soon", "2026-12-28", "2026-12-28T09:00:00", "2026-12-24T23:59:59Z"):
+        settings.CATALYST_SHORTER_TIMES_FROM = value
+        [problem] = guards.follow_up_problems(settings)
+        assert problem.startswith("CATALYST_SHORTER_TIMES_FROM"), value
+        assert problem in guards.all_problems(settings, {}), value

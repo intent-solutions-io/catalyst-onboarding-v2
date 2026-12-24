@@ -3,7 +3,7 @@ activation like every agreement action: nothing here exists until an envelope ha
 
 One more copy of the signing link mail, `CATALYST_SIGNING_REMINDER_BUSINESS_DAYS` business days (workflow.business_days)
 after the envelope was issued and still unsigned, at most `CATALYST_SIGNING_REMINDER_MAX` times (the first-generation
-values: five days, once). `schedule` is called in the transaction that records the envelope as issued
+values: five days, once). bbl.25.10: correspondence.cadence says which agreements have the shorter times. `schedule` is called in the transaction that records the envelope as issued
 (agreements.handlers.DistributeAgreement); the key `remind_signing:<instance>:<n>` makes it idempotent.
 
 `RemindSigning` (`remind_signing`, automated, redeliverable: one fenced database transaction, no provider call) locks
@@ -27,7 +27,7 @@ from django.conf import settings
 from django.db import transaction
 
 from applications.models import TERMINAL_STAGES, Application, Stage
-from correspondence import reminders, scheduling
+from correspondence import cadence, reminders, scheduling
 from correspondence.staff_items import identity_held
 from correspondence.messages import verified_address
 from correspondence.staff_items import event, hard_bounce_open, open_item
@@ -73,9 +73,9 @@ def lapse_key(instance) -> str:
 
 
 def schedule(instance, n: int = 1) -> bool:
-    """Inside the caller's transaction: reminder `n`, due `CATALYST_SIGNING_REMINDER_BUSINESS_DAYS` business days on.
+    """Inside the caller's transaction: reminder `n`, due this agreement's business days on (correspondence.cadence).
     False (nothing scheduled) when reminders are off or `n` is past the maximum."""
-    days = settings.CATALYST_SIGNING_REMINDER_BUSINESS_DAYS
+    days = cadence.signing_reminder_days(instance)
     if days <= 0 or n > settings.CATALYST_SIGNING_REMINDER_MAX:
         return False
     scheduling.create_action(
@@ -89,7 +89,7 @@ def schedule(instance, n: int = 1) -> bool:
 
 
 def schedule_lapse(instance) -> bool:
-    due = scheduling.lapse_due()
+    due = scheduling.lapse_due(cadence.signing_closing_days(instance))
     if due is None:
         return False
     scheduling.create_action(
@@ -206,7 +206,7 @@ class RemindSigning:
         early = signing_mail.link_wait(
             claim,
             instance.public_id,
-            settings.CATALYST_SIGNING_REMINDER_BUSINESS_DAYS,
+            cadence.signing_reminder_days(instance),
             before=int(n),
         )
         if early is not None:

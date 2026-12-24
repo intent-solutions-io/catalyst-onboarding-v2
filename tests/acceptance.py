@@ -4408,6 +4408,16 @@ P6_SUPPORTING = {
         "test_signing_reminder::test_bbl18_5_lapse_holds_for_open_reserved_item",
         "test_reminders::test_bgl7_a_pause_holds_the_lapse_and_a_resume_starts_the_ten_quiet_days_again",
     ],
+    "bbl.25.10 the shorter follow-up times the owner approved on December 21, 2026 (a reminder after three business days, the closing note after five) hold only for questions approved and agreements created from the configured moment on: whoever was asked before keeps the longer ones to the end, also after a pause and while a newer question is open; an agreement taken over from the first generation keeps them always; the setting is empty by default, never lengthens a wait, never switches one on, and an unusable value refuses the start": [
+        "test_reminders::test_bbl25_10_a_question_asked_after_the_switch_has_the_shorter_times",
+        "test_reminders::test_bbl25_10_a_question_asked_before_the_switch_keeps_its_times_to_the_end",
+        "test_reminders::test_bbl25_10_a_new_question_does_not_shorten_the_time_of_an_older_open_one",
+        "test_reminders::test_bbl25_10_only_an_older_question_that_is_still_asked_keeps_the_longer_times",
+        "test_reminders::test_bbl25_10_the_shorter_times_never_lengthen_a_wait_and_never_switch_one_on",
+        "test_reminders::test_bbl25_10_the_service_refuses_to_start_with_an_unusable_switch",
+        "test_signing_reminder::test_bbl25_10_a_repeated_link_waits_the_days_its_agreement_was_sent_with",
+        "test_signing_reminder::test_bbl25_10_an_agreement_keeps_the_times_it_was_sent_with",
+    ],
     "bbl.24 a repeat submission after verification holds the case as prior participation until a signed-in person who can read the submissions confirms on the item page, with a note, that they are this same case; the confirmation frees what only this hold stopped and starts the quiet days before a closing again; a sign of another person or an earlier journey refuses, the case's own agreement or mailbox does not, a later repeat holds again, acknowledging confirms nothing and a restore leaves the confirmation to a person": [
         "test_repeat_confirmation::test_a_person_confirms_both_submissions_and_only_then_is_the_nda_no_longer_held",
         "test_repeat_confirmation::test_a_decision_maker_who_cannot_read_the_submissions_can_only_acknowledge_and_the_case_stays_held",
