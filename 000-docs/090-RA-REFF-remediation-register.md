@@ -88,6 +88,8 @@ Allowed status values are Not started, Authorized, In progress, Blocked, Awaitin
 
 ## Operational recovery integration
 
+[Report 169](000-aars/169-AA-AACR-the-owners-answers-on-ai-tools-and-naming.md) records three answers of the owner of December 23, on AI tools for agreements, on AI tools for the training materials and on naming the company, in the list of approved answers (catalyst-v2-dy7.12.9). No applicant advances with it, and it is not released.
+
 [Report 168](000-aars/168-AA-AACR-a-copy-of-every-signed-agreement.md) records the copy of each signed agreement that our signing mails promise and that no agreement in this system had ever brought its signer (catalyst-v2-bbl.26). No applicant advances with it. It is not released, and its wording waits for the owner.
 
 [Report 167](000-aars/167-AA-AACR-two-corrections-before-the-next-release.md) records two corrections before the next release: the note about an unanswered question closes by itself once the answer is recorded (catalyst-v2-bbl.25.16), and the key of a reset link stays out of the proxy log (catalyst-v2-dy7.11.3). No applicant advances with it today, and it is not released.

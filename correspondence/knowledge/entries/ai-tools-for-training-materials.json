@@ -1,0 +1,8 @@
+{
+  "id": "ai-tools-for-training-materials",
+  "version": 1,
+  "status": "established",
+  "source": "Owner decision 2026-12-23, recorded on bead catalyst-v2-dy7.12.9: no AI tool is approved for confidential training materials for now",
+  "topics": ["training material", "training materials", "preparation material", "preparation materials", "study material", "study materials", "course material", "course materials", "academy material", "academy materials", "approved ai tool", "approved ai tools"],
+  "answer": "No AI tool is approved for confidential preparation materials at the moment. Please keep Academy materials out of Claude and other AI tools unless we approve one in writing."
+}
