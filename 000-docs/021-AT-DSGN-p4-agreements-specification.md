@@ -250,6 +250,10 @@ no permission is granted per person in a shell any more.
 | P4-D-19 | A late orphan envelope | a new key on every new create; a late match of the old key is cancelled and goes to staff, never verified | — | 4B.1 |
 | P4-D-20 | Withdrawal, closure or hold during `agreements` | cancel every live envelope; no further agreement; stage moves only through POL-12 services | leave envelopes live | 4B.2 |
 
+**P4-D-14 since December 24, 2026.** The recommended answer holds only while the provider distributes the envelope. Under
+distribution "service", which production uses, the provider mails no recipient, so the alternative applies: the service
+sends the signer the copy (section 22).
+
 ## 12. Acceptance plan
 
 TEST-P4-01 to TEST-P4-08 keep their meaning from `002` and `004`; new cases continue from TEST-P4-09. All run in CI
@@ -534,7 +538,7 @@ an envelope is distributed:
 |---|---|---|---|
 | Signing request | distribute | `recipientSigningRequest` | on: it is the purpose |
 | Reminders | provider schedule | template and team settings | none configured in synthetic P4 (P4-D-10) |
-| Pending notice, completed copy | signing | `documentPending`, `documentCompleted` | provider default, on (P4-D-14) |
+| Pending notice, completed copy | signing | `documentPending`, `documentCompleted` | provider default, on (P4-D-14); without effect when the service distributes (section 22) |
 | Cancellation | cancel | `documentDeleted` | **off** (D-41) |
 | Owner notices | various | `owner*`, `recipientSigned`, `recipientRemoved` | provider default |
 
@@ -873,6 +877,101 @@ recognize retired approvals in legacy handover. `config.release.FORWARD_ONLY` th
 guard refuses an image that does not know it while the migration is applied. Recovery requires a compatible
 forward repair or the controlled restore procedure; the tested migration reverse is not permission to bypass
 that guard or discard later data. No provider template is approved or retired in production by this change.
+
+## 22. The signer's own copy when the service distributes (bbl.26, 2026-12-24)
+
+**Why.** The wording of both signing mails promises the person a copy. With `distributionMethod: NONE` (`bgl.8`) nothing
+kept that promise, and no test noticed, because the fake mailed a completed copy in that mode too. It no longer does.
+
+**The provider, INSPECTED from public source at `v2.20.0`:**
+
+- `packages/lib/types/document-email.ts`, `extractDerivedDocumentEmailSettings`: under `NONE` all six recipient emails
+  are off, whatever `emailSettings` says. The three owner notices keep their own settings.
+- `apps/remix/app/routes/_recipient+/sign.$token+/_index.tsx`: after signing, the page redirects to our `redirectUrl`
+  instead of `/sign/<token>/complete`, the page that offers the download.
+- `apps/remix/server/api/files/files.ts`: `GET /api/files/token/<token>/envelopeItem/<item>/download/signed` returns the
+  signed PDF to the holder of a recipient's token, without a session. A finished synthetic envelope that was already on the
+  installation confirmed it on December 24: the right token returned the document, a wrong one a 404.
+
+**What happens.** The completion read that verifies an agreement (`completion.apply_read`) queues one `send_signed_copy`
+in the same transaction, after everything the case itself needs. `agreements/signed_copy.py` reads the envelope again,
+finds the signer's token (`provider.signed_copy`) and mails one link to the signed PDF, from the template
+`signed_copy_nda` or `signed_copy_user_agreement`. The company's signer gets nothing. An envelope adopted from the
+first generation brings a copy when it was signed after the handover (an earlier read of ours saw it open). One that was
+complete already when it was adopted is left to the command below.
+
+| Rule | How it is kept |
+|---|---|
+| Once per agreement | A reservation is committed before SMTP. An earlier one that was sent or may have been, of any series, ends the action. An unknown outcome is never repeated and opens one item |
+| A short outage of the mail server costs nobody the copy | When the mail was never offered, or the server refused it for now (`config.mail.MailNotTaken`), the reservation is closed as `failed`. After a passing reason (no connection, or a temporary refusal before the body was sent) the copy is tried again an hour later. When a person has to act first (a refused certificate or sign-in, or the refusing mail backend as the owner's hold), the action ends with an item, and the command below can send the copy |
+| The link gives no new access | The token is the one in the person's own signing link. No record, event, item or log line of this service holds it. The signing host receives it in the address the person opens, as it does with the signing link. An inbound reply that quotes either link in one of its usual forms is stored without it (redaction version 5, limits in `016` section 3.5). Its original stays in the company mailbox |
+| Only what was verified | The read must show the envelope complete, ours and signed by exactly our recipients. Anything else sends nothing and queues the ordinary completion read, which owns the integrity hold. When the envelope is gone, that read reports the provider as unavailable and opens no integrity hold |
+| To the current address | The mail goes to the verified address of the case. The token is found by the address on the envelope, so a changed address still gets the copy |
+| It waits without using an attempt | For a pause, an integrity hold, a pending address change, an identity hold, an open hard bounce, the operator's hold and wording that is not approved |
+| Nothing waits for it | The item `signed_copy_send_failed` is internal and holds no step. A queued copy is not pending work of the case (`assessments.coordinator`), nor of the handover of an imported one (`firstgen.review`). The history capture reads it as ordinary correspondence, so an unknown copy holds nothing |
+| A finished case | A closed, withdrawn or declined case gets no copy, and closing one cancels a copy that waits. A lapsed case that signed does get it |
+| After a restore | `catalyst_post_restore` cancels every copy that was still live, reports how many, and opens no item for it. One that was being sent becomes `unknown`, so nothing sends it again. One that only waited may have left after the restore point, which nothing in the restored database shows. The command below lists it and would send it again |
+
+**The onboarding guard** treats it as an exempt effect (`send_signed_copy`): it starts nothing and needs no history receipt.
+The identity checks and the operator's hold still apply, and the guard itself checks that the reference names this case's own completed agreement.
+A person with another application under the same address is ambiguous to the guard, so that copy ends with an item instead of a mail.
+
+**Stopping it.** Like the signing link, it has no entry of its own in the authority map (`039` section 10) and no switch of
+its own. A pause stops it for one case. The operator's hold stops it for all, together with the other onboarding mail.
+
+**Going back to the image before this one.** That image knows neither the action, nor the item, nor the mail:
+
+- An open `signed_copy_send_failed` item holds the later steps of its case there, and that image refuses to acknowledge it.
+  Acknowledge every open one on this image before switching back.
+- A queued copy stays queued. The health check reports a backlog, and the case shows queued work. A case that is closed
+  there keeps the row, so its erasure is refused until this image runs again and cancels that copy.
+- There a queued copy also counts as open work of a case taken over from the first generation
+  (`native_work_requires_reconciliation`): it gets no next agreement and no mailbox. No command on that image clears the
+  row, so such a case waits until this image runs again.
+- The history capture cannot place the mail (`unclassified`). In the V2-records mode (9kg.111.1) that decides nothing for
+  the steps of a case that started in this system. A case taken over from the first generation, and every case under the
+  full history check, would wait after it got a copy.
+
+**Wording.** Migration `correspondence` 0034 seeds two unapproved placeholders. The real wording is loaded with
+`catalyst_load_private_template` and approved on the staff template screen. Until then the copies wait. A version that
+does not place the link in the text, and in the HTML part when it has one, is refused by the loader and never sent.
+
+**Earlier agreements.** `manage.py catalyst_send_signed_copies` lists agreements that were completed before this existed,
+and those whose copy failed before it was sent. It is a dry run unless `--apply --approval-ref CODE` is given, and it can be narrowed with
+`--case`, `--completed-since` and `--limit`. It prints case references and counts, never an address. The list is what the
+database shows at that moment. The worker makes every check again, so it may still hold or refuse a listed copy. Running it
+for real persons needs the owner's separate approval.
+
+**Accepted limits.**
+
+- A restore forgets what was sent after the restore point. When the point lies before the completion was verified, the
+  completion read verifies the agreement again and the copy goes out a second time by itself. When it lies between that and
+  the recorded send, the review cancels the live copy. One that was being sent stays unknown. One that only waited may have
+  left afterwards, and the command above would send it again. Before the command is used after a restore, a person decides
+  whether a second mail is acceptable for those.
+- A bounce of the copy is not tied to the case. Only the ids of frozen messages are matched, so it is filed as unmatched
+  mail, like a bounce of a signing link, and the copy counts as sent.
+- A signing service that does not answer, or a mail server that takes no mail, for three attempts an hour apart ends the
+  action with an item. A mail host that needs a person first ends it at the first attempt. The command queues it again.
+- A mail that the server refuses for good, or whose outcome is unknown, ends the action with an item and is never repeated,
+  not by the command either. Staff then give the person the document another way.
+- A copy that waits for its wording looks again every hour and reports nothing. The release steps therefore load and approve
+  both texts.
+- An envelope must hold exactly one document, as every one on the installation does today. A template with a second file
+  would end each copy with an item.
+- An adopted envelope that is signed in the moment between the adoption read and the first ledger read counts as signed
+  before the handover, so its copy is left to the command.
+- The redaction knows the two paths, plain and percent-encoded. A link that a mail gateway rewrote in another way, or that
+  was broken inside its path or more than once, may still be stored in a reply (`016` section 3.5).
+- The link works for as long as the provider keeps the document. An erasure of the provider's copy must therefore be
+  confirmed as permanent: whether a soft-deleted envelope still serves the file is NOT VERIFIED.
+- The mail needs no reply. One that comes anyway carries no reference that is recognised, so it is filed for a person, like
+  a reply to a signing mail, and it holds the next automatic step until somebody has settled it.
+
+**Open for the owner and counsel.** Whether a person whose case is closed or withdrawn after signing should still get the
+copy, and whether a link is enough or the PDF should be attached.
+
+Tests: `tests/test_signed_copy.py`.
 
 ## Subsequent contractual retention decision
 

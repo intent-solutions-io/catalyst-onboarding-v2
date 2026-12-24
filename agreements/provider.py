@@ -15,10 +15,11 @@ redirect, an unreadable 2xx) is an **unknown** outcome, reconciled and never ret
 
 Responses are parsed into an allowlist (`Envelope`, `Recipient`). Signing tokens and signing links, which the
 installed version returns from `envelope/use`, `envelope/distribute` and envelope reads, are dropped here and never
-reach a record, a log or a screen (021 section 6, TEST-P4-24). Two bgl.8 readers are the exceptions, each for one
-purpose and each kept out of records: `signing_token` hands the applicant's token to the service-sent link mail
-(`signing_mail`, under CATALYST_AGREEMENT_DISTRIBUTION "service") and `read_fields` hands the typed details of a
-completed envelope to the read-back (`details`).
+reach a record, a log or a screen (021 section 6, TEST-P4-24). Three readers are the exceptions, each for one purpose
+and each kept out of records: `signing_token` (bgl.8) hands the applicant's token to the service-sent link mail
+(`signing_mail`, under CATALYST_AGREEMENT_DISTRIBUTION "service"), `signed_copy` (bbl.26) hands the same person's
+download path for the completed document to their copy mail (`signed_copy`), and `read_fields` (bgl.8) hands the typed
+details of a completed envelope to the read-back (`details`).
 """
 
 import http.client
@@ -50,8 +51,9 @@ SIGNING = ("NOT_SIGNED", "SIGNED", "REJECTED")
 ROLES = ("CC", "SIGNER", "VIEWER", "APPROVER", "ASSISTANT")
 # D-41: the provider's own email, per envelope (`emailSettings`, installed v2.20.0). Every setting keeps the
 # provider's default except `documentDeleted`, which is suppressed, so a protective cancel never mails the applicant.
-# The signing request and the completed copy (P4-D-14) stay on. Sent whole on create and distribute, so a later call can never fall back to the
-# all-true default. Whether the installation honours it is NOT VERIFIED until an authorized canary (D-41).
+# The signing request and the completed copy (P4-D-14) stay on. Under `distributionMethod: NONE` the installed version
+# mails no recipient whatever these say, so the service sends both itself (`signing_mail`, `signed_copy`). Sent whole on
+# create and distribute, so a later call can never fall back to the all-true default. Whether the installation honours it is NOT VERIFIED until an authorized canary (D-41).
 EMAIL_SETTINGS = MappingProxyType(
     {
         "recipientSigningRequest": True,
@@ -622,6 +624,22 @@ def matches_nda_slots(observed: Envelope, expected) -> bool:
     )
 
 
+def _signer(raw, email: str) -> dict | None:
+    """The one recipient with this address and the SIGNER role, token included, or None."""
+    recipients = raw.get("recipients", []) if isinstance(raw, dict) else []
+    if not isinstance(recipients, list):
+        return None
+    matches = [
+        item
+        for item in recipients
+        if isinstance(item, dict)
+        and item.get("role") == "SIGNER"
+        and isinstance(item.get("email"), str)
+        and item["email"].casefold() == email.casefold()
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
 def signing_token(
     envelope_id: str, email: str, *, outstanding_for: str | None = None, first_nda=None
 ) -> str | None:
@@ -636,20 +654,9 @@ def signing_token(
             owner_envelope=envelope_id,
         )
     )
-    recipients = raw.get("recipients", []) if isinstance(raw, dict) else []
-    if not isinstance(recipients, list):
+    signer = _signer(raw, email)
+    if signer is None:
         return None
-    matches = [
-        item
-        for item in recipients
-        if isinstance(item, dict)
-        and item.get("role") == "SIGNER"
-        and isinstance(item.get("email"), str)
-        and item["email"].casefold() == email.casefold()
-    ]
-    if len(matches) != 1:
-        return None
-    signer = matches[0]
     if outstanding_for is not None:
         if (
             not outstanding_for
@@ -673,6 +680,35 @@ def signing_token(
             raise ProviderError("onboarding_signer_history_unresolved", sent=False)
     token = signer.get("token")
     return token if isinstance(token, str) and TOKEN.fullmatch(token) else None
+
+
+def signed_copy(envelope_id: str, email: str) -> tuple[Envelope, str | None]:
+    """The facts of an envelope and, for the signer with this address, the path of the signed document on the signing
+    host, from one fresh read (bbl.26). The path carries that signer's own token, which their signing link carried too:
+    it goes straight into the mail body of `agreements.signed_copy`, in memory, and is never recorded or logged. None
+    unless exactly one signer has this address, has signed, and the envelope holds exactly one document. The installed
+    version serves the path without a session and answers 404 for any other token (021 section 15)."""
+    raw = _json(
+        exchange(
+            "GET",
+            f"/envelope/{quote(envelope_id, safe='')}",
+            owner_envelope=envelope_id,
+        )
+    )
+    env = envelope(raw)
+    signer = _signer(raw, email) or {}
+    token = signer.get("token")
+    if (
+        signer.get("signingStatus") != "SIGNED"
+        or not isinstance(token, str)
+        or not TOKEN.fullmatch(token)
+        or len(env.items) != 1
+    ):
+        return env, None
+    return (
+        env,
+        f"/api/files/token/{token}/envelopeItem/{env.items[0]}/download/signed",
+    )
 
 
 def find(template_number: int, page: int) -> tuple[list[Envelope], int]:

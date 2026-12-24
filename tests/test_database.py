@@ -247,6 +247,10 @@ APPROVED_MIGRATIONS = {
     ("correspondence", "0030_address_change"),
     ("correspondence", "0031_mail_erasure_scope"),
     ("correspondence", "0033_address_retention"),  # bbl.24.2
+    (
+        "correspondence",
+        "0034_signed_copy_templates",
+    ),  # bbl.26: two templates for the signer's own copy (unapproved placeholders)
     ("erasure", "0012_address_retention"),
     ("workflow", "0017_address_retention_source_grant"),
     (

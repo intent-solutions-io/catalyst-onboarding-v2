@@ -87,6 +87,9 @@ REASONS = {
     # bgl.8 (034 rows 27, 32, 33): the service-sent link, the read-back of typed details and their address quality
     "agreement_link_send_failed": "the signing-link mail could not be sent, or the applicant was not found on the envelope;"
     " check the agreements screen and the provider",
+    # bbl.26
+    "signed_copy_send_failed": "the email with the person's copy of a signed agreement did not leave, or may not have;"
+    " nothing is blocked. If they ask, the signed document is on the agreements screen",
     "agreement_details_readback_incomplete": "not every detail could be read back from the signed agreement; record the"
     " details on the agreements screen from the signed copy",
     "agreement_address_quality": "the address typed on the signed agreement looks incomplete or its postal code does not fit"

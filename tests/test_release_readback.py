@@ -821,19 +821,20 @@ def test_dy7161_a_set_larger_than_the_limit_is_reported_as_too_many_never_trunca
     assert len(data["uncertain"]["sets"]["ledger"]) == 2
 
 
-def test_dy7161_the_exempt_set_is_five_and_the_programs_and_runbook_name_exactly_those():
+def test_dy7161_the_exempt_set_is_six_and_the_programs_and_runbook_name_exactly_those():
     """S1: the fail-closed mode lets the guard's exempt effects through. The set is the registry's, nothing else; the
-    readback program and the runbook must say so, with the same five names."""
+    readback program and the runbook must say so, with the same six names."""
     from workflow import onboarding_sources as sources
 
-    five = {
+    six = {
+        "send_signed_copy",  # bbl.26
         "member_password_reset",  # dy7.11.3
         "withdrawal_confirmation",
         "identity_confirmation",
         "provision_checklist_create",
         "provision_reveal_password",
     }
-    assert set(sources.EXEMPT) == five
+    assert set(sources.EXEMPT) == six
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     header = (
         open(os.path.join(root, "deploy", "production", "check-rollout"))
@@ -843,9 +844,9 @@ def test_dy7161_the_exempt_set_is_five_and_the_programs_and_runbook_name_exactly
     runbook = open(
         os.path.join(root, "deploy", "production", "guarded-rollout.md")
     ).read()
-    for name in five:
+    for name in six:
         assert name in header and name in runbook, name
-    assert "five exempt" in header and "five exempt" in runbook.lower()
+    assert "six exempt" in header and "six exempt" in runbook.lower()
     assert (
         "three" not in header.lower().replace("three-way", "")
         and "three exempt" not in runbook.lower()

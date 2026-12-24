@@ -230,6 +230,9 @@ ACKNOWLEDGE_ONLY = {
     # bgl.8: the service-sent link that failed, an incomplete read-back and an address-quality flag are
     # acknowledged after staff act on the agreements screen; none of them holds the sequence
     "agreement_link_send_failed",
+    # bbl.26: the signer's copy that did not leave, or may not have; it holds nothing either, and a copy sent later
+    # resolves it
+    "signed_copy_send_failed",
     "agreement_details_readback_incomplete",
     "agreement_address_quality",
     # bgl.12: the routine-advance policy stopped (a daily cap, exhausted retries); the case is on the

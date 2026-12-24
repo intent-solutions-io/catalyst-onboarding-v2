@@ -1450,6 +1450,14 @@ def test_dy797_a_send_that_did_not_reach_the_server_is_still_a_record_and_held(
     assert streams["smtp"] == [] and streams["uncertain"] == []
 
 
+@pytest.mark.django_db
+@pytest.mark.parametrize("status", ["sending", "unknown", "accepted"])
+def test_bbl26_a_copy_of_a_signed_agreement_is_no_earlier_send_of_any_step(cap, status):
+    sent(cap, sources.SIGNED_COPY, status=status, accepted=status == "accepted")
+    streams = clear(cap, "send_verification")
+    assert not any(streams[name] for name in ("outbound", "smtp", "uncertain", "sent"))
+
+
 # --- dy7.9.15: a definitive refusal of the frozen message is the retry's own history -------------------------------------
 
 KINDS = {

@@ -24,12 +24,14 @@ from applications.links import CONFIRM_PATH, SETUP_PATH, WITHDRAW_PATH
 DERIVATION_VERSION = 2
 # 2: P5 set-your-own-password links (5B.2); 3: withdrawal confirmation links (5B.3);
 # 4: a plaintext welcome password quoted back in a reply (9kg.119)
-REDACTION_VERSION = 4
+# 5: a signing link or a signed-copy link quoted back in a reply (bbl.26)
+REDACTION_VERSION = 5
 MAX_DEPTH = 5
 MAX_PARTS = 50
 MAX_HEADERS = 200
 MAX_DECODED_BYTES = 2_000_000
 REDACTED = "[confirmation link removed]"
+SIGNING_REDACTED = "[signing link removed]"
 CREDENTIAL_REDACTED = "[credential removed]"
 FILED_COPY_HEADER = "X-Catalyst-Filed-Copy"
 # The confirmation path is CONFIRM_PATH and the P5 setup path SETUP_PATH, shared with config/redaction.py. A token may be wrapped across lines,
@@ -39,6 +41,33 @@ _CONFIRM = re.compile(
     + "|".join(re.escape(p) for p in (CONFIRM_PATH, SETUP_PATH, WITHDRAW_PATH))
     + ")"
     + r"(?:[^\s\"'<>)\]]|\r?\n[> \t]*(?=[A-Za-z0-9_\-:.=%/]+[ \t]*(?:\r?\n|$)))+"
+)
+# bbl.26: the two paths of the signing host that carry a signer's own token: the signing page and the signed document.
+# Both open that person's agreement without a session, for as long as the document exists. They are a kind of their own:
+# their removal alone does not change what the staff clearance accepts (`reply_review.UNREMARKABLE`), so the line under a
+# link has to stay as the person wrote it. A signer's token has 21 characters, so the pattern counts them. One line break
+# may stand among them, and then the token has to end right after the last one: anything looser would let a short path in
+# prose take the lines under it, a "Withdraw" included. What stands under a complete link is not touched. An HTML part
+# can lose its line breaks and glue the next word to the link, so the rest of a link is the known path of the document
+# and what follows a separator, never a bare word. Whatever is no token by this rule ends with its line.
+_SIGNER_TOKEN_CHARS = 21
+_SLASH = r"(?:/|%(?:25){0,9}2F)"  # still encoded when more than one mail gateway rewrote the link
+_TOKEN_CHAR = r"[A-Za-z0-9_-]"
+_LINK_CHAR = r"[^\s\"'<>)\]]"
+_TOKEN_BREAK = r"[ \t\xa0]*(?:\r*\n[ \t\xa0>|]*){1,2}"  # quoted, after a trailing space (format=flowed), one blank line
+_SIGNER_TOKEN = "|".join(
+    [f"{_TOKEN_CHAR}{{{_SIGNER_TOKEN_CHARS}}}"]
+    + [
+        f"{_TOKEN_CHAR}{{{n}}}{_TOKEN_BREAK}{_TOKEN_CHAR}{{{_SIGNER_TOKEN_CHARS - n}}}(?!{_TOKEN_CHAR})"
+        for n in range(_SIGNER_TOKEN_CHARS)
+    ]
+)
+_LINK_REST = (  # the path of the signed document, then a query, a fragment or what a mail gateway appended
+    rf"(?i:{_SLASH}envelopeItem{_SLASH}{_TOKEN_CHAR}+{_SLASH}download{_SLASH}signed)?(?:(?=[/?&#%]){_LINK_CHAR}+)?"
+)
+_SIGNING = re.compile(
+    rf"(?i:{_SLASH}sign{_SLASH}|{_SLASH}api{_SLASH}files{_SLASH}token{_SLASH})"
+    rf"(?:(?:{_SIGNER_TOKEN}){_LINK_REST}|{_LINK_CHAR}+)"
 )
 _MSGID = re.compile(r"<[^<>\s]+>")
 # 9kg.119: a plaintext welcome password quoted back in a reply. Only the value is replaced; the label stays. The label
@@ -161,7 +190,8 @@ def redact_counts(text: str, *, normalize: bool = True) -> tuple[str, dict]:
     partial, such as %63onfirm) and HTML character references, and joining quoted-printable soft breaks, so
     encoded or wrapped forms are caught. The stored text is a derivative, so the normalized form is what is
     kept. Also replaces a plaintext welcome password quoted back in a reply (REDACTION_VERSION 4, 9kg.119): the
-    value only, never the label. Returns the text and the replacements by kind. `normalize=False` skips the
+    value only, never the label; and a signing or signed-copy link (REDACTION_VERSION 5, bbl.26), as a kind of its own.
+    Returns the text and the replacements by kind. `normalize=False` skips the
     decoding steps, for text that is already a decoded derivative: decoding it a second time would change text
     that holds no secret, and with it the digest that pins the stored text. Not a universal secret detector."""
     if normalize:
@@ -170,13 +200,18 @@ def redact_counts(text: str, *, normalize: bool = True) -> tuple[str, dict]:
         )  # a stray quoted-printable soft break left in decoded text
         text = html.unescape(unquote(text))
     text, links = _CONFIRM.subn(REDACTED, text)
+    text, signing = _SIGNING.subn(SIGNING_REDACTED, text)
     text, labelled = _CREDENTIAL_LABELLED.subn(
         lambda match: match["label"] + CREDENTIAL_REDACTED, text
     )
     text, bare = _CREDENTIAL_BARE.subn(
         lambda match: match["label"] + CREDENTIAL_REDACTED, text
     )
-    counts = {"confirmation_link": links, "credential": labelled + bare}
+    counts = {
+        "confirmation_link": links,
+        "signing_link": signing,
+        "credential": labelled + bare,
+    }
     return clean(text), {kind: n for kind, n in counts.items() if n}
 
 

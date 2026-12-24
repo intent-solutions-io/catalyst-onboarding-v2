@@ -41,6 +41,7 @@ from correspondence.staff_items import identity_held
 from correspondence.messages import verified_address
 from workflow import journal, ledger
 from workflow.models import PendingAction
+from workflow.onboarding_sources import SIGNED_COPY
 
 from . import adapter, core, services
 from .handlers import _Action
@@ -206,9 +207,10 @@ def _commit_closure(application, outcome, reason, actor_ref, actor_type):
         last_error="application_closed",
     )
     # bgl.7: the follow-ups of a closed or withdrawn application never run (a lapse is not a closure, and nothing is
-    # reminded after one); left queued under a pause, they too would keep the person's erasure refused.
+    # reminded after one); left queued under a pause, they too would keep the person's erasure refused. The same holds for
+    # a copy of a signed agreement still waiting to leave (bbl.26).
     PendingAction.objects.filter(
-        kind__in=(scheduling.LAPSE, scheduling.REMIND_SIGNING),
+        kind__in=(scheduling.LAPSE, scheduling.REMIND_SIGNING, SIGNED_COPY),
         subject_type="application",
         subject_id=application.public_ref,
         status__in=(Status.QUEUED, Status.HELD),

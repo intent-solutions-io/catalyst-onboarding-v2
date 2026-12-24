@@ -451,6 +451,7 @@ CATALYST_ACTION_HANDLERS = {
     "store_agreement": "agreements.custody.StoreAgreement",  # 4B.3 (021 section 7)
     # bgl.8 (034 rows 27, 28): the service-sent signing link and cover, only under CATALYST_AGREEMENT_DISTRIBUTION "service"
     "send_signing_link": "agreements.signing_mail.SendSigningLink",
+    "send_signed_copy": "agreements.signed_copy.SendSignedCopy",  # bbl.26: the signer's copy, once both sides signed
     # P5 5B.1 (023 sections 5 and 11): the held `provision` hand-off stays held until `activate_provisioning`.
     "provision_create": "provisioning.handlers.CreateMailbox",
     "provision_reconcile": "provisioning.handlers.ReconcileMailbox",

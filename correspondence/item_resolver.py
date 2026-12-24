@@ -96,9 +96,10 @@ RESERVED = frozenset(
         "agent_legal_interpretation",
         "agent_outside_authority",
         # agreements: the integrity hold and the declined-notice items are a person's; a send that may have gone out is
-        # never "moot" (an uncertain `agreement_link_send_failed` stays open)
+        # never "moot" (an uncertain `agreement_link_send_failed` or `signed_copy_send_failed` stays open)
         "agreement_integrity_hold",
         "agreement_link_send_failed",
+        "signed_copy_send_failed",
         "decline_not_notified",
         "decline_notice_member_on_file",
         # repeat applications and unverified newer versions keep their identity protection (decision 2026-12-10, item 2)

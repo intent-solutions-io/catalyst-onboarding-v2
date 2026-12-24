@@ -15,12 +15,13 @@
 #
 # Fail-closed publication mode (publication_mode "fail_closed", the first release): no publication directory is
 # mounted anywhere, so the onboarding guard finds no receipt and every discovered or held effect waits and then holds,
-# never dispatching on an absent receipt; only the guard's five exempt effects (workflow/onboarding_sources.py EXEMPT:
-# withdrawal_confirmation, identity_confirmation, provision_checklist_create, provision_reveal_password and member_password_reset) still run.
+# never dispatching on an absent receipt; only the guard's six exempt effects (workflow/onboarding_sources.py EXEMPT:
+# withdrawal_confirmation, identity_confirmation, provision_checklist_create, provision_reveal_password, member_password_reset and
+# send_signed_copy) still run.
 # Serving refuses a guarded effect (discovered or held) that completed or failed after the fence, whatever its kind,
 # and any evidence of one that has not finished (an outbound message, Documenso, countersignature or mailbox attempt row,
 # a credential series sent, a guarded ledger row left running or retried, a guarded send or a grant in the journal,
-# dy7.16.3), and allows what the guard never holds and the exempt five. It needs an owner approval reference bound to this deploy
+# dy7.16.3), and allows what the guard never holds and the exempt six. It needs an owner approval reference bound to this deploy
 # by the evidence file. "signed" requires the commissioned read-only mounts and a trusted directory with no hold marker.
 set -euo pipefail
 umask 077

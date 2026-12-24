@@ -127,7 +127,7 @@ its own kind, judged there. A guarded kind is one whose handler class itself sen
 creates or distributes behind the onboarding guard; both classes are derived from the
 effect registry by tests. A kind nobody classified is guarded. In `fail_closed` mode serving refuses any guarded row that
 completed (`guarded_effect_completed_since_the_fence`) or failed
-(`guarded_effect_failed_since_the_fence`); the exempt five and everything unguarded are
+(`guarded_effect_failed_since_the_fence`); the exempt six and everything unguarded are
 allowed and reported. The per-kind counts are printed (`observed completed since the
 fence: guarded[...] exempt[...] allowed[...]`), as fixed labels and numbers, never rows.
 In `signed` mode the guard decides on receipts, so a guarded completion is the guard's
@@ -156,7 +156,7 @@ exempt[...] allowed[...]`). The sources are:
 
 | Source | Counted | Guarded | Exempt or allowed |
 | --- | --- | --- | --- |
-| `outbound_message` | message rows created after the fenced highest id, in any status, by the kind of the ledger row that owns each | every message but an exempt one, including a row owned by a kind that never writes a message | an address-change confirmation (`send_message.identity_confirmation`) and `provision_withdraw_send` |
+| `outbound_message` | message rows created after the fenced highest id, in any status, by the kind of the ledger row that owns each | every message but an exempt one, including a row owned by a kind that never writes a message | an address-change confirmation (`send_message.identity_confirmation`), `provision_withdraw_send`, `member_reset_send` and `send_signed_copy` |
 | `envelope_attempt` | Documenso attempts created after the fenced id | `create` and `distribute` | `cancel` and a recorded `orphan_found` match |
 | `countersign_claim` | countersignature claims | every one (`claim`) | none |
 | `provisioning_attempt` | mailbox attempts | `create` | `read` |
@@ -185,11 +185,12 @@ only.
 directory anywhere. The check refuses any mount, in any service of the Compose project,
 whose target is the publication directory, a parent of it or a path under it. The
 onboarding guard then finds no receipt, so every discovered or held effect waits and
-then holds, and none is dispatched on an absent receipt. Only the guard's five exempt
+then holds, and none is dispatched on an absent receipt. Only the guard's six exempt
 effects still run: `withdrawal_confirmation`, `identity_confirmation`,
 `provision_checklist_create`, `provision_reveal_password` (inert in production while the
-credential mode is not the one-time link) and `member_password_reset` (an active member's
-own reset of a lost mailbox password; never onboarding). The set is
+credential mode is not the one-time link), `member_password_reset` (an active member's
+own reset of a lost mailbox password; never onboarding) and `send_signed_copy` (the
+signer's own copy of an agreement both sides signed). The set is
 `workflow/onboarding_sources.py` `EXEMPT`, pinned by a test. It needs
 `owner_approval_ref`, recorded in the evidence file and therefore in the manifest the
 owner authenticated for this deploy id and commit. `signed` requires the commissioned

@@ -485,6 +485,7 @@ def test_a283_the_allow_list_is_disjoint_from_every_protected_set():
         "newer_unverified_version",
         "loop_threshold",
         "agreement_link_send_failed",
+        "signed_copy_send_failed",
         "unmatched",
         "agent_withdrawal",
     } <= set(item_resolver.RESERVED)

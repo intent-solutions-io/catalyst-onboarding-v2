@@ -351,6 +351,17 @@ REGISTRY = {
             by=READ_ENVELOPES,
         )
     },
+    # bbl.26: the signer's copy of a completed agreement. A copy that was live at the restore point may have left after it,
+    # so the review cancels it and reports the count. One that was being sent stays unknown. The owner's command lists one
+    # that only waited and would send it again. A restore to before the completion was verified holds no such row: the
+    # read verifies the agreement again and its copy goes out once more.
+    "agreements.signed_copy:SendSignedCopy.run": {
+        "django_mail": Site(
+            COVERED_BY_REVIEW,
+            "the review cancels every live copy of a signed agreement",
+            by=CLOSE_LINKS,
+        )
+    },
     "correspondence.verification:SendVerification.run": {
         "django_mail": Site(
             COVERED_BY_REVIEW,

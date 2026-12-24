@@ -58,6 +58,8 @@ CHECKLIST_CREATE = "provision_checklist_create"
 REVEAL = "provision_reveal_password"
 # dy7.11.3: an active member's own reset of a lost mailbox password (`provisioning.member_reset`).
 MEMBER_RESET = "member_password_reset"
+# bbl.26: the signer's own copy of an agreement both sides signed (`agreements.signed_copy`; also its ledger kind).
+SIGNED_COPY = "send_signed_copy"
 JOURNEY = {RECEIPT, EVIDENCE, ASSESS, ROUTINE, *COORDINATOR, SERVICE_REPLY}
 EFFECTS = {VERIFY, QUESTION, NDA, *CREDENTIALS, *NDA_STEPS, *CONTINUATION, *JOURNEY}
 ENVELOPE_STATUS = {
@@ -160,6 +162,11 @@ EXEMPT = {
         "link goes only to the verified private address and nothing changes before it is used. The guard exempts it "
         "only for an active member with an active mailbox request, and keeps the identity, ambiguity and operator-hold "
         "checks"
+    ),
+    SIGNED_COPY: (
+        "a copy of a document the person has already signed: it starts no onboarding step, and nothing waits for it. "
+        "The guard exempts it only for this case's own agreement that a provider read verified as complete, still in "
+        "force and without an open integrity hold, and keeps the identity, ambiguity and operator-hold checks"
     ),
 }
 CATEGORIES = {"discovered": DISCOVERED, "held": HELD, "exempt": EXEMPT}

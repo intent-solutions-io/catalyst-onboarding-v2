@@ -64,6 +64,8 @@ def test_legacy_credentials_are_exactly_scoped_and_never_a_fallback(tls, setting
         assert provider.read(envelope_id).external_id == "onb_existing"
         assert provider.read_fields(envelope_id) == ()
         assert provider.signing_token(envelope_id, "applicant@example.test")
+        facts, path = provider.signed_copy(envelope_id, "applicant@example.test")
+        assert facts.external_id == "onb_existing" and path is None  # nobody signed yet
         assert provider.download(
             raw["envelopeItems"][0]["id"], envelope_id=envelope_id
         ).startswith(b"%PDF-")

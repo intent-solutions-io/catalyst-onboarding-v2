@@ -568,6 +568,84 @@ def test_p2_47_confirmation_links_are_redacted_in_every_encoding_and_the_text_is
     assert short.truncated and short.truncated_at_chars == 40 and len(short.text) == 40
 
 
+@pytest.mark.parametrize(
+    "path", ["/sign/{}", "/api/files/token/{}/envelopeItem/item_1/download/signed"]
+)
+def test_bbl26_a_signing_link_quoted_in_a_reply_keeps_no_token(mailbox, path):
+    from urllib.parse import quote
+
+    token = "Zm9vYmFy" + "-SIGNER1234-x"  # in two parts, or the secret scan reports it
+    link = f"https://sign.example.test{path.format(token)}"
+    gateway = f"https://gate.example.test/?u={quote(link, safe='')}&d=1"
+    second = f"https://second.example.test/?u={quote(gateway, safe='')}&e=2"
+    _, message = sent_question(mailbox)
+    mailbox.imap.deliver(
+        reply(message, body=f"Got it.\n\n> Your copy:\n> {link}\n> It is yours.")
+    )
+    collect()
+    received = InboundMessage.objects.get()
+    assert received.redactions == {"signing_link": 1}
+    assert f"{mime.SIGNING_REDACTED}\n> It is yours." in received.derived_text
+    page = (
+        f'<p>Got it.</p><p><a href="{link}">Open</a> <a href="{gateway}">it</a> '
+        f'<a href="{second}">here</a> {link}<br>Withdraw</p>'
+        f"<p>I cannot open {link}.<br>I withdraw my application.</p>"
+    )
+    html = mime.derive(alternative(("text/html", page)), max_text_chars=10_000)
+    assert html.redactions == {"signing_link": 5} and "Got it." in html.text
+    assert f"{mime.SIGNING_REDACTED}Withdraw" in html.text
+    assert f"{mime.SIGNING_REDACTED}.I withdraw my application." in html.text
+    assert token not in received.derived_text + html.text
+
+
+@pytest.mark.parametrize(
+    "wrapped",
+    [
+        "/sign/Zm9vYmFySIGNER12345-x",
+        "/sign/Zm9vYmFy\r\n> SIGNER12345-x",
+        "/sign/Zm9vYmFy \r\n> SIGNER12345-x",
+        "/sign/Zm9vYmFy\r\n\r\nSIGNER12345-x",
+        "/sign/Zm9vYmFy\r\n| SIGNER12345-x",
+        "/sign/\r\n> Zm9vYmFySIGNER12345-x",
+        "/api/files/token/Zm9vYmFy\r\n> SIGNER12345-x/envelopeItem/item_1/download/signed",
+        "/api/files/token/\r\n> Zm9vYmFySIGNER12345-x/envelopeItem/item_1/download/signed>",
+        "/sign/Zm9vYmFy\r\n> SIGNER12345-x> or copy the address",
+        "%2Fsign%2FZm9vYmFy\r\n> SIGNER12345-x&d=05|02",
+        "%252Fsign%252FZm9vYmFy\r\n> SIGNER12345-x%26d%3D1&e=2",
+    ],
+)
+@pytest.mark.parametrize(
+    "answer", ["Withdraw", "N/A", "please-withdraw-my-case", "1) no"]
+)
+def test_bbl26_a_wrapped_signing_link_is_redacted_and_the_line_under_it_stays(
+    wrapped, answer
+):
+    raw = (
+        "From: ada@example.test\r\nContent-Type: text/plain\r\n\r\n"
+        f"> see https://sign.example.test{wrapped}\r\n{answer}\r\n\r\nAda\r\n"
+    ).encode()
+    derived = mime.derive(raw, max_text_chars=10_000)
+    assert "Zm9vYmFy" not in derived.text and "SIGNER" not in derived.text
+    assert derived.redactions == {"signing_link": 1}
+    rest = wrapped.partition("12345-x")[2].partition(">")  # what stands after it stays
+    assert f"{mime.SIGNING_REDACTED}{rest[1]}{rest[2]}\r\n{answer}\r\n" in derived.text
+
+
+@pytest.mark.parametrize(
+    ("path", "below"),
+    [
+        ("/sign/in", "No\nthanks\nWithdraw\nAda"),
+        ("/sign/in", "please-withdraw-my-case-now"),
+        ("/sign/Zm9vYmFy-SIGN", "I cannot open it."),  # a link of ours, cut off
+    ],
+)
+def test_bbl26_the_lines_under_a_short_path_stay(path, below):
+    body = f"I saw https://www.example.test{path}\n\n{below}\n"
+    text, counts = mime.redact_counts(body)
+    assert text == body.replace(path, mime.SIGNING_REDACTED)
+    assert counts == {"signing_link": 1}
+
+
 def test_p2_47_a_redaction_version_bump_rederives_from_the_mailbox_and_keeps_no_old_text(
     mailbox, monkeypatch
 ):
@@ -1615,7 +1693,7 @@ def test_9kg_119_ingest_stores_no_value_in_any_column_or_event(mailbox):
     collect()
     received = InboundMessage.objects.get()
     assert received.redactions == {"credential": 1}
-    assert received.redaction_version == mime.REDACTION_VERSION == 4
+    assert received.redaction_version == mime.REDACTION_VERSION == 5
     assert received.derived_text_sha256 == mime.digest(received.derived_text.encode())
     assert "> Initial password\n> [credential removed]" in received.derived_text
     assert "Change it at first sign in." in received.derived_text

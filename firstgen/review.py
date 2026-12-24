@@ -16,6 +16,7 @@ from correspondence.common import Refused
 from correspondence.models import Question, StaffItem
 from correspondence.staff_items import clean_note
 from workflow.models import AutomationPause, PendingAction
+from workflow.onboarding_sources import SIGNED_COPY
 
 from .models import ImportedCase, ImportedRecord
 
@@ -214,12 +215,16 @@ def pending_native_work(application):
     runs even while the application is paused and cannot advance onboarding; its
     retries or a concurrent worker claim must not block handover. Leave that work
     and its lease untouched, preserving CRM's independent reconciliation path.
+
+    The signer's own copy of a completed agreement is no onboarding work either (bbl.26):
+    nothing waits for it, and it waits out the import pause itself, so counting it would
+    refuse every handover step of the case it is queued for.
     """
     return PendingAction.objects.filter(
         subject_type="application",
         subject_id=application.public_ref,
         status__in=("queued", "running", "held"),
-    ).exclude(kind="twenty_project")
+    ).exclude(kind__in=("twenty_project", SIGNED_COPY))
 
 
 def prepare(

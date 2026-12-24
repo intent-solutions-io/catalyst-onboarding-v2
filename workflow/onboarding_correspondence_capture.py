@@ -348,6 +348,9 @@ PURPOSE = {
     "send_verification": VERIFICATION,
     "send_receipt": RECEIPT,
     SIGNING_LINK: SIGNING,
+    # bbl.26: a copy of what was signed is a later message in a running correspondence; it proves no step and, unknown
+    # or not, holds none. RULES stays: no row of this kind existed before the kind did, so no earlier pin can differ.
+    sources.SIGNED_COPY: ONGOING,
 }
 BY_MESSAGE_KIND = {
     ("send_message", "question"): QUESTION,
