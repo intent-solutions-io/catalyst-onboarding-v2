@@ -88,6 +88,8 @@ Allowed status values are Not started, Authorized, In progress, Blocked, Awaitin
 
 ## Operational recovery integration
 
+[Report 167](000-aars/167-AA-AACR-two-corrections-before-the-next-release.md) records two corrections before the next release: the note about an unanswered question closes by itself once the answer is recorded (catalyst-v2-bbl.25.16), and the key of a reset link stays out of the proxy log (catalyst-v2-dy7.11.3). No applicant advances with it today, and it is not released.
+
 [Report 166](000-aars/166-AA-AACR-last-blocked-applicants-and-member-password-reset.md) records the release that freed the last five waiting applicants, a password reset for members under catalyst-v2-dy7.11.3, two standard answers and two request pages that now say what happens, and the open owner decisions, for catalyst-v2-bbl.24. The causes that held the 25 applicants are gone, and one new answer waits for the owner. The reset is not released.
 
 [Report 165](000-aars/165-AA-AACR-production-recovery-access-and-applicant-delivery.md) records the command that writes a restore receipt from a real restore (none has been made yet), the signing-reminder correction, the review of every rule that can hold an applicant and the open owner decisions under catalyst-v2-9kg.78.9, for catalyst-v2-bbl.24. It is integrated as #371 and in production since December 23. 14 of 25 waiting applicants advanced. catalyst-v2-bbl.25.14 was released on December 24 as #373. It freed the five remaining applicants and carries the new end date of the V2-records rule. Internal holds that need no person's decision continue under catalyst-v2-bbl.25.

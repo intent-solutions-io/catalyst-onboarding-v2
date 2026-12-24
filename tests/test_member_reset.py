@@ -8,6 +8,7 @@ import logging
 import re
 from datetime import timedelta
 from types import SimpleNamespace
+from urllib.parse import urljoin
 from uuid import uuid4
 
 import pytest
@@ -387,7 +388,9 @@ def test_dy7_11_3_the_member_chooses_and_the_host_gets_exactly_that_once(member)
     welcomes = len(member.env.server.messages)
     actions = set(PendingAction.objects.values_list("pk", "kind"))
     response = choose(path)
-    assert response.status_code == 303 and response["Location"] == path
+    assert response.status_code == 303
+    here = f"https://catalyst.example.test{path}"
+    assert urljoin(here, response["Location"]) == here
     status, text = page(path)
     assert status == 200 and "Changing your password" in text
     assert 'http-equiv="refresh" content="3"' in text
@@ -413,7 +416,27 @@ def test_dy7_11_3_the_redirect_after_a_choice_stays_on_this_site(member):
     response = Client(SCRIPT_NAME="//elsewhere.example").post(
         path, {"action": "reset", "password": NEW, "confirm": NEW}
     )
-    assert response.status_code == 303 and response["Location"] == path
+    assert response.status_code == 303 and response["Location"] == "./"
+
+
+def test_dy7_11_3_no_answer_carries_the_key_of_the_link_in_a_header(member):
+    """The web server logs the headers of every answer (026, "Logs (M6)"), and a link can be tried again after the mail
+    host refused a password. So its key stands in no header, whatever the page answers."""
+    path = link(member)
+    key = path.strip("/").split("/")[-1]
+    assert len(key) > 20
+    answers = [
+        Client().get(path),
+        choose(path, "short", "short"),  # refused by the form
+        choose(path),  # accepted
+        choose(path),  # already chosen
+        Client().get(path),  # waiting
+    ]
+    assert [a.status_code for a in answers] == [200, 400, 303, 409, 200]
+    run_worker()
+    answers += [Client().get(path), Client().get("/setup/new-password/sent/")]
+    for answer in answers:
+        assert not [name for name, value in answer.items() if key in value]
 
 
 @pytest.mark.parametrize("webmail", ["", "https://webmail.example.test/"])

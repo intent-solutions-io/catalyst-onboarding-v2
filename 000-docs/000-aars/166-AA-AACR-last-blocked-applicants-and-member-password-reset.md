@@ -153,7 +153,7 @@ password choice took the address of its redirect from the request. Here it is bu
 | The new redirect test on the old line | 1 failed, as it should |
 | This revision: the complete suite | Not run when this report was written. The hosted run of the exact head has to pass before the merge, and its result is recorded on the pull request |
 | On the way: the reset tests after the corrections from the review | First run: 82 passed, 4 failed. Second run: 85 passed, 1 failed. Each failure was in the setup of a new test, which wrote a row that a database rule refuses. Corrected: 86 passed |
-| On the way: the erasure tests after the corrections from the review | 85 passed, 1 failed and 1 did not start. Both were faults in two new tests. That module, corrected: 30 passed |
+| On the way: the erasure tests after the corrections from the review | 85 passed, 1 failed and 1 did not start. The one that failed is an older test with a check that I had added, the other is new, and both faults were in the tests. That module, corrected: 30 passed |
 | On the way: fourteen groups on the first version, before the review | 2,222 passed |
 | New and stricter tests on the code before the corrections | 17 failed, as they should. 17 passed, because they prove behaviour that was already right |
 | The proofs on a copy with its safeguards taken out in ten places | 9 failed, as they should. 3 passed: two are the allowed counterparts, and one was too weak. It is stricter now and fails on that copy |
@@ -184,7 +184,7 @@ are corrected. The most useful one: the text that staff read said that the membe
 One more agent checked the nine corrections on the revision that the hosted run tested. All nine are complete, and they brought no new mistake.
 
 The hosted security scan found one more point, this time in the code: after a choice, the page sent the member on with the path of their own request. I found no
-way to abuse it, because only the link's own address leads there. The address is now built from the link itself, and a new test fails on the old line.
+way to abuse it, because only the link's own address leads there. The address is now built from the link itself, and a new test fails on the old line. [Report 167](167-AA-AACR-two-corrections-before-the-next-release.md) replaces it with a fixed short address, because the web server logs this answer.
 
 All reviewers were agents that did not write the code. No review by a person or by another company's model was made.
 
@@ -204,7 +204,7 @@ Window 01:20 UTC to 10:19 UTC on December 24, from session records and local log
 | From approval to effect | The owner's line came at 03:14 UTC. The release was live at 03:30, and the last of the five people was free and had a note by 03:49 |
 | Parallel work | One background group built and reviewed the password reset while the release, the messages and both public sites went on. Up to five test groups at once |
 | Longest local lane | 22 min 56 s, the staff pages in the first version |
-| Void or repeated work | The first change of the end date timed out and put itself back. The tests of the password reset ran in several rounds, because the points of the review were corrected step by step. One run was stopped after a minute and a half, because the form still needed a change. The pages were rewritten in three rounds: the comparison with the agreements, the owner's order of the documents, and the joint read by new readers. The pull request was opened twice: the first branch name lacked the task number that the slot check asks for. The complete hosted suite ran twice: the security scan posted its finding two minutes after the push, and I read it only when the whole run had ended, 25 minutes later. |
+| Void or repeated work | The first change of the end date timed out and put itself back. The tests of the password reset ran in several rounds, because the points of the review were corrected step by step. One run was stopped after a minute and a half, because the form still needed a change. The pages were rewritten in three rounds: the comparison with the agreements, the owner's order of the documents, and the joint read by new readers. The pull request was opened twice: the first branch name lacked the task number that the slot check asks for. The complete hosted suite had to run a second time: the security scan posted its finding two minutes after the push, and I read it only when the whole run had ended, 25 minutes later. |
 | Found late | That Pearson can't take payment from some countries stands on a page that our own study page names as a source. I read it to the end only on December 24 |
 | Slow machine | Load up to 38 on 8 cores while the test groups ran, some of it from the nightly backup |
 | Billed cost and agent compute | Not measured |
