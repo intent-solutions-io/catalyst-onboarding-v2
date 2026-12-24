@@ -140,34 +140,25 @@ undoes exactly what the next release adds: the two new migrations.
 
 ## Verification
 
-**This revision** (`catalyst-v2-dy7.11.3`). Three states of the code appear in the table. "Final" is this revision. "Before the last words" lacks at
-most one log line and the last wording of some sentences. "Reviewed" is the code with every correction from the review. It lacks the limit for the whole
-page, the webmail link, the layout of the two forms, the page texts and the list of served migrations.
+**This revision** (`catalyst-v2-dy7.11.3`). The first hosted run tested the revision that is one line of code older (`8901070`). There the page after a
+password choice took the address of its redirect from the request. Here it is built from the link, and one test is new. The rest of the code is the same.
 
 | Check | Result |
 |---|---|
-| Final: the staff pages, with the texts that staff read | 78 passed |
-| Final: request pages, standard answers, register, test selection, personal-data scan, and the reset tests about staff items | 77 passed |
-| Before the last words: request pages, standard answers, staff roles, the authority catalog, the register and the personal-data scan | 139 passed |
-| Before the last words: the limit of the page, its log line, the waiting page and the personal-data scan | 31 passed |
-| Before the last words: every test of the password reset, in three parts | 89 passed |
-| Before the last words: request pages, standard answers, limits, release readback, register, test selection | 144 passed |
-| Before the last words: the page of the first credential link, which shares the view | 37 passed |
-| Before the last words: rollback rehearsal from the new migrations to the version that serves now and forward again, and the release rules | 24 passed |
-| Reviewed: restore drill and rehearsal, journal shipping, transaction rules, health | 147 passed |
-| Reviewed: closing a case, restore review, pause | 69 passed |
-| Reviewed: staff pages, health alerts, settling of staff items | 196 passed |
-| Reviewed: first credential link, its page and its database rules | 133 passed |
-| Reviewed: mailbox provisioning | 42 passed |
-| Reviewed: erasure | 85 passed, 1 failed and 1 did not start. Both were faults in two new tests. That module, corrected: 30 passed |
-| Reviewed: every test of the password reset, in three parts | First run: 82 passed, 4 failed. Second run: 85 passed, 1 failed. Each failure was in the setup of a new test, which wrote a row that a database rule refuses. Corrected: 86 passed |
-| Reviewed: effects, dispatch, authority, guards, limits, answers, register | 257 passed |
-| First version, before the review: fourteen groups | 2,222 passed |
+| Hosted, one line earlier: the complete suite | 6,123 passed, and all 406 acceptance groups passed |
+| Hosted, one line earlier: image build and scan, document checks | Passed |
+| Hosted, one line earlier: security scan of the code | One finding, the redirect. It is corrected here |
+| This revision: every test of the password reset, in three parts, with a new one for the redirect | 90 passed |
+| This revision: the register and the test selection | 40 passed |
+| The new redirect test on the old line | 1 failed, as it should |
+| This revision: the complete suite | Not run when this report was written. The hosted run of the exact head has to pass before the merge, and its result is recorded on the pull request |
+| On the way: the reset tests after the corrections from the review | First run: 82 passed, 4 failed. Second run: 85 passed, 1 failed. Each failure was in the setup of a new test, which wrote a row that a database rule refuses. Corrected: 86 passed |
+| On the way: the erasure tests after the corrections from the review | 85 passed, 1 failed and 1 did not start. Both were faults in two new tests. That module, corrected: 30 passed |
+| On the way: fourteen groups on the first version, before the review | 2,222 passed |
 | New and stricter tests on the code before the corrections | 17 failed, as they should. 17 passed, because they prove behaviour that was already right |
 | The proofs on a copy with its safeguards taken out in ten places | 9 failed, as they should. 3 passed: two are the allowed counterparts, and one was too weak. It is stricter now and fails on that copy |
 | The pages in a phone-sized browser view | Nothing wider than the screen. The fields of both forms stood too close together and are corrected |
 | Production, read-only | The counts above. The webmail address is not set there yet |
-| Complete suite | Not run when this report was written. The hosted run of the exact head has to pass before the merge, and its result is recorded on the pull request |
 
 All checks used isolated PostgreSQL and fake mail, signing, mailbox and model providers. Production reads were read-only.
 
@@ -190,6 +181,11 @@ All ten are corrected in this revision.
 A last agent read this report, the status documents and those corrections, and another one tried to refute its nine points. All nine stood and
 are corrected. The most useful one: the text that staff read said that the member had asked for the reset, although anybody who knows the address can ask.
 
+One more agent checked the nine corrections on the revision that the hosted run tested. All nine are complete, and they brought no new mistake.
+
+The hosted security scan found one more point, this time in the code: after a choice, the page sent the member on with the path of their own request. I found no
+way to abuse it, because only the link's own address leads there. The address is now built from the link itself, and a new test fails on the old line.
+
 All reviewers were agents that did not write the code. No review by a person or by another company's model was made.
 
 ## Release and undo
@@ -201,14 +197,14 @@ is not affected.
 
 ## Engineering efficiency and accountability
 
-Window 01:20 UTC to 09:37 UTC on December 24, from session records and local logs.
+Window 01:20 UTC to 10:19 UTC on December 24, from session records and local logs.
 
 | Measure | Observed |
 |---|---|
 | From approval to effect | The owner's line came at 03:14 UTC. The release was live at 03:30, and the last of the five people was free and had a note by 03:49 |
 | Parallel work | One background group built and reviewed the password reset while the release, the messages and both public sites went on. Up to five test groups at once |
 | Longest local lane | 22 min 56 s, the staff pages in the first version |
-| Void or repeated work | The first change of the end date timed out and put itself back. The tests of the password reset ran in several rounds, because the points of the review were corrected step by step. One run was stopped after a minute and a half, because the form still needed a change. The pages were rewritten in three rounds: the comparison with the agreements, the owner's order of the documents, and the joint read by new readers. The pull request was opened twice: the first branch name lacked the task number that the slot check asks for. |
+| Void or repeated work | The first change of the end date timed out and put itself back. The tests of the password reset ran in several rounds, because the points of the review were corrected step by step. One run was stopped after a minute and a half, because the form still needed a change. The pages were rewritten in three rounds: the comparison with the agreements, the owner's order of the documents, and the joint read by new readers. The pull request was opened twice: the first branch name lacked the task number that the slot check asks for. The complete hosted suite ran twice: the security scan posted its finding two minutes after the push, and I read it only when the whole run had ended, 25 minutes later. |
 | Found late | That Pearson can't take payment from some countries stands on a page that our own study page names as a source. I read it to the end only on December 24 |
 | Slow machine | Load up to 38 on 8 cores while the test groups ran, some of it from the nightly backup |
 | Billed cost and agent compute | Not measured |

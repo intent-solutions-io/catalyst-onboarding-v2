@@ -406,6 +406,16 @@ def test_dy7_11_3_the_member_chooses_and_the_host_gets_exactly_that_once(member)
     assert events("member_reset_completed").count() == 1 and not items()
 
 
+def test_dy7_11_3_the_redirect_after_a_choice_stays_on_this_site(member):
+    """The page after a choice is this link's own page. A request that claims `//elsewhere.example` as its path prefix
+    would be sent to that site if the redirect used the request's own path."""
+    path = link(member)
+    response = Client(SCRIPT_NAME="//elsewhere.example").post(
+        path, {"action": "reset", "password": NEW, "confirm": NEW}
+    )
+    assert response.status_code == 303 and response["Location"] == path
+
+
 @pytest.mark.parametrize("webmail", ["", "https://webmail.example.test/"])
 def test_dy7_11_3_the_last_page_links_to_webmail_only_when_it_is_configured(
     member, settings, webmail

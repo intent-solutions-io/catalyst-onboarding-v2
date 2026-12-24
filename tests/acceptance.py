@@ -3068,6 +3068,7 @@ P6_SUPPORTING = {
         "test_member_reset::test_dy7_11_3_one_live_link_a_wait_before_another_and_three_a_day",
         "test_member_reset::test_dy7_11_3_opening_the_link_changes_nothing",
         "test_member_reset::test_dy7_11_3_the_member_chooses_and_the_host_gets_exactly_that_once",
+        "test_member_reset::test_dy7_11_3_the_redirect_after_a_choice_stays_on_this_site",
         "test_member_reset::test_dy7_11_3_the_last_page_links_to_webmail_only_when_it_is_configured",
         "test_member_reset::test_dy7_11_3_the_password_is_stored_only_sealed_and_only_while_chosen",
         "test_member_reset::test_dy7_11_3_used_expired_superseded_and_unknown_links_never_reach_the_host",

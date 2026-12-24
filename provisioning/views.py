@@ -29,6 +29,7 @@ import time
 from django.conf import settings
 from django.http import HttpResponse, HttpResponseRedirect
 from django.shortcuts import render
+from django.urls import reverse
 from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 from django.views.decorators.http import require_http_methods
@@ -149,7 +150,8 @@ def _reset_choice(request, token):
         password = confirm = ""
     if outcome == "already":
         return render(request, "provisioning/reset_already.html", status=409)
-    response = HttpResponseRedirect(request.path)
+    # Back to this link's own page, built from the link and never from the path the request claims for itself.
+    response = HttpResponseRedirect(reverse("provisioning:setup", args=[token]))
     response.status_code = 303
     return response
 
