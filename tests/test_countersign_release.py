@@ -926,6 +926,98 @@ def test_bgl9_a_resolved_condition_releases_on_the_next_check(
     ).exists()
 
 
+def _sent_question(app, **fields):
+    """A question as it stands after it was sent. A decision withdraws a question that was never sent, and it is refused
+    while a sent one is open."""
+    from correspondence.models import Question
+
+    return Question.objects.create(
+        application=app,
+        text="Synthetic question?",
+        approval_state="approved",
+        approved_by="user:1",
+        approved_at=timezone.now(),
+        **fields,
+    )
+
+
+@pytest.mark.parametrize("path", ["late_answer", "admitted_on_a_part"])
+def test_bbl25_16_the_note_of_an_unanswered_question_does_not_keep_the_mailbox_waiting(
+    pv, monkeypatch, settings, runtime_agent, path
+):
+    """The person answered late, or was admitted on a part of the answer, and signed both agreements. The note of the
+    unanswered question held the mailbox until a person closed it. Now Bob's sweep closes it, and the release runs."""
+    from correspondence import item_resolver, processing
+    from correspondence.inbound import refresh_question_status
+    from correspondence.models import QuestionReplyLink
+    from tests.test_agreements import grant
+
+    settings.CATALYST_ITEM_RESOLVER_ENABLED = True
+    settings.CATALYST_AGENT_DISABLED_ACTIONS = ()
+    app = complete(pv, monkeypatch)
+    settings.CATALYST_RELEASE_MODE = "automatic"
+    schedule()
+    decided = app.qualification_decisions.get().created_at
+    question = _sent_question(
+        app,
+        created_at=decided - timedelta(days=1),
+        status="open" if path == "late_answer" else "partially_answered",
+    )
+    note = open_item(
+        "escalate_unanswered",
+        f"question:{question.public_id}",
+        application=app,
+        question_id=question.pk,
+    )
+    run_worker()
+    assert auto_release.blocking_reason(app) == "staff_item_open"
+    assert not ProvisioningRequest.objects.exists()
+    if path == "late_answer":
+        message = _pending_message(app, "My synthetic answer.")
+        QuestionReplyLink.objects.create(question=question, inbound_message=message)
+        refresh_question_status(question)
+        reviewer = grant(pv, pv.op1, "confirm_question_outcome")
+        processing.confirm_question_outcome(
+            message.pk, {question.pk: "satisfied"}, reviewer
+        )
+    note.refresh_from_db()
+    assert note.status == "open"  # recording the answer alone changes nothing
+    assert auto_release.blocking_reason(app) == "staff_item_open"
+    assert item_resolver.evaluate(note).code == (
+        "question_settled" if path == "late_answer" else "admitted_since"
+    )
+    item_resolver.sweep()
+    note.refresh_from_db()
+    assert note.status == "resolved" and auto_release.blocking_reason(app) == ""
+    due_now(auto_release.AUTO_RELEASE)
+    run_worker()
+    assert (
+        ProvisioningRequest.objects.get(application=app).approved_by == "auto-release"
+    )
+
+
+def test_bbl25_16_a_hold_keeps_the_note_and_an_admission_makes_it_moot(pv, monkeypatch):
+    from correspondence import item_resolver
+    from tests.test_decision import decide, ready_app
+
+    app = ready_app(pv, monkeypatch)
+    asked = _sent_question(app, status="partially_answered")
+    note = open_item(
+        "escalate_unanswered", f"question:{asked.public_id}", application=app
+    )
+    decide(pv, app, "hold")
+    assert item_resolver.evaluate(note).code == "question_still_unanswered"
+    decide(pv, app, "admit")
+    note.refresh_from_db()  # and its case
+    assert item_resolver.evaluate(note) == item_resolver.Result(True, "admitted_since")
+    # Nothing asks an admitted person a question today. If something ever does, the old admission is no answer to it.
+    later = _sent_question(app, created_at=timezone.now() + timedelta(minutes=1))
+    after = open_item(
+        "escalate_unanswered", f"question:{later.public_id}", application=app
+    )
+    assert item_resolver.evaluate(after).code == "question_still_unanswered"
+
+
 def test_bgl9_an_internal_item_never_holds_the_release(pv, monkeypatch, settings):
     """Owner rule (2026-12-04): a person who has done their part is not delayed because the CRM projection, a filed
     copy or the inbox collector needs attention."""

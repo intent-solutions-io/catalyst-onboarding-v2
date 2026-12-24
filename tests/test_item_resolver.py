@@ -27,7 +27,12 @@ from applications.stages import transition
 from assessments import coordinator
 from config import authority
 from correspondence import item_resolver, processing, staff_items
-from correspondence.models import StaffItem, StaffItemResolution
+from correspondence.models import (
+    Question,
+    QuestionReplyLink,
+    StaffItem,
+    StaffItemResolution,
+)
 from correspondence.staff_items import open_item
 from tests.test_outbound import FORM, VALID, p2, verified_application  # noqa: F401  (fixtures and helpers)
 from workflow import journal, ledger
@@ -502,6 +507,7 @@ def test_a283_the_allow_list_is_disjoint_from_every_protected_set():
             "signing_reminder_failed",
             "agent_operational_blocker",
             "collector_stale",  # bbl.17: a stale-collector item on a reminder row, moot once the collector is healthy
+            "escalate_unanswered",  # bbl.25.16: the note of a silent question, moot once an answer is recorded
         }
     )
 
@@ -1116,3 +1122,125 @@ def test_bbl17_a_failed_or_missing_action_or_another_key_shape_keeps_the_item_op
     assert ("collector_stale", "remind") in item_resolver.ALLOWED
     assert ("reminder_refused", "remind") not in item_resolver.ALLOWED
     assert ("collector_pass_failed", "remind") not in item_resolver.ALLOWED
+
+
+# --- bbl.25.16: the note of a question that stayed unanswered ---------------------------------------------------------
+
+
+def unanswered(question, app=None):
+    """The note as `reminders.EscalateUnanswered` opens it after the last reminder."""
+    return open_item(
+        "escalate_unanswered",
+        f"question:{question.public_id}",
+        application=app or question.application,
+        question_id=question.pk,
+    )
+
+
+def answer(question, outcome=""):
+    """A reply to the question: with an outcome it is recorded, without one it still waits for its reading."""
+    from correspondence.inbound import refresh_question_status
+
+    link = QuestionReplyLink.objects.create(
+        question=question, inbound_message=inbound(question.application, "human")
+    )
+    if outcome:
+        QuestionReplyLink.objects.filter(pk=link.pk).update(
+            state="applied", outcome=outcome, updated_at=Now()
+        )
+    refresh_question_status(question)
+    return link
+
+
+@pytest.mark.parametrize(
+    ("outcome", "because"),
+    [
+        ("satisfied", "question_settled"),
+        ("withdrawn", "question_settled"),
+        ("partial", "question_answered_in_part"),
+    ],
+)
+def test_bbl25_16_the_unanswered_note_closes_once_an_answer_is_recorded(
+    env, outcome, because
+):
+    app = case()
+    question = Question.objects.create(application=app, text="Synthetic question?")
+    note = unanswered(question)
+    assert sweep_counts()["escalate_unanswered:question_still_unanswered"] == 1
+    assert not resolved(note)
+    if outcome == "withdrawn":  # we took the question back
+        Question.objects.filter(pk=question.pk).update(status="withdrawn")
+    else:
+        answer(question, outcome)
+    counts = sweep_counts()
+    assert resolved(note)
+    assert counts[f"resolved:escalate_unanswered:{because}"] == 1
+    row = StaffItemResolution.objects.get(item=note)
+    assert (row.resolution_code, row.resolved_by) == (f"moot_{because}", BOB)
+    assert not any(k.startswith("resolved:") for k in sweep_counts())  # once
+
+
+def test_bbl25_16_silence_a_waiting_reply_and_another_question_keep_the_note_open(env):
+    from datetime import timedelta
+
+    app, other = case(), case("linus@example.test")
+
+    def question(text, owner=app):
+        return Question.objects.create(application=owner, text=text)
+
+    answered = question("Synthetic question one?")
+    answer(answered, "satisfied")
+    silent = unanswered(question("Synthetic question two?"))
+    waiting = question("Synthetic question three?")
+    answer(waiting)
+    missed = question("Synthetic question four?")
+    answer(missed, "not_addressed")
+    before = question("Synthetic question five?")
+    link = answer(before, "partial")
+    beside = question("Synthetic question six?")
+    note_beside = unanswered(beside)
+    answer(beside, "not_addressed")  # after the note, and still not an answer
+    again = question("Synthetic question seven?")
+    note_again = unanswered(again)
+    answer(again, "partial")
+    answer(again)  # a further reply that nobody has read yet
+    kept = {
+        "question_still_unanswered": [
+            silent,
+            unanswered(missed),
+            unanswered(before),
+            note_beside,
+        ],
+        "reply_awaiting_review": [unanswered(waiting), note_again],
+        "question_not_found": [unanswered(answered, other)],
+    }
+    QuestionReplyLink.objects.filter(pk=link.pk).update(
+        updated_at=Now() - timedelta(hours=1)
+    )  # answered in part first, silent about the rest afterwards
+    longer = item("escalate_unanswered", f"question:{answered.public_id}:1", app)
+    another = item("reminder_refused", f"question:{answered.public_id}", app)
+    counts = sweep_counts()
+    for code, items in kept.items():
+        assert counts[f"escalate_unanswered:{code}"] == len(items), code
+        assert not any(resolved(i) for i in items), code
+    assert counts["escalate_unanswered:key_shape_refused"] == 1
+    assert not resolved(longer) and not resolved(another)
+
+
+@pytest.mark.parametrize(
+    ("stage", "because"),
+    [
+        ("active", "case_active"),
+        ("closed", "case_terminal"),
+        ("withdrawn", "case_terminal"),
+    ],
+)
+def test_bbl25_16_a_finished_or_active_case_needs_no_answer(env, stage, because):
+    app = case()
+    note = unanswered(
+        Question.objects.create(application=app, text="Synthetic question?")
+    )
+    to_stage(app, stage)
+    counts = sweep_counts()
+    assert resolved(note)
+    assert counts[f"resolved:escalate_unanswered:{because}"] == 1

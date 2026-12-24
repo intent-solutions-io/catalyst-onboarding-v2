@@ -714,7 +714,7 @@ Services live in `correspondence/staff_actions.py` (A-3). Each is one transactio
 | `hard_bounce` (`address_usable_again` only, with a reason; 9kg.3), `send_outcome_unknown`, `retries_exhausted`, `smtp_transport_blocked`, `send_rejected_permanent` (abandon or revise only), `send_refused` (a pre-send re-check refused the message, for example the recipient no longer equals the verified address; added in 2B.1) | `decide_uncertain_send` |
 | `mailbox_auth_failed`, `collector_blocked` (TLS refused, peer refused, protocol failures past the bound) and other blocked-cursor items | `restart_collector` (admin action); the bootstrap and recovery commands are host-level (B0) |
 | `inbound_oversize`, `application_closed`, `collector_pass_failed`, `mailbox_history_out_of_scope` (informational, opened by a `from_now` bootstrap) | `resolve_exception` (added in 2B.2) |
-| `escalate_unanswered` ("no response") | `resolve_exception`, or `withdraw_question` |
+| `escalate_unanswered` ("no response"); the system closes it itself once the question is answered (bbl.25.16, `039` slice M) | `resolve_exception`, or `withdraw_question` |
 
 Notes on the matrix:
 

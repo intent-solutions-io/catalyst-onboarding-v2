@@ -3069,6 +3069,7 @@ P6_SUPPORTING = {
         "test_member_reset::test_dy7_11_3_opening_the_link_changes_nothing",
         "test_member_reset::test_dy7_11_3_the_member_chooses_and_the_host_gets_exactly_that_once",
         "test_member_reset::test_dy7_11_3_the_redirect_after_a_choice_stays_on_this_site",
+        "test_member_reset::test_dy7_11_3_no_answer_carries_the_key_of_the_link_in_a_header",
         "test_member_reset::test_dy7_11_3_the_last_page_links_to_webmail_only_when_it_is_configured",
         "test_member_reset::test_dy7_11_3_the_password_is_stored_only_sealed_and_only_while_chosen",
         "test_member_reset::test_dy7_11_3_used_expired_superseded_and_unknown_links_never_reach_the_host",
@@ -4301,6 +4302,13 @@ P6_SUPPORTING = {
         "test_item_resolver::test_a283_the_switch_on_and_the_action_not_denied_resolves_as_bob",
         "test_item_resolver::test_a283_the_census_command_and_the_digest_print_the_state_beside_the_counts",
         "test_staff_roles::test_a283_the_decision_record_names_the_item_resolver_and_slice_m",
+    ],
+    "bbl.25.16 the note of an unanswered question closes by itself once the answer is recorded or no longer needed, and then no longer keeps the mailbox waiting": [
+        "test_item_resolver::test_bbl25_16_the_unanswered_note_closes_once_an_answer_is_recorded",
+        "test_item_resolver::test_bbl25_16_silence_a_waiting_reply_and_another_question_keep_the_note_open",
+        "test_item_resolver::test_bbl25_16_a_finished_or_active_case_needs_no_answer",
+        "test_countersign_release::test_bbl25_16_the_note_of_an_unanswered_question_does_not_keep_the_mailbox_waiting",
+        "test_countersign_release::test_bbl25_16_a_hold_keeps_the_note_and_an_admission_makes_it_moot",
     ],
     "a28.9 Bob runs the allow-listed owner backfills deterministically under a standing reference": [
         "test_standing_backfill::test_a289_the_matrix_makes_it_bobs_class_2_action_on_a_delegated_group",

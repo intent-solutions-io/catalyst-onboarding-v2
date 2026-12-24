@@ -62,6 +62,7 @@ from config import authority
 from .models import (
     AUTOMATED_CLASSIFICATIONS,
     InboundMessage,
+    Question,
     StaffItem,
     StaffItemResolution,
 )
@@ -133,6 +134,8 @@ SHAPES = {
     "remind": re.compile(rf"remind:({_UUID}):[0-9]+"),
     "escalate_unanswered": re.compile(rf"escalate_unanswered:({_UUID})"),
     "lapse": re.compile(rf"lapse:question:({_UUID})"),
+    # bbl.25.16: the unanswered note (`reminders.EscalateUnanswered`); the group is the question's public id.
+    "question": re.compile(rf"question:({_UUID})"),
 }
 
 
@@ -275,6 +278,37 @@ def _collector_stale(item, application, ref) -> Result:
     return Result(True, "collector_healthy")
 
 
+def _unanswered_question(item, application, ref) -> Result:
+    """`escalate_unanswered` (bbl.25.16): the note says that a question stayed unanswered after its last reminder. Nothing
+    else closes it when the answer comes later, and an open one holds the mailbox release and any further question. It is
+    moot once an answer to that question is recorded: the question is settled, or it was answered in part after the note
+    was opened (what is still missing is a new question, not silence). It is moot as well once the person was admitted after
+    the question was asked, and once the case is finished or active: nobody needs that answer any more. A hold is no such
+    decision. A part that was answered before the note, a reply that waits for its reading, one that did not address the
+    question and a question of another case leave it open."""
+    if application.stage in DONE_STAGES:
+        return Result(
+            True,
+            "case_terminal" if application.stage in TERMINAL_STAGES else "case_active",
+        )
+    question = Question.objects.filter(public_id=ref, application=application).first()
+    if question is None:
+        return Result(False, "question_not_found")
+    if question.status == Question.Status.REPLY_PENDING:
+        return Result(False, "reply_awaiting_review")
+    if question.status in (Question.Status.SATISFIED, Question.Status.WITHDRAWN):
+        return Result(True, "question_settled")
+    if question.reply_links.filter(
+        state="applied", outcome="partial", updated_at__gte=item.opened_at
+    ).exists():
+        return Result(True, "question_answered_in_part")
+    if application.qualification_decisions.filter(
+        outcome="admit", created_at__gt=question.created_at
+    ).exists():
+        return Result(True, "admitted_since")
+    return Result(False, "question_still_unanswered")
+
+
 # The verification blocker is not here: `verification.close_moot_items` already resolves it.
 ALLOWED = {
     ("application_closed", "inbound"): Rule(_automatic_mail_on_terminal_case),
@@ -289,6 +323,7 @@ ALLOWED = {
     ("collector_stale", "remind"): Rule(_collector_stale),
     ("collector_stale", "escalate_unanswered"): Rule(_collector_stale),
     ("collector_stale", "lapse"): Rule(_collector_stale),
+    ("escalate_unanswered", "question"): Rule(_unanswered_question),
 }
 REASONS = frozenset(reason for reason, _ in ALLOWED)
 # The one allow-listed reason that needs an identity permission to resolve by hand (processing.RESOLUTIONS): terminal only.

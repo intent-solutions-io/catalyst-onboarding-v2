@@ -301,7 +301,10 @@ not the control. If the proxy has no rate-limit module, the application's own co
 **Logs (M6):** the application's redaction covers only Django's request loggers (`config/redaction.py` says so). At
 the proxy, the token segment of every private path is redacted in every log, including the shared learn site's
 existing log and the error log (a skip alone covers only an access log), by a pattern **generated from
-`PRIVATE_PATHS`** so the two cannot drift, covering case, percent-encoded and repeated-slash variants. No WSGI access log; the WSGI error log and the container log driver are checked. PostgreSQL
+`PRIVATE_PATHS`** so the two cannot drift, covering case, percent-encoded and repeated-slash variants. The proxy also
+logs the headers of an answer, and those are not redacted: a page under a private path that sends the browser on uses an
+address without the token, as the password reset does (dy7.11.3). The framework's redirect that adds a missing final
+slash is the exception that is still open (dy7.11.17). No WSGI access log; the WSGI error log and the container log driver are checked. PostgreSQL
 is pinned to `log_statement=none` and `log_parameter_max_length=0` (also on error). Staging asserts the settings and
 then searches every log for sentinel tokens.
 
