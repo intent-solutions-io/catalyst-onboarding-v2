@@ -88,6 +88,8 @@ Allowed status values are Not started, Authorized, In progress, Blocked, Awaitin
 
 ## Operational recovery integration
 
+[Report 170](000-aars/170-AA-AACR-fewer-of-our-own-notes-hold-a-step.md) records that our own bookkeeping no longer holds an applicant's next step, apart from two kinds of notes that can be about the person (catalyst-v2-bbl.25.1). Nobody was found who had waited because of the old rule. No applicant advances with it, and it is not released.
+
 [Report 169](000-aars/169-AA-AACR-the-owners-answers-on-ai-tools-and-naming.md) records three answers of the owner of December 23, on AI tools for agreements, on AI tools for the training materials and on naming the company, in the list of approved answers (catalyst-v2-dy7.12.9). No applicant advances with it, and it is not released.
 
 [Report 168](000-aars/168-AA-AACR-a-copy-of-every-signed-agreement.md) records the copy of each signed agreement that our signing mails promise and that no agreement in this system had ever brought its signer (catalyst-v2-bbl.26). No applicant advances with it. It is not released, and its wording waits for the owner.

@@ -86,8 +86,12 @@ level 1 first.
 
 ### Clean-up a person must do (WRITE: staff acknowledgements)
 
-- The `collector_stale` items opened during the outage are **never resolved automatically**. Acknowledge them
-  on the staff queue once recovery is finished.
+- With `CATALYST_ITEM_RESOLVER_ENABLED=true` the `collector_stale` items opened during the outage close by themselves
+  once the collector is healthy again, those of an unsigned agreement's lapse row since bbl.25.1. One whose row has failed
+  or is uncertain stays open. Acknowledge what is left on the staff queue once recovery is finished.
+- Until then such an item holds a question, the NDA and each later step of its case, because a reply or a withdrawal
+  may be sitting uncollected. Cases without such an item go on. If nothing may leave during an outage, set the
+  operator hold.
 - Read the cases whose replies arrived in the backlog before trusting the queue to be current.
 
 ## 4. The mailbox comes back with a different UIDVALIDITY

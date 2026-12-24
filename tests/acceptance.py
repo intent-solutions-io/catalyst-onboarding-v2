@@ -4512,6 +4512,11 @@ P6_SUPPORTING = {
         "test_source_waits::test_a_wait_with_no_receipt_source_is_held_at_the_first_look_and_never_done",
         "test_staff_clearance::test_dy7118_a_row_with_no_receipt_source_is_held_at_the_first_look_and_shown_as_held",
     ],
+    "bbl.25.1 our own bookkeeping holds no step of an applicant, a note that can be about the person still does, and whoever gets the wait learns which note it is": [
+        "test_v2_records_mode::test_bbl25_1_our_own_bookkeeping_holds_no_step_and_a_note_about_the_person_still_does",
+        "test_decision::test_bbl25_1_our_own_bookkeeping_does_not_hold_the_first_question",
+        "test_v2_records_mode::test_9kg1111_an_unowned_cause_runs_to_the_six_hour_limit_then_bobs_item_then_the_owner_after_an_hour",
+    ],
     "9kg.120 a reply reading finds a quote exactly once whatever white space the model joined or collapsed, and an inbound reply stores one alternative of a multipart/alternative (derivation version 2, new mail only), so a correct quote is no longer refused as absent or duplicated": [
         "test_clarification::test_9kg120_a_quote_is_located_across_white_space_and_the_span_is_the_raw_range",
         "test_clarification::test_9kg120_a_quote_that_matches_twice_or_only_inside_excluded_text_is_still_refused",

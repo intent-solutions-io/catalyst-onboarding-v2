@@ -59,11 +59,11 @@ def event(
 # Items about our own systems, not about the applicant's case (owner rule, 2026-12-04): a person who is doing their
 # part is never delayed because the CRM projection, a filed Sent copy or the inbox collector needs attention, or
 # because of an address note whose own wording says nothing is blocked. They still show on the staff screen; they
-# only stop counting as a reason to hold the case (`blocking_items`). A test keeps the CRM codes equal to
-# `crm.projection.REVIEW_REASONS`.
+# only stop counting as a reason to hold the case (`blocking_items`), with the exception below (`HOLDS_A_STEP`). A test
+# keeps the CRM codes equal to `crm.projection.REVIEW_REASONS`.
 #
-# Bob's own wait item is the one the history evidence checks also disregard (`holding_items`): the receipt that frees
-# the held row is published through exactly those checks, so counting the item would block its own cure.
+# Bob's own wait item must never hold a step: the receipt that frees the held row is published through exactly the
+# checks that read `holding_items`, so counting the item would block its own cure.
 HELD_WAIT_REASON = "agent_wait_exceeded"
 # bbl.26: the copy of a signed agreement did not leave, or may not have. Nothing in a case waits for the copy, so this
 # item holds nothing either, the next agreement and the mailbox included (`holding_items`).
@@ -91,6 +91,20 @@ INTERNAL_ONLY = frozenset(
 )
 
 
+# bbl.25.1: the exception. These can be about the person after all, so they still hold a question, the NDA and each later
+# step (`holding_items`): mail from this person may be sitting uncollected, a withdrawal included, or the CRM cannot tell
+# who the person is (several people with this address, or one with another open application), and that can be somebody
+# who applied twice. The first closes by itself once the collector is healthy again (`item_resolver`), the others stay
+# until staff acknowledge them, after linking the right person.
+HOLDS_A_STEP = frozenset(
+    {
+        "collector_stale",
+        "twenty_ambiguous_match",
+        "twenty_person_linked_elsewhere",
+    }
+)
+
+
 def blocking_items(application):
     """The open items that may hold this case: every open item except the internal ones."""
     return StaffItem.objects.filter(
@@ -99,12 +113,13 @@ def blocking_items(application):
 
 
 def holding_items(application):
-    """The open items the onboarding evidence checks treat as a hold: every open item except Bob's own wait item and the
-    one about a signed copy. Stricter than `blocking_items` on purpose: the other internal-only items still stop these
-    checks, as before bbl.12."""
+    """The open items that hold the next step before the applicant hears from us: those of `blocking_items`, and the
+    internal ones in `HOLDS_A_STEP`. Until bbl.25.1 nearly every internal item held these steps. An internal item is still
+    no owner of the wait (011 section 4.6, `onboarding_guard.owned_conditions`): a step that waits for one runs to the
+    wait limit, and the item a person then gets names it."""
     return StaffItem.objects.filter(
         application=application, status=StaffItem.Status.OPEN
-    ).exclude(reason_code__in=(HELD_WAIT_REASON, SIGNED_COPY_ITEM))
+    ).exclude(reason_code__in=INTERNAL_ONLY - HOLDS_A_STEP)
 
 
 # Case-linked identity and delivery disputes requiring a human disposition.

@@ -58,6 +58,9 @@ REASONS = {
     "send_rejected_permanent": "a send was rejected permanently",
     "send_refused": "a send was refused before sending",
     "filed_copy_failed": "a copy could not be filed",
+    "collector_stale": "the mail collector had stood still when a reminder or the closing of this case was due, so a reply"
+    " may be uncollected. The applicant's next step waits; the item closes by itself once the collector works again,"
+    " unless that reminder or closing has failed: then check the mailbox for a reply and acknowledge the item",
     "assessment_failed": "an assessment run failed; staff may rerun it or record a human-only assessment",
     "assessment_capped": "the assessment budget for this snapshot is spent; the human-only decision form is the way on",
     "assessment_input_changed": "the assessment input changed before the run; a reassessment was needed",
@@ -109,8 +112,11 @@ REASONS = {
     "agreement_reference_needs_decision": "the NDA is on file from the first generation but the User Agreement is not;"
     " nothing is issued until the owner decides",  # 9kg.52, D-15
     # bgl.14: the Twenty projection's review cases (crm.projection.REVIEW_REASONS; the first generation's crm_review_item)
-    "twenty_ambiguous_match": "several Twenty people match this application; link the right one (catalyst_twenty_link)",
-    "twenty_person_linked_elsewhere": "the Twenty person that matches is linked to another open application",
+    "twenty_ambiguous_match": "several Twenty people match this application; the applicant's next step waits while this"
+    " item is open. Link the right one (catalyst_twenty_link) first: acknowledging the item releases the step",
+    "twenty_person_linked_elsewhere": "the Twenty person that matches is linked to another open application, so this may be"
+    " somebody who applied twice; the applicant's next step waits while this item is open. Check that and link the right"
+    " one (catalyst_twenty_link) first: acknowledging the item releases the step",
     "twenty_linked_person_missing": "the linked Twenty person no longer exists; link another (catalyst_twenty_link)",
     "twenty_field_overwritten": "a field someone edited in Twenty was overwritten by the projection",
     "twenty_request_rejected": "Twenty refused a projection request; it is not retried",

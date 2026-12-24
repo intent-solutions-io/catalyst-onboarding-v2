@@ -74,6 +74,7 @@ from config import authority
 from correspondence import item_resolver
 from correspondence.models import MailboxCursor, Question, StaffItem
 from correspondence.staff_items import (
+    HOLDS_A_STEP,
     INTERNAL_ONLY,
     REOWN_EVENT,
     blocking_items,
@@ -1442,8 +1443,15 @@ def _escalate_held_wait(application, rows, why: str):
         application
     ):
         # Under the owner's V2-records mode a native case has no receipt to wait for: what holds it is a condition on
-        # the case itself, and Bob releases the row when that condition clears.
-        conditions = onboarding_guard.owned_conditions(application)
+        # the case itself, and Bob releases the row when that condition clears. An item of ours that holds a step is no
+        # owned condition, so it is named here too (bbl.25.1).
+        conditions = onboarding_guard.owned_conditions(application) + sorted(
+            set(
+                application.staff_items.filter(
+                    status=StaffItem.Status.OPEN, reason_code__in=HOLDS_A_STEP
+                ).values_list("reason_code", flat=True)
+            )
+        )
         recommendation = (
             "This case is held by "
             + (
