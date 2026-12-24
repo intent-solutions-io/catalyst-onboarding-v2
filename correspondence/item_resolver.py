@@ -130,11 +130,11 @@ SHAPES = {
     "withdrawal": re.compile(rf"withdrawal:({_UUID})"),
     "coordinator": re.compile(rf"coordinator:({_UUID})"),
     INSTANCE: re.compile(rf"({_UUID}):[0-9]+"),
-    # bbl.17: the three keys a stale-collector item takes from its reminder row (`scheduling.remind_key`, `escalate_key`,
-    # `lapse_key`); the group is the question's public id. `lapse:agreement:<instance>` matches no shape.
+    # bbl.17: the keys a stale-collector item takes from its reminder row (`scheduling.remind_key`, `escalate_key`,
+    # `lapse_key`); the group is the public id of the question, or since bbl.25.1 of the agreement that stayed unsigned.
     "remind": re.compile(rf"remind:({_UUID}):[0-9]+"),
     "escalate_unanswered": re.compile(rf"escalate_unanswered:({_UUID})"),
-    "lapse": re.compile(rf"lapse:question:({_UUID})"),
+    "lapse": re.compile(rf"lapse:(?:question|agreement):({_UUID})"),
     # bbl.25.16: the unanswered note (`reminders.EscalateUnanswered`); the group is the question's public id.
     "question": re.compile(rf"question:({_UUID})"),
 }
@@ -258,11 +258,12 @@ def _coordinator_blocker(item, application, ref) -> Result:
 
 
 def _collector_stale(item, application, ref) -> Result:
-    """`collector_stale` on a reminder, escalation or question-lapse row (bbl.17): the item said a reply might be sitting
-    uncollected. It is moot once the collector is observed healthy now (`lifecycle.collection_observed_through`: every
-    cursor complete, no blocked or resyncing cursor, the oldest watermark inside the freshness window) and the keyed
-    action, which the item's key names, exists for this case and has not failed. A failed or uncertain action keeps its own
-    items; a missing row never establishes that nothing is owed. Records only: the action stays queued and sends on its own."""
+    """`collector_stale` on a reminder, escalation or lapse row (bbl.17; the lapse of an unsigned agreement since
+    bbl.25.1): the item said a reply might be sitting uncollected. It is moot once the collector is observed healthy now
+    (`lifecycle.collection_observed_through`: every cursor complete, no blocked or resyncing cursor, the oldest watermark
+    inside the freshness window) and the keyed action, which the item's key names, exists for this case and has not
+    failed. A failed or uncertain action keeps its own items; a missing row never establishes that nothing is owed. Records
+    only: the action stays queued and sends on its own."""
     from workflow.models import PendingAction
 
     from .lifecycle import collection_observed_through

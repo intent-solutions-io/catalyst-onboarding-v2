@@ -1041,9 +1041,11 @@ def test_bbl17_a_collector_stale_item_resolves_only_when_the_collector_is_observ
         stale_row(app, "remind", f"remind:{question}:1"),
         stale_row(app, "escalate_unanswered", f"escalate_unanswered:{question}"),
         stale_row(app, "lapse", f"lapse:question:{question}"),
+        # bbl.25.1: the closing row of an agreement that stayed unsigned
+        stale_row(app, "lapse", f"lapse:agreement:{uuid.uuid4()}"),
     ]
     assert (
-        item_resolver.census()["collector_stale:collector_still_behind"] == 3
+        item_resolver.census()["collector_stale:collector_still_behind"] == 4
     )  # no cursor at all
     for broken in (
         {"behind": 3600},  # really behind the window
@@ -1052,14 +1054,14 @@ def test_bbl17_a_collector_stale_item_resolves_only_when_the_collector_is_observ
         {"behind": None},  # never completed a pass
     ):
         collector(**broken)
-        assert sweep_counts()["collector_stale:collector_still_behind"] == 3
+        assert sweep_counts()["collector_stale:collector_still_behind"] == 4
         assert not any(resolved(i) for i in items)
-    assert item_resolver.census()["collector_stale:collector_still_behind"] == 3
+    assert item_resolver.census()["collector_stale:collector_still_behind"] == 4
     before = action_snapshot()
     collector(behind=10)  # healthy now
-    assert item_resolver.census()["collector_stale:resolvable"] == 3
+    assert item_resolver.census()["collector_stale:resolvable"] == 4
     counts = sweep_counts()
-    assert counts["resolved:collector_stale:collector_healthy"] == 3
+    assert counts["resolved:collector_stale:collector_healthy"] == 4
     assert all(resolved(i) for i in items)
     resolutions = StaffItemResolution.objects.filter(item__in=items)
     assert {r.resolution_code for r in resolutions} == {"moot_collector_healthy"}
@@ -1096,7 +1098,7 @@ def test_bbl17_a_failed_or_missing_action_or_another_key_shape_keeps_the_item_op
         due_at=Now(),
     )  # the keyed action belongs to a different case than the item below
     elsewhere = item("collector_stale", key, other)
-    agreement = item("collector_stale", f"lapse:agreement:{uuid.uuid4()}", app)
+    other_subject = item("collector_stale", f"lapse:mailbox:{uuid.uuid4()}", app)
     no_number = item("collector_stale", f"remind:{uuid.uuid4()}", app)
     refused = item("reminder_refused", f"remind:{question}:1", app)
     unrelated = item("collector_pass_failed", f"remind:{uuid.uuid4()}:1", app)
@@ -1107,7 +1109,7 @@ def test_bbl17_a_failed_or_missing_action_or_another_key_shape_keeps_the_item_op
         uncertain,
         missing,
         elsewhere,
-        agreement,
+        other_subject,
         no_number,
         refused,
         unrelated,

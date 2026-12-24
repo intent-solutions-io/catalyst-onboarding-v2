@@ -976,6 +976,37 @@ def test_collected_material_answer_survives_invalid_advice_and_reaches_one_nda(
 
 
 @pytest.mark.parametrize(
+    "reason",
+    [
+        "collector_stale",
+        "twenty_ambiguous_match",
+        "twenty_person_linked_elsewhere",
+        "synthetic_review",
+    ],
+)
+def test_bbl25_1_our_own_bookkeeping_does_not_hold_the_first_question(
+    d, monkeypatch, reason
+):
+    from correspondence import outbound
+    from correspondence.models import Question
+    from correspondence.staff_items import HOLDS_A_STEP, INTERNAL_ONLY, open_item
+    from workflow.onboarding_question import question_evidence
+
+    app, _ = assessed_with(d, monkeypatch, valid(proposed_questions=[proposal()]))
+    frozen = outbound.approve_question(
+        Question.objects.get(application=app).pk, d.author
+    )
+    action = PendingAction.objects.get(kind="send_message", input_ref=frozen.send_ref)
+    app.refresh_from_db()
+    for internal in sorted(INTERNAL_ONLY - HOLDS_A_STEP):
+        open_item(internal, "synthetic-internal", application=app)
+    assert question_evidence(action, app)["content"] == frozen.content_sha256
+    open_item(reason, "synthetic-hold", application=app)
+    with pytest.raises(ValueError, match="unreconciled clarification"):
+        question_evidence(action, app)
+
+
+@pytest.mark.parametrize(
     ("status", "phase", "accepted", "filed", "passes"),
     [
         ("rejected_temporary", "rcpt", False, "none", True),

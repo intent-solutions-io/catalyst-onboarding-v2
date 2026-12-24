@@ -472,8 +472,45 @@ def test_9kg1111_an_open_staff_item_holds_the_first_question_only(mode):
     app = native()
     assert ask_guard(app, "question") == ""
     open_item("identity_conflict", "synthetic-conflict", application=app)
-    # As onboarding_question's evidence does: any open item but Bob's own wait item holds the first question.
+    # As onboarding_question's evidence does: any open item that holds a step (`staff_items.holding_items`).
     assert ask_guard(app, "question") == guard.HISTORY
+
+
+@pytest.mark.django_db
+def test_bbl25_1_our_own_bookkeeping_holds_no_step_and_a_note_about_the_person_still_does(
+    mode,
+):
+    from correspondence.staff_items import HOLDS_A_STEP, INTERNAL_ONLY
+    from workflow import onboarding_continuation, onboarding_nda
+
+    def held(app):
+        return (
+            ask_guard(app, "question") == guard.HISTORY,
+            onboarding_nda.protected(app),
+            onboarding_continuation._held(app),
+        )
+
+    app = native()
+    assert HOLDS_A_STEP < INTERNAL_ONLY
+    for reason in sorted(INTERNAL_ONLY - HOLDS_A_STEP):
+        open_item(reason, "synthetic-internal", application=app)
+        assert held(app) == (False, False, False), reason
+    for email, reason, cause in (
+        ("paused.person@example.test", "collector_stale", ledger.TRANSIENT),
+        ("bounced.person@example.test", "twenty_ambiguous_match", ledger.TRANSIENT),
+        (
+            "both.causes@example.test",
+            "twenty_person_linked_elsewhere",
+            ledger.TRANSIENT,
+        ),
+        ("internal.only@example.test", "synthetic_review", ledger.CONDITION),
+    ):
+        other = native(email)
+        assert held(other) == (False, False, False)
+        open_item(reason, "synthetic-hold", application=other)
+        assert held(other) == (True, True, True), reason
+        # An item of ours is no owner of the wait: it ends at the limit, and a person gets the case.
+        assert guard.wait_cause(other, "question") == cause, reason
 
 
 @pytest.mark.django_db
@@ -1648,8 +1685,16 @@ def test_9kg1111_a_receipt_mount_fault_is_a_wait_never_a_clearance_or_a_permanen
     assert guard.wait_cause(None, "send_verification") == ledger.UNAVAILABLE
 
 
+@pytest.mark.parametrize(
+    ("reason", "named"),
+    [
+        ("synthetic_review", "open_staff_item"),
+        # bbl.25.1: an item of ours that holds a step is no owner, so it goes the same way and is named by its code.
+        ("twenty_person_linked_elsewhere", "twenty_person_linked_elsewhere"),
+    ],
+)
 def test_9kg1111_an_unowned_cause_runs_to_the_six_hour_limit_then_bobs_item_then_the_owner_after_an_hour(
-    ready, runtime_agent, mode, monkeypatch
+    ready, runtime_agent, mode, monkeypatch, reason, named
 ):
     from correspondence.models import StaffItem
     from django.db.models.functions import Now
@@ -1658,9 +1703,10 @@ def test_9kg1111_an_unowned_cause_runs_to_the_six_hour_limit_then_bobs_item_then
 
     _, message = ask(ready)
     [action] = sends(message)
-    item = open_item("synthetic_review", "synthetic-owned", application=ready.app)
-    # An unowned cause beside the owned item (the classifier is tested on real scopes above).
-    monkeypatch.setattr(guard, "_unowned_cause", lambda *a, **k: True)
+    item = open_item(reason, "synthetic-owned", application=ready.app)
+    if reason == "synthetic_review":
+        # An unowned cause beside the owned item (the classifier is tested on real scopes above).
+        monkeypatch.setattr(guard, "_unowned_cause", lambda *a, **k: True)
     run_worker()
     action.refresh_from_db()
     assert (action.status, action.last_error, action.source_waits) == (
@@ -1690,9 +1736,9 @@ def test_9kg1111_an_unowned_cause_runs_to_the_six_hour_limit_then_bobs_item_then
     event = ApplicationEvent.objects.get(
         application=ready.app, kind="needs_staff_attention"
     )
-    assert event.data["facts"]["conditions"] == ["open_staff_item"]
+    assert event.data["facts"]["conditions"] == [named]
     assert "receipt exists" not in event.data["recommendation"]
-    assert "open_staff_item" in event.data["recommendation"]
+    assert named in event.data["recommendation"]
     # The condition clears: Bob releases the row, and it sends once.
     StaffItem.objects.filter(pk=item.pk).update(status="resolved")
     sweep()

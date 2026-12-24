@@ -785,11 +785,12 @@ def test_9kg789_a_native_release_stopped_only_by_an_internal_item_ends_held_at_t
     pv, monkeypatch, settings, request
 ):
     """No record clears such a wait by itself. The release's own refusal item is open from the first look on, and it only
-    records the wait: counted as its cause, the row would be looked at for ever and never reach a person."""
+    records the wait: counted as its cause, the row would be looked at for ever and never reach a person. bbl.25.1: the
+    item is one of those that still hold a step (`HOLDS_A_STEP`)."""
     app = complete(pv, monkeypatch)
     settings.CATALYST_RELEASE_MODE = "automatic"
     schedule()
-    open_item("agreement_address_quality", "synthetic-internal", application=app)
+    open_item("twenty_ambiguous_match", "synthetic-internal", application=app)
     request.getfixturevalue("mode")
     action = PendingAction.objects.get(kind=auto_release.AUTO_RELEASE)
     release = {auto_release.AUTO_RELEASE: ledger.handlers()[action.kind]}
