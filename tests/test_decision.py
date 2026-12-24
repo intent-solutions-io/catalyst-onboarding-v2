@@ -22,6 +22,7 @@ from assessments.models import EvidenceItem, QualificationDecision
 from assessments.services import Refused
 from config import guards
 from correspondence.models import StaffItem
+from tests import support
 from tests.test_assessment import a, valid  # noqa: F401  (fixtures and helpers)
 from tests.test_clarification import ASK, assessed_with, c, proposal, reply_to  # noqa: F401
 from tests.test_evidence import BASE, FORM, collect, ev, url  # noqa: F401
@@ -892,6 +893,13 @@ def test_collected_material_answer_survives_invalid_advice_and_reaches_one_nda(
     action = PendingAction.objects.get(kind="send_message", input_ref=frozen.send_ref)
     app.refresh_from_db()
     assert question_evidence(action, app)["content"] == frozen.content_sha256
+    with transaction.atomic():
+        repeat = support.repeat_submission(app)
+        with pytest.raises(ValueError):
+            question_evidence(action, app)
+        support.confirm_repeats(app, repeat)
+        assert question_evidence(action, app)["content"] == frozen.content_sha256
+        transaction.set_rollback(True)
     run_worker()
     action.refresh_from_db()
     with pytest.raises((ValueError, ApprovedMessage.DoesNotExist)):

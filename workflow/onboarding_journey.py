@@ -28,6 +28,7 @@ from correspondence.outbound import SEND_STAFF, earlier_exchange, send_key
 from correspondence.rendering import canonical_digest
 from correspondence.staff_items import blocking_items, hard_bounce_open
 from workflow.models import AutomationPause, PendingAction
+from workflow.onboarding_guard import unreconciled_repeat
 
 from . import onboarding_sources as sources
 
@@ -74,9 +75,8 @@ def native_journey(application, action, *, retriable=False, staff=False):
     )
     require(
         not application.first_generation_records.exists()
-        and not application.events.filter(
-            kind__in=("repeat_submission", "adopted_existing_member")
-        ).exists()
+        and not application.events.filter(kind="adopted_existing_member").exists()
+        and not unreconciled_repeat(application)
     )
     require(
         not Application.objects.filter(email_key=key)

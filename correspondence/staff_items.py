@@ -10,12 +10,13 @@ import re
 import uuid
 
 from django.db import IntegrityError, models, transaction
-from django.db.models import Q
+from django.db.models import Max, Q
 
 from applications.links import CONFIRM_PATH
 from applications.models import ApplicationEvent
 from config import authority
 from workflow import journal
+from workflow.onboarding_guard import REPEAT_CONFIRMED
 
 from .common import Refused
 from .models import (
@@ -411,6 +412,13 @@ HUMAN_REPLY_PENDING = "human_reply_pending"
 RESERVED_ITEM_OPEN = "reserved_item_open"
 
 
+def reserved_items():
+    """The items that reserve a case for a person: `RESERVED_REASONS` and the Tier 3 agent items."""
+    return Q(reason_code__in=RESERVED_REASONS) | (
+        Q(reason_code__startswith="agent_") & ~technical_items()
+    )
+
+
 def person_owed(application) -> tuple[str, str]:
     """`(reason, cause)`: why a person (not Bob) still owes this applicant something, and what the hold is about, or two
     empty strings. The cause names the hold episode: `inbound:<message>` for the oldest reply still waiting, or
@@ -438,10 +446,7 @@ def person_owed(application) -> tuple[str, str]:
         return HUMAN_REPLY_PENDING, f"inbound:{message.public_id}"
     item = (
         StaffItem.objects.filter(application=application, status=StaffItem.Status.OPEN)
-        .filter(
-            Q(reason_code__in=RESERVED_REASONS)
-            | (Q(reason_code__startswith="agent_") & ~technical_items())
-        )
+        .filter(reserved_items())
         .order_by("pk")
         .first()
     )
@@ -453,6 +458,19 @@ def person_owed(application) -> tuple[str, str]:
 def person_owes_applicant(application) -> str:
     """The reason of `person_owed`, or an empty string when nobody owes the applicant anything."""
     return person_owed(application)[0]
+
+
+def hold_ended(application):
+    """When the last hold of ours on this case ended: its pause was lifted, its last reserved item was resolved, or a
+    person confirmed that a repeated form is this same case. None when there was none. Until then the silence was ours,
+    so the closing note counts its quiet days from here."""
+    lifted = application.events.filter(
+        kind__in=("automation_resumed", REPEAT_CONFIRMED)
+    ).aggregate(at=Max("occurred_at"))["at"]
+    resolved = StaffItem.objects.filter(
+        reserved_items(), application=application
+    ).aggregate(at=Max("resolution__resolved_at"))["at"]
+    return max(filter(None, (lifted, resolved)), default=None)
 
 
 def settle_outcome(

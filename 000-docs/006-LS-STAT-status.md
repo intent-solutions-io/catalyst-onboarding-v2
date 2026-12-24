@@ -9,7 +9,7 @@ tables) is in git history at `579255f`.
 | Document | `006-LS-STAT-status` |
 | Earlier snapshot | 2026-12-20T19:10Z (`catalyst_health` and named settings in the running worker, read-only counts, repository state) |
 | Classification | Public; aggregate counts only |
-| Latest operational review | 2026-12-23T23:55Z (read-only production census; the correspondence reconciliation is from 01:54Z) |
+| Latest operational review | 2026-12-24T00:34Z (read-only production census; the correspondence reconciliation is from December 23, 01:54Z) |
 | Milestone reports | [165](000-aars/165-AA-AACR-production-recovery-access-and-applicant-delivery.md), [164](000-aars/164-AA-AACR-permanent-journeys-and-reply-automation-readiness.md), [163](000-aars/163-AA-AACR-applicant-recovery-window-and-missing-operations.md), [162](000-aars/162-AA-AACR-reply-continuation-qualification-and-release-readiness.md), [161](000-aars/161-AA-AACR-autonomous-onboarding-operational-acceptance-and-applicant-backlog-recovery.md), [160](000-aars/160-AA-AACR-staff-assistance-and-mail-verification.md), [159](000-aars/159-AA-AACR-private-staff-browser-access.md), [158](000-aars/158-AA-AACR-approved-admissions-and-applicant-progression.md), [157](000-aars/157-AA-AACR-applicant-operations-and-correspondence.md), [156](000-aars/156-AA-AACR-operational-recovery-and-applicant-obligations.md), [155](000-aars/155-AA-AACR-production-release-and-applicant-recovery.md), [154](000-aars/154-AA-AACR-applicant-recovery-and-automation-integrity.md) |
 
 ## December 23 operational update
@@ -19,13 +19,13 @@ decision, and an agent enters it (011 §4.6). [Report 165](000-aars/165-AA-AACR-
 the current counts, the open decisions and a recommendation for each. Automatic answers to replies stay off: they need a compatible approved
 pack and independent qualification.
 
-**Catalyst operational health: attention required.** 13 of the 25 applicants who waited on a company action advanced that evening.
-Of 212 application records, 49 are open, and one lapsed case is being recovered. Six people wait for a company action: five of the 25 and one more. 36 people wait for their
-own next step within normal response windows. Six more records carry an older pause or staff review, one is an existing member's second
-application and one is a new applicant in the automatic steps. Recorded business intent alone cannot complete a protected application action.
+**Catalyst operational health: attention required.** 14 of the 25 applicants who waited on a company action advanced that evening.
+Of 212 application records, 49 are open, and one lapsed case is being recovered. Six people wait for a company action: five of the 25 and one more. 37 people wait for their
+own next step within normal response windows. Six more records carry an older pause or staff review and one is an existing member's second
+application. Recorded business intent alone cannot complete a protected application action.
 
-The five need one more small release: a pause must also stop the clock of the closing note (`catalyst-v2-bbl.25.14`), and two forms
-from one person must count as one case. Until then the pauses stay on. Those applicants can still sign. The sixth waits for a short note that
+The five need one more small release. The correction is ready (`catalyst-v2-bbl.25.14`): a pause also stops the clock of the closing note, and
+two forms from one person can count as one case. Until the release the pauses stay on. Those applicants can still sign. The sixth waits for a short note that
 the owner has to approve. Keep `catalyst-v2-bbl.24` open through independent operational acceptance.
 
 ## Revisions
@@ -43,7 +43,7 @@ Intake `open`; assessment level 1 (advisory; Builder 8 approved, record 35); rep
 the quote-location fix is live, bead `9kg.120`); routine advance level 2 (conforms on its record, 039 section 12.1; clarification questions restored, bead `9kg.124`);
 agent correspondence level 2 (kept by the owner on 2026-12-19; the two knowledge-answer approvals were recorded
 that day, and no answer has been sent yet); countersign `automatic`; mailbox release `automatic`; onboarding history mode `v2_records` until
-2027-01-15 (the owner decided on December 23 to extend it once to 2027-03-31, which needs a code change and a release); credential mode `one_time_link` with the link welcome approved
+2027-01-15 (the owner decided on December 23 to extend it once to 2027-03-31; the code is ready, the release is not done); credential mode `one_time_link` with the link welcome approved
 (template version 73, 2026-12-19T21:44Z); Bob's moot-item resolver on; all five standing backfills on; community
 grants off (not configured); hold notice off (wording not approved).
 

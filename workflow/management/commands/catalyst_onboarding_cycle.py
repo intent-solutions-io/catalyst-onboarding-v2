@@ -386,9 +386,8 @@ def native(request):
                 )
                 sources.require(
                     not app.first_generation_records.exists()
-                    and not app.events.filter(
-                        kind__in=("adopted_existing_member", "repeat_submission")
-                    ).exists()
+                    and not app.events.filter(kind="adopted_existing_member").exists()
+                    and not guard.unreconciled_repeat(app)
                 )
                 sources.require(
                     not Application.objects.filter(email_key=app.email_key)

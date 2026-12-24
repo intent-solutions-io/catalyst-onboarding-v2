@@ -21,6 +21,7 @@ from correspondence.outbound import earlier_exchange, send_key
 from correspondence.rendering import canonical_digest
 from correspondence.staff_items import holding_items
 from workflow.models import AutomationPause
+from workflow.onboarding_guard import unreconciled_repeat
 from workflow.onboarding_sources import awaiting_release
 
 
@@ -49,9 +50,8 @@ def question_evidence(action, application):
         or canonical_digest(message.frozen_subject, message.frozen_body)
         != message.content_sha256
         or application.first_generation_records.exists()
-        or application.events.filter(
-            kind__in=("adopted_existing_member", "repeat_submission")
-        ).exists()
+        or application.events.filter(kind="adopted_existing_member").exists()
+        or unreconciled_repeat(application)
         or Application.objects.filter(email_key=application.email_key)
         .exclude(pk=application.pk)
         .exists()

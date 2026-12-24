@@ -207,6 +207,14 @@ that approves the mode names `CATALYST_ONBOARDING_HISTORY_MODE: "v2_records"` in
 `activation_differs_from_the_approved_set`. `catalyst_health` reports `onboarding_mode`
 (mode, last day, days remaining) and pages seven days before the last day and after a lapse.
 
+The last day the code accepts is March 31, 2027. An image from before `catalyst-v2-bbl.25.14` accepts January 15 at the
+latest, and none of its processes starts with a later one. So the order matters:
+
+1. Release the new image with the profile as it is, and verify it.
+2. Change `CATALYST_ONBOARDING_HISTORY_MODE_UNTIL`, `CATALYST_ONBOARDING_HISTORY_MODE_REF` and the profile's digest, and
+   recreate web and worker. `catalyst_health` must then report the new last day in both.
+3. Before an older image is started again for any reason, put the earlier profile and its digest back first.
+
 **Model-use approvals.** `catalyst_health` reports `model_use`: each purpose's recorded approval as `approved`,
 `stale`, `revoked` or `never` against the terms the target image computes. The pre-fence health read with the target
 image therefore names `model_use.model_use_approval_stale` or `model_use.model_use_not_approved` when an activation in

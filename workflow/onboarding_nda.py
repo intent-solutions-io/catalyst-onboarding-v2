@@ -32,6 +32,7 @@ from correspondence.models import (
 from correspondence.staff_items import holding_items
 from firstgen.agreements import unadopted
 from workflow.models import AutomationPause, PendingAction
+from workflow.onboarding_guard import earlier_journey, unreconciled_repeat
 from workflow.onboarding_receipts import digest
 from workflow.onboarding_sources import NDA_STEPS, awaiting_release
 
@@ -131,13 +132,7 @@ def admission_problem(app, decision):
         ),
         (
             "prior_journey",
-            lambda: app.events.filter(
-                kind__in=(
-                    "adopted_existing_member",
-                    "repeat_submission",
-                    "agreement_issue_refused",
-                )
-            ).exists(),
+            lambda: earlier_journey(app) or unreconciled_repeat(app),
         ),
         (
             "identity_shared",

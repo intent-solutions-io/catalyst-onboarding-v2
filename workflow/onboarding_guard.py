@@ -456,6 +456,36 @@ def v2_records_in_force():
     return guards.v2_records_in_force(settings, timezone.now())
 
 
+# The application event a person's "both submissions are this same case" writes (correspondence.processing). It is an
+# event, not the item resolution, because the read-only source role reads events and not resolutions.
+REPEAT_CONFIRMED = "repeat_submissions_confirmed_same_case"
+
+
+def unreconciled_repeat(application):
+    """Whether any repeat submission is not named by a person's recorded same-case confirmation."""
+    repeats = set(
+        application.events.filter(kind="repeat_submission").values_list("pk", flat=True)
+    )
+    if not repeats:
+        return False
+    for data in application.events.filter(
+        kind=REPEAT_CONFIRMED, actor_type="staff", actor_ref__startswith="user:"
+    ).values_list("data", flat=True):
+        repeats.difference_update(data["events"])
+    return bool(repeats)
+
+
+def earlier_journey(application):
+    """Whether the case was adopted as an existing member, or an agreement issue was refused for any reason but an
+    unconfirmed repeat: `unreconciled_repeat` answers for that one, and it ends with a person's confirmation."""
+    return any(
+        data.get("reason") != PRIOR_PARTICIPATION
+        for data in application.events.filter(
+            kind__in=("adopted_existing_member", "agreement_issue_refused")
+        ).values_list("data", flat=True)
+    )
+
+
 def _restore_hold():
     from config.backup import RESTORE_HOLD
 
@@ -514,7 +544,7 @@ def _v2_records_disposition(application, effect, scope, aliases, *, service_repl
         return HISTORY
     if stage == Stage.ON_HOLD and effect != CLOSING_NOTICE[stage]:
         return HISTORY
-    if application.events.filter(kind="repeat_submission").exists():
+    if unreconciled_repeat(application):
         return PRIOR_PARTICIPATION
     if MemberAgreementOnFile.objects.filter(email_key__in=aliases).exists():
         # A native application does not show the person never took part: an agreement on file for any address holds

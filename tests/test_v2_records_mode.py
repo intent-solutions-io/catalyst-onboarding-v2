@@ -590,7 +590,7 @@ def test_9kg1111_the_mode_ends_with_its_last_day_and_the_guard_reverts_to_seven_
 @pytest.mark.parametrize(
     "until, ref",
     [
-        ("2027-01-16", REF),  # after the owner's outside date
+        ("2027-04-01", REF),  # after the owner's outside date
         ("", REF),
         ("next week", REF),
         ("2027-02-30", REF),
@@ -610,7 +610,7 @@ def test_9kg1111_the_helper_is_true_only_for_a_complete_mode_inside_its_dates():
         CATALYST_ONBOARDING_HISTORY_MODE_UNTIL="2027-01-15",
         CATALYST_ONBOARDING_HISTORY_MODE_REF=REF,
     )
-    assert guards.V2_RECORDS_LATEST == date(2027, 1, 15)
+    assert guards.V2_RECORDS_LATEST == date(2027, 3, 31)
     assert guards.v2_records_in_force(full, NOON)
     assert not guards.v2_records_in_force(
         SimpleNamespace(
@@ -647,6 +647,7 @@ def test_9kg1111_start_up_accepts_the_default_and_a_complete_mode_and_a_lapsed_o
         == []
     )
     assert guards.history_mode_problems(configured(), {}) == []
+    assert guards.history_mode_problems(configured(until="2027-03-31"), {}) == []
     assert (
         guards.history_mode_problems(configured(until="2026-01-01"), {}) == []
     )  # lapsed, not a refusal
@@ -662,8 +663,8 @@ def test_9kg1111_start_up_accepts_the_default_and_a_complete_mode_and_a_lapsed_o
             {"until": "15/01/2027"},
             "CATALYST_ONBOARDING_HISTORY_MODE_UNTIL must be a YYYY-MM-DD",
         ),
-        ({"until": "2027-01-16"}, "may not be later than 2027-01-15"),
-        ({"until": "2028-06-01"}, "may not be later than 2027-01-15"),
+        ({"until": "2027-04-01"}, "may not be later than 2027-03-31"),
+        ({"until": "2028-06-01"}, "may not be later than 2027-03-31"),
         ({"ref": ""}, "CATALYST_ONBOARDING_HISTORY_MODE_REF must name"),
         ({"ref": "has spaces and ;"}, "CATALYST_ONBOARDING_HISTORY_MODE_REF must name"),
     ],
@@ -743,7 +744,7 @@ def test_9kg1111_health_is_loud_when_the_mode_has_lapsed_or_cannot_be_in_force(
     lapsed = health_of(settings, "2026-12-19")
     assert (lapsed["in_force"], lapsed["days_remaining"]) == (False, None)
     assert lapsed["anomalies"] == ["onboarding_history_mode_expired"]
-    assert health_of(settings, "2027-01-30")["anomalies"] == [
+    assert health_of(settings, "2027-04-30")["anomalies"] == [
         "onboarding_history_mode_expired"
     ]
     assert health_of(settings, "2027-01-15", ref="")["anomalies"] == [

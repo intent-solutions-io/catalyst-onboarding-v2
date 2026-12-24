@@ -704,7 +704,10 @@ def test_9kg_67_every_resolution_and_decision_button_shows_a_plain_label_and_sub
         assert label.strip().lower() not in raw and label != code, code
     sent_question(mailbox)
     sent = ApprovedMessage.objects.get(kind="question")
-    viewer = staff(mailbox, "every-resolution", "Correspondence decision-maker")
+    # The same-case confirmation compares submissions, so its button also needs the right to read them.
+    viewer = staff(
+        mailbox, "every-resolution", "Correspondence decision-maker", "Read-only staff"
+    )
     reasons = [*processing.RESOLUTIONS, "processing_error", "send_outcome_unknown"]
     shown = set()
     for n, reason in enumerate(reasons):
