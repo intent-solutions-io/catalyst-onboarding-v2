@@ -144,6 +144,10 @@ SITES = {
         "SendPasswordWelcome._delivery_problem",
         "problem",
     ): {"provision_welcome_password"},
+    ("provisioning/member_reset.py", "choose", "problem"): {"member_password_reset"},
+    ("provisioning/member_reset.py", "_Reset._guarded", "before_dispatch"): {
+        "member_password_reset"
+    },
     ("provisioning/services.py", "release", "problem"): {"provision"},
     ("provisioning/services.py", "approve", "problem"): {"provision_create"},
     ("provisioning/services.py", "approve_automatically", "problem"): {
@@ -271,6 +275,10 @@ STAFF_INTENT_SITES = {("provisioning/services.py", "approve", "problem")}
 # Every other call that passes no claim, each with why it does not pass staff_intent. A new claim-less call is a
 # deliberate addition here (or a staff_intent site above), never a silent one.
 CLAIMLESS_EXCEPTIONS = {
+    ("provisioning/member_reset.py", "choose", "problem"): (
+        "dy7.11.3: the member's web choice of a new password, exempt (no receipt); no worker action performs it, the "
+        "queued change guards again under its own claim, and it keeps the identity, member and hold checks"
+    ),
     ("agreements/services.py", "reissue_agreement", "onboarding_problem"): (
         "dy7.11.8 slice 3: the old instance is superseded in the same transaction, so a held replacement would "
         "strand the case; it keeps refusing a missing receipt until the custodian contract for retired instances"
@@ -477,7 +485,7 @@ def test_dy7112_the_wrapper_allowlist_is_exact_and_each_wrapper_forwards_its_cal
             assert len(call.args) >= 2 and not isinstance(call.args[1], ast.Constant)
 
 
-def test_dy7112_the_exempt_set_is_exactly_the_privacy_identity_checklist_and_reveal_effects():
+def test_dy7112_the_exempt_set_is_exactly_the_privacy_identity_checklist_reveal_and_reset_effects():
     assert (
         set(sources.EXEMPT)
         == {
@@ -485,6 +493,7 @@ def test_dy7112_the_exempt_set_is_exactly_the_privacy_identity_checklist_and_rev
             "identity_confirmation",
             "provision_checklist_create",
             "provision_reveal_password",  # bbl.14.4: the applicant opens a credential their own guarded round delivered
+            "member_password_reset",  # dy7.11.3: an active member's own reset; never onboarding
         }
     )
 

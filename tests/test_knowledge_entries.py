@@ -27,6 +27,10 @@ NEW_ENTRIES = {
     "sharing-certification-badge": knowledge.ESTABLISHED,
     "agreement-upload-to-ai-tools": knowledge.PROPOSAL,
 }
+REVISED = {
+    "exam-deadline": 2,
+    "company-mailbox": 2,
+}  # reworded answers carry a new version
 APPROVED_LINKS = {"https://learn.intentsolutions.io/start"}
 _LINK = re.compile(r"https?://\S+|www\.\S+", re.I)
 _ADDRESS = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
@@ -53,7 +57,8 @@ def test_dy7_12_4_the_new_entries_load_and_validate():
     loaded = {e.id: e for e in knowledge.entries()}
     for entry_id, status in NEW_ENTRIES.items():
         entry = loaded[entry_id]
-        assert entry.status == status and entry.version == 1, entry_id
+        assert entry.status == status, entry_id
+        assert entry.version == REVISED.get(entry_id, 1), entry_id
         assert knowledge._entry(knowledge.ROOT / f"{entry_id}.json") == entry
         assert len(entry.answer) <= knowledge.ANSWER_CHARS and entry.source.strip()
     assert (
@@ -135,6 +140,19 @@ def test_dy7_12_4_no_entry_carries_an_address_a_foreign_link_or_credentials():
             assert not _ADDRESS.search(text), entry.id
             assert not respond._CREDENTIAL.search(text), entry.id
         assert respond.body_problems(entry.answer, [entry]) == [], entry.id
+
+
+def test_dy7_12_4_the_exam_answers_name_every_claude_exam():
+    """Owner rule: applicant wording never presents one exam as the whole pathway."""
+    for entry_id in ("company-mailbox", "exam-deadline"):
+        entry = knowledge.by_id(entry_id)
+        assert (
+            "the Claude certification exams (Associate, Developer and Architect)"
+            in entry.answer
+        ), entry_id
+        assert entry.version == REVISED[entry_id], entry_id
+    for entry in knowledge.established():
+        assert "Foundations" not in entry.answer, entry.id
 
 
 def test_dy7_12_4_the_key_wording_of_each_entry_is_pinned():

@@ -544,6 +544,12 @@ TABLES = {
         secret="token_sha256 reveal_ciphertext",  # bbl.14.1: the sealed one-time password, NULL outside a live link series
         other="id public_id series mode state expires_at set_attempts set_started_at completed_at revealed_at created_at updated_at request_id",
     ),
+    "provisioning_memberreset": Table(
+        selector=REQUEST,
+        subject={"recipient": S("provisioning_records")},
+        secret="token_sha256 sealed",  # dy7.11.3: the sealed choice is NULL outside `chosen`
+        other="id public_id state code attempts expires_at chosen_at set_started_at created_at updated_at request_id",
+    ),
     "provisioning_provisioningattempt": Table(
         other=(
             "id public_id step series outcome code absent_before started_at finished_at request_id"
@@ -613,6 +619,9 @@ GUARDED_FUNCTIONS = (
     "catalyst_decided_stage_needs_decision",
     "catalyst_restore_hold_fixed",
 )
+# Guarded functions created after erasure.0002, which therefore cannot add the branch to them (on a new database it runs
+# before they exist): the migration that creates one writes the branch into it.
+LATE_GUARDED_FUNCTIONS = ("catalyst_member_reset_fixed",)
 # Row triggers that used the strict refusal on a table with subject columns: they move to
 # catalyst_erasable_append_only (the same refusal, with the branch). The adoption record keeps the strict function.
 ERASABLE_STRICT = (

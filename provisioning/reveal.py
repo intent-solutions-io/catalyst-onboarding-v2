@@ -46,6 +46,16 @@ unless `--supersede-link-series` is given, which supersedes them so staff reissu
 `reveal_decrypt_failed` otherwise).
 
 Every failure is a `RevealError` carrying a reason code and never any secret material in its text.
+
+**The member reset handover** (dy7.11.3; `seal_handover`, `open_handover`) is a second, weaker construction for a
+different job: the web process has the password a member chose and only the worker may set it.
+
+    key    = HKDF-SHA256(custody wrapping key, info = "catalyst/member-reset-handover/v1")
+    stored = 0x01 || nonce(12) || AES-256-GCM(key, nonce, password, aad = public_id || "|" || attempt)
+
+The limit, stated: unlike the reveal, a reader of the row who ALSO holds the wrapping key can open it, because the
+worker has no token. It exists only while the row is `chosen` (the database requires that), normally a few seconds, and
+a database or backup reader without the wrapping key cannot open it.
 """
 
 import hashlib
@@ -65,6 +75,7 @@ NONCE = 12
 TAG = 16
 PURPOSE_INFO = b"catalyst/credential-reveal/v1"
 ROW_INFO = b"row/v1"
+HANDOVER_INFO = b"catalyst/member-reset-handover/v1"
 SHA256_HEX = 64
 MAX_PASSWORD_BYTES = 256
 MIN_TOKEN_CHARS = 43  # len(secrets.token_urlsafe(32)), what credentials mint
@@ -92,14 +103,14 @@ def _nonce() -> bytes:
 
 
 @sensitive_variables()
-def _purpose_key() -> bytes:
+def _purpose_key(info: bytes = PURPOSE_INFO) -> bytes:
     try:
         wrapping = keystore.wrapping_key()
     except keystore.KeyStoreError:
         raise RevealError(UNAVAILABLE) from None
-    return HKDF(
-        algorithm=hashes.SHA256(), length=32, salt=None, info=PURPOSE_INFO
-    ).derive(wrapping)
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=info).derive(
+        wrapping
+    )
 
 
 @sensitive_variables()
@@ -174,5 +185,41 @@ def open_sealed(blob: bytes, *, token: str, public_id, token_sha256: str) -> str
     nonce, body = blob[1 : 1 + NONCE], blob[1 + NONCE :]
     try:
         return AESGCM(key).decrypt(nonce, body, _aad(row, token_sha256)).decode("utf-8")
+    except InvalidTag, UnicodeDecodeError:
+        raise RevealError(FAILED) from None
+
+
+def _handover_aad(public_id, attempt: int) -> bytes:
+    return _public_id(public_id) + b"|" + str(int(attempt)).encode("ascii")
+
+
+@sensitive_variables()
+def seal_handover(password: str, *, public_id, attempt: int) -> bytes:
+    """The stored value for the password a member chose in attempt `attempt` of reset `public_id`."""
+    if not isinstance(password, str) or not password:
+        raise RevealError(INVALID)
+    try:
+        plain = password.encode("utf-8")
+    except UnicodeEncodeError:
+        raise RevealError(INVALID) from None
+    if len(plain) > MAX_PASSWORD_BYTES:
+        raise RevealError(INVALID)
+    aad = _handover_aad(public_id, attempt)
+    nonce = _nonce()
+    key = _purpose_key(HANDOVER_INFO)
+    return VERSION + nonce + AESGCM(key).encrypt(nonce, plain, aad)
+
+
+@sensitive_variables()
+def open_handover(blob: bytes, *, public_id, attempt: int) -> str:
+    """The password sealed for this reset and attempt. Raises RevealError, never a partial value."""
+    blob = bytes(blob) if isinstance(blob, (bytes, bytearray, memoryview)) else b""
+    if len(blob) < 1 + NONCE + TAG or blob[:1] != VERSION:
+        raise RevealError(INVALID)
+    aad = _handover_aad(public_id, attempt)
+    key = _purpose_key(HANDOVER_INFO)
+    nonce, body = blob[1 : 1 + NONCE], blob[1 + NONCE :]
+    try:
+        return AESGCM(key).decrypt(nonce, body, aad).decode("utf-8")
     except InvalidTag, UnicodeDecodeError:
         raise RevealError(FAILED) from None

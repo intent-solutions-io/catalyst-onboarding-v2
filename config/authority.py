@@ -45,6 +45,11 @@ CATALYST_STANDING_BACKFILL_COMMANDS (a positive list, default empty, exact names
 after a census dry run; CATALYST_AGENT_DISABLED_ACTIONS stays a deny-only kill switch on top. Bob never runs an
 `activate_*` command, erasure, restore, roles and grants, or anything in class 4.
 
+Slice O (dy7.11.3, owner approval 2026-12-24) adds `reset_member_password`, a system-run action like
+`deliver_one_time_password`: the worker sends an active member the link to choose a new mailbox password and sets the
+password the member chose (`provisioning.member_reset`). Bob chooses no password and sees none. The deny-only
+CATALYST_AGENT_DISABLED_ACTIONS switches it off.
+
 An action goes live only when the slice that implements it has shipped with its tests (`LIVE`). An action missing
 from the map is Tier 3: the default is a person, never silence.
 """
@@ -115,6 +120,8 @@ ACTIONS = {
     "countersign_agreement": (Tier.DELEGATED, "K"),
     "release_mailbox": (Tier.DELEGATED, "K"),
     "deliver_one_time_password": (Tier.DELEGATED, "K"),
+    # dy7.11.3 (slice O, owner approval 2026-12-24): a member's own reset of a lost mailbox password.
+    "reset_member_password": (Tier.DELEGATED, "O"),
     # bbl.12 (slice L, owner decision 2026-12-10): Bob releases a held row once its stated cause no longer holds. The
     # release is the function the owner's `release_wait_exceeded` command runs; it only requeues, never completes.
     "release_held_wait": (Tier.DELEGATED, "L"),
@@ -137,7 +144,7 @@ ACTIONS = {
 RETIRED_ACTIONS = frozenset({"acknowledge_correspondence", "ask_follow_up_question"})
 
 # Slices that have shipped with tests. An action whose slice is not here stays with a person until it ships.
-LIVE = frozenset({"A", "D", "E", "F", "G", "H", "J", "K", "L", "M", "N"})
+LIVE = frozenset({"A", "D", "E", "F", "G", "H", "J", "K", "L", "M", "N", "O"})
 
 # Reason codes the agent uses when it hands a case to a person (039 section 4), from the first generation's
 # exception summary plus technical codes.
@@ -233,6 +240,10 @@ SYSTEM_RUNS = {
     "release_mailbox": SystemRun("auto_release", "auto_release", "auto-release"),
     "deliver_one_time_password": SystemRun(
         "password_welcome", "provision_welcome_password", "pending_action:<id>"
+    ),
+    # The send consults it through `reset_problem`, as does every later step of the same reset.
+    "reset_member_password": SystemRun(
+        "member_reset", "member_reset_send", "pending_action:<id>"
     ),
     # bbl.12: the step runs inside the coordinator sweep (a ledger kind) and records its actor reference directly: a new
     # action has no earlier stored string to preserve, so `accountable_actor` has nothing to map.

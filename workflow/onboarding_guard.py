@@ -35,6 +35,7 @@ from .onboarding_sources import (
     MEMBER_SERVICE_REPLY,
     NDA_STEPS,
     QUESTION,
+    MEMBER_RESET,
     REVEAL,
     SERVICE_REPLY,
     V2_RECORDS_ELIGIBLE,
@@ -57,6 +58,7 @@ AMBIGUOUS = "onboarding_identity_ambiguous"
 CHECKLIST_UNAPPROVED = "onboarding_checklist_approval_missing"
 # bbl.14.4: the reveal is exempt only for a link series whose own welcome round was sent and armed.
 REVEAL_UNSENT = "onboarding_reveal_welcome_missing"
+RESET_NOT_MEMBER = "onboarding_reset_not_active_member"
 # dy7.11.2: a staff message to an existing member or a prior mailbox owner is the registry's
 # held effect. The refusal names it, so it reads as a suppression, not a wait for evidence.
 MEMBER_SERVICE_HELD = f"onboarding_held_{MEMBER_SERVICE_REPLY}"
@@ -893,6 +895,16 @@ def problem(
                 application.provisioning_requests.exclude(pk=request.pk)
             ).exists():
                 return "onboarding_prior_mailbox"
+        if effect == MEMBER_RESET:
+            # Exempt from the receipt only, and only for the one population it serves (dy7.11.3): an active member with
+            # an active mailbox request. Anybody else, an applicant still in onboarding above all, is refused.
+            if (
+                application.stage != Stage.ACTIVE
+                or not application.provisioning_requests.filter(
+                    status="active"
+                ).exists()
+            ):
+                return RESET_NOT_MEMBER
         if effect == REVEAL:
             # Exempt from the receipt only, as the checklist record is: the person who opens their own link is the
             # one our welcome round already served. The duplicate-onboarding rule still has the guard recheck the

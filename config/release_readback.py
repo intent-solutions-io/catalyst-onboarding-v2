@@ -183,7 +183,7 @@ GUARDED_KINDS = frozenset(
         "provision_welcome_password",
     }
 )
-EXEMPT_KINDS = frozenset({"provision_withdraw_send"})
+EXEMPT_KINDS = frozenset({"provision_withdraw_send", "member_reset_send"})
 UNGUARDED_EFFECT_KINDS = frozenset(
     {
         "file_copy",
@@ -192,6 +192,7 @@ UNGUARDED_EFFECT_KINDS = frozenset(
         "cancel_envelope",
         "cancel_agreement",
         "provision_revoke",
+        "member_reset_set",  # an exempt effect's mail host change (dy7.11.3)
         "community_reconcile",
         "community_revoke",
         "twenty_project",

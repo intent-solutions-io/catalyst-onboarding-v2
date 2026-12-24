@@ -717,6 +717,8 @@ EXPECTED_TRIGGERS = {
     ("provisioning_provisioningevidence", "catalyst_no_truncate"),
     ("provisioning_credentialsetup", "catalyst_credential_setup_fixed"),  # P5 5B.2
     ("provisioning_credentialsetup", "catalyst_no_truncate"),
+    ("provisioning_memberreset", "catalyst_member_reset_fixed"),  # dy7.11.3
+    ("provisioning_memberreset", "catalyst_no_truncate"),
     ("provisioning_accessrevocation", "catalyst_access_revocation_fixed"),  # P5 5B.3
     ("provisioning_withdrawalconfirmation", "catalyst_withdrawal_confirmation_fixed"),
     ("provisioning_accessrevocation", "catalyst_no_truncate"),

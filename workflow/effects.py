@@ -507,6 +507,22 @@ REGISTRY = {
     # `credentialsetup.reveal_ciphertext` (provisioning.reveal) until the link's page shows it once. The same review
     # covers it: closing a live link series supersedes it and the database destroys its ciphertext, so a restored row
     # can never reveal a password the restored record does not account for, and the reissued round sets a new one.
+    # dy7.11.3: the member reset. The review ends every live reset, so no restored link works and no change is repeated.
+    "provisioning.member_reset:SendReset.run": {
+        "django_mail": Site(
+            COVERED_BY_REVIEW,
+            "the review supersedes every live reset link",
+            by=CLOSE_LINKS,
+        )
+    },
+    "provisioning.member_reset:SetPassword._exchange": {
+        "mailhost": Site(
+            COVERED_BY_REVIEW,
+            "a password cannot be read back; the review ends every live reset and marks a change in flight unknown, "
+            "and the sealed choice is destroyed before the call, so nothing restored can repeat it",
+            by=CLOSE_LINKS,
+        )
+    },
     "provisioning.password_welcome:SendPasswordWelcome._exchange": {
         "mailhost": Site(
             COVERED_BY_REVIEW,
