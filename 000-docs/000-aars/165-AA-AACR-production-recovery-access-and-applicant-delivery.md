@@ -4,24 +4,24 @@ December 24, 2026 UTC • catalyst-v2-9kg.78.9, catalyst-v2-bbl.25.14 • [prior
 
 ## Owner report
 
-**14 of the 25 applicants who waited on us advanced. Five still wait on us. The change that frees them is in this revision and needs one
-release.** The earlier corrections have run in production since 23:14 UTC on December 23. Names, case numbers and correspondence are
-in a private companion that the owner has.
+**14 of the 25 applicants who waited on us advanced, and the first of them is active. Five still wait on us. The change that frees them is
+in this revision and needs one release.** The earlier corrections have run in production since 23:14 UTC on December 23. Names, case
+numbers and correspondence are in a private companion that the owner has.
 
-| Measure | Result, read-only check at 00:34 UTC on December 24 |
+| Measure | Result, read-only check at 01:20 UTC on December 24 |
 |---|---:|
 | Applicants waiting on Intent Solutions before this work | 25 |
 | Applicants waiting on Intent Solutions after it | 6: five of the 25, and one more person |
 | Applicants actually advanced | 14 of the 25 |
-| Existing approvals executed | 3 of 3 |
+| Existing approvals executed | 3 of 4. The fourth waits for the next release |
 | NDAs issued | 11 |
-| User Agreements issued | 4, one of them to a person outside the 25 |
-| Agreements completed | 4 NDAs, one of them by a person outside the 25, and 1 User Agreement |
-| Mailboxes provisioned | 2 |
-| Credential links redeemed | 0. Two were sent |
-| Applicants activated | 0 |
-| Learning access independently verified | 0 |
-| Applicants legitimately waiting on their own action | 37 |
+| User Agreements issued | 5, one of them to a person outside the 25 |
+| Agreements completed | 5 NDAs, one of them by a person outside the 25, and 2 User Agreements |
+| Mailboxes provisioned | 3 |
+| Credential links redeemed | 1 of 3 sent |
+| Applicants activated | 1 |
+| Learning access independently verified | 0. The system cannot see it: the person registers at the academy |
+| Applicants legitimately waiting on their own action | 36 |
 | People who need a reserved owner decision | 4: one applicant and three active members. Two more wait only for his yes to a short note |
 
 "Before" is 16:28 UTC, when the owner's directive arrived. An answer, a question or a confirmation request is not counted as an
@@ -29,14 +29,15 @@ advance. This is where the 25 are now:
 
 | Where they are | People |
 |---|---:|
-| Admitted, NDA sent, waits for their signature | 10 |
+| Admitted, NDA sent, waits for their signature | 9 |
 | NDA complete, User Agreement sent | 2 |
 | Both agreements complete, company mailbox created, sign-in link sent | 2 |
+| Active: both agreements complete, mailbox created, sign-in link used | 1 |
 | Got one follow-up question | 3 |
 | All questions answered, the agreement waits for their signature | 2 |
 | Both of their mailboxes were asked for one confirmation | 1 |
 | Still on us: all questions answered, but the pause has to stay until the next release | 4 |
-| Still on us: two forms from one person, until the next release. We asked them one question meanwhile | 1 |
+| Still on us: two forms from one person, already approved, until the next release. We asked them one question meanwhile | 1 |
 
 Seven more open records are counted in neither group. Six carry an older pause or staff review, and one is an existing member's second
 application. One new applicant arrived during this work: the system verified and assessed them within two minutes and asked them two
@@ -66,7 +67,9 @@ reminder or closing note goes to the second while a held reply is open.
 
 **The six satisfactory answers.** All six are recorded, all six people are admitted and their NDAs are sent.
 
-**The three earlier approvals.** All three are entered and their NDAs are sent. The third was one of the identity cases.
+**The four earlier approvals.** The owner had approved four admissions before this work. Three are entered and their NDAs are sent. One of
+the three was an identity case. The fourth person is the one with two forms. That admission is entered right after the release, as soon as
+both forms are confirmed as one case. It needs no new decision, and the question we asked meanwhile is no condition for it.
 
 **Password manager.** The agents' service identity signs in and has been given nothing to read. What it may read is fixed when it
 is created, and a personal, private or default shared vault can never be given to one. What is missing is one dedicated vault and a
@@ -95,7 +98,8 @@ sign, which reopens the case, and a short note to them also waits for the owner'
 versions had a fault each. Independent reviews found all four before publication, and each is corrected and tested. Two of my entries were
 refused by the system before anything was sent, and I corrected them. I also asked the owner several times for a sign-in that he had
 already declined. The first version of the confirmation for two forms could not have worked in the one case it was written for. The
-review found that before publication.
+review found that before publication. And every earlier version of this report counted three earlier approvals. There are four. So the
+last version said that all of them were entered, although one is still open.
 
 ### Rules that hold applicants back
 
@@ -145,11 +149,11 @@ went to another provider, no threshold changed and no model was promoted.
 
 **Decided on December 23 and carried out:** the merges, one release, the admissions and next steps that were listed person by person, and
 the answers about AI tools and about naming the company. **Decided, and waiting for the next release:** two forms from one person count as
-one case, and the records rule runs until March 31, 2027.
+one case, that person's admission of December 22 is entered, and the records rule runs until March 31, 2027.
 
 | # | Decision still open | Recommendation | Exact action |
 |---|---|---|---|
-| 1 | One release of this revision: the closing clock, two forms from one person, and the new end of the records rule | Approve. It frees the five people of the 25 who still wait on us | One line in the session: merge and release it once, accepting for that release that no real restore has been proved yet, and let the agent's staff account read the applications for the one session in which it confirms the two forms. After the release is verified, the end date on the server moves to March 31 |
+| 1 | One release of this revision: the closing clock, two forms from one person, and the new end of the records rule | Approve. It frees the five people of the 25 who still wait on us | One line in the session: merge and release it once, accepting for that release that no real restore has been proved yet, and let the agent's staff account read the applications for the one session in which it confirms the two forms. The approved admission of that person is entered in the same session. After the release is verified, the end date on the server moves to March 31 |
 | 2 | Admission of the second identity case | Decide when both mailboxes have confirmed | Yes or no |
 | 3 | Two active members still wait for a personal answer that they were promised | Send both as drafted. The signed text already covers most of it | Yes to the two drafts in the session, or a question to counsel first |
 | 4 | A member who loses the mailbox password has no way back | The system sets a new one and a one-time page shows it once | Yes or no. It then needs a software change, a review and a release |
@@ -202,6 +206,7 @@ system. They were found by hand and are in the counts above. The correction of t
 | First version: fourteen more modules | Stopped at three quarters after 36 minutes, because the code had changed. No failure until then. The hosted run covers them |
 | Earlier runs of the corrections | The first stopped at one failure: a correction ignored a refusal that was recorded without a reason. The second had six failures, all in tests: two new helpers stood under the decorator of another one, and a test account lacked the right to read the forms. All corrected |
 | Production data, read-only | The one waiting case has the shape the code expects: one second form, one item, no sign of another person or an earlier journey |
+| Hosted run of the first published head, `b218fd4` | Every one of 6032 tests ran exactly once in four groups, and all 405 acceptance groups passed. After it only this report changed |
 | Hosted checks of the exact head | Recorded on the pull request |
 
 **The change of #371 and its release**
@@ -274,7 +279,9 @@ stated above as limits. The second read the corrected version from two sides and
 - One more role for the agent's staff account, which this report did not name. It is in decision 1 now.
 - An earlier refusal of an agreement that still blocks the confirmation. This one is stated above as a limit.
 
-One point was refuted. One more agent then read the last corrections and found nothing to correct.
+One point was refuted. One more agent then read the last corrections and found nothing to correct. None of these reviews noticed that this
+report counted three earlier approvals instead of four. I found that after publication. Another agent then checked the corrected numbers
+against the production read and the owner's words.
 
 All reviewers were agents that did not write the code. No review by a person or by another company's model was made.
 
@@ -290,7 +297,8 @@ made. The order is:
 
 1. Release the image while the server still names January 15, and check it.
 2. Change the end date to March 31 in the server's profile, start the web and worker processes again and read the new day back in both.
-3. Enter the confirmation of the two forms and lift the four pauses. Check that every closing note moved ten business days away.
+3. Enter the confirmation of the two forms, settle that person's answered messages, then enter the admission that the owner approved on
+   December 22. Lift the four pauses. Check that every closing note moved ten business days away.
 
 The image that runs now is a way back while the server names January 15. After step 2 the earlier profile goes back first, because that
 image does not start with a later date. It would hold the confirmed case again. It also uses the old clock, so a pause whose closing note
@@ -309,7 +317,7 @@ Window 16:28 to 20:12 UTC, and from 21:06 UTC until this revision was published,
 | Longest local lane | 33 min 22 s, longer than a hosted run at about 22 min. It repeated modules that the hosted run covers |
 | Void or repeated work | One lane lost to a time limit. One staging drill void because it sent a form before the proxy listened. One drill repeated because template directories in the local checkout were not readable by the image. The restore drills ran again after each round of corrections that touched them. On the final code the first deployment drill and the first staging restore drill were void and ran again: one got a script without its execute permission, the other shared ports with it. Two hosted runs of about 21 minutes each were repeated for faults in tests, none in the product. I had picked the test modules around the backup by hand and missed one, although the test selector answers with the whole suite for that file. And one of my tests had a name that differs per machine, which no run on a single machine shows. For this revision a lane of fourteen modules was stopped at three quarters, because reviews had changed the code meanwhile |
 | Slow machine | Other work on the shared machine kept its load between 10 and 50 on 8 cores. A lane took two to three times as long as on a quiet one |
-| Wrong first answers | An early message overstated which reminders were at risk. The independent rule check overturned four draft recommendations. Seven of my own corrections needed another one |
+| Wrong first answers | An early message overstated which reminders were at risk. The independent rule check overturned four draft recommendations. Seven of my own corrections needed another one. The count of the earlier approvals was wrong in three published versions of this report |
 | From approval to effect | The owner's sign-off came at 22:54 UTC. The release was complete 20 minutes later and the first ten NDAs were out within the 11 minutes after that. The eleventh left 13 minutes after the applicant's second confirmation |
 | Time lost to a wrong assumption | The approved entries waited for a sign-in by the owner. He does not sign in, and I should have asked for another way at his first refusal |
 | Billed cost and agent compute | Not measured |
