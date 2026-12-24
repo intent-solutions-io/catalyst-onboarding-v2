@@ -547,6 +547,31 @@ obligations would be shortened. Verify the worker settings, due dates and closur
 Only existing authorized services may act on eligible cases. This decision changes no permissions
 and does not activate the policy in the incident release.
 
+**Decision 2026-12-23-typed-approval.** Jeremy Longshore does not sign in to the staff site. His typed approval is his
+decision and his sign-off, and an agent may sign in and enter it. He said so in the operator session on December 23, 2026 at
+22:54 UTC (`catalyst-v2-bbl.24`). His exact words and the list of decisions he had in front of him are in the restricted
+operator record. This amends the rule that a reserved step needs a signed-in person (039 §§9 and 10.1) as follows.
+
+- The owner decides and an agent enters. The agent enters only what he approved for that case after it was shown to him.
+- One act needs no listed approval: a pause that stops a closing note which our own delay or mistake would have caused. It rests
+  on his directive of December 23 not to close people for company delays. It is reported to him, and only his approval lifts it.
+- He named the external assistant as one that may sign in and act with his full authority. Applying this to the engineering agent
+  is the operator's reading, and it was reported to him. The record is narrower than his words. It allows one separate staff
+  account that is named as the agent's, with three roles: correspondence decision-maker, assessment operator and qualification
+  decision-maker. The owner's own account is not used.
+- For this account it amends the decision that the owner is the only staff member and works from two named devices (033, Q8). How
+  the account connects is in the restricted operations record. The connection is open only during a session. The devices and the
+  gate for people stay as they are.
+- The system records these entries as made by staff. They are entries by an agent, and each rests on a typed approval of the
+  owner. Every entry that takes a note or a reason says so. The restricted record lists the others with their session.
+- The account never declines, links a message to a person, settles an identity or address question, clears a mailbox hold,
+  decides about an agreement or sends an applicant a message of its own wording that the owner has not approved. Those keep their
+  own proof or authority. One relevant follow-up question where the owner asked for one stays within 039 §3, class 1. Its text is
+  reported to him.
+- The account has its own password and second factor. After each session its roles are revoked, and the password, second factor and
+  sessions are removed. A later session enters only what the owner has already approved in writing and nobody has entered yet, or
+  what he newly approves.
+
 **Reading order (December 4, 2026).** PRD 002 §§4 and 7 owns business requirements and their
 implementation crosswalk. Document 003 owns architectural decisions. This register owns cross-domain
 scope and supersession. The recommendations in parity inventory 034 acquire authority only through a later decision. Domain decisions 037 and 039 apply within the scopes below.
@@ -1114,6 +1139,11 @@ first guarded release runs with no receipt mount and so has nowhere to place the
 mode lapses by itself at the end of its date, and nothing extends it. `catalyst_health` pages seven days before the end
 and again if the mode has lapsed, so the reversion to the seven-source policy is never silent. Commissioning the sources
 (`141`) retires it earlier. It authorizes no production action: the deploy keeps its own owner go.
+
+**Decision `owner-2026-12-23-v2-records-until-march-31`.** On December 23, 2026 the owner decided to move the end date once, to
+March 31, 2027, for V2-native applicants. Imported cases keep the full check, and nothing extends the mode further. The decision
+takes effect with a release that carries the code change and sets the new date in the server's profile. Until then the bounds
+above hold as written, and the mode ends on January 15, 2027.
 
 **Supplement `owner-2026-12-18-catalyst-remove-72h-history-wait` (same day).** The 72-hour onboarding-history evidence
 wait is no longer the gate to exception handling. An eligible V2-native applicant proceeds as soon as the deterministic
