@@ -332,6 +332,8 @@ def test_dy7161_the_guarded_class_is_derived_from_the_onboarding_guard_registry(
     # The exempt effects that are ledger kinds: the withdrawal confirmation; an identity confirmation is a message.
     assert "withdrawal_confirmation" in sources.EXEMPT
     assert "provision_withdraw_send" in readback.EXEMPT_KINDS
+    assert "member_password_reset" in sources.EXEMPT
+    assert "member_reset_send" in readback.EXEMPT_KINDS
     # What the guard never holds stays allowed, and the kinds that send, provision or sign never are.
     for kind in ("file_copy", "store_agreement", "cancel_envelope", "cancel_agreement", "provision_revoke",
                  "twenty_project", "twenty_details_fill", "community_reconcile", "community_revoke"):  # fmt: skip
@@ -819,18 +821,19 @@ def test_dy7161_a_set_larger_than_the_limit_is_reported_as_too_many_never_trunca
     assert len(data["uncertain"]["sets"]["ledger"]) == 2
 
 
-def test_dy7161_the_exempt_set_is_four_and_the_programs_and_runbook_name_exactly_those():
+def test_dy7161_the_exempt_set_is_five_and_the_programs_and_runbook_name_exactly_those():
     """S1: the fail-closed mode lets the guard's exempt effects through. The set is the registry's, nothing else; the
-    readback program and the runbook must say so, with the same four names."""
+    readback program and the runbook must say so, with the same five names."""
     from workflow import onboarding_sources as sources
 
-    four = {
+    five = {
+        "member_password_reset",  # dy7.11.3
         "withdrawal_confirmation",
         "identity_confirmation",
         "provision_checklist_create",
         "provision_reveal_password",
     }
-    assert set(sources.EXEMPT) == four
+    assert set(sources.EXEMPT) == five
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     header = (
         open(os.path.join(root, "deploy", "production", "check-rollout"))
@@ -840,9 +843,9 @@ def test_dy7161_the_exempt_set_is_four_and_the_programs_and_runbook_name_exactly
     runbook = open(
         os.path.join(root, "deploy", "production", "guarded-rollout.md")
     ).read()
-    for name in four:
+    for name in five:
         assert name in header and name in runbook, name
-    assert "four exempt" in header and "four exempt" in runbook.lower()
+    assert "five exempt" in header and "five exempt" in runbook.lower()
     assert (
         "three" not in header.lower().replace("three-way", "")
         and "three exempt" not in runbook.lower()

@@ -160,8 +160,9 @@ def close_outstanding_links(
     withdrawal links are random tokens stored as hashes, which a key leak does not touch (6B.10a review)."""
     from applications.models import OPEN_STAGES, ContactChallenge
     from correspondence.staff_items import open_item
-    from provisioning import core, credentials
-    from provisioning.models import CredentialSetup, WithdrawalConfirmation
+    from provisioning import core, credentials, member_reset
+    from provisioning.models import CredentialSetup, MemberReset, WithdrawalConfirmation
+    from workflow.models import PendingAction
 
     challenges = ContactChallenge.objects.filter(
         used_at__isnull=True, superseded_at__isnull=True
@@ -223,6 +224,22 @@ def close_outstanding_links(
         )
     report["withdrawal_links_closed"] = withdrawals.update(
         state="superseded", updated_at=Now()
+    )
+    # dy7.11.3: every live member reset ends, with no staff item (the member asks again); a change that was on the wire
+    # is unknown and is never repeated.
+    report["member_resets_closed"] = member_reset.settle(
+        MemberReset.objects.filter(state__in=member_reset.BEFORE_CHANGE),
+        "superseded",
+        "restore",
+    )
+    report["member_reset_sets_now_unknown"] = member_reset.settle(
+        MemberReset.objects.filter(state="setting"), "set_unknown", "restore"
+    )
+    # Their rows are closed above, so no owner item and no open action is owed for them (`uncertain_outward`, next).
+    report["member_reset_actions_cancelled"] = member_reset.cancel_actions(
+        PendingAction.objects.filter(kind__in=(member_reset.SEND, member_reset.SET)),
+        LIVE_STATUSES,
+        "restore",
     )
 
 

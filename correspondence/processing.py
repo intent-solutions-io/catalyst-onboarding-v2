@@ -251,6 +251,8 @@ ACKNOWLEDGE_ONLY = {
     "agent_withdrawal",
     "agent_outside_authority",
     "agent_operational_blocker",
+    # dy7.11.3: a member's password reset that needs a person; acknowledged once they helped the member
+    "member_reset_needs_staff",
 }
 # 9kg.41 (owner decision on the PR #93 review): a suspended or capped snapshot closes only through the human-only
 # decision on the decision screen (which resolves it) or a later successful run, never by an acknowledgement that would

@@ -1,0 +1,7 @@
+{% extends "applications/base.html" %}
+{% block title %}We couldn't confirm the change{% endblock %}
+{% block content %}
+<h1>We couldn't confirm the change</h1>
+<p>Try to sign in to {{ mailbox }} with your new password. If that doesn't work, <a href="/setup/new-password/">ask for a new link</a>.</p>
+{% if webmail_url %}<p><a href="{{ webmail_url }}" rel="noreferrer">Open webmail</a></p>{% endif %}
+{% endblock %}

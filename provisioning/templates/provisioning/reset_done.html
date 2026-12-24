@@ -1,0 +1,7 @@
+{% extends "applications/base.html" %}
+{% block title %}Your password is changed{% endblock %}
+{% block content %}
+<h1>Your password is changed</h1>
+<p>You can now sign in to {{ mailbox }} with your new password. Remember to change it on your phone and other devices too.</p>
+{% if webmail_url %}<p><a href="{{ webmail_url }}" rel="noreferrer">Open webmail</a></p>{% endif %}
+{% endblock %}

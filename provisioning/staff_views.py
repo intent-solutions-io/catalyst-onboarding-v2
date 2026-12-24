@@ -133,6 +133,7 @@ ITEM_TEXT = {
     "provisioning_withdrawal_link_failed": "the withdrawal link could not be sent: send a new one",
     "provisioning_setup_needs_staff": "the password link needs staff: send a new one",
     "provisioning_activation_blocked": "activation is blocked: fix the cause, then retry activation",
+    "member_reset_needs_staff": "a password reset for this member's mailbox needs a person: make sure the member asked, help them, then acknowledge the item",
 }
 
 
@@ -312,9 +313,10 @@ def _context(request, application, *, error="", form=None):
     closed = application.stage in ("withdrawn", "closed")
     open_items = list(
         StaffItem.objects.filter(
+            Q(reason_code__startswith="provisioning_")
+            | Q(reason_code="member_reset_needs_staff"),
             application=application,
             status="open",
-            reason_code__startswith="provisioning_",
         ).order_by("opened_at", "id")
     )
     rows = []

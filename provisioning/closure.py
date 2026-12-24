@@ -15,6 +15,8 @@ POL-12 for synthetic work). Synthetic only.
   removes forwarders the mailbox owns (verified by listing again), flags forwarders and the catch-all that name the
   address for staff, and leaves sessions and app credentials `unsupported` until a documented mechanism exists.
   Rotation never runs while a password set is pending, and repeats once after a settle delay (023 11.5).
+- A member's password reset (`provisioning.member_reset`, 023 section 18): closing the case ends every reset that has
+  not reached the mail host, and revocation never rotates while one is `setting` (bounded).
 - `accept_revocation_exception`: the owner accepts, with a reason, an obligation that cannot be completed.
 """
 
@@ -129,6 +131,7 @@ def _commit_closure(application, outcome, reason, actor_ref, actor_type):
             if str(exc) != "stopped_for_good":
                 raise services.Refused(str(exc)) from None
     from .community import revoke_locked
+    from .member_reset import close_case
 
     revoke_locked(application)
     for request in ProvisioningRequest.objects.select_for_update(of=("self",)).filter(
@@ -177,6 +180,7 @@ def _commit_closure(application, outcome, reason, actor_ref, actor_type):
             "recovered_after_stop",
         ):
             ensure_revocations(request, actor_ref)
+    close_case(application)  # under the same lock: no reset link survives the closure
     PendingAction.objects.filter(
         kind=core.HANDOFF, subject_id=application.public_ref, status=Status.HELD
     ).update(
@@ -491,6 +495,21 @@ class RevokeAccess(_Action):
                 self,
                 status=Status.QUEUED,
                 error="set_pending",
+                refund_attempt=True,
+                due_in=timedelta(
+                    seconds=settings.CATALYST_SETUP_SET_TIMEOUT_SECONDS + 1
+                ),
+            )
+            return
+        from .member_reset import change_in_flight
+
+        if change_in_flight(claim, request):
+            # the member's own password change may be on the wire: rotate after it, never under it
+            ledger.finish(
+                claim,
+                self,
+                status=Status.QUEUED,
+                error="member_reset_setting",
                 refund_attempt=True,
                 due_in=timedelta(
                     seconds=settings.CATALYST_SETUP_SET_TIMEOUT_SECONDS + 1

@@ -28,19 +28,27 @@ def test_bgl24_the_public_pages_state_the_terms_of_joining_the_next_email_and_th
     client = Client()
     form = client.get(FORM).content.decode()
     assert (
-        "Applying is free. Requests are reviewed. Accepted members sign a mutual NDA and a User Agreement, receive a "
+        "Applying is free. Requests are reviewed. Accepted members sign a Mutual NDA and a User Agreement, receive a "
         "company mailbox, and use it to register for the Claude certification exams (Associate, Developer and "
-        "Architect). Exam fees are paid by the member. Joining creates no employment relationship and guarantees no work, no certification and "
-        "no partner-program standing."
+        "Architect). Exam fees are paid by the member to Pearson, which can’t take payment from some countries: "
+        '<a href="https://learn.intentsolutions.io/start#register">check yours before you apply</a>. '
+        "Joining creates no employment relationship and guarantees no work, no certification and no partner-program "
+        "standing."
     ) in form
     assert (
         "free to join" not in form and 'name="form_token"' in form
     )  # the fields and the data notice stay
     received = client.get(RECEIVED).content.decode()
     assert (
-        "Your receipt email arrives within a few minutes from agreements@intentsolutions.io. If your request "
-        "advances, the next email is the NDA. Questions: reply to the receipt."
+        "Now check your inbox. An email from agreements@intentsolutions.io usually arrives within a few minutes. Open "
+        "its link within 24 hours, check your answers and choose Confirm. We review your request after that."
     ) in received
+    # The mail that comes is the link to confirm the address, not a receipt.
+    assert "receipt" not in received.lower()
+    assert (
+        "<strong>Sign the User Agreement</strong>" in form
+        and "You sign for yourself, not for a company." in form
+    )
     signed = client.get(reverse("signing_return")).content.decode()
     assert (
         "Thanks, your signature is recorded." in signed

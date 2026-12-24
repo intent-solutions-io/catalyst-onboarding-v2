@@ -464,6 +464,9 @@ CATALYST_ACTION_HANDLERS = {
     # P5 5B.3 (023 sections 6 and 11.6)
     "provision_revoke": "provisioning.closure.RevokeAccess",
     "provision_withdraw_send": "provisioning.closure.SendWithdrawalLink",
+    # dy7.11.3 (023 section 18): a member's own reset of a lost mailbox password.
+    "member_reset_send": "provisioning.member_reset.SendReset",
+    "member_reset_set": "provisioning.member_reset.SetPassword",
     "clear_sessions": "accounts.staff_access.ClearSessions",  # 6B.9: expired staff sessions, hourly
     # bgl.9 (034 rows 30, 36): the automated countersignature and release; each does nothing unless its mode is on.
     "countersign_sweep": "agreements.countersign.CountersignSweep",

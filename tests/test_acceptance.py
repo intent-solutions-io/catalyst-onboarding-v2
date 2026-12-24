@@ -585,6 +585,11 @@ DATABASE_CONSTRAINTS = {
     "community_revision_positive",
     "community_has_reviewer",
     "community_revoked_no_grants",  # 9kg.81
+    "member_reset_one_pending",
+    "member_reset_one_live",
+    "member_reset_token_unique",
+    "member_reset_state_valid",
+    "member_reset_sealed_only_chosen",  # dy7.11.3
 }
 
 

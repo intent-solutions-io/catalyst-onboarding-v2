@@ -230,6 +230,8 @@ PROVISIONING_ROUTINE_ITEMS = (
     "provisioning_checklist",
     "provisioning_name_needs_review",
     "provisioning_blocked",
+    # dy7.11.3: a stranger can open one by typing a member's address, so it alerts only once it has waited.
+    "member_reset_needs_staff",
 )
 
 

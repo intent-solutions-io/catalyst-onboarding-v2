@@ -80,6 +80,9 @@ INTERNAL_ONLY = frozenset(
         # bbl.12: a row held after the history-wait limit has Bob as its owner; the item makes the stall visible on the
         # staff screen and the digest until the row moves, and is not a reason to hold the case (`blocking_items`).
         HELD_WAIT_REASON,
+        # dy7.11.3: a stranger can cause it by typing a member's address, so it holds nothing of the member, and an open
+        # one never stops the next reset.
+        "member_reset_needs_staff",
     }
 )
 
