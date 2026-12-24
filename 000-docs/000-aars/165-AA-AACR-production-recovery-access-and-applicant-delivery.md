@@ -1,27 +1,27 @@
 # Production recovery, administrative access and applicant delivery
 
-December 23, 2026 UTC • catalyst-v2-9kg.78.9 • [prior evidence](164-AA-AACR-permanent-journeys-and-reply-automation-readiness.md)
+December 24, 2026 UTC • catalyst-v2-9kg.78.9, catalyst-v2-bbl.25.14 • [prior evidence](164-AA-AACR-permanent-journeys-and-reply-automation-readiness.md)
 
 ## Owner report
 
-**13 of the 25 applicants who waited on us advanced. Five still wait on us, and each of them needs one more small release.** The
-corrections are merged and have run in production since 23:14 UTC on December 23. Names, case numbers and correspondence are in a
-private companion that the owner has.
+**14 of the 25 applicants who waited on us advanced. Five still wait on us. The change that frees them is in this revision and needs one
+release.** The earlier corrections have run in production since 23:14 UTC on December 23. Names, case numbers and correspondence are
+in a private companion that the owner has.
 
-| Measure | Result, read-only check at 23:55 UTC |
+| Measure | Result, read-only check at 00:34 UTC on December 24 |
 |---|---:|
 | Applicants waiting on Intent Solutions before this work | 25 |
 | Applicants waiting on Intent Solutions after it | 6: five of the 25, and one more person |
-| Applicants actually advanced | 13 of the 25 |
-| Existing approvals executed | 2 of 3. The third waits for the applicant's own confirmation |
-| NDAs issued | 10 |
+| Applicants actually advanced | 14 of the 25 |
+| Existing approvals executed | 3 of 3 |
+| NDAs issued | 11 |
 | User Agreements issued | 4, one of them to a person outside the 25 |
 | Agreements completed | 4 NDAs, one of them by a person outside the 25, and 1 User Agreement |
 | Mailboxes provisioned | 2 |
 | Credential links redeemed | 0. Two were sent |
 | Applicants activated | 0 |
 | Learning access independently verified | 0 |
-| Applicants legitimately waiting on their own action | 36 |
+| Applicants legitimately waiting on their own action | 37 |
 | People who need a reserved owner decision | 4: one applicant and three active members. Two more wait only for his yes to a short note |
 
 "Before" is 16:28 UTC, when the owner's directive arrived. An answer, a question or a confirmation request is not counted as an
@@ -29,18 +29,18 @@ advance. This is where the 25 are now:
 
 | Where they are | People |
 |---|---:|
-| Admitted, NDA sent, waits for their signature | 9 |
+| Admitted, NDA sent, waits for their signature | 10 |
 | NDA complete, User Agreement sent | 2 |
 | Both agreements complete, company mailbox created, sign-in link sent | 2 |
 | Got one follow-up question | 3 |
 | All questions answered, the agreement waits for their signature | 2 |
-| Both of their mailboxes were asked for one confirmation | 2 |
+| Both of their mailboxes were asked for one confirmation | 1 |
 | Still on us: all questions answered, but the pause has to stay until the next release | 4 |
-| Still on us: two forms from one person, until the next release | 1 |
+| Still on us: two forms from one person, until the next release. We asked them one question meanwhile | 1 |
 
-Eight more open records are counted in neither group. Six carry an older pause or staff review, and one is an existing member's second
-application. The last is a new applicant who arrived during the final check: the system verified and assessed them within two minutes,
-without any help.
+Seven more open records are counted in neither group. Six carry an older pause or staff review, and one is an existing member's second
+application. One new applicant arrived during this work: the system verified and assessed them within two minutes and asked them two
+questions, without any help.
 
 **How the owner's decisions are entered.** The owner does not sign in. His typed approval is his decision, and an agent enters it. The
 rule and its limits are in 011 §4.6. The entries came from a staff account of the agent's own with three roles. Every entry that takes a
@@ -51,21 +51,22 @@ gate for people was not changed.
 **Why five of the 25 still wait on us.** Four people have a pause that staff set on December 11, while their questions were open. Every question is
 answered now. But a pause does not stop the clock that closes a quiet case, and theirs has run out. Lifting the pause today would close
 all four about an hour later, for a silence that we caused. So the pause stays on until that is corrected. They can still sign. The fifth
-person sent the form twice, and the duplicate check cannot yet be told that both forms are one case. Both corrections are written. They
-need review, a merge and a release.
+person sent the form twice, and the duplicate check cannot yet be told that both forms are one case. Both corrections are in this
+revision and take effect with the next release.
 
 **The sixth person** is not one of the 25. We had asked them something that they had already answered. I found it shortly before their case
 would have closed, and paused the case. That is the one entry that was not on the owner's list. It rests on his directive of the same day
 not to close people for our delays. A short correcting note waits for his yes.
 
 **The identity cases.** Both recoveries were started right after the release. The mail server accepted one confirmation request to each
-of the two mailboxes of each person. The requests stay open until January 6. Once both mailboxes confirm, the held replies count and nothing is
-asked again. One of the two already has the owner's admission, which will then be entered. The other needs his decision first. No
-reminder or closing note goes to either while a held reply is open.
+of the two mailboxes of each person. One of them confirmed from both within about an hour. The held replies then counted, nothing was asked
+again, the owner's admission was entered and the NDA left 13 minutes after the second confirmation. The requests to the other person
+stay open until January 6, and that admission needs the owner's decision first. No
+reminder or closing note goes to the second while a held reply is open.
 
 **The six satisfactory answers.** All six are recorded, all six people are admitted and their NDAs are sent.
 
-**The three earlier approvals.** Two are entered and their NDAs are sent. The third is one of the identity cases.
+**The three earlier approvals.** All three are entered and their NDAs are sent. The third was one of the identity cases.
 
 **Password manager.** The agents' service identity signs in and has been given nothing to read. What it may read is fixed when it
 is created, and a personal, private or default shared vault can never be given to one. What is missing is one dedicated vault and a
@@ -88,12 +89,13 @@ migrations are applied and the same six health warnings are known. The next rele
 closing clock kept running. Reminders are due from December 25. That correction is live. The second is the clock that ignores a pause, found
 before the first pause was lifted. I then compared all 23 past closings with the corrected rule, and two had come a few days earlier than it
 allows. In one of them nothing was open between us. In the other the person had only just received our answer to a question. They can still
-sign, which reopens the case, and a short note to them also waits for the owner's yes.
+sign, which reopens the case, and a short note to them also waits for the owner's yes. This correction is in this revision.
 
 **Mistakes of mine.** My first version of the reminder correction could have left a mailbox release waiting without end, and three later
 versions had a fault each. Independent reviews found all four before publication, and each is corrected and tested. Two of my entries were
 refused by the system before anything was sent, and I corrected them. I also asked the owner several times for a sign-in that he had
-already declined.
+already declined. The first version of the confirmation for two forms could not have worked in the one case it was written for. The
+review found that before publication.
 
 ### Rules that hold applicants back
 
@@ -121,11 +123,13 @@ receipt, and four rows of the blueprint that still said admissions, countersigni
 Filed under `catalyst-v2-bbl.25`, because each needs its own tests: thirteen gaps, and one task that holds twelve smaller ones.
 Among them are internal alerts that stop an applicant, a person's clearance that the duplicate check ignores, and a company
 signature that is never tried again after half an hour. Two came from live cases during this work: a person who writes back after a closing
-note gets no new signing link and waits for someone to read the message, and a pause does not stop the clock of the closing note.
+note gets no new signing link and waits for someone to read the message, and a pause does not stop the clock of the closing note. The
+second of these two is corrected in this revision. One more was found while that was built: a second form sent before the address was
+verified has no way to be settled either. No open case is in that state.
 
 Changed by the owner on December 23: his typed approval replaces his sign-in for a reserved step (011 §4.6, 039 §§9 and 10.1). And the
 records rule may run until March 31, 2027 for people who started in this system (011, temporary V2-records mode). The second one takes
-effect only with a release.
+effect after a release, when the server's profile names the new date.
 
 Still in force by decision: each release needs a restore receipt or an exception (032 §4), and an unread message or open item stops the
 next step (011 §4.6). These need the owner if they are to change.
@@ -145,7 +149,7 @@ one case, and the records rule runs until March 31, 2027.
 
 | # | Decision still open | Recommendation | Exact action |
 |---|---|---|---|
-| 1 | One more small merge and release: the closing clock, two forms from one person, and the new end of the records rule | Approve when the checks are green. It frees the five people of the 25 who still wait on us | One line in the session: merge the change for these three points and release it once, accepting for that release that no real restore has been proved yet |
+| 1 | One release of this revision: the closing clock, two forms from one person, and the new end of the records rule | Approve. It frees the five people of the 25 who still wait on us | One line in the session: merge and release it once, accepting for that release that no real restore has been proved yet, and let the agent's staff account read the applications for the one session in which it confirms the two forms. After the release is verified, the end date on the server moves to March 31 |
 | 2 | Admission of the second identity case | Decide when both mailboxes have confirmed | Yes or no |
 | 3 | Two active members still wait for a personal answer that they were promised | Send both as drafted. The signed text already covers most of it | Yes to the two drafts in the session, or a question to counsel first |
 | 4 | A member who loses the mailbox password has no way back | The system sets a new one and a one-time page shows it once | Yes or no. It then needs a software change, a review and a release |
@@ -172,7 +176,9 @@ one case, and the records rule runs until March 31, 2027.
 | The journal check accepted an empty off-host copy in a live environment | A copy that was never made could look like one | A live restore refuses it unless the operator accepts the loss by name. Such a restore can be reviewed, and its hold cannot be lifted. The refusal says so and names the way out |
 | Database errors on restored rows could print a row | Personal data in a terminal or log | Only the error class and code are shown |
 | The full restore drill sent its first form before the proxy listened | One of its runs failed four checks that said nothing about the change | It waits until the form answers |
-| A pause, or a reply that waits for a person, stops the closing note but not its ten quiet days. Found on December 23, before the first pause was lifted | Lifting a long pause would have closed the person about an hour later | Written, not merged (`catalyst-v2-bbl.25.14`). The ten days then count from the end of our own hold. Until it is live, a pause with an overdue closing note stays on |
+| A pause, or a reply that waits for a person, stopped the closing note but not its ten quiet days. Found on December 23, before the first pause was lifted | Lifting a long pause would have closed the person about an hour later | In this revision (`catalyst-v2-bbl.25.14`). The ten days count from the end of our own hold: a lifted pause, a resolved item that reserved the case, a settled reply or a confirmed second form. The end of a restore hold does not start them again. Until the release, a pause with an overdue closing note stays on |
+| The duplicate check takes a second form from the same person as a sign of an earlier journey, and nobody could tell it otherwise | The person could get no NDA, no question and no reminder, for good | In this revision. Someone who may read both forms compares them and confirms with a reason that they are one case. The record names exactly those forms. It is refused if anything points to another person or an earlier journey, and a later form holds the case again. The case's own agreement or mailbox does not refuse it. The steps that only this hold had stopped run again once every form is covered. If the item was already acknowledged, the form has to be sent once more first. An agreement that was refused earlier, even for a reason of our own, still counts as an earlier journey (`catalyst-v2-bbl.25.15`). No open case is in either state |
+| A limit in the code ended the records rule on January 15 | From then on nobody who started in this system could have got a question, an agreement or a mailbox, until the outside records are connected | In this revision the last possible day is March 31, 2027, as the owner decided. The server keeps January 15 until the release is verified. Then its profile changes, in that order: the image that runs now does not start with a later date |
 
 The restore command itself changed after each review. It removes its target on every way out, checks the removal and says so if
 anything is left. Its names cannot match a container of the serving project. The erasure keys are removed first, every wait on
@@ -185,14 +191,29 @@ system. They were found by hand and are in the counts above. The correction of t
 
 ## Verification
 
+**This revision** (`catalyst-v2-bbl.25.14`)
+
+| Check | Result |
+|---|---|
+| Final code: the confirmation of two forms, and the register | 55 passed |
+| Before the last correction: staff pages, the checks that ask about a second form, injection markers, personal-data scan, register, test selection | 295 passed. That correction removed two grounds for refusing the confirmation, and its tests are in the row above |
+| Before the last two corrections: closing note, reminders, records rule, staff pages, the first question and NDA | 345 passed, 2 failed. Both failures came from one test that compared an outdated request. It is corrected and passes in the row above |
+| First version: seven modules | 304 passed |
+| First version: fourteen more modules | Stopped at three quarters after 36 minutes, because the code had changed. No failure until then. The hosted run covers them |
+| Earlier runs of the corrections | The first stopped at one failure: a correction ignored a refusal that was recorded without a reason. The second had six failures, all in tests: two new helpers stood under the decorator of another one, and a test account lacked the right to read the forms. All corrected |
+| Production data, read-only | The one waiting case has the shape the code expects: one second form, one item, no sign of another person or an earlier journey |
+| Hosted checks of the exact head | Recorded on the pull request |
+
+**The change of #371 and its release**
+
 | Check | Result |
 |---|---|
 | Hosted run of the merged head, `f0e6667` | Every one of 6007 tests ran exactly once in four groups, all 403 acceptance groups passed, eleven checks green |
-| Merge | #371 as `c32bea1`, the reviewed tree unchanged. Its own runs on main and the image attestation passed |
+| Merge | #371 as `c32bea1`, the reviewed tree unchanged. Its own runs on main and the image attestation passed. #372, documents only, as `169a21e` |
 | Release `20261223T230800Z-c32bea1-r1` | Complete. Fresh backup first, three migrations, every process on the new image, receipt written on the host |
 | After the release | The same six known health warnings. The request page names the Associate, Developer and Architect exams. No held signing link was due to leave late, before or after |
-| Ten NDAs | For each: the admission, the issue at the signing provider and the acceptance by the mail server were read back |
-| Messages to applicants | Four replies, three questions and four confirmation requests were accepted by the mail server. The four replies are also in the Sent folder |
+| Eleven NDAs | For each: the admission, the issue at the signing provider and the acceptance by the mail server were read back |
+| Messages to applicants | Five replies, three questions and four confirmation requests were accepted by the mail server. The five replies are also in the Sent folder |
 | Final code: restore drill, staging definition | 75 of 75 checks |
 | Final code: deployment drill | 60 of 60 checks |
 | Final code: reminder, repeated link and closing note, register, test selection | 87 passed |
@@ -222,7 +243,6 @@ system. They were found by hand and are in the counts above. The correction of t
 | One more mailbox-release test and one erasure test on my first version | Both failed, as they should |
 | Finished erasure on the old readback, in a separate copy | The new test fails there, on exactly the finished erasure |
 | Deployment and restore drills, `af81a41` in a clean clone with the corrected scripts | 60 of 60 and 75 of 75 checks |
-| Hosted checks and independent reviews of the exact head | Recorded on the pull request |
 
 All checks used isolated PostgreSQL and fake mail, signing, mailbox and model providers. Production reads were read-only.
 
@@ -233,7 +253,7 @@ person whom the restored set no longer knows keeps the hold until a person looks
 link was held for a protective reason that still stands when the reminder is due, the reminder is held too, and only the case
 report lists it (`catalyst-v2-dy7.11.7`).
 
-**Reviews.** Six rounds, and in each a second reader tried to refute the findings: five agents, then eight, six, seven, six and
+**Reviews of #371.** Six rounds, and in each a second reader tried to refute the findings: five agents, then eight, six, seven, six and
 four. The first round confirmed seven serious findings, the second none that blocks, and the third one that did, in a
 correction from the second. The fourth found no serious fault in the code. It found four in the drafts of this report and of the
 register: a receipt that does not exist, mail that a deployment releases, two tests under a wrong name, and an approval whose scope was
@@ -241,31 +261,56 @@ not stated. One passage did not belong in a public file. The fifth read the whol
 follow a late link within days, that two links held by the running version could leave together, and that three actions asked of
 the owner in this report were incomplete. The sixth read those corrections and found one serious fault in them: a held first link
 and its waiting copy could stop each other. It also found two wrong counts in this report. All of that is
-corrected. The check of the final head is recorded on the pull request. A seventh reader checked the plan for entering the owner's decisions and
-asked for limits, which were all adopted. All reviewers were agents that did not write the code. No review by a person or by another company's model was made.
+corrected. A check of the final head followed. Another reader checked the plan for entering the owner's decisions and asked for limits,
+which were all adopted.
+
+**Reviews of this revision.** Two rounds, again with a second reader for every finding. The first read the first version from three
+sides. It found the fault that made the confirmation of two forms impossible, and nine smaller points. Seven are corrected, and two are
+stated above as limits. The second read the corrected version from two sides and found nothing that blocks. Five points were confirmed:
+
+- A broken test helper, which the tests had found at the same time.
+- A held step that could use up its attempts and end without running.
+- A second form sent after the case's own agreement, which nobody could have confirmed.
+- One more role for the agent's staff account, which this report did not name. It is in decision 1 now.
+- An earlier refusal of an agreement that still blocks the confirmation. This one is stated above as a limit.
+
+One point was refuted. One more agent then read the last corrections and found nothing to correct.
+
+All reviewers were agents that did not write the code. No review by a person or by another company's model was made.
 
 ## Release and undo
 
-The change is live since the release of December 23. Signing reminders leave when they are due, links that were held leave by
-themselves, and mailbox releases that wait try again. The previous image stays on the host, but it is no longer a safe way back: it
-does not know the address confirmations that are open now. A fault is corrected forward. A restore of the backup taken before the
-release would lose what was entered after it.
+**Live.** The change of #371 runs in production since December 23. Signing reminders leave when they are due, links that were held leave
+by themselves, and mailbox releases that wait try again. The image before it is no longer a safe way back, because it does not know the
+address confirmations that are open now. A fault is corrected forward. A restore of the backup taken before that release would lose what
+was entered after it.
 
-The next release still needs an exception. After one verified off-host journal cycle and
-one real restore, a run every 28 days that passes and has the owner's go keeps the gate satisfied without one.
+**This revision.** It is not released, and merging it sends nothing. The release needs an exception, because no real restore has been
+made. The order is:
+
+1. Release the image while the server still names January 15, and check it.
+2. Change the end date to March 31 in the server's profile, start the web and worker processes again and read the new day back in both.
+3. Enter the confirmation of the two forms and lift the four pauses. Check that every closing note moved ten business days away.
+
+The image that runs now is a way back while the server names January 15. After step 2 the earlier profile goes back first, because that
+image does not start with a later date. It would hold the confirmed case again. It also uses the old clock, so a pause whose closing note
+the new image has not looked at yet has to be set again before the undo.
+
+After one verified off-host journal cycle and one real restore, a run every 28 days that passes and has the owner's go keeps the
+release gate satisfied without an exception.
 
 ## Engineering efficiency and accountability
 
-Window 16:28 to 20:12 UTC, and from 21:06 UTC until the entries were done, from session records and local logs.
+Window 16:28 to 20:12 UTC, and from 21:06 UTC until this revision was published, from session records and local logs.
 
 | Measure | Observed |
 |---|---|
 | Parallel work | Up to four test lanes or drills at once, beside two background builders and eight groups of reviewers |
 | Longest local lane | 33 min 22 s, longer than a hosted run at about 22 min. It repeated modules that the hosted run covers |
-| Void or repeated work | One lane lost to a time limit. One staging drill void because it sent a form before the proxy listened. One drill repeated because template directories in the local checkout were not readable by the image. The restore drills ran again after each round of corrections that touched them. On the final code the first deployment drill and the first staging restore drill were void and ran again: one got a script without its execute permission, the other shared ports with it. Two hosted runs of about 21 minutes each were repeated for faults in tests, none in the product. I had picked the test modules around the backup by hand and missed one, although the test selector answers with the whole suite for that file. And one of my tests had a name that differs per machine, which no run on a single machine shows |
+| Void or repeated work | One lane lost to a time limit. One staging drill void because it sent a form before the proxy listened. One drill repeated because template directories in the local checkout were not readable by the image. The restore drills ran again after each round of corrections that touched them. On the final code the first deployment drill and the first staging restore drill were void and ran again: one got a script without its execute permission, the other shared ports with it. Two hosted runs of about 21 minutes each were repeated for faults in tests, none in the product. I had picked the test modules around the backup by hand and missed one, although the test selector answers with the whole suite for that file. And one of my tests had a name that differs per machine, which no run on a single machine shows. For this revision a lane of fourteen modules was stopped at three quarters, because reviews had changed the code meanwhile |
 | Slow machine | Other work on the shared machine kept its load between 10 and 50 on 8 cores. A lane took two to three times as long as on a quiet one |
-| Wrong first answers | An early message overstated which reminders were at risk. The independent rule check overturned four draft recommendations. Five of my own corrections needed another one |
-| From approval to effect | The owner's sign-off came at 22:54 UTC. The release was complete 20 minutes later and all ten NDAs were out within the 11 minutes after that |
+| Wrong first answers | An early message overstated which reminders were at risk. The independent rule check overturned four draft recommendations. Seven of my own corrections needed another one |
+| From approval to effect | The owner's sign-off came at 22:54 UTC. The release was complete 20 minutes later and the first ten NDAs were out within the 11 minutes after that. The eleventh left 13 minutes after the applicant's second confirmation |
 | Time lost to a wrong assumption | The approved entries waited for a sign-in by the owner. He does not sign in, and I should have asked for another way at his first refusal |
 | Billed cost and agent compute | Not measured |
 
@@ -275,16 +320,16 @@ stopped there, so nobody saw that the link could not leave.
 
 ## PR handoff
 
-Business acceptance: 13 of the 25 applicants who waited on us advanced. Five of the 25 wait for the next small release.
+Business acceptance: 14 of the 25 applicants who waited on us advanced. This change frees the five of the 25 who still wait on us, once it is released.
 
-Verification: The lanes, drills and reviews listed here, and the hosted checks of the exact head, recorded on the PR.
+Verification: The lanes and reviews listed here under this revision, and the hosted checks of the exact head, recorded on the PR.
 
 Migration: None.
 
-Privacy: Synthetic test data only. Counts from production, no applicant reference, private path or host. By policy a restore run handles real data on the production host only, and it removes that data.
+Privacy: Synthetic test data only. Counts from production, no applicant reference, private path or host. Only a person who may read both forms can confirm that they are one case. The record names the forms and never repeats their content.
 
-Release prerequisites: Met for `c32bea1` on December 23 with a single-use exception, which is used up. The next release needs guarded integration, an attested image, a rehearsal of that revision and a restore receipt or a new exception.
+Release prerequisites: Guarded integration, an attested image, a rehearsal of this revision, and a restore receipt or a new single-use exception, because the one for `c32bea1` is used up. The end date on the server changes only after the release is verified.
 
-Rollback and external effects: This documentation update sends nothing. The release and the entries sent mail to applicants, and nothing recalls it. The previous image is no longer a safe way back.
+Rollback and external effects: Merging sends nothing. After a release a closing note can only leave later than before. The image that runs now is a way back while the server names January 15. After that the earlier profile goes back first. Nothing recalls mail that was sent.
 
 Later receipts, including the merge commit, the release and any applicant's progress, are recorded on the PR and in the shared Bead.

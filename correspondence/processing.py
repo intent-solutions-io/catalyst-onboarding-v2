@@ -31,16 +31,30 @@ from datetime import timedelta
 from typing import Protocol
 
 from django.conf import settings
+from django.core.exceptions import PermissionDenied
 from django.db import IntegrityError, transaction
-from django.db.models import Q
-from django.db.models.functions import Now
+from django.db.models import F, Q
+from django.db.models.functions import Least, Lower, Now
 from django.utils.module_loading import import_string
 
-from applications.models import TERMINAL_STAGES, Application, ApplicationEvent
+from applications.identity import email_key
+from applications.models import (
+    TERMINAL_STAGES,
+    Application,
+    ApplicationEvent,
+    MemberAgreementOnFile,
+)
 from config import authority
+from firstgen.models import ImportedCase
 from workflow import journal, ledger, provider_retry
 from workflow.keeper import LeaseKeeper
 from workflow.models import AutomationPause, PendingAction
+from workflow.onboarding_guard import (
+    PRIOR_PARTICIPATION,
+    REPEAT_CONFIRMED,
+    earlier_journey,
+    unreconciled_repeat,
+)
 
 from . import association
 from .inbound import (
@@ -51,6 +65,8 @@ from .inbound import (
     refresh_question_status,
 )
 from .models import (
+    AddressChange,
+    AddressRetention,
     AgentReply,
     InboundMessage,
     OutboundMessage,
@@ -62,6 +78,7 @@ from .models import (
 from .questions import answers_settled
 from .common import Refused, actor_ref, require
 from .messages import verified_address
+from .scheduling import reschedule_on_resume
 from .staff_items import (
     NOTE_LIMIT,
     OWNER_ACTION_REASON,
@@ -139,7 +156,12 @@ RESOLUTIONS = {
     },
     # 039 slice G: an address change denied, contradictory or not confirmed in time; a person decides (Tier 3).
     "identity_conflict": {"acknowledge": "resolve_identity_exception"},
-    "repeat_after_verification": {"acknowledge": "resolve_identity_exception"},
+    # A person may say both submissions are this same case (`_confirm_same_case`); acknowledging says nothing, and
+    # the case stays held as prior participation.
+    "repeat_after_verification": {
+        "acknowledge": "resolve_identity_exception",
+        "same_case_repeat_confirmed": "resolve_identity_exception",
+    },
     "repeat_after_decline": {
         "acknowledge": "resolve_identity_exception"
     },  # P3 3B.4, J-02 (P3-D-16)
@@ -250,6 +272,7 @@ RESOLUTION_LABELS = {
     "acknowledge": "Acknowledge as seen",
     "owner_action_recorded": "Record that the owner's action is done",
     "same_message": "Settle as a second delivery of the same email",
+    "same_case_repeat_confirmed": "Confirm both submissions are this same case",
 }
 
 
@@ -1722,6 +1745,130 @@ def earlier_copy(message):
     return None
 
 
+def _not_the_same_case(application) -> str:
+    """Why this case cannot be said to be one person's one journey, or "". Anything that suggests a different
+    person or an earlier journey refuses. The case's own agreement or mailbox suggests neither. The other
+    duplicate-onboarding checks still run at every dispatch."""
+    aliases = {application.email_key} | {
+        email_key(address)
+        for address in AddressRetention.objects.filter(
+            application=application, state="confirmed"
+        ).values_list("other_address", flat=True)
+    }
+    if (
+        Application.objects.exclude(pk=application.pk)
+        .filter(email_key__in=aliases)
+        .exists()
+    ):
+        return "repeat_other_application"
+    if (
+        AddressChange.unsettled().filter(application=application).exists()
+        or AddressRetention.objects.filter(application=application)
+        .exclude(state="confirmed")
+        .exists()
+        or AddressChange.objects.exclude(application=application)
+        .annotate(normalized=Lower("new_address"))
+        .filter(normalized__in=aliases)
+        .exists()
+        or AddressRetention.objects.exclude(application=application)
+        .annotate(normalized=Lower("other_address"))
+        .filter(normalized__in=aliases)
+        .exists()
+    ):
+        return "repeat_address_unsettled"
+    if MemberAgreementOnFile.objects.filter(email_key__in=aliases).exists():
+        return "repeat_agreement_on_file"
+    if (
+        application.first_generation_records.exists()
+        or ImportedCase.objects.filter(application=application).exists()
+    ):
+        return "repeat_first_generation_record"
+    if (
+        earlier_journey(application)
+        or application.events.filter(
+            kind="needs_staff_attention", data__reason="repeat_after_decline"
+        ).exists()
+    ):
+        return "repeat_earlier_journey"
+    return ""
+
+
+def repeats_covered(item) -> tuple[list[int], list]:
+    """The repeat submissions this item is about, as event keys and versions: every one recorded before its attention
+    event, including any sent before the address was verified. The item page lists them, so a person confirms what they
+    were shown. A later repeat is not covered and holds the case again."""
+    application = item.application
+    attention = (
+        application.events.filter(
+            pk=int(item.dedupe_key.removeprefix("event:")),
+            kind="needs_staff_attention",
+            data__reason="repeat_after_verification",
+        ).first()
+        if application is not None and re.fullmatch(r"event:[0-9]+", item.dedupe_key)
+        else None
+    )
+    if attention is None:
+        return [], []
+    repeats = list(
+        application.events.filter(kind="repeat_submission", pk__lt=attention.pk)
+        .order_by("pk")
+        .values_list("pk", "data")
+    )
+    return [pk for pk, _ in repeats], list(
+        application.versions.filter(
+            version_number__in=[data["version_number"] for _, data in repeats]
+        ).order_by("version_number")
+    )
+
+
+def can_compare_submissions(user) -> bool:
+    """A same-case confirmation is a comparison of the submitted answers, so it needs the right to read them."""
+    from accounts.principals import human_permission
+
+    return human_permission(user, "applications.view_submissionversion")
+
+
+def _confirm_same_case(item, actor) -> dict:
+    """Record which repeats a person says are this same case, and let the steps this hold stopped run again. The caller
+    holds the application lock, which a submission also takes."""
+    events, versions = repeats_covered(item)
+    if not events:
+        raise Refused("repeat_not_identified")
+    if reason := _not_the_same_case(item.application):
+        raise Refused(reason)
+    confirmed = {
+        "events": events,
+        "versions": [str(version.public_id) for version in versions],
+    }
+    event(
+        item.application,
+        REPEAT_CONFIRMED,
+        {"item": str(item.public_id), **confirmed},
+        actor_type=ApplicationEvent.ActorType.STAFF,
+        actor_ref=actor,
+    )
+    if unreconciled_repeat(item.application):
+        return confirmed  # a form this item does not cover still holds the case
+    # Every step is checked again when it runs, and keeps an attempt for it: a hold can count as one. A reminder or
+    # closing note keeps the grace a lifted pause gives it.
+    PendingAction.objects.filter(
+        subject_type="application",
+        subject_id=item.application.public_ref,
+        status=Status.HELD,
+        last_error=PRIOR_PARTICIPATION,
+    ).update(
+        status=Status.QUEUED,
+        attempts=Least(F("attempts"), F("max_attempts") - 1),
+        last_error="",
+        due_at=Now(),
+        updated_at=Now(),
+        source_waits=0,
+        source_wait_since=None,
+    )
+    reschedule_on_resume(item.application)
+    return confirmed
+
+
 def resolve_exception(
     item_id: int,
     code: str,
@@ -1740,6 +1887,8 @@ def resolve_exception(
     if permission is None:
         raise Refused("resolution_not_allowed_for_this_reason")
     require(user, permission)
+    if code == "same_case_repeat_confirmed" and not can_compare_submissions(user):
+        raise PermissionDenied("view_submissionversion")
     actor = actor_ref(user)
     with transaction.atomic():
         lock_app = item.application_id or target_application_id
@@ -1764,6 +1913,11 @@ def resolve_exception(
             if len(clean_note(note)) < HARD_BOUNCE_REASON_MIN:
                 raise Refused("reason_needed")
             note = clean_note(note)
+        elif code == "same_case_repeat_confirmed":
+            if len(clean_note(note)) < HARD_BOUNCE_REASON_MIN:
+                raise Refused("reason_needed")
+            note = clean_note(note)
+            effects.update(_confirm_same_case(item, actor))
         elif code == "same_message":
             # The subject and an unused alternative part are not stored, so the note says how the originals compared.
             if len(clean_note(note)) < HARD_BOUNCE_REASON_MIN:

@@ -1903,7 +1903,8 @@ def intake_problems(settings, environ: Mapping[str, str]) -> list[str]:
 # outside date; it is never read from the environment and never extends itself. Past the last day the guard is back on
 # seven sources without any change: a configured but lapsed mode is not a start-up refusal (health reports it).
 HISTORY_MODES = ("seven_sources", "v2_records")
-V2_RECORDS_LATEST = date(2027, 1, 15)
+# The owner set January 15, 2027 first and moved it once (owner-2026-12-23-v2-records-until-march-31).
+V2_RECORDS_LATEST = date(2027, 3, 31)
 HISTORY_MODE_FIXED = (
     "CATALYST_ONBOARDING_HISTORY_MODE",
     "CATALYST_ONBOARDING_HISTORY_MODE_UNTIL",

@@ -559,6 +559,9 @@ operator record. This amends the rule that a reserved step needs a signed-in per
   is the operator's reading, and it was reported to him. The record is narrower than his words. It allows one separate staff
   account that is named as the agent's, with three roles: correspondence decision-maker, assessment operator and qualification
   decision-maker. The owner's own account is not used.
+- To confirm that two forms are one case, the account also needs the read-only role, because a person has to be able to read both
+  forms. That role opens every application, not one. It was added to this record on December 24, 2026. The account gets it for one
+  session at a time, and only after the owner has said yes to it.
 - For this account it amends the decision that the owner is the only staff member and works from two named devices (033, Q8). How
   the account connects is in the restricted operations record. The connection is open only during a session. The devices and the
   gate for people stay as they are.
@@ -566,11 +569,17 @@ operator record. This amends the rule that a reserved step needs a signed-in per
   owner. Every entry that takes a note or a reason says so. The restricted record lists the others with their session.
 - The account never declines, links a message to a person, settles an identity or address question, clears a mailbox hold,
   decides about an agreement or sends an applicant a message of its own wording that the owner has not approved. Those keep their
-  own proof or authority. One relevant follow-up question where the owner asked for one stays within 039 §3, class 1. Its text is
+  own proof or authority. The one exception is the confirmation that two forms are one case, where the owner has decided exactly
+  that for the case. One relevant follow-up question where the owner asked for one stays within 039 §3, class 1. Its text is
   reported to him.
 - The account has its own password and second factor. After each session its roles are revoked, and the password, second factor and
   sessions are removed. A later session enters only what the owner has already approved in writing and nobody has entered yet, or
   what he newly approves.
+
+**Closing after a hold of ours (`catalyst-v2-bbl.25.14`).** The ten quiet days before a closing note start again when our own hold on
+the case ends: a pause is lifted, an item that reserves the case for a person is resolved, a waiting reply is settled, or a person
+confirms that a second form is the same case. This carries out the owner's directive of December 23, 2026 not to close people for
+company delays. The end of a restore hold does not start them again. Mail is collected before any closing then, and a reply cancels it.
 
 **Reading order (December 4, 2026).** PRD 002 §§4 and 7 owns business requirements and their
 implementation crosswalk. Document 003 owns architectural decisions. This register owns cross-domain
@@ -595,7 +604,7 @@ operate. Document 009 §§2.1–2.2 controls proof and future decision recording
 | Dec 4 · PRs #238–240, Beads fex, s76, bdr | **Verified** A01 engineering acceptance, then A02 acceptance and A03 documentation/guarded-merge authority. The latest owner instruction makes engineering reports repository-only under 009 §2.1. | Historic evidence and production limitations remain open. No deployment, activation, destructive effects or later remediation was authorized by A03. |
 | Dec 16–17 · `owner-2026-12-16-catalyst-release`, Beads 9kg.111, 9kg.112, bbl.14 | **Recorded in Beads, not independently verified in this review.** Conditional production go bound to the exact qualified revision through the release-approval mechanism; the Builder 8 model-purpose approval under an exact-diff condition; approval of the content of the link welcome wording. | The go is not a deployment. It lists mandatory prerequisites and is the `owner_approval_ref` of the rollout evidence. Builder 8 is recorded in the deploy window only if the terms differ by exactly the reviewed fields. The wording approval covers content; the exact version is still published as a draft and approved with `approve_template_version` (038 §9, gate b). |
 | Dec 18 · `owner-2026-12-18-catalyst-production-first`, 032 §4, PR #340 | **Recorded** owner decision: deploy and operate the reviewed release before independent recovery is proven. Recovery and custody verification, journal receiver commissioning, off-host journal shipping and the production restore drill are deferred to the 2027-01-15 milestone. The owner accepts the residual risk. One deployment may proceed without a restore-drill receipt. | Supersedes the recovery sequencing of the Dec 16 go and the journal-shipping and restore-drill criteria in §5. Authorizes no production action: the deploy needs its own go. The deferred items are not complete, the exception is single use and host-recorded, and every later release needs the drill receipt. |
-| Dec 18 · `owner-2026-12-18-catalyst-temporary-v2-history-mode`, Bead 9kg.111.1 | **Recorded** owner decision approving a temporary V2-records mode: V2-native applicants pass the onboarding guard on V2's own records; imported cases keep the seven-source requirement. It amends the Dec 6 duplicate-onboarding rule and the Dec 10 decision against interim deactivation within that scope. The owner accepts the residual risk of incomplete cross-generation coverage for V2-native applicants. | See "Owner decision on a temporary V2-records mode" below. Time-limited (outside expiry 2027-01-15), no automatic extension, seven-source policy the default. Authorizes no production action by itself. |
+| Dec 18 · `owner-2026-12-18-catalyst-temporary-v2-history-mode`, Bead 9kg.111.1 | **Recorded** owner decision approving a temporary V2-records mode: V2-native applicants pass the onboarding guard on V2's own records; imported cases keep the seven-source requirement. It amends the Dec 6 duplicate-onboarding rule and the Dec 10 decision against interim deactivation within that scope. The owner accepts the residual risk of incomplete cross-generation coverage for V2-native applicants. | See "Owner decision on a temporary V2-records mode" below. Time-limited (outside expiry 2027-01-15, moved once to 2027-03-31 by the owner on December 23, 2026), no automatic extension, seven-source policy the default. Authorizes no production action by itself. |
 | Dec 18 · `owner-2026-12-18-catalyst-remove-72h-history-wait`, Bead 9kg.111.1 | **Recorded** supplement: the 72-hour history-evidence wait no longer gates exception handling; waits are classified by cause (owned case condition, unavailable dependency, transient failure), and held eligible rows resume through the existing release sweep. | See the supplement under "Owner decision on a temporary V2-records mode" below. Applicant response, legal notice, agreement expiry and reminder periods unchanged. |
 
 **Evidence limits.** A dated entry can verify one permission and leave another missing. For the historical
@@ -1052,6 +1061,12 @@ Before any applicant-facing communication or automated onboarding action, reconc
 
 Enforce this rule when dispatching, including verification, welcome and credentials, issuing or distributing an agreement and creating or activating a mailbox. A genuinely new applicant can receive the verified initial credential delivery once for the same newly created mailbox. Previously satisfied obligations stay satisfied across providers, queue retries, identity changes, migrations, restoration and staff actions. Every remediation, migration, recovery and deployment test uses synthetic recipients. This directive is owner-approved for implementation. Operational verification of the serving revision and deployment authority are separate.
 
+**Supplement of December 23, 2026: two forms from one person (`catalyst-v2-bbl.24`).** The owner decided for one case that two forms
+count as one application. The system can now record such a decision. A person who may read the submissions confirms it on the case's
+staff item, with a reason. The record names exactly the forms it covers, so a later form holds the case again. It is refused when
+anything points to another person or an earlier journey, and nothing records it automatically. The case's own agreement or mailbox is
+no such sign. Steps that only this hold had stopped run again once every form is covered, and each one is checked again first.
+
 ### Evidence required to release one dispatch
 
 The existing estate reconciliation operator must bind a clearance to the internal case, normalized confirmed identities, specific effect, immutable input, current stage, action and relevant history. Use `workflow.onboarding_guard.obligation_scope` and `workflow.onboarding_receipts.digest`. A retry may use the same obligation only while its observations remain current. After restore, leave the independent evidence mount empty until the restore hold, journal, identity and provider reconciliation have been verified. Applicant forms, model output and queue payloads cannot publish observations.
@@ -1135,15 +1150,16 @@ their identity columns, so V2 cannot match an applicant against them. Only the e
 an end date and the decision reference), observable (`catalyst_health` reports it, the release readback records the effective mode, and a lapsed mode reads
 `seven_sources`),
 reversible (remove it and recreate web and worker; that is also the stop for every V2-native clearance, because the
-first guarded release runs with no receipt mount and so has nowhere to place the operator's immediate hold) and time-limited: the code refuses an end date after 2027-01-15, the
-mode lapses by itself at the end of its date, and nothing extends it. `catalyst_health` pages seven days before the end
+first guarded release runs with no receipt mount and so has nowhere to place the operator's immediate hold) and time-limited: the code refuses an end date after 2027-03-31 (until
+`catalyst-v2-bbl.25.14`: after 2027-01-15), the mode lapses by itself at the end of its date, and nothing extends it. `catalyst_health` pages seven days before the end
 and again if the mode has lapsed, so the reversion to the seven-source policy is never silent. Commissioning the sources
 (`141`) retires it earlier. It authorizes no production action: the deploy keeps its own owner go.
 
 **Decision `owner-2026-12-23-v2-records-until-march-31`.** On December 23, 2026 the owner decided to move the end date once, to
-March 31, 2027, for V2-native applicants. Imported cases keep the full check, and nothing extends the mode further. The decision
-takes effect with a release that carries the code change and sets the new date in the server's profile. Until then the bounds
-above hold as written, and the mode ends on January 15, 2027.
+March 31, 2027, for V2-native applicants. Imported cases keep the full check, and nothing extends the mode further. The code
+accepts the date since `catalyst-v2-bbl.25.14`. The decision takes effect once that code is released and the server's profile
+names the new date, in that order ([guarded rollout](../deploy/production/guarded-rollout.md), History mode). Until then the
+mode ends on January 15, 2027.
 
 **Supplement `owner-2026-12-18-catalyst-remove-72h-history-wait` (same day).** The 72-hour onboarding-history evidence
 wait is no longer the gate to exception handling. An eligible V2-native applicant proceeds as soon as the deterministic

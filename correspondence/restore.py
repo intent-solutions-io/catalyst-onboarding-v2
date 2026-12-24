@@ -6,7 +6,8 @@
   is removed (with the reminders spread as a resume does), a journaled pause with no restored row is recreated.
   (A database-assigned version per key for replay ordering is deferred; until then the entry time orders.)
 - `staff_item_resolved`: a restored item that is open again is resolved with the journaled code; the note stays
-  in the database, so the replayed resolution says where it came from.
+  in the database, so the replayed resolution says where it came from. A `same_case_repeat_confirmed` entry is
+  not replayed: the item stays open and the case held until a person confirms again.
 - `question_withdrawn`: a restored question that is live again is withdrawn again through the service (a `prepare`
   entry counts: a withdrawal re-applied is safe).
 - `reply_link_outcome`: a restored link pending again takes the journaled outcome and the question status follows.
@@ -103,6 +104,11 @@ def replay(entries, opener) -> dict:
                 continue
             if item.status != StaffItem.Status.OPEN:
                 count("reflected")
+                continue
+            if entry.data.get("resolution") == "same_case_repeat_confirmed":
+                # The confirmation is the event it wrote, which the backup does not hold and the journal cannot
+                # rebuild. Closing the item would leave the case held with nothing to confirm: a person does it again.
+                count("items")
                 continue
             resolve_item(
                 item,

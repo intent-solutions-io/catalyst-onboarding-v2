@@ -15,6 +15,11 @@ sender matches the verified address: {{ message.from_matches_verified_address|ye
 {% if copy_of %}<p>This copy and <a href="{% url 'correspondence_staff:reply' copy_of.public_id %}">the earlier message</a> have the same sender, date, thread, text and attachments. The subject and any formatted version of the text are not compared here, so check them in the two originals first. Settling the copy leaves the earlier message as it is.</p>
 {% else %}<p>This copy differs from every earlier message with its Message-ID, or part of it is missing. It cannot be settled as a second delivery, and it keeps holding the sender's case.</p>{% endif %}
 {% endif %}
+{% if repeats %}
+<h2>Submissions this item covers</h2>
+<ul>{% for version in repeats %}<li>Submission {{ version.version_number }}, received {{ version.received_at|date:"Y-m-d H:i" }} UTC, {% if version.origin == "form" %}before{% else %}after{% endif %} the address was verified.</li>{% endfor %}</ul>
+<p>The public form never proves who sent it: anyone who knows the address could have. Before you confirm, compare every submission on {% if perms.applications.view_application %}<a href="{% url 'admin:applications_application_change' item.application.pk %}">the application record</a>{% else %}the application record, which your account cannot open{% endif %}. A confirmation names exactly the ones listed here, and the steps this hold stopped can then run.</p>
+{% endif %}
 {% if digest %}
 <h2>Unmatched correspondence review</h2>
 <p>The correspondence operator owns this queue. {{ digest.count }} unexamined.
@@ -44,8 +49,9 @@ sender matches the verified address: {{ message.from_matches_verified_address|ye
 {% if code == "address_usable_again" %}<p>The address hard-bounced. Resolving this lets every held message to it go out again; the automation pause stays until it is resumed.</p>
 <label>Reason (at least 10 characters) <input name="note" maxlength="500" minlength="10" required></label>
 {% elif code == "same_message" %}<label>How the two originals compare (at least 10 characters) <input name="note" maxlength="500" minlength="10" required></label>
+{% elif code == "same_case_repeat_confirmed" %}<label>Why both are this same case (at least 10 characters) <input name="note" maxlength="500" minlength="10" required></label>
 {% else %}<label>Note <input name="note" maxlength="500"></label>{% endif %}
-<button>{{ label }}</button>{% if code == "mark_spoof" %} (records the message as spoofed; it changes no identity){% elif code == "associate" %} (links the message to the application; it changes no identity){% endif %}</form>
+<button>{{ label }}</button>{% if code == "mark_spoof" %} (records the message as spoofed; it changes no identity){% elif code == "associate" %} (links the message to the application; it changes no identity){% elif code == "acknowledge" and repeats %} (closes this alert only: the case stays held, and it can no longer be confirmed here){% endif %}</form>
 {% endfor %}
 {% if decide %}
 {% for d, label in decisions %}

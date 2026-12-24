@@ -255,6 +255,32 @@ def on_file(email, *args):
     )
 
 
+def repeat_submission(app):
+    """The event a repeated form leaves on a case."""
+    from applications.models import ApplicationEvent
+
+    return ApplicationEvent.objects.create(
+        application=app,
+        kind="repeat_submission",
+        actor_type="applicant",
+        data={"version_number": 2},
+    )
+
+
+def confirm_repeats(app, *repeats):
+    """A person's record that these repeated forms are this same case."""
+    from applications.models import ApplicationEvent
+    from workflow.onboarding_guard import REPEAT_CONFIRMED
+
+    return ApplicationEvent.objects.create(
+        application=app,
+        kind=REPEAT_CONFIRMED,
+        actor_type="staff",
+        actor_ref="user:1",
+        data={"events": [repeat.pk for repeat in repeats]},
+    )
+
+
 @contextmanager
 def line_work(module):
     """Count the Python steps `module` takes inside the block (`.lines` on the yielded object): each line it runs and

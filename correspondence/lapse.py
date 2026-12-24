@@ -21,10 +21,11 @@ then the question when there is one, and lapses only if every condition still ho
 waits in (`awaiting_answers` for a question, `agreements` for a signing wait); the question is still asked with no
 reply pending, or the envelope is still issued and unsigned; automation is not paused; nothing trusted came from the
 applicant since the action was scheduled; no person owes the applicant an answer (bbl.18.5: a reply awaiting processing or
-a reserved open item defers the note, as for a pause; a reply since the action was scheduled still cancels it); for a
-signing wait, no link can still leave and the ten quiet days have passed since the last one left (9kg.78.9: a reminder's
-link can leave long after the lapse was scheduled); it is not quiet hours; and the completed-collection watermark is past the
-due time (016 4.1), so an uncollected reply cannot be mistaken for silence. Then, in that transaction, the stage moves
+a reserved open item defers the note, as for a pause; a reply since the action was scheduled still cancels it); the ten
+quiet days have passed since the last such hold or pause ended (nobody is closed for a silence we caused); for a signing
+wait, no link can still leave and the ten quiet days have passed since the last one left (9kg.78.9: a reminder's link can
+leave long after the lapse was scheduled); it is not quiet hours; and the completed-collection watermark is past the due
+time (016 4.1), so an uncollected reply cannot be mistaken for silence. Then, in that transaction, the stage moves
 to `lapsed` (applications.stages.transition records the stage it came from), the closing note is frozen from the
 approved `lapse_note` template and its send queued (016 A2, A3). No approved version, or no verified address, defers the
 lapse and opens one `lapse_note_refused` staff item: nothing applicant-facing goes out until the owner approves wording.
@@ -43,7 +44,7 @@ from django.db import transaction
 
 from applications.models import TERMINAL_STAGES, Application, ApplicationEvent, Stage
 from applications.stages import StageConflict, transition
-from workflow import ledger, onboarding_guard
+from workflow import business_days, ledger, onboarding_guard
 from workflow.models import AutomationPause, PendingAction
 
 from . import association, reminders
@@ -52,7 +53,7 @@ from .outbound import _freeze, current_template_version, enqueue_send, verified_
 from .reminders import Decision, collection_stale, quiet_until
 from .rendering import TemplateRefused, render
 from .scheduling import LAPSE
-from .staff_items import event, open_item
+from .staff_items import event, hold_ended, open_item
 
 Status = PendingAction.Status
 LAPSE_TEMPLATE = "lapse_note"
@@ -248,16 +249,26 @@ class Lapse:
         )  # bbl.18.5: a cancel (above) wins; a held reply or item defers
         if owed is not None:
             return owed
+        now, days = reminders.db_now(), settings.CATALYST_LAPSE_AFTER_BUSINESS_DAYS
+        # The quiet days start again when a hold of ours ends. A reply that was settled without an item leaves no time of
+        # its own: the look before this one saw the hold, so it counts from this look.
+        ended = now if reminders.was_held(claim) else hold_ended(application)
+        if ended is not None and business_days.after(ended, days) > now:
+            return Decision(
+                Status.QUEUED,
+                "hold_ended",
+                refund=True,
+                due_in=business_days.after(ended, days) - now,
+            )
         if trigger == "agreement":
             from agreements.signing_mail import (
                 link_wait,
             )  # agreements builds on correspondence; imported here only
 
-            early = link_wait(claim, ref, settings.CATALYST_LAPSE_AFTER_BUSINESS_DAYS)
+            early = link_wait(claim, ref, days)
             if early is not None:
                 reason, delay = early
                 return Decision(Status.QUEUED, reason, refund=True, due_in=delay)
-        now = reminders.db_now()
         quiet = quiet_until(now)
         if (
             quiet is not None

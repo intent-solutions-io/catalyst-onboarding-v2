@@ -15,7 +15,7 @@ from django.utils import timezone
 
 from agreements import signing_mail, signing_reminder
 from applications.models import Application, ApplicationEvent
-from correspondence import outbound, staff_actions
+from correspondence import outbound, reminders, staff_actions
 from correspondence.models import (
     ApprovedMessage,
     MailboxCursor,
@@ -556,6 +556,23 @@ def test_bbl18_5_remind_signing_still_sends_when_nothing_is_owed(service, monkey
     assert not held_events(app) and len(link_mails()) == sent_before + 1
 
 
+def waits_ten_quiet_days_from(ended):
+    [lapse] = lapses()
+    assert (lapse.status, lapse.last_error, lapse.attempts) == (
+        "queued",
+        "hold_ended",
+        0,
+    )
+    late = lapse.due_at - business_days.after(ended, 10)
+    assert timedelta(0) <= late < timedelta(minutes=1)
+
+
+def after_ten_quiet_days(monkeypatch):
+    """The handler's clock, sixteen days on: at least ten business days, whatever today is."""
+    later = timezone.now() + timedelta(days=16)
+    monkeypatch.setattr(reminders, "db_now", lambda: later)
+
+
 def test_bbl18_5_lapse_holds_for_reply_older_than_anchor(s, monkeypatch):
     app = issued(s, monkeypatch)
     instance = nda(app)
@@ -577,12 +594,75 @@ def test_bbl18_5_lapse_holds_for_reply_older_than_anchor(s, monkeypatch):
         application=app, kind="lapse_note"
     ).exists()
     assert not events(app, "application_lapsed") and len(held_events(app)) == 1
-    processed(message)
+    processed(
+        message
+    )  # settled without an item: the quiet days start again at the next look
+    due_now("lapse")
+    waits_ten_quiet_days_from(timezone.now())
+    assert Application.objects.get(pk=app.pk).stage == "agreements"
     due_now("lapse")
     assert (
         Application.objects.get(pk=app.pk).stage == "lapsed"
         and lapses()[0].status == "done"
     )
+
+
+@pytest.mark.parametrize("hold", ["pause", "item"])
+def test_bbl25_a_hold_that_covered_the_quiet_days_starts_them_again(
+    s, monkeypatch, hold
+):
+    """The closing fell due while the case was paused, or a person settled its reply shortly before. The applicant was
+    waiting for us, so the note must not follow within the hour: the ten quiet days count from the end of the hold."""
+    from correspondence.staff_items import open_item, resolve_item
+
+    app = issued(s, monkeypatch)
+    signing_reminder.schedule_lapse(nda(app))
+    approve_lapse_wording(s)
+    collection_complete()
+    if hold == "pause":
+        operator = staff(s, "quiet-days-operator", OPERATOR)
+        staff_actions.pause(app.pk, operator, "Their questions wait for us")
+        due_now("lapse")
+        assert lapses()[0].last_error == ""  # never looked at while paused
+        staff_actions.resume(app.pk, operator, "Every question is answered")
+        [ended] = [e.occurred_at for e in events(app, "automation_resumed")]
+    else:
+        item = open_item("reply_needs_review", "inbound:quiet-days", application=app)
+        resolve_item(item, code="answered", actor_ref="synthetic-staff")
+        item.refresh_from_db()
+        ended = item.resolution.resolved_at
+    due_now("lapse")
+    waits_ten_quiet_days_from(ended)
+    assert Application.objects.get(pk=app.pk).stage == "agreements"
+    notes = ApprovedMessage.objects.filter(application=app, kind="lapse_note")
+    assert not notes.exists()
+    after_ten_quiet_days(monkeypatch)
+    due_now("lapse")
+    assert Application.objects.get(pk=app.pk).stage == "lapsed" and notes.count() == 1
+
+
+def test_bbl25_an_item_that_reserves_nothing_leaves_the_quiet_days_alone(
+    s, monkeypatch
+):
+    """Bob's own items and internal ones never kept an applicant waiting, so their end moves no closing."""
+    from correspondence.staff_items import open_item, resolve_item
+
+    app = issued(s, monkeypatch)
+    signing_reminder.schedule_lapse(nda(app))
+    approve_lapse_wording(s)
+    collection_complete()
+    for reason, key in (
+        ("agent_operational_blocker", f"coordinator:{app.public_ref}"),
+        ("agent_wait_exceeded", "held_wait:synthetic"),
+        ("filed_copy_failed", "synthetic-copy"),
+    ):
+        resolve_item(
+            open_item(reason, key, application=app),
+            code="dismiss",
+            actor_ref="synthetic-staff",
+        )
+    due_now("lapse")
+    assert Application.objects.get(pk=app.pk).stage == "lapsed"
 
 
 def test_bbl18_5_lapse_cancel_still_wins_over_hold(s, monkeypatch):
@@ -1027,6 +1107,11 @@ def test_bbl18_5_lapse_holds_for_open_reserved_item(s, monkeypatch):
         and len(held_events(app)) == 1
     )
     resolve_item(item, code="answered", actor_ref="synthetic-staff")
+    due_now("lapse")
+    item.refresh_from_db()
+    waits_ten_quiet_days_from(item.resolution.resolved_at)
+    assert Application.objects.get(pk=app.pk).stage == "agreements"
+    after_ten_quiet_days(monkeypatch)
     due_now("lapse")
     assert Application.objects.get(pk=app.pk).stage == "lapsed"
 

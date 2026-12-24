@@ -19,6 +19,7 @@ from agreements import provider
 from agreements.models import CountersignClaim
 from workflow.models import PendingAction
 from tests.mxroute_stub import StubbedMXrouteHost
+from tests.support import confirm_repeats, repeat_submission
 from assessments import agent, live
 from assessments.models import QualificationDecision
 from tests.test_agreements import a, c, d, ev, g, p2, tls  # noqa: F401
@@ -691,6 +692,12 @@ def test_cycle_observes_only_first_credential_for_its_verified_new_mailbox(
     assert cycle.native(expected)["mailbox"] == expected["mailbox"]
     with pytest.raises(ValueError):
         cycle.native({**expected, "mailbox": "0" * 64})
+    repeat = repeat_submission(app)
+    with pytest.raises(ValueError):
+        cycle.native(cycle._request(action))
+    confirm_repeats(app, repeat)
+    expected = cycle._request(action)  # a request names the case's newest event
+    assert cycle.native(expected)["mailbox"] == expected["mailbox"]
     assert ledger.run_one({action.kind: ledger.handlers()[action.kind]})
     with pytest.raises(ValueError):
         cycle.native(expected)
@@ -2167,6 +2174,12 @@ def test_dy7112_each_first_time_check_refuses_the_history_it_guards_against(
     for name, change in cases.items():
         evidence.refused_by(name, change)
     assert evidence.give()
+    with _transient():
+        confirm_repeats(app, repeat_submission(app))
+        assert evidence.give()  # a person said that repeat is this same case
+        repeat_submission(app)
+        with pytest.raises(ValueError):
+            evidence.give()  # a later one was not part of it
     for name, key in (
         ("an erased key", "erased:" + "0" * 64),
         ("a key that is not the address", "someone.else@example.test"),

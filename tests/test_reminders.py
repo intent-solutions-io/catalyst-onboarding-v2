@@ -1608,8 +1608,8 @@ def test_bgl7_quiet_hours_hold_the_closing_note_and_a_pending_reply_holds_the_la
     assert (lapse.status, lapse.last_error) == ("cancelled", "question_satisfied")
 
 
-def test_bgl7_a_pause_holds_the_lapse_and_a_resume_spreads_it_instead_of_sending_the_note_at_once(
-    parity, settings
+def test_bgl7_a_pause_holds_the_lapse_and_a_resume_starts_the_ten_quiet_days_again(
+    parity, settings, clock
 ):
     question, _ = sent_question(parity)
     fire()
@@ -1629,10 +1629,20 @@ def test_bgl7_a_pause_holds_the_lapse_and_a_resume_spreads_it_instead_of_sending
         seconds=5
     )  # E4: no closing note right after a resume
     run_worker()
+    fire(kind="lapse")  # the grace has passed, the ten quiet days have not
+    lapse.refresh_from_db()
+    assert (lapse.status, lapse.last_error, lapse.attempts) == (
+        "queued",
+        "hold_ended",
+        0,
+    )
+    resumed = parity.app.events.get(kind="automation_resumed").occurred_at
+    assert lapse.due_at - business_days.after(resumed, 10) < timedelta(minutes=1)
     assert (
         stage(parity) == "awaiting_answers"
         and not ApprovedMessage.objects.filter(kind="lapse_note").exists()
     )
+    clock.now = resumed + timedelta(days=16)
     fire(kind="lapse")
     assert (
         stage(parity) == "lapsed"

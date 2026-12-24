@@ -110,6 +110,10 @@ def resolutions_for(user, item) -> list[str]:
             code
             for code, perm in processing.RESOLUTIONS[item.reason_code].items()
             if can(user, perm)
+            and (
+                code != "same_case_repeat_confirmed"
+                or processing.can_compare_submissions(user)
+            )
         ]
     if item.reason_code in processing.ACKNOWLEDGE_ONLY and can(
         user, "resolve_exception"
@@ -216,6 +220,7 @@ def item_detail(request, public_id):
             "message": message,
             "cursor": cursor,
             "copy_of": processing.earlier_copy(message) if is_open else None,
+            "repeats": processing.repeats_covered(item)[1] if is_open else [],
             "decide": decide,
             "codes": labelled(
                 resolutions_for(request.user, item) if is_open else [],

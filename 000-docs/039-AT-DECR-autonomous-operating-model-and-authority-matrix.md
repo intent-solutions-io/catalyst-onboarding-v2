@@ -296,7 +296,7 @@ when this version was written; the beads are the state.
 | `CATALYST_AGENT_DISABLED_ACTIONS` | empty (0 entries) | No matrix action is denied by setting. |
 | `CATALYST_INTAKE_MODE` | `open` | The public application form accepts applications. |
 | `CATALYST_HOLD_NOTICE_ENABLED` | off | The hold notice is not sent: its wording is not approved. |
-| `CATALYST_ONBOARDING_HISTORY_MODE` | `v2_records`, until 2027-01-15 | The owner's dated decision: duplicate-onboarding checks rely on V2's own records until the first-generation exporters are commissioned. No automatic extension. On December 23 the owner decided to move the date once, to March 31, 2027. That needs a code change and a release (`011`). |
+| `CATALYST_ONBOARDING_HISTORY_MODE` | `v2_records`, until 2027-01-15 | The owner's dated decision: duplicate-onboarding checks rely on V2's own records until the first-generation exporters are commissioned. No automatic extension. On December 23 the owner decided to move the date once, to March 31, 2027. The code accepts it since `catalyst-v2-bbl.25.14`. The date here changes once that release is verified and the server's profile names it (`011`). |
 
 What the snapshot shows for the classes of section 3: class 1 and 2 actions run in the live slices; class 3 runs at
 two acting levels (agent correspondence and routine advance) and two advisory ones (assessment and reply
