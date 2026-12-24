@@ -664,6 +664,9 @@ receipt of that kind whose effect journal is the live one, so a synthetic drill'
 the person who keeps the independent key. The off-host journal copy, which the procedure requires, is still missing. Until
 it exists and the first real restore has passed, each release needs its own exception.
 
+**Exceptions used.** The deployment `20261223T230800Z-c32bea1-r1` on December 23, 2026 used one, on the owner's typed approval of
+22:54 UTC that day (`catalyst-v2-bbl.24`). It was bound to that deployment, its commit and its image, and it is used up.
+
 ## 5. Production image identity for release approval
 
 Before requesting GO, read the image ID from the target runtime after loading the attested archive.

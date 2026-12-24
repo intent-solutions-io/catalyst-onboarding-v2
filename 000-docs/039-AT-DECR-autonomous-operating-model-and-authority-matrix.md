@@ -227,7 +227,7 @@ The [A05 enforcement map](000-aars/095-AA-AACR-remediation-a05-bob-authority-and
 
 ### 10.1 What stays with a person (class 4)
 
-The owner's typed approval is such a decision, and an agent may enter it (`011` §4.6, December 23, 2026). Bob and the worker never decide these. Each is a hand-off with the facts, the policy and a recommendation
+Bob and the worker never decide these. The owner may decide them by typed approval, and an agent then enters only what `011` §4.6 allows (December 23, 2026). Each is a hand-off with the facts, the policy and a recommendation
 (section 4), not a defect to automate away. The acting CTO's delegation of 2026-12-10 does not extend to
 legally binding acts or applicant-facing wording, which keep their own owner go.
 
@@ -296,7 +296,7 @@ when this version was written; the beads are the state.
 | `CATALYST_AGENT_DISABLED_ACTIONS` | empty (0 entries) | No matrix action is denied by setting. |
 | `CATALYST_INTAKE_MODE` | `open` | The public application form accepts applications. |
 | `CATALYST_HOLD_NOTICE_ENABLED` | off | The hold notice is not sent: its wording is not approved. |
-| `CATALYST_ONBOARDING_HISTORY_MODE` | `v2_records`, until 2027-01-15 | The owner's dated decision: duplicate-onboarding checks rely on V2's own records until the first-generation exporters are commissioned. No automatic extension. |
+| `CATALYST_ONBOARDING_HISTORY_MODE` | `v2_records`, until 2027-01-15 | The owner's dated decision: duplicate-onboarding checks rely on V2's own records until the first-generation exporters are commissioned. No automatic extension. On December 23 the owner decided to move the date once, to March 31, 2027. That needs a code change and a release (`011`). |
 
 What the snapshot shows for the classes of section 3: class 1 and 2 actions run in the live slices; class 3 runs at
 two acting levels (agent correspondence and routine advance) and two advisory ones (assessment and reply
