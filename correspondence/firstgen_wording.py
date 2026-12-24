@@ -255,6 +255,8 @@ V2_ONLY = {
     "decline_notice": "v2 decline: the first generation declined without a templated mail",
     "provisioning_welcome": "v2 set-your-own-password welcome: the first generation always sent a one-time password",
     "provisioning_welcome_link": "v2 one-time-link welcome (bbl.14): the first generation had no link welcome",
+    "signed_copy_nda": "v2 copy of the signed NDA (bbl.26): the first generation sent no copy",
+    "signed_copy_user_agreement": "v2 copy of the signed User Agreement (bbl.26): the first generation sent no copy",
 }
 # First-generation files with no v2 sending moment (reported, never converted).
 NO_V2_MOMENT = {

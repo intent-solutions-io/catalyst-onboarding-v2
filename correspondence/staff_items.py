@@ -65,6 +65,9 @@ def event(
 # Bob's own wait item is the one the history evidence checks also disregard (`holding_items`): the receipt that frees
 # the held row is published through exactly those checks, so counting the item would block its own cure.
 HELD_WAIT_REASON = "agent_wait_exceeded"
+# bbl.26: the copy of a signed agreement did not leave, or may not have. Nothing in a case waits for the copy, so this
+# item holds nothing either, the next agreement and the mailbox included (`holding_items`).
+SIGNED_COPY_ITEM = "signed_copy_send_failed"
 INTERNAL_ONLY = frozenset(
     {
         "twenty_ambiguous_match",
@@ -83,6 +86,7 @@ INTERNAL_ONLY = frozenset(
         # dy7.11.3: a stranger can cause it by typing a member's address, so it holds nothing of the member, and an open
         # one never stops the next reset.
         "member_reset_needs_staff",
+        SIGNED_COPY_ITEM,
     }
 )
 
@@ -95,11 +99,12 @@ def blocking_items(application):
 
 
 def holding_items(application):
-    """The open items the onboarding evidence checks treat as a hold: every open item except Bob's own wait item. Stricter
-    than `blocking_items` on purpose: the other internal-only items still stop these checks, as before bbl.12."""
+    """The open items the onboarding evidence checks treat as a hold: every open item except Bob's own wait item and the
+    one about a signed copy. Stricter than `blocking_items` on purpose: the other internal-only items still stop these
+    checks, as before bbl.12."""
     return StaffItem.objects.filter(
         application=application, status=StaffItem.Status.OPEN
-    ).exclude(reason_code=HELD_WAIT_REASON)
+    ).exclude(reason_code__in=(HELD_WAIT_REASON, SIGNED_COPY_ITEM))
 
 
 # Case-linked identity and delivery disputes requiring a human disposition.

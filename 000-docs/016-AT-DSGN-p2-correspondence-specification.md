@@ -410,6 +410,27 @@ collector opens it read-only and never deletes or moves it.
    split by white space, a label more than four line breaks from its value, a value with an asterisk or
    quotation mark inside it, and a password quoted without any label are not found. **No universal secret
    detection is promised.**
+
+   **Redaction version 5 (bbl.26): a signing link quoted back in a reply.** Our signing mails and the mail with the
+   signed copy (`021` section 22) carry a link with the signer's own token. In every inbound mail, a path that starts
+   with `/sign/` or `/api/files/token/` is replaced by `[signing link removed]` and counted as
+   `redactions["signing_link"]`. A person reads such a reply, as before, and this kind alone does not take the staff
+   clearance of the mailbox away (`reply_review.UNREMARKABLE`), as every other kind does. So the line under the link
+   has to stay exactly as the person wrote it. A signer's token has 21 characters, as every one that the installed
+   signing service has issued, and the pattern counts them. One line break right behind the path or inside the token
+   belongs to the link, also after a trailing space, with one blank line, and behind the quote marks `>` and `|`, but
+   only when the token ends right after its 21st character. Anything looser would let a short path in prose take the
+   lines under it, a "Withdraw" included. What stands under a complete link is not touched, nor is a word that an HTML
+   part without line breaks glued to it. Known limits: the same path on another website or in prose
+   ("review/sign/decline") is removed too, up to the end of the word or its 21st character. There, and after a link
+   that was cut off, the first word of the next line goes with it when both together have exactly 21. A word that is
+   glued to what a mail gateway appended goes with the link. A link that a mail gateway rewrote in another way than by
+   percent-encoding, or that a mail program broke more than once, broke inside the path itself or quoted with other
+   marks, may stay. So may a part of a broken link that has a letter, a digit, `-` or `_` glued to its end, or all of
+   it when it was broken right behind the path. If the signing service ever issues longer tokens, their end may stay.
+   The original mail stays in the mailbox as it came. A stored reply that `correspondence_rederive` cleans from its
+   stored text, not from the mailbox, carries `rederived_from_derivative` in `omitted_parts`. That mark does take the
+   clearance away.
 6. **Bound.** The result is truncated at a named cap, with `truncated` and the cap recorded.
 7. **Record provenance.** `derivation_version`, `redaction_version`, `omitted_parts` and `redactions`
    are stored with the text.

@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 from django.core.exceptions import PermissionDenied
+from django.db.models.functions import Now
 from django.test import Client
 from django.urls import reverse
 
@@ -215,6 +216,73 @@ def test_only_the_native_provider_read_verifies_the_legacy_nda_before_ua_adoptio
     }
     assert not EnvelopeAttempt.objects.exists() and not OutboundMessage.objects.exists()
     assert not any(r["method"] == "POST" for r in envelopes.fake.requests)
+
+
+@pytest.mark.parametrize("signed", ["before", "after"])
+def test_bbl26_a_signature_after_the_handover_brings_a_copy_and_an_older_one_does_not(
+    envelopes, settings, signed
+):
+    from agreements import signed_copy
+
+    settings.CATALYST_AGREEMENT_DISTRIBUTION = "service"
+    settings.CATALYST_AGREEMENT_SIGNING_BASE_URL = "https://sign.example.test"
+    application = app("CAT-ND00-0007")
+    data = provider_envelope(envelopes, application)
+
+    def sign():
+        envelopes.fake.sign(data["id"], 0)
+        envelopes.fake.sign(data["id"], 1)
+
+    if signed == "before":
+        sign()
+    instance = adopt(envelopes, application)
+    read_once()
+    if signed == "after":
+        instance.refresh_from_db()
+        assert instance.signing_status == "not_started"
+        sign()
+        completion.enqueue_read(instance)
+        PendingAction.objects.filter(kind=completion.READ, status="queued").update(
+            due_at=Now()
+        )
+        read_once()
+    instance.refresh_from_db()
+    assert instance.signing_status == "signing_complete_verified"
+    assert [
+        a.input_ref for a in PendingAction.objects.filter(kind=signed_copy.KIND)
+    ] == ([str(instance.public_id)] if signed == "after" else [])
+
+
+def test_bbl26_a_waiting_copy_refuses_no_later_step_of_the_handover(
+    envelopes, settings
+):
+    from agreements import signed_copy
+
+    settings.CATALYST_AGREEMENT_DISTRIBUTION = "service"
+    settings.CATALYST_AGREEMENT_SIGNING_BASE_URL = "https://sign.example.test"
+    application = app("CAT-SP00-0008")
+    nda = provider_envelope(envelopes, application)
+    provider_envelope(envelopes, application, "user_agreement")
+    envelopes.fake.sign(nda["id"], 0)
+    envelopes.fake.sign(nda["id"], 1)
+    instance = adopt(envelopes, application)
+    read_once()
+    # Signed before the handover: only the owner's command queues this copy, and the import's pause holds it.
+    signed_copy.enqueue(instance)
+    [waiting] = PendingAction.objects.filter(kind=signed_copy.KIND)
+    assert waiting.status == "queued" and not ledger.run_one(
+        {signed_copy.KIND: signed_copy.SendSignedCopy()}
+    )
+    assert not review.pending_native_work(application).filter(pk=waiting.pk).exists()
+    assert adopt(envelopes, application, "user_agreement").issue_status == "issued"
+    held = PendingAction.objects.create(  # any other work of the case still counts
+        kind="provision",
+        subject_type="application",
+        subject_id=application.public_ref,
+        idempotency_key=f"provision:{application.public_ref}",
+        status="held",
+    )
+    assert review.pending_native_work(application).filter(pk=held.pk).exists()
 
 
 def test_adoption_refuses_wrong_key_template_address_role_and_order(envelopes):

@@ -272,8 +272,9 @@ def test_bgl8_the_user_agreement_gets_the_branded_cover_with_its_own_link(
     try:
         app, ua = issue_user_agreement(s, monkeypatch)
         assert ua.issue_status == "issued"
-        # the provider sent no signing request for either envelope; only the NDA's completed copy (P4-D-14)
-        assert [m["kind"] for m in s.fake.emails] == ["completed_copy"]
+        # the provider mailed nobody for either envelope, the completed NDA included; the service sends the signer's copy
+        # itself (P4-D-14; tests/test_signed_copy.py)
+        assert s.fake.emails == []
         cover = link_mails()[-1]
         assert cover.subject == signing_mail.SEED.COVER_SUBJECT and cover.to == [
             ua.recipients.get(who="applicant").email
@@ -931,7 +932,7 @@ def test_bgl8_the_distribution_and_layout_settings_are_guarded():
 # --- bgl.11 x bgl.8 (parity integration): the HTML part and the first name -----------------------------------------
 
 
-def link_version(env, key, body, page, subject_reference=False):
+def link_version(env, key, body, page, subject_reference=False, synthetic=True):
     from correspondence import outbound
     from correspondence.rendering import version_digest
     from correspondence.roles import TEMPLATE_OWNER
@@ -947,6 +948,7 @@ def link_version(env, key, body, page, subject_reference=False):
         variables=["first_name", "link"],
         secret_bearing=True,
         subject_reference=subject_reference,
+        synthetic=synthetic,
         content_sha256=version_digest(
             subject, body, page, subject_reference=subject_reference
         ),

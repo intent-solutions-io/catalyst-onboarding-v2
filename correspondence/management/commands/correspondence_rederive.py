@@ -208,7 +208,7 @@ class Command(BaseCommand):
             if DERIVATIVE_FLAG not in omitted:
                 omitted.append(DERIVATIVE_FLAG)  # once: a later run finds it there
             redactions = dict(message.redactions)
-            for kind in ("confirmation_link", "credential"):
+            for kind in ("confirmation_link", "signing_link", "credential"):
                 if counts.get(
                     kind
                 ):  # never a zero-valued key that was not there before

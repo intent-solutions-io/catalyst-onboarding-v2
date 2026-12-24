@@ -38,6 +38,7 @@ from .onboarding_sources import (
     MEMBER_RESET,
     REVEAL,
     SERVICE_REPLY,
+    SIGNED_COPY,
     V2_RECORDS_ELIGIBLE,
     category,
 )
@@ -59,6 +60,8 @@ CHECKLIST_UNAPPROVED = "onboarding_checklist_approval_missing"
 # bbl.14.4: the reveal is exempt only for a link series whose own welcome round was sent and armed.
 REVEAL_UNSENT = "onboarding_reveal_welcome_missing"
 RESET_NOT_MEMBER = "onboarding_reset_not_active_member"
+# bbl.26: the signed copy is exempt only for an agreement of this case that is complete and in force.
+COPY_NOT_COMPLETE = "onboarding_copy_agreement_not_complete"
 # dy7.11.2: a staff message to an existing member or a prior mailbox owner is the registry's
 # held effect. The refusal names it, so it reads as a suppression, not a wait for evidence.
 MEMBER_SERVICE_HELD = f"onboarding_held_{MEMBER_SERVICE_REPLY}"
@@ -234,6 +237,23 @@ def _approved_checklist_request(application, input_ref):
     ):
         return None
     return request
+
+
+def _completed_agreement(application, input_ref):
+    """The agreement `input_ref` names is this case's own, a provider read verified it as complete, it is still the one
+    in force, and no integrity hold on it is open."""
+    from agreements import completion, signed_copy
+
+    try:
+        ref = UUID(str(input_ref))
+    except ValueError:
+        return False
+    instance = application.agreements.filter(public_id=ref).first()
+    return (
+        instance is not None
+        and signed_copy.verified(instance)
+        and not completion.integrity_hold_open(instance)
+    )
 
 
 def _welcome_sent(application, input_ref):
@@ -905,6 +925,8 @@ def problem(
                 ).exists()
             ):
                 return RESET_NOT_MEMBER
+        if effect == SIGNED_COPY and not _completed_agreement(application, input_ref):
+            return COPY_NOT_COMPLETE
         if effect == REVEAL:
             # Exempt from the receipt only, as the checklist record is: the person who opens their own link is the
             # one our welcome round already served. The duplicate-onboarding rule still has the guard recheck the

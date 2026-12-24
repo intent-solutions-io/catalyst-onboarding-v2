@@ -15,11 +15,12 @@ token is, an href attribute included; the HTML is escaped when a value is substi
 (`<!-- ... -->`, which a mail client never shows) are removed before conversion, so notes that mention a token do not
 count as placeholders; conditional comments are left alone. Any `{{`, `{%` or `{#` left over is refused.
 
-Allowed keys are listed in `KEYS`, each with the variables its sender may offer and the check that decides whether an
-approved version can carry its message. For `provisioning_welcome_link` that check is
+Allowed keys are listed in `KEYS`, each with the variables its sender may offer and those a version must place. For
+`provisioning_welcome_link` the sender's own check runs too:
 `provisioning.password_welcome.template_problem(version, "one_time_link")` (the link declared and placed, no password,
-secret-bearing), run on the converted version before anything is written, with the same structural rules the approval
-service applies (`correspondence.rendering.check_version`); the HTML part must also place the link.
+secret-bearing). The signed copies (`signed_copy_nda`, `signed_copy_user_agreement`; bbl.26) must place the link. All of
+it runs on the converted version before anything is written, with the same structural rules the approval service applies
+(`correspondence.rendering.check_version`); both the text and the HTML part must place the link.
 
 Dry run by default: nothing is written and one JSON line reports the key, the version number that would be added, the
 content digest, the variables, the secret-bearing flag and the lengths, never the wording. `--apply --approval-ref
@@ -37,6 +38,7 @@ from django.db import transaction
 from django.db.models import Max
 
 from accounts import grants
+from agreements import signed_copy
 from correspondence import firstgen_wording as fg
 from correspondence.models import MessageTemplate, MessageTemplateVersion
 from correspondence.rendering import (
@@ -54,7 +56,11 @@ KEYS = {
         "variables": password_welcome.LINK_WELCOME_VARIABLES,
         "required": ("link",),
         "mode": CredentialSetup.Mode.ONE_TIME_LINK,
-    }
+    },
+    **{
+        key: {"variables": signed_copy.VARIABLES, "required": ("link",)}
+        for key in signed_copy.SEED.TEMPLATES
+    },
 }
 APPROVAL_CODE = re.compile(r"[a-z0-9_.:-]{3,64}")
 BIND = re.compile(r"([A-Z][A-Z0-9_]*)=([a-z_][a-z0-9_]*)")
@@ -165,9 +171,12 @@ def build(
     missing = sorted(set(spec["required"]) - used)
     if missing:
         raise Refused(f"required_variable_missing:{','.join(missing)}")
-    problem = password_welcome.template_problem(version, spec["mode"])
-    if problem:
+    if "mode" in spec and (
+        problem := password_welcome.template_problem(version, spec["mode"])
+    ):
         raise Refused(problem)
+    if not set(spec["required"]) <= placeholders(text):
+        raise Refused("text_lacks_required_variable")
     if page and not set(spec["required"]) <= placeholders(page):
         raise Refused("html_lacks_required_variable")
     try:

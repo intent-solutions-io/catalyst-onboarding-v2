@@ -973,6 +973,8 @@ def test_bbl25_16_the_note_of_an_unanswered_question_does_not_keep_the_mailbox_w
     assert auto_release.blocking_reason(app) == "staff_item_open"
     assert not ProvisioningRequest.objects.exists()
     if path == "late_answer":
+        # In the application the answer is confirmed before the admission. The case here is complete already, and the
+        # note's own rule looks only at the question, so the order makes no difference to it.
         message = _pending_message(app, "My synthetic answer.")
         QuestionReplyLink.objects.create(question=question, inbound_message=message)
         refresh_question_status(question)
@@ -1084,6 +1086,45 @@ def test_bgl9_proven_routine_reply_can_remain_open_at_release(
     )
     item.refresh_from_db()
     assert item.status == "open"
+
+
+@pytest.mark.parametrize("removed", ["signing_link", "confirmation_link"])
+def test_bbl26_a_removed_signing_link_alone_does_not_stop_the_staff_clearance(
+    pv, monkeypatch, removed
+):
+    """A reply that quotes a signing link is stored without it. It holds the mailbox until a person has read it, and the
+    clearance still accepts it, as it did while the link was stored. After any other removal it does not."""
+    from correspondence import mime
+    from correspondence.common import Refused
+    from provisioning import mail_holds
+
+    app = complete(pv, monkeypatch)
+    path = "/sign/" if removed == "signing_link" else "/confirm/"
+    raw = (
+        "Content-Type: text/plain\r\n\r\nCan the study group share its reading list?\r\n\r\n"
+        f"> Open https://sign.example.test{path}Zm9vYmFySIGNER123\r\n"
+    ).encode()
+    derived = mime.derive(raw, max_text_chars=10_000)
+    assert derived.redactions == {removed: 1} and not derived.complete_plain_body
+    source = hashlib.sha256(raw).hexdigest()
+    message = _pending_message(
+        app, derived.text, unchanged=False, original_sha256=source
+    )
+    type(message).objects.filter(pk=message.pk).update(redactions=derived.redactions)
+    run_worker()
+    item = StaffItem.objects.get(
+        reason_code="reply_needs_review", dedupe_key=f"inbound:{message.public_id}"
+    )
+    assert auto_release.blocking_reason(app) == "staff_item_open"
+    proof = (item.public_id, message.derived_text_sha256, "program_logistics")
+    clear = (app.public_ref, message.public_id, *proof, pv.decider)
+    if removed == "signing_link":
+        mail_holds.clear(*clear, version="1.1", source_hash=source)
+    else:
+        with pytest.raises(Refused, match="message_clearance_not_available"):
+            mail_holds.clear(*clear, version="1.1", source_hash=source)
+    held = "" if removed == "signing_link" else "staff_item_open"
+    assert auto_release.blocking_reason(app) == held
 
 
 def test_bgl9_message_clearance_is_scoped_and_attributed(

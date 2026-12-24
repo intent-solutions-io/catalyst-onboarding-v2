@@ -84,6 +84,9 @@ SITES = {
     ("agreements/signing_reminder.py", "RemindSigning.decide", "onboarding_problem"): {
         "remind_signing"
     },
+    ("agreements/signed_copy.py", "SendSignedCopy.check", "before_dispatch"): {
+        "send_signed_copy"
+    },
     ("applications/invitations.py", "issue", "invitation_problem"): {
         "issue_invitation"
     },
@@ -485,7 +488,7 @@ def test_dy7112_the_wrapper_allowlist_is_exact_and_each_wrapper_forwards_its_cal
             assert len(call.args) >= 2 and not isinstance(call.args[1], ast.Constant)
 
 
-def test_dy7112_the_exempt_set_is_exactly_the_privacy_identity_checklist_reveal_and_reset_effects():
+def test_dy7112_the_exempt_set_is_exactly_the_privacy_identity_checklist_reveal_reset_and_copy_effects():
     assert (
         set(sources.EXEMPT)
         == {
@@ -494,6 +497,7 @@ def test_dy7112_the_exempt_set_is_exactly_the_privacy_identity_checklist_reveal_
             "provision_checklist_create",
             "provision_reveal_password",  # bbl.14.4: the applicant opens a credential their own guarded round delivered
             "member_password_reset",  # dy7.11.3: an active member's own reset; never onboarding
+            "send_signed_copy",  # bbl.26: a copy of what the person already signed; it starts nothing
         }
     )
 

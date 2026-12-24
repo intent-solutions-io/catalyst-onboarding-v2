@@ -24,6 +24,9 @@ ROUTINE = frozenset(
         "when will i receive my company mailbox",
     }
 )
+# bbl.26: a removal that alone does not change what the staff clearance accepts. A signing link stands in the mail the
+# applicant answered, and until redaction version 5 it was stored with the reply.
+UNREMARKABLE = {"signing_link"}
 REVIEW = "reply_needs_review"
 OUTSIDE = "agent_outside_authority"
 OPERATIONAL = "agent_operational_blocker"
@@ -41,7 +44,7 @@ def reviewable(message, application):
             message.truncated
             or message.omitted_parts
             or message.attachments
-            or message.redactions
+            or set(message.redactions) - UNREMARKABLE
         )
         and bool(message.derived_text.strip())
         and hashlib.sha256(message.derived_text.encode()).hexdigest()

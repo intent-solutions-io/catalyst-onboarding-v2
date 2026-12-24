@@ -589,7 +589,7 @@ def apply_read(claim, instance_id: int, env: provider.Envelope, fields=()) -> No
                 {"instance": ref},
                 actor_ref=actor,
             )
-            from . import details
+            from . import details, signed_copy
             from .custody import enqueue_store
 
             details.capture(
@@ -599,6 +599,9 @@ def apply_read(claim, instance_id: int, env: provider.Envelope, fields=()) -> No
                 instance
             )  # 4B.3: custody next; the advance follows custody where the gate needs it
             enqueue_advance(application)
+            signed_copy.after_completion(
+                instance
+            )  # bbl.26: last, so the case's own next step always runs first
             return
         status(signing_status="signing_complete_observed")
         reason = (

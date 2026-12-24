@@ -10,6 +10,7 @@ import pytest
 from django.core.management import call_command
 from django.core.management.base import CommandError
 
+from agreements import signed_copy
 from correspondence import outbound
 from correspondence.models import MessageTemplate, MessageTemplateVersion
 from correspondence.rendering import render, render_html, version_digest
@@ -76,13 +77,13 @@ def private(tmp_path):
     return files
 
 
-def run(*args):
+def run(*args, key=KEY):
     out, err = StringIO(), StringIO()
     try:
         call_command(
             "catalyst_load_private_template",
             "--key",
-            KEY,
+            key,
             *args,
             stdout=out,
             stderr=err,
@@ -338,6 +339,38 @@ def test_bbl147_every_unsafe_input_is_refused_and_nothing_is_written(
     assert not any(
         word in str(refused.value) for word in WORDS
     )  # a refusal names a code, never the wording
+
+
+@pytest.mark.django_db
+def test_bbl26_the_wording_of_a_signed_copy_must_place_the_link_in_both_parts(private):
+    key = "signed_copy_nda"
+    MessageTemplate.objects.get_or_create(
+        key=key, defaults={"purpose": "synthetic", "secret_bearing": True}
+    )
+    before = MessageTemplateVersion.objects.filter(template__key=key).count()
+    text = "Hello {{FIRST_NAME}},\n\nSynthetic copy: {{DOWNLOAD_LINK}}\n"
+    page = '<p>Hello {{FIRST_NAME}}: <a href="{{DOWNLOAD_LINK}}">Synthetic</a></p>\n'
+    binds = ("--bind", "FIRST_NAME=first_name", "--bind", "DOWNLOAD_LINK=link")
+    apply = (*binds, "--apply", "--approval-ref", "bbl.26")
+    for part, wrong in (
+        ("text", {"text": "Hello {{FIRST_NAME}}\n", "html": page}),
+        ("html", {"text": text, "html": "<p>{{FIRST_NAME}}</p>\n"}),
+    ):
+        with pytest.raises(CommandError, match=f"{part}_lacks_required_variable"):
+            run(*private(**wrong), *apply, key=key)
+    with pytest.raises(CommandError, match="variable_outside_allow_list"):
+        run(
+            *private(text=text + "{{BOX}}\n", html=page),
+            *(*apply, "--bind", "BOX=mailbox_address"),
+            key=key,
+        )
+    report, _ = run(*private(text=text, html=page), *apply, key=key)
+    assert (report["version"], report["status"]) == (before + 1, "draft")
+    mail = signed_copy.wording("nda", "Ada Example", LINK)
+    assert (mail.version, mail.subject) == (before + 1, SUBJECT)
+    assert f"Synthetic copy: {LINK}" in mail.text  # a draft is shown as text only
+    version = MessageTemplateVersion.objects.get(template__key=key, version=before + 1)
+    assert 'href="$link"' in version.body_html and version.secret_bearing
 
 
 @pytest.mark.django_db

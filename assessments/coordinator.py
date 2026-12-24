@@ -85,6 +85,7 @@ from correspondence.staff_items import (
 )
 from workflow import ledger, standing_backfill
 from workflow.models import AutomationPause, PendingAction
+from workflow.onboarding_sources import SIGNED_COPY
 
 from . import approval
 
@@ -151,7 +152,7 @@ def _pending(application):
         subject_type="application",
         subject_id=application.public_ref,
         status__in=(Status.QUEUED, Status.RUNNING),
-    ).exclude(kind__in=(KIND, "twenty_project"))
+    ).exclude(kind__in=(KIND, "twenty_project", SIGNED_COPY))
 
 
 def _authority_kinds() -> dict:

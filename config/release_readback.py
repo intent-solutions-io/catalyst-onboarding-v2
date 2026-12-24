@@ -183,7 +183,9 @@ GUARDED_KINDS = frozenset(
         "provision_welcome_password",
     }
 )
-EXEMPT_KINDS = frozenset({"provision_withdraw_send", "member_reset_send"})
+EXEMPT_KINDS = frozenset(
+    {"provision_withdraw_send", "member_reset_send", "send_signed_copy"}
+)
 UNGUARDED_EFFECT_KINDS = frozenset(
     {
         "file_copy",
@@ -614,8 +616,9 @@ def _outbound_since(cursor, max_id, found, identity, join):
     )
     for kind, is_identity, count in cursor.fetchall():
         bucket, label = classify(kind, bool(is_identity))
-        # Exempt are the rows of an address-change confirmation and of `provision_withdraw_send` (the withdrawal
-        # confirmation); a message row owned by any other kind of ledger row is not an exempt send, whatever that kind is.
+        # Exempt are the rows of an address-change confirmation and of the `EXEMPT_KINDS` that send (the withdrawal
+        # confirmation, a member's password reset, the signed copy); a message row owned by any other kind of ledger row
+        # is not an exempt send, whatever that kind is.
         found["exempt" if bucket == "exempt" else "guarded"][label] += count
 
 

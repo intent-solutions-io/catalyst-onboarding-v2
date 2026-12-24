@@ -67,6 +67,7 @@ from django.db.models.functions import Now
 
 from config.backup import RESTORE_HOLD
 from workflow import journal
+from workflow.onboarding_sources import SIGNED_COPY
 
 OPEN_SETUP_STATES = ("invitation_pending", "invitation_sending", "invited", "presented")
 REVIEWED = "post-restore review run done"
@@ -159,6 +160,7 @@ def close_outstanding_links(
     `signed_only` closes the confirmation links alone: they are the only links signed with that key. Password and
     withdrawal links are random tokens stored as hashes, which a key leak does not touch (6B.10a review)."""
     from applications.models import OPEN_STAGES, ContactChallenge
+    from correspondence.models import OutboundMessage
     from correspondence.staff_items import open_item
     from provisioning import core, credentials, member_reset
     from provisioning.models import CredentialSetup, MemberReset, WithdrawalConfirmation
@@ -240,6 +242,16 @@ def close_outstanding_links(
         PendingAction.objects.filter(kind__in=(member_reset.SEND, member_reset.SET)),
         LIVE_STATUSES,
         "restore",
+    )
+    # bbl.26: a copy of a signed agreement that was live may have left after the restore point. Its handler is
+    # redeliverable, so without this it would run again after the lift. Nothing waits for it: it is cancelled and counted,
+    # with no item. One that was being sent becomes unknown, so nothing sends it again. The owner's command would send
+    # the others again (021 section 22).
+    OutboundMessage.objects.filter(
+        pending_action__kind=SIGNED_COPY, status=OutboundMessage.Status.SENDING
+    ).update(status=OutboundMessage.Status.UNKNOWN)
+    report["signed_copies_cancelled"] = member_reset.cancel_actions(
+        PendingAction.objects.filter(kind=SIGNED_COPY), LIVE_STATUSES, "restore"
     )
 
 
