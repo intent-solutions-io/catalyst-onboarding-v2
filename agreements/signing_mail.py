@@ -50,6 +50,7 @@ from django.views.decorators.debug import sensitive_variables
 from applications import notices
 from applications.models import TERMINAL_STAGES, Application
 from config.mail import from_header, reply_to
+from correspondence import cadence
 from correspondence.staff_items import identity_held
 from correspondence.messages import only_duplicate_key, verified_address
 from correspondence.models import OutboundMessage
@@ -528,7 +529,7 @@ class SendSigningLink:
             early = series >= 1 and link_wait(
                 claim,
                 instance.public_id,
-                settings.CATALYST_SIGNING_REMINDER_BUSINESS_DAYS,
+                cadence.signing_reminder_days(instance),
                 before=series,
             )
             if early:

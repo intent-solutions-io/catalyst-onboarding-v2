@@ -1217,3 +1217,61 @@ def test_bbl18_5_a_trusted_message_still_received_holds_the_reminder(
         0,
     )
     assert len(link_mails()) == sent_before
+
+
+@pytest.mark.parametrize("asked", ["before the switch", "after the switch"])
+def test_bbl25_10_an_agreement_keeps_the_times_it_was_sent_with(
+    s, settings, monkeypatch, asked
+):
+    """The owner's decision of December 21, 2026: three and five business days, only for agreements created after the
+    switch. One created before it keeps five and ten, also for what is scheduled after the switch."""
+    if asked == "after the switch":
+        settings.CATALYST_SHORTER_TIMES_FROM = (
+            timezone.now() - timedelta(minutes=5)
+        ).isoformat()
+    remind, close = (3, 5) if asked == "after the switch" else (5, 10)
+    app = issued(s, monkeypatch)
+    instance = nda(app)
+    [reminder] = reminders_for(instance)
+    assert reminder.due_at == business_days.after(reminder.created_at, remind)
+    if asked == "before the switch":
+        settings.CATALYST_SHORTER_TIMES_FROM = reminders.db_now().isoformat()
+    waits = []
+
+    def link_wait(claim, instance_ref, days, before=None):
+        waits.append((claim.kind, days))
+
+    monkeypatch.setattr(signing_reminder.signing_mail, "link_wait", link_wait)
+    monkeypatch.setattr(
+        signing_reminder.signing_mail,
+        "resend_link",
+        lambda instance, *, actor_ref, series: "synthetic-send-ref",
+    )
+    due_now("remind_signing")
+    [lapse] = lapses()
+    assert lapse.due_at == business_days.after(lapse.created_at, close)
+    approve_lapse_wording(s)
+    collection_complete()
+    due_now("lapse")
+    assert waits == [("remind_signing", remind), ("lapse", close)]
+    assert Application.objects.get(pk=app.pk).stage == "lapsed"
+
+
+@pytest.mark.parametrize(("minutes", "expected"), [(-5, 3), (5, 5)])
+def test_bbl25_10_a_repeated_link_waits_the_days_its_agreement_was_sent_with(
+    service, settings, monkeypatch, minutes, expected
+):
+    settings.CATALYST_SHORTER_TIMES_FROM = (
+        timezone.now() + timedelta(minutes=minutes)
+    ).isoformat()
+    instance = nda(issued(service, monkeypatch))
+    waits = []
+
+    def link_wait(claim, instance_ref, days, before=None):
+        waits.append((claim.kind, days, before))
+
+    monkeypatch.setattr(signing_mail, "link_wait", link_wait)
+    signing_mail.enqueue_signing_link(instance, series=1)
+    run_worker()
+    # Looked at when the step starts and once more right before the mail goes out.
+    assert set(waits) == {(signing_mail.KIND, expected, 1)}

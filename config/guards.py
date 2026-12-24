@@ -1978,6 +1978,27 @@ def history_mode_problems(settings, environ: Mapping[str, str]) -> list[str]:
     return problems
 
 
+SHORTER_TIMES_EARLIEST = datetime(2026, 12, 25, tzinfo=timezone.utc)
+
+
+def follow_up_problems(settings) -> list[str]:
+    """bbl.25.10: refuse start-up for a start of the shorter follow-up times that is no moment with a time zone, or one
+    from before this setting existed: it would shorten the time of people who were asked under the longer one."""
+    from correspondence.cadence import start_of
+
+    try:
+        start = start_of(getattr(settings, "CATALYST_SHORTER_TIMES_FROM", ""))
+    except ValueError, TypeError:
+        return [
+            "CATALYST_SHORTER_TIMES_FROM must be an ISO 8601 moment with a time zone"
+        ]
+    if start is not None and start < SHORTER_TIMES_EARLIEST:
+        return [
+            f"CATALYST_SHORTER_TIMES_FROM may not be before {SHORTER_TIMES_EARLIEST.isoformat()}"
+        ]
+    return []
+
+
 def community_problems(settings, environ):
     """Default-off integration; enabling grants is separate from protective access.
 
@@ -2067,6 +2088,7 @@ def all_problems(settings, environ: Mapping[str, str]) -> list[str]:
         + agreement_problems(settings, environ)
         + provisioning_problems(settings, environ)
         + twenty_problems(settings, environ, _process_kind())
+        + follow_up_problems(settings)
         + community_problems(settings, environ)
         + host_problems(settings)
         + alias_problems(settings)

@@ -47,7 +47,7 @@ from applications.stages import StageConflict, transition
 from workflow import business_days, ledger, onboarding_guard
 from workflow.models import AutomationPause, PendingAction
 
-from . import association, reminders
+from . import association, cadence, reminders
 from .models import ApprovedMessage, InboundMessage, Question
 from .outbound import _freeze, current_template_version, enqueue_send, verified_address
 from .reminders import Decision, collection_stale, quiet_until
@@ -122,6 +122,21 @@ def reopen(
         return False
     application.stage = prior
     return True
+
+
+def closing_days(application, trigger: str, ref: str) -> int:
+    """The quiet business days before the closing note of this question or agreement (correspondence.cadence)."""
+    if trigger == "question":
+        return cadence.question_closing_days(
+            Question.objects.get(public_id=ref, application=application)
+        )
+    from agreements.models import (
+        AgreementInstance,
+    )  # agreements builds on correspondence; imported here only
+
+    return cadence.signing_closing_days(
+        AgreementInstance.objects.get(public_id=ref, application=application)
+    )
 
 
 class Lapse:
@@ -249,7 +264,7 @@ class Lapse:
         )  # bbl.18.5: a cancel (above) wins; a held reply or item defers
         if owed is not None:
             return owed
-        now, days = reminders.db_now(), settings.CATALYST_LAPSE_AFTER_BUSINESS_DAYS
+        now, days = reminders.db_now(), closing_days(application, trigger, ref)
         # The quiet days start again when a hold of ours ends. A reply that was settled without an item leaves no time of
         # its own: the look before this one saw the hold, so it counts from this look.
         ended = now if reminders.was_held(claim) else hold_ended(application)

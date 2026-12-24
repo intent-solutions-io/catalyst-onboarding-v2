@@ -26,6 +26,7 @@ from workflow import business_days
 from workflow.ledger import SOURCE_WAIT_HELD
 from workflow.models import PendingAction
 
+from . import cadence
 from .messages import only_duplicate_key
 from .models import ApprovedMessage, ApprovedMessageQuestion, Question
 
@@ -69,18 +70,17 @@ def reminder_actions(question):
     )
 
 
-def reminder_due():
-    """When the next reminder (or the escalation) falls due: `CATALYST_REMINDER_INTERVAL_BUSINESS_DAYS` business days
-    on, at midnight UTC (the first generation's cadence), or the seconds interval when that is 0."""
-    days = settings.CATALYST_REMINDER_INTERVAL_BUSINESS_DAYS
+def reminder_due(question):
+    """When the question's next reminder (or the escalation) falls due: its business days on (correspondence.cadence),
+    at midnight UTC, or the seconds interval when they are switched off (0 days)."""
+    days = cadence.question_reminder_days(question)
     if days > 0:
         return business_days.after(business_days.db_now(), days)
     return Now() + timedelta(seconds=settings.CATALYST_REMINDER_INTERVAL_SECONDS)
 
 
-def lapse_due():
-    """When the lapse falls due, or None when lapsing is off (0 days)."""
-    days = settings.CATALYST_LAPSE_AFTER_BUSINESS_DAYS
+def lapse_due(days: int):
+    """When a lapse falls due that follows after `days` quiet business days, or None when lapsing is off (0 days)."""
     return business_days.after(business_days.db_now(), days) if days > 0 else None
 
 
@@ -99,7 +99,7 @@ def _create(kind: str, key: str, question, input_ref: str, due_at=None) -> None:
         key,
         question.application.public_ref,
         input_ref,
-        due_at if due_at is not None else reminder_due(),
+        due_at if due_at is not None else reminder_due(question),
     )
 
 
@@ -152,7 +152,7 @@ def schedule_after_last(question) -> None:
     lapse (bgl.7: the quiet period before the closing note starts here). Also called by the restore replay
     (correspondence.restore), so a reminder that left after the backup still leads to its lapse."""
     _create(ESCALATE, escalate_key(question), question, str(question.public_id))
-    due = lapse_due()
+    due = lapse_due(cadence.question_closing_days(question))
     if due is not None:
         _create(
             LAPSE,

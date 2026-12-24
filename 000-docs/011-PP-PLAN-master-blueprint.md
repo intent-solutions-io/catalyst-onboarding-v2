@@ -547,6 +547,16 @@ obligations would be shortened. Verify the worker settings, due dates and closur
 Only existing authorized services may act on eligible cases. This decision changes no permissions
 and does not activate the policy in the incident release.
 
+**Built and switched off (`catalyst-v2-bbl.25.10`, December 24, 2026).** Both reminders after three business days and the closing note
+after five are in the code (`correspondence/cadence.py`). They hold for questions approved and agreements created from the moment
+in `CATALYST_SHORTER_TIMES_FROM` on. The setting is empty, so nobody has them. Whoever was asked earlier keeps the earlier times to
+the end. A new question keeps them too while an older one is still open, because the closing note closes the whole application. Not
+built yet: the single verification resend with its three quiet days, and the administrative closure after seven days. The closing
+note promises that the person can answer whenever it suits them, so its text comes first. Setting the moment needs a release that
+contains the code and the owner's yes. It must still lie ahead when the services restart with it, and after an undo the old one is
+never set again: a moment in the past would shorten the time of people already asked
+([report 171](000-aars/171-AA-AACR-shorter-times-for-new-requests-only.md)).
+
 **Decision 2026-12-23-typed-approval.** Jeremy Longshore does not sign in to the staff site. His typed approval is his
 decision and his sign-off, and an agent may sign in and enter it. He said so in the operator session on December 23, 2026 at
 22:54 UTC (`catalyst-v2-bbl.24`). His exact words and the list of decisions he had in front of him are in the restricted
@@ -576,8 +586,8 @@ operator record. This amends the rule that a reserved step needs a signed-in per
   sessions are removed. A later session enters only what the owner has already approved in writing and nobody has entered yet, or
   what he newly approves.
 
-**Closing after a hold of ours (`catalyst-v2-bbl.25.14`).** The ten quiet days before a closing note start again when our own hold on
-the case ends: a pause is lifted, an item that reserves the case for a person is resolved, a waiting reply is settled, or a person
+**Closing after a hold of ours (`catalyst-v2-bbl.25.14`).** The quiet days before a closing note (ten, or five for whoever has the
+shorter times) start again when our own hold on the case ends: a pause is lifted, an item that reserves the case for a person is resolved, a waiting reply is settled, or a person
 confirms that a second form is the same case. This carries out the owner's directive of December 23, 2026 not to close people for
 company delays. The end of a restore hold does not start them again. Mail is collected before any closing then, and a reply cancels it.
 
