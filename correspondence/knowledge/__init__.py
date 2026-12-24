@@ -147,6 +147,11 @@ EXACT_QUESTIONS = {
     "what account do i use to register for the exam?": "company-mailbox",
     "what are the onboarding steps?": "onboarding-steps",
     "does joining guarantee me a job?": "what-joining-means",
+    "can i upload the agreement to chatgpt?": "agreement-upload-to-ai-tools",
+    "may i upload the agreement to an ai tool?": "agreement-upload-to-ai-tools",
+    "which ai tools are approved for the training materials?": "ai-tools-for-training-materials",
+    "can i mention intent solutions on my cv?": "naming-intent-solutions",
+    "may i mention intent solutions on my cv?": "naming-intent-solutions",
 }
 GROUNDING_VERSION = "complete_entries_v1"
 
