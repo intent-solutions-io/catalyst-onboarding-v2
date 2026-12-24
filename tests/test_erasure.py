@@ -33,6 +33,7 @@ from applications.models import (
 from config import backup
 from correspondence.models import InboundMessage, OutboundMessage, ReplyInterpretation
 from erasure import catalog, record, registry, service
+from provisioning.models import MemberReset
 from tests import support
 from tests.support import manage_as_owner, run
 from tests.test_backup_commands import run_backup
@@ -368,11 +369,12 @@ def test_9kg_32_the_branch_is_in_every_guarded_function_once_and_the_installed_f
         triggers = {
             (table, name): function for table, name, function in cursor.fetchall()
         }
-    for name in (*catalog.GUARDED_FUNCTIONS, "catalyst_erasable_append_only"):
+    guarded = (*catalog.GUARDED_FUNCTIONS, *catalog.LATE_GUARDED_FUNCTIONS)
+    for name in (*guarded, "catalyst_erasable_append_only"):
         assert sources[name].count(catalog.branch(retention)) == 1, name
         assert len(catalog.BRANCH_PATTERN.findall(sources[name])) == 1, name
     with_branch = {name for name, src in sources.items() if catalog.BRANCH_BEGIN in src}
-    assert with_branch == {*catalog.GUARDED_FUNCTIONS, "catalyst_erasable_append_only"}
+    assert with_branch == {*guarded, "catalyst_erasable_append_only"}
     # The strict refusal, the adoption record, every no-truncate trigger and the pause DELETE guard stay as they were.
     assert catalog.BRANCH_BEGIN not in sources["catalyst_append_only_strict"]
     assert catalog.BRANCH_BEGIN not in sources["catalyst_pause_resume_guard"]
@@ -645,6 +647,13 @@ def test_9kg_32_the_subject_is_gone_from_every_table_view_job_and_derivative_and
     from provisioning import closure
 
     app, request = active_member(cl, monkeypatch)
+    # dy7.11.3: the person once reset their mailbox password; the recipient and token hash are theirs.
+    reset = MemberReset.objects.create(
+        request=request,
+        recipient="ada@example.test",
+        state="done",
+        token_sha256="a" * 64,
+    )
     closure.close_application(
         app.pk, cl.closer, "closed", "Programme ended for this applicant"
     )
@@ -776,6 +785,13 @@ def test_9kg_32_the_subject_is_gone_from_every_table_view_job_and_derivative_and
             "SELECT count(*) FROM accounts_requestthrottle WHERE key = %s", [bucket]
         ).fetchone()[0]
         == 0
+    )
+    reset.refresh_from_db()
+    # the token digest is credential material (erasure.catalog `secret`), kept like the other link digests
+    assert (reset.recipient, reset.token_sha256, reset.state) == (
+        "[erased]",
+        "a" * 64,
+        "done",
     )
     erased = Application.objects.get(pk=app.pk)
     assert (erased.email, erased.display_name, erased.email_key) == (
@@ -1815,3 +1831,24 @@ def test_a11_commit_refuses_new_provider_obligation_and_serializes_the_subject(
     completed = service.erase(other, str(app.public_ref), AUTHORITY, REASON)
     assert completed.status == "erased" and "model_provider" in completed.handoffs
     assert len(audits(privileged_reset)) == 1
+
+
+def test_dy7_11_3_the_replay_tombstones_a_member_reset(cl, monkeypatch, decided):
+    """A restored older backup still holds the reset row: the replay's update passes the table's own trigger."""
+    app, request = active_member(cl, monkeypatch)
+    reset = MemberReset.objects.create(
+        request=request,
+        recipient="ada@example.test",
+        state="done",
+        token_sha256="a" * 64,
+    )
+    support.place_restore_hold(actor_ref="catalyst_restore")
+    retention = cl.committed.connect("retention")
+    result = retention.execute(
+        "SELECT public.catalyst_erase_replay(%s, %s, %s, %s)",
+        [app.public_ref, AUTHORITY, REASON, registry.anonymized_classes(DECIDED)],
+    ).fetchone()[0]
+    retention.commit()
+    assert result["status"] == "erased"
+    reset.refresh_from_db()
+    assert reset.recipient == "[erased]"

@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Document | `011-PP-PLAN-master-blueprint` (the only master blueprint for this repository) |
-| Version | 1.7.1 (the decision record on credential delivery by one-time link, December 11, 2026, amends D-54's welcome row in section 4.3; 1.7.0: section 5 refreshed for the acting CTO delegation of 2026-12-10 and the four authority classes of `039`; 1.6.0 D-55 recorded: the owner-approved decline-notice wording and the default-off still-in-review note, 2026-11-07; 1.5.0 D-54 mirrored from the owner decision notes in `bgl.1`, status reconciled 2026-10-31; 1.4.0 recorded D-51, the council record `030` adopting the `029` section 14 decisions provisionally, 2026-10-23; 1.3.0 recorded D-50, the gate boundaries for one internal production launch and the PL-A task table, 2026-10-23; 1.2.0 corrected the status and added the selection-quality contract, section 11, 2026-10-14; 1.1.0 recorded the ADR decisions of 2026-10-10) |
+| Version | 1.7.2 (the decision record on the member password reset, December 24, 2026; 1.7.1: the decision record on credential delivery by one-time link, December 11, 2026, amends D-54's welcome row in section 4.3; 1.7.0: section 5 refreshed for the acting CTO delegation of 2026-12-10 and the four authority classes of `039`; 1.6.0 D-55 recorded: the owner-approved decline-notice wording and the default-off still-in-review note, 2026-11-07; 1.5.0 D-54 mirrored from the owner decision notes in `bgl.1`, status reconciled 2026-10-31; 1.4.0 recorded D-51, the council record `030` adopting the `029` section 14 decisions provisionally, 2026-10-23; 1.3.0 recorded D-50, the gate boundaries for one internal production launch and the PL-A task table, 2026-10-23; 1.2.0 corrected the status and added the selection-quality contract, section 11, 2026-10-14; 1.1.0 recorded the ADR decisions of 2026-10-10) |
 | Status | **APPROVED IN SCOPE** (section 10 and dated decisions in section 4). P1-P5 and staging have their recorded synthetic sign-offs. D-53 authorized bounded wave-one production on 2026-10-29; D-54 mirrors the owner's nine parity decisions recorded in Beads on 2026-10-31, effective at activation under the swap plan and provider canaries. The full replacement workflow is not verified live. Current evidence is in `006`; open policies retain their recorded limits. |
 | Owner | Jeremy Longshore (product owner and approver) |
 | Reviewers | `catalyst-django-architect` (build design), `catalyst-independent-qa` (independent review); results in section 9 |
@@ -581,6 +581,12 @@ the case ends: a pause is lifted, an item that reserves the case for a person is
 confirms that a second form is the same case. This carries out the owner's directive of December 23, 2026 not to close people for
 company delays. The end of a restore hold does not start them again. Mail is collected before any closing then, and a reply cancels it.
 
+**Decision 2026-12-24-person-first.** On December 24, 2026 at 06:15 UTC the owner decided in the operator session: before any
+document for a firm is sent, the NDA and the User Agreement are done as an individual. The person who speaks for the firm
+therefore joins like everybody else, and only then does the firm get agreements of its own. The system knows individuals only, so
+nothing changes in it. Documents for a firm are sent by hand after the owner's yes. The public guides and pages describe this order
+(`catalyst-v2-bbl.24`).
+
 **Reading order (December 4, 2026).** PRD 002 §§4 and 7 owns business requirements and their
 implementation crosswalk. Document 003 owns architectural decisions. This register owns cross-domain
 scope and supersession. The recommendations in parity inventory 034 acquire authority only through a later decision. Domain decisions 037 and 039 apply within the scopes below.
@@ -1124,6 +1130,29 @@ wording is kept outside this repository); the exact version is still to be publi
 `approve_template_version`. Status: the engineering slices `bbl.14.1` to `bbl.14.6` are merged with synthetic tests
 only; nothing is deployed. A read-only receipt of 2026-12-18 shows production on `one_time_password` (`039` §11); it
 stays so until the owner-approved flip (report 147).
+
+## Member password reset, December 24, 2026
+
+**Decided.** The owner approved building the reset on 2026-12-24 (bead `dy7.11.3`), as the set-your-own link chosen on
+December 9. An active member asks on a public page, a link goes to the verified private address, and the member chooses
+the password; the worker sets it (`023` section 18, `039` slice O). The release, and every text a member sees, need
+separate approval.
+
+**One departure from the choice of December 9.** That choice bound the history clearance to the link when it was issued.
+The reset has no such clearance: the onboarding guard exempts it from the history receipt, for active members only,
+because the receipt exists to stop a second onboarding and a reset starts none (`023` section 18.3). With the clearance, a
+member imported from the first generation could not use the page, and at the latest from the end of the V2-records mode
+nobody could, until the external history sources run. The integration lead decided this and the rest of the design as
+acting CTO. The owner has not decided on it; it goes to him with the release.
+
+**Why.** A member who lost the mailbox password had no way back without a person.
+
+**Rejected.** An operator command (a person for every lost password); triggering it by email (the member who needs it
+may have no working mailbox, and mail does not authenticate); giving the web process the mail host key (the split
+between web and worker stays).
+
+**Consequence.** Changing a leaver's password only in the mail panel no longer removes access; removing access means
+closing or pausing the case, or suspending the mailbox. 35 of 116 members could not use the page on the day it was built.
 
 ## Owner decision on a temporary V2-records mode, December 18, 2026
 

@@ -1,0 +1,7 @@
+{% extends "applications/base.html" %}
+{% block title %}Changing your password{% endblock %}
+{% block head %}{% if refresh %}<meta http-equiv="refresh" content="{{ refresh }}">{% endif %}{% endblock %}
+{% block content %}
+<h1>Changing your password</h1>
+{% if refresh %}<p>This usually takes a few seconds. This page updates by itself.</p>{% else %}<p>This is taking longer than usual. You can close this page. In a few minutes, open the link from our email again to see whether your password was changed. If the link can't be used anymore, try to sign in with your new password.</p>{% endif %}
+{% endblock %}

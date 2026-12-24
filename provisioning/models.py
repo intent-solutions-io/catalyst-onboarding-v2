@@ -10,6 +10,7 @@ exists, and every address is in a configured `.test` domain.
   record, as P4's envelope attempts).
 - `ProvisioningEvidence`: what established a mailbox: the adapter's allowlisted read, or the checklist creator's
   record and a different named verifier's attestation. Append-only.
+- `MemberReset` (023 section 18): one mailbox password reset an active member asked for. Not a credential series.
 """
 
 import uuid
@@ -596,3 +597,80 @@ class CommunityReceipt(models.Model):
     role = models.CharField(max_length=16, blank=True, default="")
     outcome = models.CharField(max_length=64)
     created_at = models.DateTimeField(db_default=Now())
+
+
+MEMBER_RESET_STATES = (
+    "pending",
+    "send_unknown",
+    "sent",
+    "chosen",
+    "setting",
+    "done",
+    "set_unknown",
+    "failed",
+    "superseded",
+)
+
+
+class MemberResetManager(models.Manager):
+    """Never selects the sealed password unless a caller asks for it by name, as `CredentialSetupManager` does."""
+
+    def get_queryset(self):
+        return super().get_queryset().defer("sealed")
+
+
+class MemberReset(models.Model):
+    """dy7.11.3 (023 section 18): an active member's own reset of a lost mailbox password. The link goes to the verified
+    private address and only the token's SHA-256 is stored. The chosen password waits, sealed
+    (`provisioning.reveal.seal_handover`), only while the row is `chosen`, for the worker that holds the mail host key.
+    Deliberately separate from `CredentialSetup`: a reset is not a credential series, and onboarding rules count those."""
+
+    public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    request = models.ForeignKey(
+        ProvisioningRequest, on_delete=models.PROTECT, related_name="member_resets"
+    )
+    recipient = models.CharField(max_length=320)
+    state = models.CharField(max_length=16, default="pending", db_default="pending")
+    code = models.CharField(
+        max_length=64, blank=True, default="", db_default=""
+    )  # the reason of the last outcome
+    token_sha256 = models.CharField(
+        max_length=64, blank=True, default="", db_default=""
+    )
+    sealed = models.BinaryField(null=True, blank=True, editable=False)
+    attempts = models.PositiveSmallIntegerField(default=0, db_default=0)
+    expires_at = models.DateTimeField(null=True, blank=True)
+    chosen_at = models.DateTimeField(null=True, blank=True)
+    set_started_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(db_default=Now())
+    updated_at = models.DateTimeField(db_default=Now())
+
+    objects = MemberResetManager()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["request"],
+                condition=Q(state="pending"),
+                name="member_reset_one_pending",
+            ),
+            models.UniqueConstraint(
+                fields=["request"],
+                condition=Q(state__in=["sent", "chosen", "setting"]),
+                name="member_reset_one_live",
+            ),
+            models.UniqueConstraint(
+                fields=["token_sha256"],
+                condition=~Q(token_sha256=""),
+                name="member_reset_token_unique",
+            ),
+            models.CheckConstraint(
+                condition=Q(state__in=MEMBER_RESET_STATES),
+                name="member_reset_state_valid",
+            ),
+            models.CheckConstraint(
+                condition=(Q(state="chosen") & Q(sealed__isnull=False))
+                | (~Q(state="chosen") & Q(sealed__isnull=True)),
+                name="member_reset_sealed_only_chosen",
+            ),
+        ]

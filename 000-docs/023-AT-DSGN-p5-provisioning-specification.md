@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Document | `023-AT-DSGN-p5-provisioning-specification` |
-| Version | 0.2.3 (0.1.0 prepared under D-40; 0.2.0 records the owner's P5 decisions, D-47, and corrects the MXroute research from the public API reference; 0.2.1 and 0.2.2 resolve the pre-build security and reliability reviews and their re-checks, section 11; 0.2.3 adds the one-time link credential mode to sections 11.5 and 11.8, bbl.14, owner decision 2026-12-11) |
+| Version | 0.3.0 (0.3.0 adds section 18, the member password reset, dy7.11.3, 2026-12-24; 0.1.0 prepared under D-40; 0.2.0 records the owner's P5 decisions, D-47, and corrects the MXroute research from the public API reference; 0.2.1 and 0.2.2 resolve the pre-build security and reliability reviews and their re-checks, section 11; 0.2.3 adds the one-time link credential mode to sections 11.5 and 11.8, bbl.14, owner decision 2026-12-11) |
 | Status | **P5 decisions DECIDED by the owner 2026-10-18 (D-47) for synthetic work; 5A amended and 5B.1 to 5B.3 released for synthetic implementation against a local fake MXroute.** Not authorized: live MXroute access, any provider key, real mailboxes or passwords, real applicant data, role grants to real staff, deployment, and any live use. **GATE-P5 signed off 2026-10-18 (D-48)** for synthetic P5 (`025`). |
 | Owner | Jeremy Longshore |
 | Date | 2026-10-18 |
@@ -894,3 +894,94 @@ Automatic release, its approval after a restart and provider effects recheck cur
 Receipt of an answer from Bob does not clear a signed applicant's independent eligibility hold. Existing agreement
 custody, verified contact, staff pause, stop, address reservation, foreign-mailbox conflict and duplicate protections
 continue to apply. Code and synthetic results alone do not establish release of any real applicant's mailbox.
+
+## 18. Member password reset
+
+Bead `dy7.11.3`. The owner chose a set-your-own link for the member reset on December 9 and approved building it on
+2026-12-24. One part departs from the choice of December 9: no history clearance is bound to the link (18.3; `011`,
+"Member password reset, December 24, 2026"). The release and every text a member sees are separate approvals. Built with synthetic tests only; nothing is
+released. Code: `provisioning/member_reset.py`.
+
+The web process holds the custody wrapping key and not the mail host key; the worker holds the mail host key and the mail
+password. The web process therefore asks, and the worker sends and sets, through the one ledger.
+
+### 18.1 Flow
+
+1. `/setup/new-password/` takes one field, the company mailbox address (ASCII only). Every company address gets the same
+   answer, no sooner than one second after it was sent, so the time taken does not show who is a member.
+2. For an active member whose case passes the checks, `member_reset_send` mails a link to the verified private address.
+   Only the token's SHA-256 is stored. The link lasts as long as a setup link (24 hours). An older link stops working only
+   after the newer mail was accepted.
+3. `/setup/<token>/` shows the form. Opening it changes nothing. The choice is sealed for the worker (AES-256-GCM under a
+   key derived from the custody wrapping key) and `member_reset_set` is queued.
+4. The worker destroys the sealed value in the statement that records `setting`, calls the mail host once, and proves the
+   login. The page reloads itself for about half a minute. After that it asks the member to open the link again in a few
+   minutes.
+
+A reset never changes the case stage, creates a `CredentialSetup`, an activation or a welcome, or sends a second mail.
+
+### 18.2 States
+
+| State | Meaning | Ends as |
+|---|---|---|
+| `pending` | Asked for, not sent | `send_unknown`, `failed`, `superseded` |
+| `send_unknown` | Committed before the send; the outcome is not known | `sent`, `superseded`; stays until replaced |
+| `sent` | The link works | `chosen`, `superseded` |
+| `chosen` | A sealed password waits for the worker | `setting`, `failed`, `superseded` |
+| `setting` | The change may be on the wire | `done`, `set_unknown`, `failed`, `sent`, `superseded` |
+| `done`, `set_unknown`, `failed`, `superseded` | Final | |
+
+The database holds one pending reset per request, one in `sent`, `chosen` or `setting`, and a sealed value exactly while
+`chosen`. A settled reset cannot change state.
+
+### 18.3 Who may not, and when it is checked
+
+`reset_problem` is asked when the link is requested, before it is sent, when the page is used and before the host is
+called: not an active member, no active mailbox, stopped or revoked, paused or under a restore hold, identity hold, an
+address change or withdrawal in progress, no verified private address outside the company domain, open hard bounce,
+mailbox not proven ours, or the authority switched off (`reset_member_password`). The onboarding guard's
+`member_password_reset` is exempt from the history receipt for active members only. The agreements' prerequisites are not
+asked: a reset gives back access the member already has.
+
+### 18.4 Failures
+
+| What happens | Result |
+|---|---|
+| Mail not accepted or outcome unknown | `send_unknown`, staff item; the older link still works; a new request replaces it |
+| Worker reaches a request over one hour old | Nothing is sent |
+| Worker reaches a choice over 15 minutes old | Nothing is set. The same link says so, and the waiting page told the member to open it again |
+| Link expires between the choice and the worker | Nothing is set; the page says so for an hour |
+| Case paused, stopped or otherwise moved on while the mailbox is read | Asked again before the change; `failed`, nothing set |
+| Asked again while the first mail is being sent | Nothing new; the first link stays good |
+| Mail host cannot be reached, or the request was not sent | Nothing changed; the same link works |
+| Mail host refuses the password (400 or 422) | Nothing changed; the same link works, at most three choices |
+| Other definite refusal, mailbox absent or suspended | `failed`, staff item |
+| Outcome unknown, or the new password fails the login | `set_unknown`, staff item; never repeated |
+| Login cannot be checked after the host accepted | `done`, recorded as not checked |
+| Worker dies during the change | `set_unknown`; no second call |
+| Action gives up | No live row or sealed value remains |
+| Case closed | Links end and an unsent mail is cancelled; a change on the wire is left, and revocation waits for it, at most the set timeout plus one exchange |
+| Restore | Every live reset ends and its action is cancelled; `setting` becomes `set_unknown`; nothing is repeated |
+
+Staff items are `member_reset_needs_staff`. One also opens when the checks of 18.3 refuse a request, when a choice cannot be
+sealed, and for every other `failed` or `set_unknown`. A refusal or a `failed` whose reason is `not_active` or
+`application_stopped` opens none, and a restore itself opens none. Otherwise the state of the case does not matter: a mail
+that was not accepted, any other `failed` and a `set_unknown` open one also when the case was closed meanwhile. An open item does not hold the case, but checks that count any open item still see it: the CRM shows
+an exception, and after an erasure the mail copies are not deleted until the item is settled. Items are acknowledged after
+the member is helped; a later completed reset resolves them. Because a stranger can cause one, they raise a health alarm only once they are
+older than the backlog target, like other waiting staff work.
+
+### 18.5 Limits
+
+Requests: the public-intake limits per client and per address, one ceiling for the whole page (the link limit per client, counted
+over everybody, because each answer holds a web process for a second), and three resets per request in 24 hours. A few
+clients are enough to keep this page closed while they continue, and they can slow the other pages for some seconds. The log then
+says so at warning level, and members are helped by a person. A second request within 15 minutes of a sent link sends nothing. Passwords: 12 to 72
+printable ASCII characters without spaces, not containing the mailbox name, not a common or numeric password.
+
+Not covered: a member whose record has no verified private address, whose mailbox is not proven ours, or who is paused
+or on an identity hold cannot use the page. On the day it was built that was 35 of 116 members; they are helped by a person. Changing a leaver's password only
+in the mail panel no longer removes access, because an active member can ask for a link. Removing access means closing or
+pausing the case, or suspending the mailbox. A pause placed in the moment between the last check and the mail host call
+does not stop that one change, so whoever sets a password in the mail panel to remove access must check a minute later
+that this password still works. Nothing does this automatically.

@@ -119,7 +119,14 @@ def test_a285_each_system_action_resolves_to_bob_at_its_039_tier():
     approved agreements, the release that advances the applicant to the mailbox, and the delivery of the first credential
     for the mailbox just created."""
     # bbl.12 adds Bob's release of held rows (slice L); it is tested with its own sweep in tests/test_held_release.py
-    assert set(authority.SYSTEM_RUNS) == set(ACTIONS) | {"release_held_wait"}
+    assert (
+        set(authority.SYSTEM_RUNS)
+        == set(ACTIONS)
+        | {
+            "release_held_wait",
+            "reset_member_password",  # dy7.11.3 (slice O), its tier, actor and kind in tests/test_member_reset.py
+        }
+    )
     policies = set()
     for action in ACTIONS:
         assert authority.tier(action) == authority.Tier.DELEGATED

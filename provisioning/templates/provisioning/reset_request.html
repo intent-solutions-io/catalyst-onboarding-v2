@@ -1,0 +1,16 @@
+{% extends "applications/base.html" %}
+{% block title %}Choose a new mailbox password{% endblock %}
+{% block content %}
+<h1>Choose a new mailbox password</h1>
+<p>Lost the password for your company mailbox? Enter its address, and we'll send a link to the private email address you joined with.</p>
+{% if error %}<p class="error-summary" role="alert">Enter your company mailbox address. It ends in @{{ domain }}.</p>{% endif %}
+<form method="post">
+  {% csrf_token %}
+  <div class="field">
+    <label for="address">Your company mailbox address</label>
+    <input id="address" name="address" type="email" maxlength="254" autocomplete="username" aria-describedby="address-hint" required>
+    <span class="helptext" id="address-hint">It ends in @{{ domain }}.</span>
+  </div>
+  <button type="submit">Send me a link</button>
+</form>
+{% endblock %}
