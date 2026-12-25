@@ -5,6 +5,19 @@ checks protective prerequisites and records the local result in the independent 
 Keep the printed journal head in restricted custody for later verification. An interrupted
 operation reuses its original intent. Signed documents remain retained pending a separate
 decision. A provider observation cannot settle unverified external or historical scope.
+
+A letter that arrives after the erasure needs a decision of its own (9kg.128), or a restore refuses:
+
+    manage.py catalyst_erase --subject REF --later-mail-list
+    manage.py catalyst_erase --subject REF --later-mail LETTER [--later-mail LETTER ...] --authority A --reason R
+    manage.py catalyst_erase --subject REF --later-mail LETTER --retain --authority A --reason R
+
+The list shows each letter's reference, day, whether it lies on the erased case, whether it came from the erased
+address, whether a later erasure under another case has signed for it or may have, and its state; never a sender or a word
+of it. Only a letter from the erased address that no such erasure can have signed for can be erased, any other one only
+kept.
+`undecided` needs a person, `erase_unfinished` the same command once more. The letter's copy in the mailbox and our
+answer in Sent are steps of their own: record them as handoffs.
 """
 
 import json
@@ -53,6 +66,24 @@ class Command(BaseCommand):
             default="",
             help="digest of a retrievable restricted evidence record",
         )
+        later = parser.add_mutually_exclusive_group()
+        later.add_argument(
+            "--later-mail-list",
+            action="store_true",
+            help="list the letters that arrived after this erasure, and what was decided about each",
+        )
+        later.add_argument(
+            "--later-mail",
+            action="append",
+            default=[],
+            metavar="LETTER",
+            help="erase this later letter (its reference from the list); repeat it for more",
+        )
+        parser.add_argument(
+            "--retain",
+            action="store_true",
+            help="with --later-mail: record that the letter stays, and erase nothing",
+        )
 
     def refuse(self, code, detail=()):
         self.stderr.write(
@@ -71,6 +102,9 @@ class Command(BaseCommand):
         disposition,
         observed_on,
         evidence_sha256,
+        later_mail_list,
+        later_mail,
+        retain,
         **options,
     ):
         if runtime.process_kind() in runtime.ENFORCED_KINDS:
@@ -81,8 +115,11 @@ class Command(BaseCommand):
             )  # 9kg.34: destruction needs no key; this process holds none
         try:
             subject = str(uuid.UUID(subject))
+            later_mail = [str(uuid.UUID(letter)) for letter in later_mail]
         except ValueError:
             self.refuse("malformed_request")
+        if (retain and not later_mail) or (handoff and (later_mail or later_mail_list)):
+            self.refuse("conflicting_request")
         if (
             completed_on or observed_on or evidence_sha256 or disposition
         ) and not handoff:
@@ -125,7 +162,19 @@ class Command(BaseCommand):
                 user=db["USER"],
                 password=db["PASSWORD"],
             ) as conn:
-                outcome = service.erase(conn, subject, authority, reason)
+                if later_mail_list:
+                    letters = service.later_mail(conn, subject)
+                elif later_mail:
+                    outcome = service.settle_mail(
+                        conn,
+                        subject,
+                        later_mail,
+                        "retain" if retain else "erase",
+                        authority,
+                        reason,
+                    )
+                else:
+                    outcome = service.erase(conn, subject, authority, reason)
         except service.Refused as exc:
             self.refuse(exc.code, exc.detail)
         except (
@@ -134,6 +183,34 @@ class Command(BaseCommand):
             self.refuse(
                 f"database_error {type(exc).__name__} {exc.sqlstate or ''}".rstrip()
             )
+        if later_mail_list:
+            report = {
+                "subject": subject,
+                "letters": [
+                    {
+                        "letter": letter.ref,
+                        "received_on": letter.received_at.date().isoformat(),
+                        "on_the_erased_case": letter.linked,
+                        "from_the_erased_address": letter.own or letter.erased,
+                        "signed_by_a_later_erasure": letter.signed_for,
+                        "state": letter.state,
+                    }
+                    for letter in letters
+                ],
+                "journal_head": record.head_string(),
+            }
+            self.stdout.write(json.dumps(report, sort_keys=True))
+            return
+        if later_mail:
+            report = {
+                "status": outcome.status,
+                "subject": outcome.subject_ref,
+                "letters_changed": outcome.changed,
+                "handoffs": outcome.handoffs,
+                "journal_head": outcome.journal_head,
+            }
+            self.stdout.write(json.dumps(report, sort_keys=True))
+            return
         self.stdout.write(
             json.dumps(
                 {

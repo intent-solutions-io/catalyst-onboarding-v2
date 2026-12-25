@@ -2,6 +2,13 @@
 
 December 25, 2026 UTC • catalyst-v2-bbl.24, catalyst-v2-bbl.25 • [prior evidence](175-AA-AACR-operational-continuity-and-consolidated-release.md)
 
+> **Addendum, December 25, 2026, later the same day.** This report says in points 2, 3 and 5, in its tables and in decision 1 that a
+> ninth person had been waiting for a new mailbox password for more than two weeks. That was wrong. The member had already been
+> helped when they asked. The answer went out from a mailbox of ours that I hadn't searched, so I took the question for unanswered.
+> Report 175 has the same mistake. The password has been changed since then, so the member has most likely signed in and chosen
+> their own. We've asked whether everything works. Two people waited on us at the time of this report, not three, and the setup that
+> decision 1 asks of the owner isn't needed any more. The text below stays as it was published.
+
 ## Owner report
 
 Catalyst takes an applicant from the form over two agreements to a company mailbox.

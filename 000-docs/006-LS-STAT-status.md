@@ -10,17 +10,21 @@ tables) is in git history at `579255f`.
 | Earlier snapshot | 2026-12-20T19:10Z (`catalyst_health` and named settings in the running worker, read-only counts, repository state) |
 | Classification | Public; aggregate counts only |
 | Latest operational review | 2026-12-25T11:12Z (read-only production census of every application; the stored letters, the archive of a former mailbox and the owner's mail since December 10 were searched for every person on the same day) |
-| Milestone reports | [177](000-aars/177-AA-AACR-independent-proof-of-stored-agreements.md), [176](000-aars/176-AA-AACR-release-live-and-recovery-closed.md), [175](000-aars/175-AA-AACR-operational-continuity-and-consolidated-release.md), [174](000-aars/174-AA-AACR-mail-without-an-application-stays-in-the-report.md), [173](000-aars/173-AA-AACR-signing-link-again-after-a-return.md), [172](000-aars/172-AA-AACR-line-breaks-of-an-html-only-reply.md), [171](000-aars/171-AA-AACR-shorter-times-for-new-requests-only.md), [170](000-aars/170-AA-AACR-fewer-of-our-own-notes-hold-a-step.md), [169](000-aars/169-AA-AACR-the-owners-answers-on-ai-tools-and-naming.md), [168](000-aars/168-AA-AACR-a-copy-of-every-signed-agreement.md), [167](000-aars/167-AA-AACR-two-corrections-before-the-next-release.md), [166](000-aars/166-AA-AACR-last-blocked-applicants-and-member-password-reset.md), [165](000-aars/165-AA-AACR-production-recovery-access-and-applicant-delivery.md), [164](000-aars/164-AA-AACR-permanent-journeys-and-reply-automation-readiness.md), [163](000-aars/163-AA-AACR-applicant-recovery-window-and-missing-operations.md), [162](000-aars/162-AA-AACR-reply-continuation-qualification-and-release-readiness.md), [161](000-aars/161-AA-AACR-autonomous-onboarding-operational-acceptance-and-applicant-backlog-recovery.md), [160](000-aars/160-AA-AACR-staff-assistance-and-mail-verification.md), [159](000-aars/159-AA-AACR-private-staff-browser-access.md), [158](000-aars/158-AA-AACR-approved-admissions-and-applicant-progression.md), [157](000-aars/157-AA-AACR-applicant-operations-and-correspondence.md), [156](000-aars/156-AA-AACR-operational-recovery-and-applicant-obligations.md), [155](000-aars/155-AA-AACR-production-release-and-applicant-recovery.md), [154](000-aars/154-AA-AACR-applicant-recovery-and-automation-integrity.md) |
+| Milestone reports | [178](000-aars/178-AA-AACR-letters-that-arrive-after-an-erasure.md), [177](000-aars/177-AA-AACR-independent-proof-of-stored-agreements.md), [176](000-aars/176-AA-AACR-release-live-and-recovery-closed.md), [175](000-aars/175-AA-AACR-operational-continuity-and-consolidated-release.md), [174](000-aars/174-AA-AACR-mail-without-an-application-stays-in-the-report.md), [173](000-aars/173-AA-AACR-signing-link-again-after-a-return.md), [172](000-aars/172-AA-AACR-line-breaks-of-an-html-only-reply.md), [171](000-aars/171-AA-AACR-shorter-times-for-new-requests-only.md), [170](000-aars/170-AA-AACR-fewer-of-our-own-notes-hold-a-step.md), [169](000-aars/169-AA-AACR-the-owners-answers-on-ai-tools-and-naming.md), [168](000-aars/168-AA-AACR-a-copy-of-every-signed-agreement.md), [167](000-aars/167-AA-AACR-two-corrections-before-the-next-release.md), [166](000-aars/166-AA-AACR-last-blocked-applicants-and-member-password-reset.md), [165](000-aars/165-AA-AACR-production-recovery-access-and-applicant-delivery.md), [164](000-aars/164-AA-AACR-permanent-journeys-and-reply-automation-readiness.md), [163](000-aars/163-AA-AACR-applicant-recovery-window-and-missing-operations.md), [162](000-aars/162-AA-AACR-reply-continuation-qualification-and-release-readiness.md), [161](000-aars/161-AA-AACR-autonomous-onboarding-operational-acceptance-and-applicant-backlog-recovery.md), [160](000-aars/160-AA-AACR-staff-assistance-and-mail-verification.md), [159](000-aars/159-AA-AACR-private-staff-browser-access.md), [158](000-aars/158-AA-AACR-approved-admissions-and-applicant-progression.md), [157](000-aars/157-AA-AACR-applicant-operations-and-correspondence.md), [156](000-aars/156-AA-AACR-operational-recovery-and-applicant-obligations.md), [155](000-aars/155-AA-AACR-production-release-and-applicant-recovery.md), [154](000-aars/154-AA-AACR-applicant-recovery-and-automation-integrity.md) |
 
 ## December 25 operational update
 
-Production has served `58e0ba5` since December 25, 2026, 09:13 UTC, with everything from #375 to #383. `main` is ahead of it by documents, the list of migrations in production, and the proof of stored agreements in [report 177](000-aars/177-AA-AACR-independent-proof-of-stored-agreements.md), which nothing uses yet.
+Production has served `58e0ba5` since December 25, 2026, 09:13 UTC, with everything from #375 to #383. `main` is ahead of it by documents, the list of migrations in production, the proof of stored agreements in [report 177](000-aars/177-AA-AACR-independent-proof-of-stored-agreements.md), which nothing uses yet, and the decision about letters that arrive after an erasure in [report 178](000-aars/178-AA-AACR-letters-that-arrive-after-an-erasure.md).
 [Report 176](000-aars/176-AA-AACR-release-live-and-recovery-closed.md) opens with six plain answers, then the counts, the decisions that wait for the
 owner, how far Bob works alone, and where building goes on. It closes the recovery that began on December 23.
 
-**Catalyst operational health: attention required, for three people.** One member has waited for more than two weeks for a new mailbox password. Two
-people asked early in December to end their signed NDA, and the final confirmation is still open (`catalyst-v2-bbl.18.1`). Of the 215 applications,
-122 have completed onboarding, 1 waits on us, 34 wait on the person, 3 are held for good reason and 55 are inactive. Nobody is stuck on a technical failure. Of the 25 applicants who had waited on us, 16 have advanced and 7 are active.
+**Catalyst operational health: attention required, for two people.** Two people asked early in December to end their signed NDA, and the final
+confirmation is still open (`catalyst-v2-bbl.18.1`). Of the 215 applications, 123 have completed onboarding, 1 waits on us, 34 wait on the
+person, 3 are held for good reason and 54 are inactive (read on December 25, 18:35 UTC). Nobody is stuck on a technical failure. Of the 25
+applicants who had waited on us, 16 have advanced and 8 are active.
+
+This page also named a member who was waiting for a new mailbox password. That was wrong: the member had already been helped. The addendum
+in report 176 explains it.
 
 A member who loses the mailbox password can choose a new one alone on a page of ours, if they once confirmed a private address. 33 active members never did
 (`catalyst-v2-bbl.25.25`). Every newly completed agreement brings its signer a way to the signed document. Automatic answers to replies stay off: they
@@ -30,9 +34,9 @@ need a newer assessment version and enough compared readings (`catalyst-v2-bbl.2
 
 | Item | Value |
 |---|---|
-| Main at review | `bc67eb8` (#385, 2026-12-25), and the change that brought this page |
+| Main at review | `97fcaa9` (#386, 2026-12-25), and the change that brought this page |
 | Production | `58e0ba5` (#383), index `sha256:8496adfef475…9171`, deployment `20261225T090000Z-58e0ba5-r1`, live 2026-12-25T09:13Z, correspondence through 0034, provisioning through 0014, workflow through 0017 |
-| Gap | The proof of stored agreements with migration workflow 0018 (report 177), documents, and the list of migrations in production. Agreement capture remains disabled. Browser access to the staff site is deployed and not commissioned. |
+| Gap | The decision about letters after an erasure with migration erasure 0013 (report 178), the proof of stored agreements with migration workflow 0018 (report 177), documents, and the list of migrations in production. Agreement capture remains disabled. Browser access to the staff site is deployed and not commissioned. |
 | Released tag | `v0.2.0` (`21c29a5`) |
 
 ## Automation profile in production (named-setting readback)
@@ -62,8 +66,10 @@ them were read again on 2026-12-25 at 10:19 UTC. The table in 039 section 11 has
 
 - **Milestone 1.5** is closed with report 176. What was still open under it moved to the subject it belongs to.
 - **Milestone 2** goes on. The independent proof of stored agreements is built ([report 177](000-aars/177-AA-AACR-independent-proof-of-stored-agreements.md), `catalyst-v2-dy7.9.20`)
-  and not set up on the server. Next come one small addition to the erasure (`catalyst-v2-9kg.128`) and the lists from the
-  mail host and the first system that show who is already known (`catalyst-v2-dy7.9.21`).
+  and not set up on the server. Next come the lists from the mail host and the first system that show who is already known
+  (`catalyst-v2-dy7.9.21`).
+- **Letters after an erasure** can be settled by a recorded decision ([report 178](000-aars/178-AA-AACR-letters-that-arrive-after-an-erasure.md), `catalyst-v2-9kg.128`). It is built
+  and not released, and the next restore of a real backup needs it.
 - **Model use** remains `minimax:MiniMax-M3` for all seven approved purposes. There is no
   independently qualified fallback route. See `catalyst-v2-9dx`.
 - **March 31, 2027** is the last day of the temporary V2 history, for people who started in this system. It was moved once and is

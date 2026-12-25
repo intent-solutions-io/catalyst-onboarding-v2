@@ -1225,6 +1225,7 @@ def test_dy7161_every_journal_kind_an_allowed_handler_or_a_staff_path_writes_is_
         "erasure_intent",
         "erasure_complete",
         "erasure_handoff",
+        "erasure_letters",
     } <= set(readback.EXPECTED_JOURNAL_KINDS)
     assert {
         "agreement_countersign",

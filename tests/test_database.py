@@ -252,6 +252,10 @@ APPROVED_MIGRATIONS = {
         "0034_signed_copy_templates",
     ),  # bbl.26: two templates for the signer's own copy (unapproved placeholders)
     ("erasure", "0012_address_retention"),
+    (
+        "erasure",
+        "0013_later_mail",
+    ),  # 9kg.128: erases a letter that came after an erasure, by a recorded decision
     ("workflow", "0017_address_retention_source_grant"),
     (
         "workflow",

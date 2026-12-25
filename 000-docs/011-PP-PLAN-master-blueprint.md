@@ -596,11 +596,39 @@ operator record. This amends the rule that a reserved step needs a signed-in per
 [report 175](000-aars/175-AA-AACR-operational-continuity-and-consolidated-release.md)). When a person fully answers a
 question we asked, from the confirmed address, the engineering agent may record it as answered without asking him each time. The rule
 for ordinary members then decides about the admission. Where that rule does not admit the person, the admission stays a decision of
-the owner. The agent reports every one. Identity, a withdrawal, contract terms, and an answer that contradicts the application or
+the owner (changed on the same day by the next decision). The agent reports every one. Identity, a withdrawal, contract terms, and an answer that contradicts the application or
 itself stay with him. He can end the permission at any time. It does not switch on the automatic reading of replies (level 2). Today
 the rule never fires after a question, because the assessment version in use does not read answers (`catalyst-v2-bbl.24.1`). This
 permission is the one standing exception to the two rules above: the agent enters only what he approved for that case, or what he
 newly approves.
+
+**Decision 2026-12-25-standing-operations.** On December 25, 2026 at 17:39 UTC the owner approved a written directive with eight
+points in the operator session (`catalyst-v2-bbl.24`). His exact words, and how they were read, are in the restricted operator
+record. His principle: agents act on their own by default, members look after their own accounts through secure self-service, and
+a person steps in only for a genuine exception.
+
+- **Admission after a complete answer.** The engineering agent may also enter the admission when the answers from the confirmed
+  address meet the three approved criteria (section 4.4) and nothing else is open on the case. The owner gets a report of each one
+  on the same day, with the evidence it rests on. A decline, an identity or address question, a security concern, a withdrawal, a
+  contract question and a contradiction stay with him.
+- **A lost password.** A member resets it alone, through a single-use link that expires and goes to a private address that is proven
+  to be theirs. No password is sent by email, and nobody needs a terminal for it (`023` section 18, `catalyst-v2-bbl.25.25`).
+- **The open cases.** The open password case is followed until the member is really back in. The two people who asked to end their
+  NDA get our confirmation when counsel has confirmed what the law requires. It is prepared with counsel and not sent before that.
+- **More than one model.** Several providers are tested with invented applicants and rated independently, against the criteria and
+  thresholds in use (`039` section 12, `catalyst-v2-9dx`). No real application goes to a new model or provider without its own approval.
+- **Recovery.** An isolated restore test every 28 days, an encrypted copy of the journal away from the production host, and the
+  preparation of a second outside backup. The owner hears of a new recurring cost before anybody commits to it. The recovery key
+  stays with a person.
+- **Assessment.** The three criteria stay in force. The evaluation of a role profile that is still missing is carried out, with
+  independent and blinded ratings where they are needed (`catalyst-v2-f1u.9`).
+- **Who does what.** The external assistant helps within its own authenticated and delegated authority (`039` section 4). Counsel
+  reviews legal text and administers no computer. Routine business administration must not need a terminal.
+- **Training and certification.** Supported ways to confirm that somebody has access to the training or has passed an examination
+  are looked into. What only the owner can do reaches him as one short request.
+
+It approves no release, no exception for a release, no new model for real applicants, and not the proposed rule for letters that
+arrive after an erasure.
 
 **Closing after a hold of ours (`catalyst-v2-bbl.25.14`).** The quiet days before a closing note (ten, or five for whoever has the
 shorter times) start again when our own hold on the case ends: a pause is lifted, an item that reserves the case for a person is resolved, a waiting reply is settled, or a person
@@ -676,6 +704,13 @@ Apply mandatory law first, applicable contractual and client obligations second,
 - Purpose-specific model egress must minimize information. Onboarding collection supplies no authority for training, fine-tuning, reusable evaluation, public demonstrations, marketing or unrelated development. Use synthetic or separately authorized appropriately sanitized evaluation data. Verify provider-specific terms, training, retention, security and deletion controls before making assurances.
 - Routine eligibility reporting is read-only. A due date opens a review. Each irreversible operation requires its own scope, applicable authority, hold review, activation and verifiable outcome. Bob may route and track requests within existing authority. Human custodians own consequential privacy decisions.
 
+**A letter that arrives after an erasure (`catalyst-v2-9kg.128`, December 25, 2026).** The signed erasure does not cover it.
+A person with the authority for that case decides about each one. It is answered first if it needs an answer, and then
+erased or kept. The decision is recorded before anything changes, and a restore carries it out again. No timer and no
+matching address decides. A general rule is proposed to the owner and not decided yet: such a letter is answered, and
+erased two weeks later if nothing more comes. Until then each letter needs its own decision. Document 026 section 16 says
+how it is carried out.
+
 Future privacy changes must demonstrate minimization, subject and third-party scope, record classification, access restrictions, valid authorization, hold enforcement, provider evidence, safe retries, accurate completion, immutable accountability and suppression across restore. Use proportionate behavioral tests. [A12 evidence, publication sources and proposed public amendments](000-aars/102-AA-AACR-remediation-a12-release-readiness-and-corporate-retention.md)
 
 ## 5. Who may authorize what
@@ -692,16 +727,16 @@ The table records the original phase restrictions. Apply the dated amendments in
 | Routine deploy to staging or production, and host configuration (units, drop-ins, monitoring, read-only roles, commissioning) | acting CTO, as a separate act from merge approval, under the owner's conditional authorization of 2026-12-10 (directive item 3). A production release happens only after a consolidated final release decision is recorded on the release epic bead. It names the candidate SHA, the evidence for each mandatory criterion and the rollback. The mandatory criteria are: the commissioning steps for the release (evidence: the step receipts of [141](141-OD-CHNG-commissioning-the-seven-onboarding-history-sources.md)), a fresh protected pre-deployment backup with verified access to the recovery material, required checks green on the candidate, an independent review, and no applicant freeze from the deploy (evidence: a dry-run of pending actions against the candidate showing no newly held applicant-facing rows). Journal shipping and a restore drill were criteria here until the owner decision of 2026-12-18 (`032` §4) deferred them to the 2027-01-15 milestone; one deployment may proceed without the drill receipt under that decision. That decision also requires the owner's own go for each production deployment; the acting CTO's release decision prepares it and does not replace it. `009` §2.2 still reserves production activation and agent powers to the owner. | ACTING-CTO-DECIDED within that condition (2026-12-10 delegation; `009` section 2) |
 | Promote an activation level (`039` section 12) | owner. Meeting the `039` section 12 criteria makes a promotion READY; the acting CTO, after a reviewer independent of the builder and the deciding session has read the evidence, records it and reports it to the owner as a reserved decision at a milestone (`009` §2.2). The acting CTO may demote an activation level without the owner, and any party may request a demotion. | OWNER-DECIDED (promotion); ACTING-CTO-DECIDED (demotion) |
 | Change proxy, DNS, provider account configuration or secrets | owner, as a separate act, except where a dated owner directive names the change | OWNER-DECIDED (`009` section 2) |
-| Restore from backup, and response to a leaked or exposed key | class 4: a person with security authority, with a recorded go for each incident. The acting CTO coordinates and prepares; the dated go decides. | OWNER-DECIDED (class 4, `039` section 10) |
+| Restore from backup, and response to a leaked or exposed key | class 4: a person with security authority, with a recorded go for each incident. The acting CTO coordinates and prepares; the dated go decides. The isolated restore test every 28 days has the owner's standing approval (§4.6, standing operations) | OWNER-DECIDED (class 4, `039` section 10) |
 | Choose the test lane and the local verification for a change | acting CTO or the implementer under the risk-based rules of `009` section 5.3; the hosted full suite remains the merge gate | ACTING-CTO-DECIDED (2026-12-10 delegation) |
-| Admit, decline or hold an applicant | Routine community admission under the three approved criteria: the routine policy (§§4.3 and 4.4). Any other admission, and every decline or hold: a person with the qualification grant (POL-05, `039` section 10.1) | Admission and decline: OWNER-DECIDED (2026-10-31 and 2026-11-02). Hold: the rule the application enforces; no dated decision names it |
+| Admit, decline or hold an applicant | Routine community admission under the three approved criteria: the routine policy (§§4.3 and 4.4), or the engineering agent after a complete answer (§4.6, standing operations). Any other admission, and every decline or hold: a person with the qualification grant (POL-05, `039` section 10.1) | Admission and decline: OWNER-DECIDED (2026-10-31, 2026-11-02 and 2026-12-25). Hold: the rule the application enforces; no dated decision names it |
 | Approve agreement texts and the agreement inventory | owner with counsel (POL-07) | OWNER-DECIDED (`039` section 10.1) |
 | Countersign agreements | Agreements the system issued: automatic under the approved policy (§4.3, POL-08; D-54 as qualified in §4.6). An agreement sent by hand: the owner | OWNER-DECIDED (2026-10-31; sent by hand: 2026-12-04, `catalyst-v2-t1x.12`) |
 | Approve mailbox provisioning for an applicant | Automatic release after the required agreements and details (§4.3, POL-11; D-54 as qualified in §4.6). A held message is cleared by a person with the qualification grant | OWNER-DECIDED (2026-10-31 and 2026-12-04) |
 | Create or change staff accounts and groups | owner (POL-13) | PROPOSED |
 | Pause or resume automation for one application | staff in a group the owner names (POL-13) | PROPOSED |
 | MiniMax assessment output | advisory only; never an authorization | OWNER-DECIDED (D-04) |
-| Coding agents and hooks | no authority over the live workflow. Amended on December 23, 2026: an agent with a staff account of its own may enter a decision that the owner has approved by typed approval (§4.6, typed approval). Amended on December 25, 2026: with that account it may also record a complete answer under the owner's standing permission (§4.6, complete answers) | OWNER-DECIDED (D-10; 2026-12-23; 2026-12-25) |
+| Coding agents and hooks | no authority over the live workflow. Amended on December 23, 2026: an agent with a staff account of its own may enter a decision that the owner has approved by typed approval (§4.6, typed approval). Amended on December 25, 2026: with that account it may also record a complete answer, and enter the admission that follows from it, under the owner's standing permission (§4.6, complete answers and standing operations) | OWNER-DECIDED (D-10; 2026-12-23; 2026-12-25) |
 
 ## 6. Open policy register
 

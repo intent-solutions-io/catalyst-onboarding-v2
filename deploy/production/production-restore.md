@@ -8,7 +8,8 @@ proves, who does which part, what has to be true first and how to run it.
 
 **Status on December 25, 2026.** The first real backup set was restored on the production host. Every table and document
 matched the set, and the roles, the migrations and the journal went back. The run then stopped at the repeated erasures: a
-letter had arrived after one of them, and a person has to settle that first (`catalyst-v2-9kg.128`). So there is no receipt.
+letter had arrived after one of them. So there is no receipt. The change `catalyst-v2-9kg.128` lets a person decide about
+such a letter and the system carry that out (item 4 below). It has to be released before the next run.
 The effect journal has still never been copied off the host. Until both are done, each release needs an
 [owner exception](guarded-rollout.md#owner-exception-for-a-missing-or-stale-restore-drill-receipt).
 
@@ -31,7 +32,7 @@ approval and the machine are recorded as the operator gave them; nothing verifie
 
 | Part | Who |
 |---|---|
-| Approve restoring production data, with a recorded go for each run (011 section 5). One standing go for the monthly run is proposed and not yet given | The owner |
+| Approve restoring production data. The isolated restore test every 28 days has a standing approval of December 25, 2026 ([011](../../000-docs/011-PP-PLAN-master-blueprint.md) section 4.6, `2026-12-25-standing-operations`). Every other restore needs its own recorded go (011 section 5) | The owner |
 | Decrypt the journal copy that comes from the off-host store | The isolated verifier. No other machine holds that key |
 | Decrypt a set that comes from the off-host store, which has a different key | Not settled. No approved procedure yet brings one to the production host, and its plaintext may exist nowhere else |
 | Run the command, check the receipt and remove the private copies made for the run | The engineering agent |
@@ -51,12 +52,17 @@ once a year.
 2. The owner has approved the restore of production data on the production host. Document 026 section 6 allows it nowhere
    else. `--recovery-host` exists for a machine that a later owner approval names. A receipt stays on the machine that
    wrote it, so one from a recovery host never counts for a release of the production host.
-3. The erasure key and the head the last erasure printed are at hand. If no erasure was ever made, the head is `none`.
+3. The erasure key is at hand, and the head that the last erasure, handoff or letter decision printed. If no erasure was
+   ever made, the head is `none`.
    If the key was ever rotated, the file with the earlier keys is at hand too
    ([027](../../000-docs/027-OD-OPNS-secret-rotation-runbook.md) says how it is kept).
-4. No erased person's case holds mail that its signed erasure record does not cover, such as a message that arrived after
-   the erasure. The replay stops there with `replay_mail_scope_unreconciled`, and so does a real recovery. How to treat
-   such a message is a privacy decision for that case, so settle it before the first run.
+4. No letter that arrived after an erasure is still undecided. The replay stops at one with
+   `replay_mail_scope_unreconciled`, and so does a real recovery. `manage.py catalyst_erase --subject <reference>
+   --later-mail-list` shows them for one erased person. How to treat each is a privacy decision for that case, and
+   document 026 section 16 says how it is carried out. Use a set taken by a release that has erasure migration 0013,
+   because the restore runs the code of the commit that took the set, and a journal copy made after the last decision.
+5. Nobody with a confirmed second address has been erased. After such an erasure the replay refuses every later set with
+   the same code (`catalyst-v2-9kg.133`).
 
 ## Run it every 28 days
 

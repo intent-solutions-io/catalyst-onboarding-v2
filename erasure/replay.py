@@ -11,18 +11,34 @@ missing historical identity scope, restored matching tags or a readable copy of 
 destroyed custody material keeps the hold in place. Reconciliation must protect separately
 attributable third-party interests. A later refused request never supersedes a completed one.
 
+A letter that arrived after an erasure is not in what that erasure signed (9kg.128). When a person has decided about it
+(`erasure_letters` in the record), the replay carries the decision out before it compares any case, and the letter no
+longer counts as unaccounted. Every other letter still has to match, so one that nobody has decided about keeps the hold
+in place.
+
+Somebody who was erased may apply again. The new application holds the address then, but it is another case: when it
+began after the signed erasure, the restored tables already hold that erasure, and nothing is erased by the address.
+
 The marker records the restore and last relevant sequence. The post-restore review and lift
 check marker freshness, settle the restored subject's open work, and verify custody separately.
 """
 
 import hmac
+from dataclasses import dataclass
 
 from psycopg import errors
 
 from applications.identity import email_key as normalize_email
 from config.throttle import key as throttle_key
-from erasure import record, registry
-from erasure.service import Refused, _code, _email_key, _role_check
+from erasure import catalog, record, registry
+from erasure.service import (
+    LATER_LETTERS,
+    Refused,
+    _code,
+    _email_key,
+    _role_check,
+    erase_letters,
+)
 from workflow import journal
 
 MARKER = "erasures_replayed"
@@ -208,6 +224,128 @@ def _plaintext_restored(conn, subject_refs=None) -> list:
         raise Refused("custody_storage_unavailable") from None
 
 
+def _applied_again(conn, ref, key, since):
+    """When the erased person's address belongs to a new application only: the time the first of them began, else None.
+    An application from before the erasure leaves the address ambiguous, and the replay refuses as before."""
+    earlier, first = conn.execute(
+        "SELECT count(*) FILTER (WHERE created_at <= %(since)s), min(created_at) FROM applications_application"
+        " WHERE email_key = %(key)s AND public_ref <> %(ref)s",
+        {"since": since, "key": key, "ref": ref},
+    ).fetchone()
+    return None if earlier else first
+
+
+def _beside_new_application(conn, ref, key, since) -> tuple[set, set]:
+    """What the address still finds outside the applications, as the erase function reports it: unmatched letters from
+    before the new application, and unlinked invitations and member records."""
+    letters = conn.execute(
+        "SELECT public_id::text FROM correspondence_inboundmessage"
+        " WHERE application_id IS NULL AND from_normalized = %s AND received_at < %s",
+        [key, since],
+    ).fetchall()
+    records = conn.execute(
+        "SELECT 'invitation:' || i.public_id::text FROM applications_invitation i WHERE i.email_key = %(key)s"
+        " AND i.public_id <> %(ref)s AND (i.application_id IS NULL OR NOT EXISTS (SELECT 1 FROM applications_application a"
+        " WHERE a.id = i.application_id AND (a.email_key = %(key)s OR a.public_ref = %(ref)s)))"
+        " UNION SELECT 'member:' || m.public_id::text FROM applications_memberagreementonfile m"
+        " WHERE m.email_key = %(key)s",
+        {"key": key, "ref": ref},
+    ).fetchall()
+    return {r for (r,) in letters}, {r for (r,) in records}
+
+
+def _erase_decided_letters(conn, subjects, own, entries, secret) -> set:
+    """Erase the letters that a person decided to erase, for every case whose erasure these tables already hold, and
+    return the cases where one changed. This comes before any case is compared: whoever was erased after such a decision
+    never saw the letter, so nothing that this later erasure signed names it."""
+    changed = set()
+    for ref, subject in subjects.items():
+        decisions = record.letter_decisions(entries, secret, ref)
+        if not decisions or own[ref] is None or _real(own[ref]):
+            continue
+        rows = conn.execute(
+            LATER_LETTERS,
+            {"since": (subject.first or subject.intent).when, "ref": ref},
+        ).fetchall()
+        by_decision = {}
+        for letter, sha256, _, _, sender in rows:
+            decision = record.letter_decision(decisions, sha256, letter, secret)
+            if (
+                sender != catalog.ERASED
+                and decision
+                and decision.data["action"] == "erase"
+            ):
+                by_decision.setdefault(decision.seq, (decision.data, []))[1].append(
+                    letter
+                )
+        for _, (decision, letters) in sorted(by_decision.items()):
+            # Under the authority of the decision, not of the erasure: that is what the audit row has to say.
+            try:
+                if erase_letters(
+                    conn, ref, decision["authority"], decision["reason"], letters
+                ):
+                    changed.add(ref)
+            except Refused as refusal:
+                raise Refused(f"replay_{refusal.code}", [ref]) from None
+        conn.commit()
+    return changed
+
+
+@dataclass(frozen=True)
+class Settled:
+    """A letter that came after the first erasure and whose decision is carried out: it is kept, or it is erased."""
+
+    received_at: object
+    decision: object  # the entry of the record
+    linked: bool  # on the case
+    listed: bool  # the erase function still reports it: it is kept, or it had no text (the empty text stays empty)
+
+    @property
+    def erased(self) -> bool:
+        return self.decision.data["action"] == "erase"
+
+
+def _settled_letters(conn, ref, letters, decisions, since, secret) -> dict:
+    """{letter: Settled} of `letters`, which the erase function reported, and of the letters on the case that are erased by
+    now: it no longer reports those, and a later request may have signed for them while they still had content. A letter
+    that a person decided to erase and that still has content is not among them, so it counts as unaccounted."""
+    if not decisions:
+        return {}
+    rows = conn.execute(
+        "SELECT m.public_id::text, m.original_sha256, m.received_at, m.application_id IS NOT NULL,"
+        " m.from_normalized = %(erased)s"
+        " FROM correspondence_inboundmessage m WHERE m.received_at > %(since)s AND (m.public_id = ANY(%(letters)s::uuid[])"
+        " OR (m.from_normalized = %(erased)s AND m.application_id IN ("
+        "SELECT a.id FROM applications_application a WHERE a.public_ref = %(ref)s"
+        " UNION SELECT i.application_id FROM applications_invitation i WHERE i.public_id = %(ref)s)))",
+        {
+            "since": since,
+            "letters": sorted(letters),
+            "ref": ref,
+            "erased": catalog.ERASED,
+        },
+    ).fetchall()
+    found = {}
+    for letter, sha256, received_at, linked, gone in rows:
+        decision = record.letter_decision(decisions, sha256, letter, secret)
+        if decision and (gone or decision.data["action"] == "retain"):
+            found[letter] = Settled(received_at, decision, linked, letter in letters)
+    return found
+
+
+def _unsigned_letters(request, settled) -> set:
+    """The settled letters `request` did not sign for: they came after it, or lie on no case (after the first erasure the
+    address is gone from the tables, so no later request sees those), or were erased before it. One of the last kind that
+    had no text is still listed, so the request did sign for it."""
+    return {
+        letter
+        for letter, known in settled.items()
+        if known.received_at > request.when
+        or not known.linked
+        or (known.erased and not known.listed and known.decision.seq < request.seq)
+    }
+
+
 def replay(conn, expected_head: str, rows=None, *, recovery_addresses=None) -> dict:
     """Re-apply every recorded erasure to the restored database. `conn` is a psycopg connection as the retention role,
     not in a transaction; `expected_head` is the head printed by the last erasure or handoff (`none` before the first
@@ -271,6 +409,8 @@ def replay(conn, expected_head: str, rows=None, *, recovery_addresses=None) -> d
     )
     if mismatched:
         raise Refused("replay_subject_mismatch", mismatched)
+    decisions = record.letter_decisions(entries, secret)
+    settled_first = _erase_decided_letters(conn, subjects, own, entries, secret)
     by_subject = _keys_by_subject(conn, secret) if subjects else {}
     _recovery_addresses(subjects, secret, recovery_addresses, by_subject)
     if "throttle_keys" in current or any(
@@ -298,21 +438,31 @@ def replay(conn, expected_head: str, rows=None, *, recovery_addresses=None) -> d
             or any(c in (request.data.get("classes") or []) for request in authorized)
         ]
         targets, covered = [], set()
+        observed_history = set()
+        observed_orphans = set()
+        observed_unlinked = set()
+        observed_linked = set()
         if own[ref] is not None:
             targets.append((ref, None))
             covered.add(own[ref])
+        first = (subject.first or subject.intent).when
         for key in by_subject.get(intent["subject"], {}):
-            if key not in covered:
+            again = (
+                _applied_again(conn, ref, key, first)
+                if own[ref] is not None and not _real(own[ref])
+                else None
+            )
+            if again:
+                letters, records = _beside_new_application(conn, ref, key, again)
+                observed_orphans.update(letters)
+                observed_unlinked.update(records)
+            elif key not in covered:
                 # A matching address helps find the original subject's key-selected
                 # records. A candidate's own application/invitation is a different scope.
                 targets.append((ref, key))
                 covered.add(key)
         matched += max(0, len(targets) - (own[ref] is not None))
         statuses = []
-        observed_history = set()
-        observed_orphans = set()
-        observed_unlinked = set()
-        observed_linked = set()
         for target, key in targets:
             try:
                 result = conn.execute(
@@ -330,38 +480,47 @@ def replay(conn, expected_head: str, rows=None, *, recovery_addresses=None) -> d
             observed_unlinked.update(result["unlinked_records"] or [])
             observed_linked.update(result["linked_mail"] or [])
             statuses.append(result["status"])
+        observed = observed_linked | observed_orphans
+        settled = _settled_letters(conn, ref, observed, decisions, first, secret)
+        observed_linked |= {letter for letter, known in settled.items() if known.erased}
+        if ref in settled_first:
+            statuses.append("erased")
         # Before committing this subject or issuing a restore receipt, compare the
-        # retained material against the signed source inventory.
-        actual = record.scope_commitments(
-            ref,
-            {
-                "mail_addresses": [],
-                "address_history": observed_history,
-                "unattributed_mail": observed_orphans,
-                "unlinked_records": observed_unlinked,
-                "linked_mail": observed_linked,
-            },
-            record.subject_key(intent, secret),
-        )
+        # retained material against the signed source inventory of each request.
+        signed = []
+        for request in authorized:
+            unsigned = _unsigned_letters(request, settled)
+            actual = record.scope_commitments(
+                ref,
+                {
+                    "mail_addresses": [],
+                    "address_history": observed_history,
+                    "unattributed_mail": observed_orphans - unsigned,
+                    "unlinked_records": observed_unlinked,
+                    "linked_mail": observed_linked - unsigned,
+                },
+                record.subject_key(request.data, secret),
+            )
+            signed.append((request.data, actual))
         # The retained sets may be absent in an older backup. Any that actually
         # exist must match a previously signed scope. A lost confirmed address is
         # itself consequential, so its absence requires reconciliation too.
-        saved = {
-            field: {r.data[field] for r in authorized if field in r.data}
+        unknown_scope = any(
+            all(
+                field in actual and actual[field] != data.get(field)
+                for data, actual in signed
+            )
             for field in (
                 "linked_scope",
                 "unlinked_scope",
                 "orphan_scope",
                 "history_scope",
             )
-        }
-        unknown_scope = any(
-            field in actual and actual[field] not in values
-            for field, values in saved.items()
         )
         history_missing = (
-            ref in changed_recipients or saved["history_scope"]
-        ) and "history_scope" not in actual
+            ref in changed_recipients
+            or any("history_scope" in data for data, _ in signed)
+        ) and not observed_history
         if unknown_scope or history_missing:
             conn.rollback()
             raise Refused("replay_mail_scope_unreconciled", [ref])

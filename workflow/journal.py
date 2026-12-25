@@ -150,6 +150,16 @@ KINDS = {
         "mac",
         "key_id",
     },
+    # 9kg.128 (erasure.record): what a person decided about letters that arrived after an erasure, keyed like it.
+    # `letters` holds keyed digests, `action` is `erase` or `retain`.
+    "erasure_letters": {
+        "action",
+        "authority",
+        "reason",
+        "letters",
+        "key_id",
+        "mac",
+    },
     # 9kg.25 (erasure.replay): the erasures re-applied to a restored database, keyed `erasure_replay:<restore seq>` (the
     # seq of the `restore` entry it answers, 0 for a hold placed by hand): `through` is the seq of the last erasure
     # entry it covered, the rest are counts. The post-restore review and lift re-read it, verified by its `mac`.

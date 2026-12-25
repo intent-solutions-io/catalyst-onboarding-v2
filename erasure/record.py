@@ -2,7 +2,7 @@
 restore of an older backup find every later erasure, kept outside the backup's rollback domain.
 
 **Where.** In the effect journal (workflow.journal), the one hash-chained, fsynced, append-only file outside the
-database and outside the application backup set: a restore rolls the tables back, never this file. Three kinds:
+database and outside the application backup set: a restore rolls the tables back, never this file. Four kinds:
 
 - `erasure_intent`, appended and fsynced *before* the database transaction: the subject's keyed hash, the key id, the
   authority and reason codes, the classes the registry anonymizes, the provider handoffs owed and what is retained
@@ -12,7 +12,11 @@ database and outside the application backup set: a restore rolls the tables back
   key's files are unlinked): the outcome (`erased`, `already_erased`, `nothing_to_erase`, or `refused_<code>` when the
   transaction refused after the intent), the number of values changed and the number of key files removed;
 - `erasure_handoff`: a dated operator observation about a named provider obligation. New observations can bind a
-  restricted receipt by digest. Historical dated completion claims remain operator-reported.
+  restricted receipt by digest. Historical dated completion claims remain operator-reported;
+- `erasure_letters` (9kg.128): a person's decision about letters that arrived after the erasure, `erase` or `retain`, with
+  its authority and reason. It names each letter by a keyed digest only. It is appended before an erase touches the
+  tables, so a run that stops in between is finished by the next one, or by the replay after a restore. The first
+  erasure's entries stay as they are.
 
 Every entry's key is `erasure:<public reference>` (the application's `public_ref`, or an invitation's `public_id` for
 a person who never applied): a random identifier, never a numeric id, which recurs after a restore. The record remains linkable. The `subject` field is HMAC-SHA-256 of the normalized email key under the erasure key, so the record is
@@ -79,6 +83,12 @@ HANDOFFS = (
 RETAINED = (
     "custody_documents",
 )  # reported while signed_documents is `retain`; `destroy_key` removes it (9kg.34)
+LETTER_ACTIONS = ("erase", "retain")
+MAX_LETTERS = 32  # in one entry: the journal's limit for a list
+LETTER_HANDOFFS = (
+    "mail_inbox",
+    "mail_sent",
+)  # the letter in the mailbox, our answer in Sent
 SUBJECT_PREFIX = b"catalyst-erasure-subject\n"
 KEY_ID_PREFIX = b"catalyst-erasure-key-id\n"
 MAC_PREFIX = b"catalyst-erasure-entry\n"
@@ -341,6 +351,62 @@ def append_handoff(
     return _append("erasure_handoff", subject_ref, data, secret)
 
 
+def letter_digest(sha256: str, public_id, secret: bytes) -> str:
+    """The name of one received letter in the record: no sender, identifier or content, and no use without the key. It
+    is made from the digest of the letter's bytes, so it still matches when the collector fetches the same letter
+    again after a restore, under a new identifier; from the identifier only when no such digest was kept."""
+    name = ["bytes", sha256] if sha256 else ["row", str(public_id)]
+    return hmac.new(
+        secret,
+        b"catalyst-erasure-letter-v1\0" + json.dumps(name).encode(),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def letter_decisions(entries, secret: bytes, subject_ref=None) -> dict:
+    """{letter digest: the entry that decides about it} over the verified `erasure_letters` entries, of one subject or
+    of all. The first erase stays: a later `retain` cannot take it back."""
+    out = {}
+    for entry in entries:
+        if (
+            entry.kind == "erasure_letters"
+            and subject_ref in (None, entry.key.partition(":")[2])
+            and verifies(entry, secret)
+        ):
+            for digest in entry.data["letters"]:
+                if digest not in out or out[digest].data["action"] != "erase":
+                    out[digest] = entry
+    return out
+
+
+def letter_decision(decisions: dict, sha256: str, public_id, secret: bytes):
+    """The entry that decides about one letter, or None. A letter has another digest under each held key: an erase under
+    any of them stays, in whatever order the keys are listed."""
+    found = [
+        decisions[digest]
+        for held in verification_keys(secret).values()
+        if (digest := letter_digest(sha256, public_id, held)) in decisions
+    ]
+    erased = [entry for entry in found if entry.data["action"] == "erase"]
+    return next(iter(erased or found), None)
+
+
+def append_letters(subject_ref, action, authority, reason, letters, secret):
+    if action not in LETTER_ACTIONS or not 0 < len(letters) <= MAX_LETTERS:
+        raise RecordError("malformed")
+    return _append(
+        "erasure_letters",
+        subject_ref,
+        {
+            "action": action,
+            "authority": authority,
+            "reason": reason,
+            "letters": sorted(letters),
+        },
+        secret,
+    )
+
+
 @dataclass
 class Erasure:
     """One subject's record, folded from its entries in order."""
@@ -361,6 +427,12 @@ class Erasure:
     @property
     def erased(self) -> bool:
         return bool(self.completed_intents)
+
+    @property
+    def first(self):
+        """The first completed intent. What the tables held then is in its commitments; a letter that was received
+        after it is a later one."""
+        return self.completed_intents[0] if self.completed_intents else None
 
     @property
     def outstanding(self) -> list:
@@ -414,6 +486,11 @@ def fold(entries, secret: bytes | None, forged: list | None = None) -> dict:
                 state.handoffs_reported[provider] = (
                     entry.data.get("observed_on") or entry.data["completed_on"]
                 )
+        elif entry.kind == "erasure_letters" and entry.data["action"] == "erase":
+            # The letter's own copies at the mail host are owed from now on, whatever was reported before it came.
+            state.handoffs_owed.update(LETTER_HANDOFFS)
+            for provider in LETTER_HANDOFFS:
+                state.latest_handoff.pop(provider, None)
     return out
 
 

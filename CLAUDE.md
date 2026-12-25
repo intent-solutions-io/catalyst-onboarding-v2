@@ -69,6 +69,8 @@ A proposal is not an approval, and a synthetic gate pass is not authorization fo
   Preserve guards, feature switches and human decision boundaries unless the task authorizes a change.
 - The owner does not sign in to the staff site. His typed approval is his decision, and an agent enters
   exactly that through a staff account of its own, for one session (`011` section 4.6).
+- Under his standing decisions of December 25, 2026 (same section) act on your own: admissions after a complete answer,
+  self-service passwords, model tests with invented applicants, restore tests. Bring him only genuine exceptions.
 - `main` can be ahead of production. Read the status page `006` before you call something live.
 
 ## Working agreement (canonical: `009` section 2)

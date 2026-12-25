@@ -88,6 +88,8 @@ Allowed status values are Not started, Authorized, In progress, Blocked, Awaitin
 
 ## Operational recovery integration
 
+[Report 178](000-aars/178-AA-AACR-letters-that-arrive-after-an-erasure.md) records how a letter that arrives after an erasure is settled, so that a restore can finish (catalyst-v2-9kg.128). No applicant advances with it. It is not released.
+
 [Report 177](000-aars/177-AA-AACR-independent-proof-of-stored-agreements.md) records the proof from outside the application that every signed agreement is stored (catalyst-v2-dy7.9.20), the first piece of Milestone 2 after the recovery. No applicant advances with it. It is not released, and its programs are not set up on the server.
 
 [Report 176](000-aars/176-AA-AACR-release-live-and-recovery-closed.md) records the release of #375 to #383 as `58e0ba5` on December 25, 2026, the nine people of report 175, the test whether Bob works alone and the first restore of a real backup (catalyst-v2-bbl.24, catalyst-v2-bbl.25). It closes the recovery that began on December 23. Where the paragraphs below say "not released" or that the incident is open, that was true when they were written.

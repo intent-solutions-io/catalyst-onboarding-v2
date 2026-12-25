@@ -209,7 +209,7 @@ IDENTITY_CONFIRMATION = "identity_confirmation"
 # class (derived from workflow/effects.py: a test fails when they disagree), and every kind staff write on the live web.
 # Sends are judged through their ledger rows, so their begun-marker (`send_begun`) is expected. Not expected, so refused: a
 # countersignature, any custody record, a restore marker or repair, a journal rotation. An owner-run erasure may happen in
-# the window (it only removes), so its three records are expected. "genesis" is added by the judge only when the fenced
+# the window (it only removes), so its four records are expected. "genesis" is added by the judge only when the fenced
 # journal was empty.
 EXPECTED_JOURNAL_KINDS = frozenset(
     {
@@ -237,6 +237,7 @@ EXPECTED_JOURNAL_KINDS = frozenset(
         "erasure_intent",
         "erasure_complete",
         "erasure_handoff",
+        "erasure_letters",
         # every send is judged through its ledger row; its begun-marker is expected
         "send_begun",
     }

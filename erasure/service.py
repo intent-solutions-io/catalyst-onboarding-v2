@@ -22,11 +22,18 @@ checked against the row's key while the row still holds one, with the classes of
 authority and reason, and without the registry gate (an erasure already begun is finished). Re-running it after a
 completion changes nothing and writes nothing. A subject whose key is already a tombstone is still run, scoped by its
 own references, so a class added later reaches it.
+
+Letters that arrive afterwards (9kg.128): the erasure keeps received mail for a person to look at, and signs which
+letters there were. One that comes later is in no signed scope, so a restore refuses until a person has decided about
+it. `settle_mail` carries that decision out for the letters it names: `erase` sets their content and sender to
+tombstones, `retain` leaves them. The decision is in the record before anything is erased. No timer decides.
 """
 
 import hmac
-from uuid import UUID
+from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime
+from uuid import UUID
 
 from django.conf import settings
 from psycopg import errors
@@ -163,8 +170,9 @@ def _capture_mail_scope(conn, subject_ref, result):
     capture(conn, str(subject_ref), state.intent.hash, result["mail_addresses"] or [])
 
 
-def erase(conn, subject_ref: str, authority: str, reason: str, rows=None) -> Outcome:
-    """Serialize one case on its retention connection across both transactions and journal appends."""
+@contextmanager
+def _one_run(conn, subject_ref: str):
+    """Serialize one case on its retention connection across its transactions and journal appends."""
     _role_check(conn)
     try:
         subject_ref = str(UUID(str(subject_ref)))
@@ -179,7 +187,7 @@ def erase(conn, subject_ref: str, authority: str, reason: str, rows=None) -> Out
     if not acquired:
         raise Refused("erasure_in_progress")
     try:
-        return _erase(conn, subject_ref, authority, reason, rows)
+        yield subject_ref
     finally:
         if not conn.closed:
             conn.rollback()
@@ -188,6 +196,11 @@ def erase(conn, subject_ref: str, authority: str, reason: str, rows=None) -> Out
                 [lock],
             )
             conn.commit()
+
+
+def erase(conn, subject_ref: str, authority: str, reason: str, rows=None) -> Outcome:
+    with _one_run(conn, subject_ref) as subject_ref:
+        return _erase(conn, subject_ref, authority, reason, rows)
 
 
 def _erase(conn, subject_ref, authority, reason, rows):
@@ -249,6 +262,9 @@ def _erase(conn, subject_ref, authority, reason, rows):
         dry = _call(
             conn, subject_ref, authority, reason, classes, commit=False
         )  # refusals surface before the intent
+        unfinished = _unfinished_letters(conn, dry, entries, secret)
+        if unfinished:
+            raise Refused("later_mail_unfinished", unfinished)
         if destroy and int(dry.get("custody_plaintext") or 0):
             raise Refused(
                 "custody_plaintext_unmigrated"
@@ -375,6 +391,28 @@ def _erase(conn, subject_ref, authority, reason, rows):
     )
 
 
+def _unfinished_letters(conn, dry, entries, secret) -> list:
+    """The letters this erasure would sign for although somebody has decided, under this case or an earlier one of the same
+    person, to erase them. They are erased first: a scope with a letter that is gone later could never be replayed. One
+    that had no text is still listed when it is gone (the empty text stays empty), and it is finished all the same."""
+    seen = [*(dry.get("linked_mail") or []), *(dry.get("unattributed_mail") or [])]
+    decisions = record.letter_decisions(entries, secret)
+    if not seen or not decisions:
+        return []
+    rows = conn.execute(
+        "SELECT m.public_id::text, m.original_sha256 FROM public.correspondence_inboundmessage m"
+        " WHERE m.public_id = ANY(%s::uuid[]) AND m.from_normalized <> %s ORDER BY m.received_at, m.public_id",
+        [seen, catalog.ERASED],
+    ).fetchall()
+    conn.rollback()
+    return [
+        ref
+        for ref, sha256 in rows
+        if (found := record.letter_decision(decisions, sha256, ref, secret))
+        and found.data["action"] == "erase"
+    ]
+
+
 def _retained(result: dict, destroyed: bool) -> list:
     """What the erasure leaves in place. `custody_documents` leaves the list only once every key of the subject is
     verified gone (security review of PR #102, F1): the intent always names it, and the completion clears it."""
@@ -483,6 +521,203 @@ def _complete(
     except record.RecordError as exc:
         # The database transaction has committed; the intent stays open and the next run completes it.
         raise Refused(f"record_{exc.code}_after_commit") from None
+
+
+@dataclass(frozen=True)
+class Letter:
+    """A letter that arrived after the erasure of its case or its sender: what a decision needs, not who or what."""
+
+    ref: str
+    digest: str
+    received_at: datetime
+    linked: bool  # on the erased case, otherwise on none
+    own: bool  # from the address that was erased
+    signed_for: bool  # by a later erasure under another case, for certain or possibly
+    erased: bool
+    decision: str
+
+    @property
+    def state(self) -> str:
+        if self.decision == "erase":
+            return "erased" if self.erased else "erase_unfinished"
+        return "retained" if self.decision else "undecided"
+
+
+# The letters on the erased case, and those on no case whose sender had no application when they came: once a person has
+# applied again, their unmatched mail belongs to that application.
+LATER_LETTERS = """
+SELECT m.public_id::text, m.original_sha256, m.received_at, m.application_id IS NOT NULL, m.from_normalized
+  FROM public.correspondence_inboundmessage m
+ WHERE m.received_at > %(since)s
+   AND (m.application_id IN (SELECT a.id FROM public.applications_application a WHERE a.public_ref = %(ref)s
+                             UNION SELECT i.application_id FROM public.applications_invitation i
+                                    WHERE i.public_id = %(ref)s)
+        OR (m.application_id IS NULL AND NOT EXISTS (
+              SELECT 1 FROM public.applications_application o
+               WHERE o.email_key = m.from_normalized AND o.created_at <= m.received_at)))
+ ORDER BY m.received_at, m.public_id"""
+
+
+def _may_have_signed(request: dict, sender: str, secret: bytes) -> bool:
+    """Whether an erasure that signed for unmatched letters can have signed for one from `sender`: it erased this address,
+    or that person had confirmed a second one. The record does not say which second addresses there were."""
+    return "history_scope" in request or hmac.compare_digest(
+        request["subject"],
+        record.subject_hash(sender, record.subject_key(request, secret)),
+    )
+
+
+def _later_letters(conn, subject_ref) -> tuple[list[Letter], bytes]:
+    """The later letters of one erased person, with what the record says about each, and the key it was read with."""
+    try:
+        secret = record.key()
+        entries = journal.read()
+        forged = []
+        everybody = record.fold(entries, secret, forged)
+        state = everybody.get(subject_ref)
+        if subject_ref in forged:
+            raise Refused("record_forged_entry")
+        if state is None or not state.erased:
+            raise Refused("not_erased")
+        if state.open:
+            raise Refused("erasure_open")  # an interrupted erasure is finished first
+        decisions = record.letter_decisions(entries, secret)
+        ours = record.letter_decisions(entries, secret, subject_ref)
+        people = {
+            (i.data["subject"], record.subject_key(i.data, secret))
+            for i in state.completed_intents
+        }
+        # The erasures of other cases, finished or not, that signed for letters on no case.
+        others = [
+            request
+            for ref, other in everybody.items()
+            if ref != subject_ref
+            for request in (*other.completed_intents, other.open and other.intent)
+            if request and "orphan_scope" in request.data
+        ]
+    except (record.RecordError, journal.JournalError) as exc:
+        raise Refused(f"record_{exc.code}") from None
+    rows = conn.execute(
+        LATER_LETTERS, {"since": state.first.when, "ref": subject_ref}
+    ).fetchall()
+    conn.rollback()
+    letters = []
+    for ref, sha256, received_at, linked, sender in rows:
+        own = "@" in sender and any(
+            hmac.compare_digest(subject, record.subject_hash(sender, held))
+            for subject, held in people
+        )
+        decided = record.letter_decision(decisions, sha256, ref, secret)
+        decision = decided.data["action"] if decided else ""
+        signed_for = (
+            # An erasure that would sign for a letter waits while a decision to erase it is not carried out, so none has.
+            decision != "erase"
+            and not linked
+            and "@" in sender
+            and any(
+                request.when >= received_at
+                and _may_have_signed(request.data, sender, secret)
+                for request in others
+            )
+        )
+        if linked or own or record.letter_decision(ours, sha256, ref, secret):
+            letters.append(
+                Letter(
+                    ref,
+                    record.letter_digest(sha256, ref, secret),
+                    received_at,
+                    linked,
+                    own,
+                    signed_for,
+                    sender == catalog.ERASED,
+                    decision,
+                )
+            )
+    return letters, secret
+
+
+def later_mail(conn, subject_ref: str) -> list[Letter]:
+    with _one_run(conn, subject_ref) as subject_ref:
+        return _later_letters(conn, subject_ref)[0]
+
+
+def erase_letters(conn, subject_ref, authority, reason, letters) -> int:
+    """The database's part, in the caller's transaction."""
+    try:
+        return conn.execute(
+            "SELECT public.catalyst_erase_later_mail(%s, %s, %s, %s::uuid[])",
+            [subject_ref, authority, reason, sorted(letters)],
+        ).fetchone()[0]
+    except errors.Error as exc:
+        conn.rollback()
+        raise Refused(_code(exc)) from None
+
+
+def settle_mail(
+    conn, subject_ref: str, letters, action: str, authority: str, reason: str, rows=None
+) -> Outcome:
+    """Carry out a person's decision about letters that arrived after an erasure. All of them or none."""
+    if (
+        action not in record.LETTER_ACTIONS
+        or not catalog.CODE.fullmatch(authority or "")
+        or not catalog.CODE.fullmatch(reason or "")
+    ):
+        raise Refused("malformed_request")
+    with _one_run(conn, subject_ref) as subject_ref:
+        later, secret = _later_letters(conn, subject_ref)
+        unknown = sorted(set(letters) - {letter.ref for letter in later})
+        if unknown or not letters:
+            raise Refused("not_a_later_letter", unknown)
+        # The same letter in a second mailbox has the same bytes and the same digest: one decision covers both.
+        digests = {letter.digest for letter in later if letter.ref in letters}
+        named = [letter for letter in later if letter.digest in digests]
+        if len(digests) > record.MAX_LETTERS:
+            raise Refused("too_many_letters")
+        refs = [letter.ref for letter in named]
+        if action == "retain":
+            if any(letter.decision == "erase" for letter in named):
+                raise Refused("erase_already_decided")
+        else:
+            problems = registry.problems(rows)
+            if problems:
+                raise Refused("registry_undecided", problems)
+            if "mail_derivatives" not in registry.anonymized_classes(rows):
+                raise Refused("registry_undecided", ["mail_derivatives"])
+            strangers = [
+                letter.ref for letter in named if not letter.own and not letter.erased
+            ]
+            if strangers:
+                raise Refused("letter_from_another_sender", strangers)
+            signed_for = [letter.ref for letter in named if letter.signed_for]
+            if signed_for:
+                # The later erasure's signature covers this letter as it is: without it, no restore could be replayed.
+                raise Refused("signed_by_another_erasure", signed_for)
+            erase_letters(conn, subject_ref, authority, reason, refs)
+            conn.rollback()  # a dry run: what the database refuses surfaces before the record
+        new = {letter.digest for letter in named if letter.decision != action}
+        changed = 0
+        try:
+            if new:
+                record.append_letters(
+                    subject_ref, action, authority, reason, new, secret
+                )
+        except record.RecordError as exc:
+            raise Refused(f"record_{exc.code}") from None
+        if action == "erase":
+            try:
+                changed = erase_letters(conn, subject_ref, authority, reason, refs)
+            except Refused as refusal:
+                # The decision is in the record: the next run, or a replay, carries it out.
+                raise Refused(f"{refusal.code}_after_record") from None
+            conn.commit()
+        status = {"erase": "erased", "retain": "retained"}[action]
+        return Outcome(
+            status if changed or new else f"already_{status}",
+            subject_ref,
+            changed,
+            sorted(record.LETTER_HANDOFFS) if action == "erase" else [],
+            record.head_string(),
+        )
 
 
 def handoff(

@@ -138,10 +138,10 @@ the baseline's identity, position and hash must be in the current chain
 confirmations, withdrawals, uncertain-send decisions, reply-link outcomes, community
 revocations and restrictions, address changes and model usage; the kinds the allowed
 handlers write: pauses, approvals, queued reminders, community effects, mail erasures,
-application closures and access revocations; the three records of an owner-run
-erasure, which only removes (`erasure_intent`, `erasure_complete`, `erasure_handoff`);
-and the begun marker of a send. A test derives the list from the effect registry, so the
-two cannot disagree. A countersignature, a custody record, an erasure replay marker and a
+application closures and access revocations; the four records of an owner-run
+erasure, which only removes (`erasure_intent`, `erasure_complete`, `erasure_handoff`,
+`erasure_letters`); and the begun marker of a send. A test derives the list from the effect
+registry, so the two cannot disagree. A countersignature, a custody record, an erasure replay marker and a
 restore or repair marker are refused). A journal
 that was empty at the fence is fenced at the genesis hash with no identity and may gain
 its `genesis` entry; in any other journal a `genesis` entry is refused. A journal that is
