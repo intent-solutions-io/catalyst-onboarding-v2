@@ -620,8 +620,8 @@ class MemberResetManager(models.Manager):
 
 
 class MemberReset(models.Model):
-    """dy7.11.3 (023 section 18): an active member's own reset of a lost mailbox password. The link goes to the verified
-    private address and only the token's SHA-256 is stored. The chosen password waits, sealed
+    """dy7.11.3 (023 section 18): an active member's own reset of a lost mailbox password. The link goes to the member's
+    proven private address and only the token's SHA-256 is stored. The chosen password waits, sealed
     (`provisioning.reveal.seal_handover`), only while the row is `chosen`, for the worker that holds the mail host key.
     Deliberately separate from `CredentialSetup`: a reset is not a credential series, and onboarding rules count those."""
 

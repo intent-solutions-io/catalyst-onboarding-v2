@@ -1,17 +1,20 @@
 """Reviewed ownership of an existing imported mailbox; never create or reactivate it."""
 
+import hashlib
+
 from django.core.exceptions import PermissionDenied
 from django.db import connection, transaction
 from django.db.models.functions import Now
 
 from applications.models import Application, TERMINAL_STAGES
+from correspondence.address_change import confirmed_address
 from correspondence.common import Refused
 from correspondence.staff_items import clean_note, event
 from provisioning import adapter, closure, core, services
 from provisioning.models import ProvisioningEvidence, ProvisioningRequest
 from workflow.models import PendingAction
 
-from . import mailbox_history, review
+from . import mailbox_history, mapping, review
 from .models import ImportedRecord
 
 CONFIRMED = "legacy_mailbox_ownership_confirmed"
@@ -52,6 +55,38 @@ def imported_records(request):
         v1_table="mailbox_account",
         target=f"provisioning.AddressReservation:{request.reservation.public_id}",
     )
+
+
+def signed_address(application) -> str:
+    """The address on file of an imported member whom the first generation never asked to confirm one, when their completed
+    User Agreement proves it (`bbl.25.25`), else "". The signing link was mailed to the signer's address, so whoever
+    signed could read the mail there (023 section 18.1 says how that was checked). The import kept that address as a
+    digest, under the envelope. Both records are append-only and no application role can write one. An address confirmed
+    in this system replaces the proof. An attached earlier member (`adoption`) has no such record in their case."""
+    if application.contact_verified_at is not None or confirmed_address(application):
+        return ""
+    records = ImportedRecord.objects.filter(
+        application=application, v1_table__in=("agreement", "ua_details_capture")
+    )
+    completed = {
+        r.data.get("provider_ref")
+        for r in records
+        if r.v1_table == "agreement"
+        and r.data.get("document_type") == "user_agreement"
+        and r.data.get("status") in mapping.COMPLETED_AGREEMENT
+    }
+    address = application.email.strip()
+    # The first generation stored what the signing service read back: the address as typed, or in lower case.
+    digests = {
+        hashlib.sha256(text.encode()).hexdigest() for text in (address, address.lower())
+    }
+    signed = any(
+        r.v1_table == "ua_details_capture"
+        and r.v1_id in completed
+        and r.data.get("signer_email_sha256") in digests
+        for r in records
+    )
+    return address if signed else ""
 
 
 def ownership_unreviewed(request):

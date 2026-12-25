@@ -259,7 +259,7 @@ legally binding acts or applicant-facing wording, which keep their own owner go.
 | New model or provider purposes | Each purpose, term change or provider needs its own recorded approval (`011` section 4.6, December 9 decision). The model never authorizes a consequential act (section 8). |
 | Irreversible effects without delegated authority | Every effect is classified in `workflow/effects.py`. An action the matrix does not list is Tier 3. |
 | Roles and grants | Staff accounts, groups and direct grants are owner-run (POL-13). No account grant authorizes a system-run action (`accounts.principals.delegated` refuses them). |
-| Restore and key-leak response | The restore hold and replay (`config/post_restore.py`) and any key rotation need their own recorded go per incident. |
+| Restore and key-leak response | The restore hold and replay (`config/post_restore.py`) and any key rotation need their own recorded go per incident. The isolated restore test every 28 days has the owner's standing approval ([011](011-PP-PLAN-master-blueprint.md) section 4.6, `2026-12-25-standing-operations`). |
 
 ### 10.2 The goal for classes 1 to 3, and the backlog
 

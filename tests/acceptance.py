@@ -4599,6 +4599,15 @@ P6_SUPPORTING = {
         "test_inbound::test_bbl25_18_an_html_only_reply_keeps_the_lines_its_writer_saw",
         "test_inbound::test_bbl25_18_the_last_line_of_the_answer_is_read_as_its_writer_wrote_it",
     ],
+    "bbl.25.25 a member of the first generation who was never asked to confirm a private address gets the password link at the address that signed the User Agreement, and at no other": [
+        "test_member_reset::test_bbl_25_25_a_first_generation_member_gets_the_link_where_the_agreement_was_signed",
+        "test_member_reset::test_bbl_25_25_a_confirmed_address_is_used_and_said_to_be_one",
+        "test_member_reset::test_bbl_25_25_without_the_whole_proof_there_is_no_link_and_one_item",
+        "test_member_reset::test_bbl_25_25_the_address_counts_as_typed_or_in_lower_case_and_never_in_the_company_domain",
+        "test_member_reset::test_bbl_25_25_the_link_ends_when_the_address_on_file_is_no_longer_the_signers",
+        "test_member_reset::test_bbl_25_25_the_application_can_write_neither_the_proof_nor_the_address",
+        "test_first_generation_import::test_bbl_25_25_the_import_keeps_what_proves_a_members_private_address",
+    ],
     "bbl.25.20 mail that belongs to no application is counted in the health report and in the daily digest, with the age of the oldest, until somebody has looked at it: kept for review it still counts, after a day it is an anomaly, notices from our own address and mail marked as automatic are counted apart and raise none, our own notices are listed last, no person is named, and a failing check is printed": [
         "test_claims_and_unmatched::test_bbl25_20_a_letter_that_belongs_to_no_application_is_reported_until_somebody_looked_at_it",
         "test_claims_and_unmatched::test_bbl25_20_a_newer_letter_never_makes_the_oldest_look_younger",
