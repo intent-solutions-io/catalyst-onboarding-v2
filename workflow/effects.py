@@ -383,8 +383,14 @@ REGISTRY = {
     "erasure.record:_append": {
         "journal": Site(
             JOURNALED_BEFORE,
-            "the intent before the erasure, its completion and handoffs after, fsynced",
-            ("erasure_intent", "erasure_complete", "erasure_handoff"),
+            "the intent, or the decision about a later letter, before the erasure; its completion and handoffs after;"
+            " fsynced",
+            (
+                "erasure_intent",
+                "erasure_complete",
+                "erasure_handoff",
+                "erasure_letters",
+            ),
             after=("erasure_complete", "erasure_handoff"),
         )
     },

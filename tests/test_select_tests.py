@@ -93,10 +93,12 @@ def test_the_fixture_chains_are_followed():
 
 def test_a_small_change_selects_its_modules_and_nothing_else():
     args, reason = select_tests.select(
-        ["provisioning/handlers.py", "./provisioning/templates/x.html"]
+        ["crm/projection.py", "./crm/management/commands/x.py"]
     )
-    assert args == [f"tests/{m}.py" for m in select_tests.table()["provisioning/"]]
-    assert "tests/test_provisioning.py" in args and "tests/test_image.py" not in args
+    assert args == [f"tests/{m}.py" for m in select_tests.table()["crm/"]]
+    assert (
+        "tests/test_twenty_projection.py" in args and "tests/test_image.py" not in args
+    )
     assert reason.endswith("test modules selected")
     assert select_tests.select(["tests/test_image.py"])[0] == ["tests/test_image.py"]
 

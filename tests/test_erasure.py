@@ -393,6 +393,7 @@ def test_9kg_32_the_branch_is_in_every_guarded_function_once_and_the_installed_f
         ("catalyst_erasure_admits", catalog.checker_sql(retention, existing)),
         ("catalyst_erase", catalog.erase_sql(retention, existing)),
         ("catalyst_erase_replay", catalog.erase_sql(retention, existing, replay=True)),
+        ("catalyst_erase_later_mail", catalog.later_mail_sql(retention, existing)),
     ):
         assert sources[name] == generated.split("$fn$")[1], name
     # Derived from the catalog, not a list (PR #99 review): every UPDATE trigger on a table with subject columns calls a
@@ -1456,7 +1457,7 @@ def test_9kg_32_the_erasure_migration_reverses_and_reapplies_and_keeps_the_rows(
         assert (
             owner.execute(
                 "SELECT count(*) FROM pg_proc WHERE proname IN ('catalyst_erase', 'catalyst_erase_replay',"
-                " 'catalyst_erasure_admits', 'catalyst_erasable_append_only')"
+                " 'catalyst_erase_later_mail', 'catalyst_erasure_admits', 'catalyst_erasable_append_only')"
             ).fetchone()[0]
             == 0
         )
@@ -1502,6 +1503,7 @@ def test_9kg_32_the_new_functions_have_their_owner_definer_and_search_path():
                 [
                     "catalyst_erase",
                     "catalyst_erase_replay",
+                    "catalyst_erase_later_mail",
                     "catalyst_erasure_admits",
                     "catalyst_erasable_append_only",
                     "catalyst_erasure_audit_txid",
@@ -1523,6 +1525,11 @@ def test_9kg_32_the_new_functions_have_their_owner_definer_and_search_path():
             ["search_path=pg_catalog, public, pg_temp"],
             ROLES["owner"],
         ),  # 9kg.25
+        "catalyst_erase_later_mail": (
+            True,
+            ["search_path=pg_catalog, public, pg_temp"],
+            ROLES["owner"],
+        ),  # 9kg.128
         "catalyst_erasure_admits": (
             True,
             ["search_path=pg_catalog, public, pg_temp"],

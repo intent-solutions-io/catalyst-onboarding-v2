@@ -229,6 +229,7 @@ EXPECTED_JOURNAL = {
     "recipient_change", "recipient_retention", "model_usage", "send_begun", "reminder_queued", "mail_erasure_effect",
     "community_effect",
     "application_closed", "access_revocation", "erasure_intent", "erasure_complete", "erasure_handoff",
+    "erasure_letters",
 }
 GENESIS_HASH = "0" * 64
 BUCKETS = ("guarded", "exempt", "allowed")

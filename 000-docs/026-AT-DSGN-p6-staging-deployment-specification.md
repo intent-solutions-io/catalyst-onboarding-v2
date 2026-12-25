@@ -1822,6 +1822,25 @@ revised after the PR #99 data, security and release-operations reviews).**
   6. `catalyst_erasure_record --expect-head <head>` checks the record. `--list-open` lists unfinished erasures with no
      head.
   7. After an interruption, re-run step 1 with the same reference.
+- **A letter that arrives after the erasure (`9kg.128`, record below).** A person decides about each one. No timer does,
+  and as long as one is undecided, a restore stays on hold.
+  1. `catalyst_erase --subject <public reference> --later-mail-list` lists them: each letter's reference and day, whether it
+     lies on the erased case, whether it came from the erased address, whether a later erasure under another case has
+     signed for it or may have, and its state. It never shows a sender or a text.
+  2. Somebody with the authority for this case reads the letter where it is kept and decides. If it needs an answer, it
+     gets one first.
+  3. `--later-mail <letter> --authority <code> --reason <code>` erases its text, sender and attachment list in the
+     database. With `--retain` the letter stays. Repeat `--later-mail` for more letters. Keep the printed head with the others.
+     Only a letter from the erased address can be erased this way, and none that a later erasure under another case has
+     signed for or may have. Any other one can only be kept. While a protective hold is on the case, nothing is erased.
+     Never run two erasure commands at the same time: a letter erased while another case is signing for it would stop
+     every later replay.
+  4. After an erase, two copies at the mail host are owed again: the letter in the mailbox and our answer in Sent.
+     `catalyst_erase_mail_copies` takes neither a letter that reached a closed case or no case, nor an answer written by
+     hand. Delete those in the mailbox. Record each with `--handoff mail_inbox` or `--handoff mail_sent`, with the date, the
+     actual disposition and the digest of the restricted evidence, as in step 4 of the operator runbook above.
+  5. The state `erase_unfinished` means that the decision is recorded and not yet carried out. Run the same command again.
+     After a restore that goes into service, list the letters once more: the collector can fetch one again.
 - **Naming the person (`9kg.72`, 2026-10-26).** `catalyst_erasure_subjects <address>`, read-only and only as the
   retention login (where the erasure runs, so it is no "is this address known?" oracle for any other login; security
   review of PR #107), prints the application and invitation references held for the address the request came from,
@@ -2291,6 +2310,63 @@ hardened after the PR #102 security, release-operations and data reviews).**
   - `tests/test_erasure.py`: the installed functions, definer and reverse tests extended to the new function.
   - `tests/test_post_restore.py`: its helper writes the marker for tests about other things.
   - `tests/test_database.py`: the approved migration.
+
+**9kg.128, letters that arrive after an erasure (2026-12-25).**
+
+- **Why.** An erasure keeps received letters for a person to look at and signs which ones there were. A letter that comes
+  later is in no signed list, so the replay after a restore refused with `replay_mail_scope_unreconciled` and the restored
+  system stayed on hold. The first restore of a real backup set stopped there on December 25, 2026. That refusal is
+  deliberate. It stays for every letter that nobody has decided about.
+- **The decision** is a fourth kind of entry in the durable record, `erasure_letters`: `erase` or `retain`, the authority,
+  the reason, and each letter by a keyed digest of its bytes. It is written before the tables change, so a run that stops
+  in between is finished by the next one or by a replay. The erasure's own entries stay as they were. A kept letter can
+  still be erased later. An erase is never taken back.
+- **What an erase can reach.** `public.catalyst_erase_later_mail` (erasure migration 0013) is SECURITY DEFINER, owned by the
+  owner, with EXECUTE for the retention role only. It writes an audit row and sets the content and the sender of exactly
+  the named letters to their tombstones. A protective hold on the case refuses it, as it refuses an erasure (`CE010`). One
+  letter it may not touch refuses all:
+  - `CE013`: it came before the erasure, lies on another case, or its sender had an application when it came;
+  - `CE011`: something else was made from it, such as an answer to a question, a reading that quotes it, an answer by the
+    agent or a change of address.
+
+  The database cannot know whether a letter on no case is this person's, because the address is gone from the tables.
+  The command checks that against the signed keyed hash and refuses `letter_from_another_sender`.
+- **Two erasures of one person.** Somebody who applied again can be erased again, and that erasure signs for every
+  unmatched letter from the address, the later ones of the first case included. Such a letter can only be kept
+  (`signed_by_another_erasure`), because no replay could match the signature without it. The same person can also have
+  applied from another address and confirmed the erased one as a second. The record holds no list of second addresses, so
+  the command refuses as soon as an erasure of another case, made after the letter came, signed for unmatched letters and
+  for second addresses. A decision that is recorded and not yet carried out makes any further erasure that would sign for
+  the letter wait (`later_mail_unfinished`). So it can still be carried out, whoever else was erased in the meantime.
+- **In a replay** the decisions come first. They are carried out again on the restored rows, under their own authority and
+  reason, so a letter is gone before any case is compared. Then the cases follow in the order of their last erasure, as
+  before. Each signed request is compared under its own key, without the letters it could not have signed for. A letter
+  that was to be erased and still has content counts as unexplained, and the replay refuses.
+- **Somebody who was erased may apply again.** That application is another case. When it began after the signed erasure,
+  the replay leaves it alone; before, the address matched and the replay refused (`replay_subject_scope_ambiguous`). Once
+  a later letter is erased, it no longer holds the new application either.
+- **Grants.** The retention role reads four more columns of received mail: the reference, the case, the arrival and the
+  digest of the bytes. It still reads no content and changes nothing by itself.
+- **Stated limits.**
+  - A letter that is stored in the instant in which the erasure commits can belong to neither side. The replay refuses then.
+  - A letter from another address than the erased one, or without a sender, can only be kept. That includes one from an
+    address the person confirmed later.
+  - A kept or undecided letter, and an unsettled one from before the erasure, still hold a new application from the same
+    address.
+  - Somebody can apply again from another address and then confirm the erased one as a second. A later letter from it that
+    lies on no case is listed like any other, so whoever decides reads it first and keeps it when it is about the new
+    application. A restore from that time still stops (`replay_subject_scope_ambiguous`), as before.
+  - The mail host's copies are steps of their own.
+  - After the erasure of somebody with a confirmed second address, the replay refuses every set that is taken later,
+    because the tables no longer hold that address (`9kg.133`; older than this change). Fix it before such an erasure.
+  - When a second erasure of one case stops before the tables change and a new letter arrives, neither the erasure nor a
+    decision can go on (`9kg.131`). A first erasure can: the next run refuses once (`record_mail_scope_changed`, or
+    `record_obligations_changed` for a letter on no case), and the one after it signs for the letter. When it stopped after
+    the tables had changed, the letter is a later one like any other.
+  - A previous image reads the new entries and passes over them. Its replay refuses such a letter again, as before.
+- **Evidence.** `tests/test_erasure_later_mail.py`, in the group "9kg.128" of the register: a real backup and restore with
+  letters decided before and after the set was taken, an undecided letter, interruptions, second erasures, a changed
+  erasure key, every refusal, the grants and the command.
 
 **9kg.60, the effect journal shipped off the host (029 section 6.2's deferred item; 2026-10-26).**
 

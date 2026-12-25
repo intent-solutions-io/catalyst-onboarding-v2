@@ -71,8 +71,9 @@ Tier 2 covers community participation and training access only. Employment, cont
 partnership approval and similar consequential decisions are Tier 3.
 
 **Standing permission of December 25, 2026 (class 3, tier 2).** When a person fully answers a question we asked, from the confirmed
-address, the engineering agent may record it as answered and reports it. Its limits are in `011` section 4.6, decision
-2026-12-25-complete-answers.
+address, the engineering agent may record it as answered. When the answers also meet the three approved criteria and nothing else is
+open on the case, it may enter the admission. It reports each one. The limits are in `011` section 4.6, decisions
+2026-12-25-complete-answers and 2026-12-25-standing-operations.
 
 How to read the mapping:
 

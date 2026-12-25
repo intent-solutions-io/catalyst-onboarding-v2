@@ -664,7 +664,18 @@ REFUSALS = {
     "CE010": "protective_hold",
     "CE011": "shared_derivative_review",
     "CE012": "credential_link_outstanding",
+    "CE013": "not_a_later_letter",
 }
+# 9kg.128: every record that can be made from a received letter: its table, the column that names the letter, and when it
+# holds something of it. A later letter with such a record is not erased on its own (a test compares this list with the
+# schema's foreign keys). A reading without quotes and an agent's reading that sent nothing hold codes only.
+LATER_LETTER_RECORDS = (
+    ("correspondence_questionreplylink", "inbound_message_id", "true"),
+    ("correspondence_replyinterpretation", "message_id", "x.proposals <> '[]'::jsonb"),
+    ("correspondence_agentreply", "message_id", "x.approved_message_id IS NOT NULL"),
+    ("correspondence_addresschange", "held_message_id", "true"),
+    ("correspondence_addressretention", "held_message_id", "true"),
+)
 # config.backup.RESTORE_HOLD, the row a restore writes (tests pin that the two agree): the replay variant of the erase
 # function (9kg.25) runs only while it is present, so it can never skip the refusals on a database in service.
 RESTORE_HOLD_ROW = ("system", "00000000-0000-0000-0000-00000000aaaa")
@@ -1262,6 +1273,97 @@ def without_custody(definition: str) -> str:
     """The erase function's SQL without its marked custody part (what erasure 0002 installs and 0003's reverse
     restores)."""
     return CUSTODY_PATTERN.sub("", definition)
+
+
+def later_mail_sql(retention_literal: str, existing: dict) -> str:
+    """public.catalyst_erase_later_mail(p_subject uuid, p_authority text, p_reason text, p_letters uuid[]) RETURNS
+    bigint (9kg.128): sets the content and the sender of exactly the named letters to their tombstones and returns how
+    many it changed. The erase functions keep every received letter for a person to look at; this one is that person's
+    decision, letter by letter.
+
+    It holds back by itself, whatever the caller checked: the login is the retention role's; the subject is already
+    erased; every named letter was received after that erasure, so what the erasure kept on purpose stays out of reach;
+    it lies on the erased case, or on none while its sender had no application, so nothing of another case or of a new
+    application is touched; no protective hold is on the case; and no other record holds something of the letter. One
+    letter outside these refuses all.
+
+    What it cannot know, because the address is gone from the tables, is whether a letter on no case is this person's, or
+    whether a later erasure of the same address has signed for it. Those are `erasure.service.settle_mail`'s checks,
+    against the keyed hashes in the signed record, before it calls this."""
+    columns = _present(
+        existing,
+        "correspondence_inboundmessage",
+        subject_columns("correspondence_inboundmessage"),
+    )
+    names = sorted(columns)
+    targets = ", ".join(_q(c) for c in names)
+    values = ", ".join(set_expression(c, columns[c]) for c in names)
+    sets = ", ".join(f"{_q(c)} = {set_expression(c, columns[c])}" for c in names)
+    classes = sorted({s.cls for s in columns.values()})
+    derived = " UNION ALL\n             ".join(
+        [
+            f"SELECT 1 FROM public.{table} x WHERE x.{column} = ANY(v_ids) AND {holds}"
+            for table, column, holds in LATER_LETTER_RECORDS
+        ]
+        + [
+            "SELECT 1 FROM public.correspondence_addressretention x"
+            " WHERE x.held_messages ?| p_letters::text[]"
+        ]
+    )
+    return f"""CREATE OR REPLACE FUNCTION public.catalyst_erase_later_mail(p_subject uuid, p_authority text, p_reason text, p_letters uuid[])
+RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $fn$
+DECLARE
+  v_apps bigint[];
+  v_refs uuid[];
+  v_erased_at timestamptz;
+  v_ids bigint[];
+  v_n bigint;
+BEGIN
+  IF NOT pg_catalog.pg_has_role(session_user, {retention_literal}, 'MEMBER') THEN
+    RAISE EXCEPTION 'erasure: refused for this login' USING ERRCODE = 'CE007';
+  END IF;
+  IF p_subject IS NULL OR p_authority IS NULL OR p_authority !~ '^[a-z0-9_.:-]{{3,64}}$'
+     OR p_reason IS NULL OR p_reason !~ '^[a-z0-9_.:-]{{3,64}}$'
+     OR p_letters IS NULL OR pg_catalog.cardinality(p_letters) = 0 THEN
+    RAISE EXCEPTION 'erasure: malformed request' USING ERRCODE = 'CE006';
+  END IF;
+  SELECT coalesce(pg_catalog.array_agg(s.id), ARRAY[]::bigint[]), coalesce(pg_catalog.array_agg(s.public_ref), ARRAY[]::uuid[])
+    INTO v_apps, v_refs
+    FROM (SELECT a.id, a.public_ref FROM public.applications_application a
+          WHERE a.email_key = 'erased:' || a.public_ref::text
+            AND (a.public_ref = p_subject
+                 OR a.id IN (SELECT i.application_id FROM public.applications_invitation i WHERE i.public_id = p_subject))
+          FOR UPDATE) s;
+  IF pg_catalog.cardinality(v_apps) = 0 AND NOT EXISTS (
+       SELECT 1 FROM public.applications_invitation i
+       WHERE i.public_id = p_subject AND i.email_key = 'erased:' || i.public_id::text) THEN
+    RAISE EXCEPTION 'erasure: unknown subject' USING ERRCODE = 'CE002';
+  END IF;{CASE_HOLDS}  SELECT pg_catalog.min(e.at) INTO v_erased_at FROM public.erasure_erasureaudit e WHERE e.subject_ref = p_subject;
+  SELECT coalesce(pg_catalog.array_agg(s.id), ARRAY[]::bigint[]) INTO v_ids
+    FROM (SELECT m.id FROM public.correspondence_inboundmessage m
+          WHERE m.public_id = ANY(p_letters) AND m.received_at > v_erased_at
+            AND (m.application_id = ANY(v_apps)
+                 OR (m.application_id IS NULL AND NOT EXISTS (
+                       SELECT 1 FROM public.applications_application o
+                       WHERE o.email_key = m.from_normalized AND o.created_at <= m.received_at)))
+          ORDER BY m.id FOR UPDATE) s;
+  IF pg_catalog.cardinality(v_ids) <> (SELECT pg_catalog.count(DISTINCT l) FROM pg_catalog.unnest(p_letters) l) THEN
+    RAISE EXCEPTION 'erasure: not a later letter of this subject' USING ERRCODE = 'CE013';
+  END IF;
+  IF EXISTS ({derived}) THEN
+    RAISE EXCEPTION 'erasure: correspondence-derived records require scope review' USING ERRCODE = 'CE011';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.correspondence_inboundmessage WHERE id = ANY(v_ids)
+                 AND ROW({targets}) IS DISTINCT FROM ROW({values})) THEN
+    RETURN 0;
+  END IF;
+  INSERT INTO public.erasure_erasureaudit (subject_ref, authority, reason_code, classes)
+    VALUES (p_subject, p_authority, p_reason, pg_catalog.to_jsonb(ARRAY[{", ".join(_lit(c) for c in classes)}]::text[]));
+  UPDATE public.correspondence_inboundmessage SET {sets}
+    WHERE id = ANY(v_ids) AND ROW({targets}) IS DISTINCT FROM ROW({values});
+  GET DIAGNOSTICS v_n = ROW_COUNT;
+  RETURN v_n;
+END $fn$"""
 
 
 AUDIT_TXID_SQL = """CREATE OR REPLACE FUNCTION public.catalyst_erasure_audit_txid() RETURNS trigger

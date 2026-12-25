@@ -1924,6 +1924,7 @@ def _staff_journal_kinds(w):
             erasure_intent=1,
             erasure_complete=1,
             erasure_handoff=1,
+            erasure_letters=1,
         ),
     )
 
