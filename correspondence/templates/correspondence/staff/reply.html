@@ -18,6 +18,9 @@ Review: {{ response_evidence.review }}. Referral: {{ response_evidence.referral 
 <form method="post" action="{% url 'correspondence_staff:review_intervention' message.public_id %}">{% csrf_token %}
 <input type="hidden" name="review_token" value="{{ review_token }}"><button name="operation" value="acknowledge">Acknowledge review</button></form>
 {% endif %}{% endif %}
+{% if signing_mail_waits %}<p>A mail with the signing link waits for this reply. Sending an answer does not release it:
+close the reply here. Then the mail goes out by itself, usually within the hour, but not at night, while the case is
+paused or while another note holds the case. If the person wants to stop, pause the case first.</p>{% endif %}
 <h2>Questions</h2>
 {% if can_decide and pending %}
 <form method="post" action="{% if review_token %}{% url 'correspondence_staff:review_intervention' message.public_id %}{% else %}{% url 'correspondence_staff:confirm_outcome' message.public_id %}{% endif %}">{% csrf_token %}

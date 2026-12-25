@@ -134,7 +134,8 @@ SHAPES = {
     # `lapse_key`); the group is the public id of the question, or since bbl.25.1 of the agreement that stayed unsigned.
     "remind": re.compile(rf"remind:({_UUID}):[0-9]+"),
     "escalate_unanswered": re.compile(rf"escalate_unanswered:({_UUID})"),
-    "lapse": re.compile(rf"lapse:(?:question|agreement):({_UUID})"),
+    # The closing after a return ends with the number of the mail that answered it (bbl.25.13).
+    "lapse": re.compile(rf"lapse:(?:question|agreement):({_UUID})(?::[0-9]+)?"),
     # bbl.25.16: the unanswered note (`reminders.EscalateUnanswered`); the group is the question's public id.
     "question": re.compile(rf"question:({_UUID})"),
 }

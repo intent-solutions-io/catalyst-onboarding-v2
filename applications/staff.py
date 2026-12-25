@@ -72,8 +72,10 @@ REASONS = {
     "lapse_note_refused": "the application should lapse but its closing note could not be prepared (no approved wording"
     " or no verified address); it looks again by itself",
     "lapse_failed": "the lapse could not be recorded; the application still waits",
-    "signing_reminder_unavailable": "a signing reminder was due but the service has no way to send the signing link"
-    " again yet; the applicant was not reminded",
+    "signing_reminder_unavailable": "the signing link was not sent again: this service does not send it itself, or the"
+    " person came back after a closing note for the third time, or the application comes from the first system. A person"
+    " decides how it goes on: the earlier link usually still works, and a new one needs a cancel and a reissue on the"
+    " agreements screen. If the person signs in the meantime, our countersignature waits until this note is closed",
     "signing_reminder_refused": "a signing reminder could not be prepared (the recipient is not the verified address)",
     "signing_reminder_failed": "the signing reminder could not be recorded",
     "evidence_required_unavailable": "a required evidence item could not be read; re-fetch it or proceed without it",

@@ -332,12 +332,16 @@ def admit_trusted_reply(message, application, questions) -> None:
     questions, then the message locked. One function for the collector and for the re-check of replies held under the
     earlier trust table (`correspondence_retrust`), so both do exactly the same thing."""
     # bgl.7: a trusted reply reopens a lapsed application to the stage it lapsed from, before the reply is linked.
-    lapse.reopen(
+    if lapse.reopen(
         application,
         trigger=f"reply:{message.public_id}",
         actor_ref=f"inbound:{message.public_id}",
         actor_type=ApplicationEvent.ActorType.APPLICANT,
-    )
+    ):
+        # bbl.25.13: an agreement that still waits for its signature gets its link once more.
+        from agreements import signing_reminder  # agreements builds on correspondence
+
+        signing_reminder.after_return(application, message)
     for question in questions:
         if question.status in ANSWERABLE:
             QuestionReplyLink.objects.get_or_create(

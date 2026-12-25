@@ -88,6 +88,8 @@ Allowed status values are Not started, Authorized, In progress, Blocked, Awaitin
 
 ## Operational recovery integration
 
+[Report 173](000-aars/173-AA-AACR-signing-link-again-after-a-return.md) records that whoever answers the closing email gets the signing link once more (catalyst-v2-bbl.25.13). No applicant advances the moment it goes in, and it is not released.
+
 [Report 172](000-aars/172-AA-AACR-line-breaks-of-an-html-only-reply.md) records that a reply with only a formatted version keeps its line breaks (catalyst-v2-bbl.25.18). No applicant advances with it, and it is not released.
 
 [Report 171](000-aars/171-AA-AACR-shorter-times-for-new-requests-only.md) records the shorter reminder and closing times the owner approved on December 21, for new requests only (catalyst-v2-bbl.25.10). They are switched off. No applicant advances with it, and it is not released.
