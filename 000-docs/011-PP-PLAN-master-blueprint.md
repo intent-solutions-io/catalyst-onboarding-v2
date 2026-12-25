@@ -555,7 +555,8 @@ built yet: the single verification resend with its three quiet days, and the adm
 note promises that the person can answer whenever it suits them, so its text comes first. Setting the moment needs a release that
 contains the code and the owner's yes. It must still lie ahead when the services restart with it, and after an undo the old one is
 never set again: a moment in the past would shorten the time of people already asked
-([report 171](000-aars/171-AA-AACR-shorter-times-for-new-requests-only.md)).
+([report 171](000-aars/171-AA-AACR-shorter-times-for-new-requests-only.md)). The code has been live since December 25, 2026. On that day
+the owner said yes to switching it on one week after the release, about January 1, 2027, for people who are asked after the switch.
 
 **Decision 2026-12-23-typed-approval.** Jeremy Longshore does not sign in to the staff site. His typed approval is his
 decision and his sign-off, and an agent may sign in and enter it. He said so in the operator session on December 23, 2026 at
@@ -585,6 +586,21 @@ operator record. This amends the rule that a reserved step needs a signed-in per
 - The account has its own password and second factor. After each session its roles are revoked, and the password, second factor and
   sessions are removed. A later session enters only what the owner has already approved in writing and nobody has entered yet, or
   what he newly approves.
+- On December 25, 2026 at 08:15 UTC the owner approved, in one line, a list he had seen on one page (`catalyst-v2-bbl.24`). His
+  exact words, the list and how the line was read are in the restricted operator record. Two parts of it need roles beyond the
+  three above, each for the session that needs it. With `provisioning-decision-maker` the account closes two requests of people
+  who had declined their NDA, and a third one if no answer comes. With `template-owner` it puts exactly the email texts into use
+  that he had read. Those roles could do more, and the account does not.
+
+**Decision 2026-12-25-complete-answers.** In the same approval the owner gave a standing permission (decision 8 of
+[report 175](000-aars/175-AA-AACR-operational-continuity-and-consolidated-release.md)). When a person fully answers a
+question we asked, from the confirmed address, the engineering agent may record it as answered without asking him each time. The rule
+for ordinary members then decides about the admission. Where that rule does not admit the person, the admission stays a decision of
+the owner. The agent reports every one. Identity, a withdrawal, contract terms, and an answer that contradicts the application or
+itself stay with him. He can end the permission at any time. It does not switch on the automatic reading of replies (level 2). Today
+the rule never fires after a question, because the assessment version in use does not read answers (`catalyst-v2-bbl.24.1`). This
+permission is the one standing exception to the two rules above: the agent enters only what he approved for that case, or what he
+newly approves.
 
 **Closing after a hold of ours (`catalyst-v2-bbl.25.14`).** The quiet days before a closing note (ten, or five for whoever has the
 shorter times) start again when our own hold on the case ends: a pause is lifted, an item that reserves the case for a person is resolved, a waiting reply is settled, or a person
@@ -685,7 +701,7 @@ The table records the original phase restrictions. Apply the dated amendments in
 | Create or change staff accounts and groups | owner (POL-13) | PROPOSED |
 | Pause or resume automation for one application | staff in a group the owner names (POL-13) | PROPOSED |
 | MiniMax assessment output | advisory only; never an authorization | OWNER-DECIDED (D-04) |
-| Coding agents and hooks | no authority over the live workflow. Amended on December 23, 2026: an agent with a staff account of its own may enter a decision that the owner has approved by typed approval (§4.6, typed approval) | OWNER-DECIDED (D-10; 2026-12-23) |
+| Coding agents and hooks | no authority over the live workflow. Amended on December 23, 2026: an agent with a staff account of its own may enter a decision that the owner has approved by typed approval (§4.6, typed approval). Amended on December 25, 2026: with that account it may also record a complete answer under the owner's standing permission (§4.6, complete answers) | OWNER-DECIDED (D-10; 2026-12-23; 2026-12-25) |
 
 ## 6. Open policy register
 
@@ -1151,7 +1167,8 @@ The reset has no such clearance: the onboarding guard exempts it from the histor
 because the receipt exists to stop a second onboarding and a reset starts none (`023` section 18.3). With the clearance, a
 member imported from the first generation could not use the page, and at the latest from the end of the V2-records mode
 nobody could, until the external history sources run. The integration lead decided this and the rest of the design as
-acting CTO. The owner has not decided on it; it goes to him with the release.
+acting CTO. On December 25, 2026 the owner approved this departure, the wording of the pages and of the email, and the release,
+after the departure had been put to him in plain words. The rest of the design remains the integration lead's decision.
 
 **Why.** A member who lost the mailbox password had no way back without a person.
 
@@ -1160,7 +1177,8 @@ may have no working mailbox, and mail does not authenticate); giving the web pro
 between web and worker stays).
 
 **Consequence.** Changing a leaver's password only in the mail panel no longer removes access; removing access means
-closing or pausing the case, or suspending the mailbox. 35 of 116 members could not use the page on the day it was built.
+closing or pausing the case, or suspending the mailbox. 35 of 116 members could not use the page on the day it was built, and 33 of
+122 on the day of the release, because they never confirmed a private address (`catalyst-v2-bbl.25.25`).
 
 ## Owner decision on a temporary V2-records mode, December 18, 2026
 

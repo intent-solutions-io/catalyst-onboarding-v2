@@ -8,7 +8,7 @@ Deployment and effective production policy are recorded separately.
 |---|---|
 | Document | 039-AT-DECR-autonomous-operating-model-and-authority-matrix |
 | Version | 2.4.2 (2026-12-24: slice M also closes the `collector_stale` note that came from the lapse row of an unsigned agreement, bbl.25.1); 2.4.1 (2026-12-24: slice M also closes the note of an unanswered question, `escalate_unanswered`, once its answer is recorded, bbl.25.16); 2.4.0 (2026-12-24: slice O, `reset_member_password`, class 3, adds the member password reset, sections 5 and 9 (dy7.11.3); 2.3.2 (2026-12-16: the coordinator's orphan-reply check reaches active cases and the staff close reason `passed_to_owner` leaves an owned `owner_action_promised` item (bbl.22); 2.3.1 (2026-12-13: the credential delivery mode is recorded in section 11 and the one-time-link delivery under slice K, and slice N notes that the canary list gives a listed recipient the link mode (bbl.14.6); 2.3.0 (2026-12-13: slice N, the allow-list grows from four commands to five with `provisioning_link_reissue` (bbl.14.5, owner decision 2026-12-11), off by default and only for a stale-link staff item; slice M lists the `collector_stale` resolver rules added by bbl.17; the "under review" wording on the plaintext-password refusal is replaced by the one-time-link-only rule, sections 5, 6, 9 and 10.2; 2.2.1 (2026-12-10: slice N amended after review: per-command enablement, non-blocking locks, a registered-actor check, a stale-row window and a refusal under plaintext passwords; 2.2.0: slice N, `run_standing_backfill`, class 2, adds Bob's standing run of four owner backfills, off by default until the acting CTO names a command in `CATALYST_STANDING_BACKFILL_COMMANDS`, sections 5, 6, 9 and 10.2; 2.1.0: slice M, `resolve_delegated_item`, class 2, adds Bob's resolver for moot staff items, off by default until the acting CTO sets `CATALYST_ITEM_RESOLVER_ENABLED`, sections 5, 6, 9 and 10.2; 2.0.0 organised authority around the owner's four classes, sections 3 and 10, with the production profile snapshot, section 11, and promotion criteria, section 12; 1.x was the tier-only record with slices A to L))) |
-| Date | 2026-12-02 (revised 2026-12-24) |
+| Date | 2026-12-02 (revised 2026-12-25) |
 | Decided by | The owner, in the working session of 2026-12-02; the four classes are the owner's directive of 2026-12-10, item 8; sections 11 and 12 are the acting CTO's, under the 2026-12-10 delegation |
 | Status | Decided December 2. Section 3 maps the tiers to the four classes. Section 5 records the slice design. Section 9 reconciles the merged code through slice O. Section 11 is a dated snapshot, not live state. Production activation requires separate evidence. |
 | Amends | P5-D-11 (automatic closure), P5-D-8 (withdrawal from email intent), the first-generation routine refusal (`record_routine_admit`), POL-05 in `011` section 5, D-10 (one recorded exception, section 7) |
@@ -70,6 +70,10 @@ class.
 Tier 2 covers community participation and training access only. Employment, contractor selection, commercial
 partnership approval and similar consequential decisions are Tier 3.
 
+**Standing permission of December 25, 2026 (class 3, tier 2).** When a person fully answers a question we asked, from the confirmed
+address, the engineering agent may record it as answered and reports it. Its limits are in `011` section 4.6, decision
+2026-12-25-complete-answers.
+
 How to read the mapping:
 
 - The tier is the code identifier and the class is the governance question. A class does not change what a tier
@@ -122,6 +126,9 @@ Jeremy Longshore's December 21, 2026 supplemental directive governs operational 
 Bob resolves delegated exceptions. The active engineering agent investigates technical failures, uses supported
 recovery within authority and verifies the result. Preserve privacy, evidence, holds and the existing architecture.
 Only reserved decisions reach Jeremy. This guidance grants no new permission or permanent engineering service.
+
+An open staff item is work for Bob or the engineering agent. It reaches the owner only when a decision of his is needed, and then
+as one question with a recommendation. Counsel reviews legal text and is never asked for technical administration.
 
 Lead with **Catalyst operational health** (healthy, attention required or critical), then report in this order.
 
@@ -179,7 +186,8 @@ This was the December 2 implementation plan, with slices K, L, M, N and O added 
 To clear the backlog the same day, a Claude Code operator session ran existing application services as the
 `catalyst-bob` account, under the owner's go (operator-generated reference `owner-go-2026-12-02-authority`; the restricted owner selection establishes permission). The historical account describes staff-attributed notes referencing the session. The one-session
 permission is verified. Complete attribution, receipts, duration and effects remain open under A06.
-Standing runtime permission applies only to the worker.
+Standing runtime permission applies only to the worker. The engineering agent's own staff account has one standing permission,
+that of December 25, 2026 in section 3.
 
 ## 8. What does not change
 
@@ -271,36 +279,30 @@ when this version was written; the beads are the state.
 
 ## 11. Effective production profile
 
-> **Dated snapshot, 2026-12-19T21:17Z and 22:04Z, for the release serving `0fd358d`** (image `sha256:cece04d7…`,
-> promoted 2026-12-19T21:28Z; the earlier snapshots for `cedaaf7` and `78b3cf5` are in this file's history).
-> Release `46ed92c` (promoted 2026-12-20T03:05Z, bead `catalyst-v2-9kg.126`) changed no setting: its fence
-> readback with the target image at 02:57Z equals the activations, modes and switches below.
-> A read-only receipt of named, non-secret settings: the release readback in the running worker, and the same
-> readback made with the new image before the release (bead `catalyst-v2-9kg.123`). The release changed no
-> setting, so the rows below are those read at 16:59Z in the worker and web service of `78b3cf5`; that earlier
-> readback is recorded only in this table. It is not live state and is not evidence of
-> any later release. **Refresh this section at each release** by repeating the named-setting receipt (never a
+> **Dated snapshot, 2026-12-25T10:19Z, for the release serving `58e0ba5`** (image `sha256:8496adfe…`, live since
+> 2026-12-25T09:13Z; the earlier snapshots are in this file's history). It is a read-only receipt of named, non-secret
+> settings, read in the running worker. Every value equals the reading of December 19 except the history mode, which has had
+> its new end date since December 24. The switch for the shorter times is new. This table is not live state and is no
+> evidence of any later release. **Refresh this section at each release** by repeating the named-setting receipt (never a
 > dump of settings by prefix) and replacing the values with their date and release.
->
-> **Not read again since.** Production has moved on with `e53b4e3`, `a46a45b`, `c32bea1` and, since 2026-12-24T03:30Z, `52ef73f`.
-> The row of the history mode holds the value of December 24. Every other row is the reading of December 19.
 
 | Setting | Value | Reading |
 |---|---|---|
 | `CATALYST_ASSESSMENT_LIVE_ACTIVATION` | 1 | The live model branch is enabled. Assessment output is advisory and never an authorization (D-04). |
 | `CATALYST_ASSESSMENT_MODEL` | `minimax:MiniMax-M3` | The model the live branch calls, under the model-use approvals of the December 9 decision. |
 | `CATALYST_REPLY_INTERPRETATION_ACTIVATION` | 1 | Advisory: readings are stored for staff and no reading is applied by this policy. |
-| `CATALYST_AGENT_CORRESPONDENCE_ACTIVATION` | 2 | Act: Bob sends checked answers from the approved knowledge base. The owner kept this level and recorded the two knowledge-answer approvals on 2026-12-19; no answer had been sent when this was written. See the conformance record in section 12.1. |
+| `CATALYST_AGENT_CORRESPONDENCE_ACTIVATION` | 2 | Act: Bob sends checked answers from the approved knowledge base. The owner kept this level and recorded the two knowledge-answer approvals on 2026-12-19. Bob had read 25 letters and sent no such answer when this was read. See the conformance record in section 12.1. |
 | `CATALYST_ROUTINE_ADVANCE_ACTIVATION` | 2 | Act: a routine admit and a checked clarification run. A decline is never automatic at any level. |
 | `CATALYST_AGREEMENT_COUNTERSIGN` | `automatic` | The company countersignature on approved agreements runs as slice K. |
 | `CATALYST_RELEASE_MODE` | `automatic` | Mailbox release and approval run as slice K. |
-| `CATALYST_PROVISIONING_CREDENTIAL_MODE` | `one_time_link` | A new member's first mailbox password is shown once on a page behind a one-time expiring link (`011` section 4.6); no password is emailed. The owner approved the link welcome template (version 73) on 2026-12-19; the approval was recorded at 21:44Z by the engineering agent at his word (bead `catalyst-v2-bbl.14`), and the first three link welcomes were sent that evening. |
+| `CATALYST_PROVISIONING_CREDENTIAL_MODE` | `one_time_link` | A new member's first mailbox password is shown once on a page behind a one-time expiring link (`011` section 4.6); no password is emailed. The owner approved the link welcome template (version 73) on 2026-12-19; the approval was recorded at 21:44Z by the engineering agent at his word (bead `catalyst-v2-bbl.14`), and the first three link welcomes were sent that evening. Its second version, with the sign-in address and the way to the exam and the community, has been in use since 2026-12-25 on his approval. |
 | `CATALYST_PROVISIONING_LINK_MODE_RECIPIENTS` | empty (0 entries) | The canary list is not in use: the mode applies to every new round. |
 | `CATALYST_ITEM_RESOLVER_ENABLED` | on | Bob settles staff items that the case's own later record has made moot. |
 | `CATALYST_STANDING_BACKFILL_COMMANDS` | all five (`correspondence_retrust`, `settle_reviewed_replies`, `provisioning_setup_resume`, `correspondence_offer_address_change`, `provisioning_link_reissue`) | Bob runs each bounded recovery in his sweep, with the same checks as the owner command. |
 | `CATALYST_AGENT_DISABLED_ACTIONS` | empty (0 entries) | No matrix action is denied by setting. |
 | `CATALYST_INTAKE_MODE` | `open` | The public application form accepts applications. |
 | `CATALYST_HOLD_NOTICE_ENABLED` | off | The hold notice is not sent: its wording is not approved. |
+| `CATALYST_SHORTER_TIMES_FROM` | empty | The shorter reminder and closing times are in the code and nobody has them. The owner said yes on 2026-12-25 to switching them on about 2027-01-01 (`011` section 4.6). |
 | `CATALYST_ONBOARDING_HISTORY_MODE` | `v2_records`, until 2027-03-31 | The owner's dated decision: duplicate-onboarding checks rely on V2's own records until the first-generation exporters are commissioned. No automatic extension. On December 23 the owner decided to move the date once, to March 31, 2027. It is in force since 2026-12-24T03:39Z (`catalyst-v2-bbl.25.14`, `011`). |
 
 What the snapshot shows for the classes of section 3: class 1 and 2 actions run in the live slices; class 3 runs at

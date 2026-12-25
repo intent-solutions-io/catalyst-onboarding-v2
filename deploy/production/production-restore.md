@@ -6,9 +6,11 @@ release gate asks for. A release with a fresh receipt needs no owner exception.
 `scripts/production_restore.sh` does the work, and its header lists every option. This page says what the receipt
 proves, who does which part, what has to be true first and how to run it.
 
-**Status on December 23, 2026.** The command is rehearsed on synthetic data. No real restore has been made and no
-production receipt exists, because the effect journal has never been copied off the host. The first release that carries
-the command still needs an [owner exception](guarded-rollout.md#owner-exception-for-a-missing-or-stale-restore-drill-receipt).
+**Status on December 25, 2026.** The first real backup set was restored on the production host. Every table and document
+matched the set, and the roles, the migrations and the journal went back. The run then stopped at the repeated erasures: a
+letter had arrived after one of them, and a person has to settle that first (`catalyst-v2-9kg.128`). So there is no receipt.
+The effect journal has still never been copied off the host. Until both are done, each release needs an
+[owner exception](guarded-rollout.md#owner-exception-for-a-missing-or-stale-restore-drill-receipt).
 
 ## What the receipt proves
 
