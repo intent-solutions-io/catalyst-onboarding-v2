@@ -1944,6 +1944,76 @@ def test_9kg789_a_later_link_nothing_recorded_or_a_held_case_still_waits(
     assert link_mails_sent(app) == 1
 
 
+def test_bbl25_13_the_link_after_a_return_clears_only_with_the_events_of_that_return(
+    otp, mode, settings, monkeypatch
+):
+    from agreements import signing_reminder
+
+    app, instance, first = reminded(otp, settings, monkeypatch)
+    assert due_and_run("send_signing_link", pk=first.pk)
+    again = link_row(instance, "2")
+    assert link_answer(app, instance, again) == guard.HISTORY
+
+    def recorded(kind, **data):
+        ApplicationEvent.objects.create(
+            application=app,
+            kind=kind,
+            actor_type="system",
+            actor_ref="synthetic",
+            data={"instance": str(instance.public_id), **data},
+        )
+
+    # Without a return the configured maximum holds, and a return to another agreement changes nothing here.
+    recorded("signing_reminder_queued", n=2)
+    recorded(signing_reminder.RETURNED, n=2, instance="another agreement")
+    assert link_answer(app, instance, again) == guard.HISTORY
+    recorded(signing_reminder.RETURNED, n=2)
+    assert link_answer(app, instance, again) == ""
+    # The reminder after it needs its own event too, and no number beyond that one clears.
+    copy = link_row(instance, "3")
+    assert link_answer(app, instance, copy) == guard.HISTORY
+    recorded("signing_reminder_queued", n=3)
+    assert link_answer(app, instance, copy) == ""
+    recorded("signing_reminder_queued", n=4)
+    further = link_row(instance, "4")
+    assert link_answer(app, instance, further) == guard.HISTORY
+    # It leaves once, for the same envelope.
+    PendingAction.objects.filter(kind="send_signing_link", status="queued").exclude(
+        pk=again.pk
+    ).update(status="cancelled")
+    assert due_and_run("send_signing_link", pk=again.pk)
+    again.refresh_from_db()
+    assert again.status == "done", again.last_error
+    assert link_mails_sent(app) == 3
+    assert len(otp.fake.calls("POST", "/envelope/use")) == 1
+
+
+def test_bbl25_13_closing_reply_and_link_pass_with_the_duplicate_check_switched_on(
+    otp, mode, settings, monkeypatch
+):
+    from tests import test_signing_reminder as signing
+
+    app, instance, row = reminded(otp, settings, monkeypatch)
+    signing.approve_lapse_wording(otp)
+    signing.collection_complete()
+    assert due_and_run("send_signing_link", pk=row.pk)
+    OutboundMessage.objects.filter(application=app).update(
+        sent_at=django_timezone.now() - timedelta(days=30)
+    )
+    assert due_and_run("lapse", subject_id=app.public_ref)
+    assert Application.objects.get(pk=app.pk).stage == "lapsed"
+    signing.dealt_with(app, signing.writes_back(app))
+    assert signing.returned(app) == [2]
+    assert due_and_run("remind_signing", subject_id=app.public_ref)
+    assert due_and_run("send_signing_link", subject_id=app.public_ref)
+    again = PendingAction.objects.get(
+        idempotency_key=f"send_signing_link:{instance.public_id}:2"
+    )
+    assert again.status == "done", again.last_error
+    assert link_mails_sent(app) == 3
+    assert len(otp.fake.calls("POST", "/envelope/use")) == 1
+
+
 @pytest.mark.parametrize("ended", ["signed", "cancelled"])
 def test_9kg789_a_reminders_link_never_leaves_for_a_signed_or_cancelled_envelope(
     otp, mode, settings, monkeypatch, ended

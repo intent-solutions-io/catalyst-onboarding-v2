@@ -360,6 +360,7 @@ def p3_hint(user, item):
 @never_cache
 @login_required(login_url="admin:login")
 def reply_detail(request, public_id):
+    from agreements import signing_reminder
     from provisioning import mail_holds
     from .reply_review import response_evidence
 
@@ -455,6 +456,9 @@ def reply_detail(request, public_id):
             "response_evidence": response_evidence(message) if mail_staff else None,
             "outcomes": OUTCOME_CHOICES,
             "close_reasons": processing.CLOSE_REASONS,
+            "signing_mail_waits": message.status == "awaiting_processing"
+            and message.application_id
+            and signing_reminder.waiting(message.application),
             "can_decide": (
                 binding is not None
                 or not staff_intervention.scoped_item(message)

@@ -1043,9 +1043,11 @@ def test_bbl17_a_collector_stale_item_resolves_only_when_the_collector_is_observ
         stale_row(app, "lapse", f"lapse:question:{question}"),
         # bbl.25.1: the closing row of an agreement that stayed unsigned
         stale_row(app, "lapse", f"lapse:agreement:{uuid.uuid4()}"),
+        # bbl.25.13: the closing row after a return
+        stale_row(app, "lapse", f"lapse:agreement:{uuid.uuid4()}:2"),
     ]
     assert (
-        item_resolver.census()["collector_stale:collector_still_behind"] == 4
+        item_resolver.census()["collector_stale:collector_still_behind"] == 5
     )  # no cursor at all
     for broken in (
         {"behind": 3600},  # really behind the window
@@ -1054,14 +1056,14 @@ def test_bbl17_a_collector_stale_item_resolves_only_when_the_collector_is_observ
         {"behind": None},  # never completed a pass
     ):
         collector(**broken)
-        assert sweep_counts()["collector_stale:collector_still_behind"] == 4
+        assert sweep_counts()["collector_stale:collector_still_behind"] == 5
         assert not any(resolved(i) for i in items)
-    assert item_resolver.census()["collector_stale:collector_still_behind"] == 4
+    assert item_resolver.census()["collector_stale:collector_still_behind"] == 5
     before = action_snapshot()
     collector(behind=10)  # healthy now
-    assert item_resolver.census()["collector_stale:resolvable"] == 4
+    assert item_resolver.census()["collector_stale:resolvable"] == 5
     counts = sweep_counts()
-    assert counts["resolved:collector_stale:collector_healthy"] == 4
+    assert counts["resolved:collector_stale:collector_healthy"] == 5
     assert all(resolved(i) for i in items)
     resolutions = StaffItemResolution.objects.filter(item__in=items)
     assert {r.resolution_code for r in resolutions} == {"moot_collector_healthy"}
@@ -1100,6 +1102,7 @@ def test_bbl17_a_failed_or_missing_action_or_another_key_shape_keeps_the_item_op
     elsewhere = item("collector_stale", key, other)
     other_subject = item("collector_stale", f"lapse:mailbox:{uuid.uuid4()}", app)
     no_number = item("collector_stale", f"remind:{uuid.uuid4()}", app)
+    no_digit = item("collector_stale", f"lapse:agreement:{uuid.uuid4()}:x", app)
     refused = item("reminder_refused", f"remind:{question}:1", app)
     unrelated = item("collector_pass_failed", f"remind:{uuid.uuid4()}:1", app)
     counts = sweep_counts()
@@ -1111,6 +1114,7 @@ def test_bbl17_a_failed_or_missing_action_or_another_key_shape_keeps_the_item_op
         elsewhere,
         other_subject,
         no_number,
+        no_digit,
         refused,
         unrelated,
     ):
@@ -1120,7 +1124,7 @@ def test_bbl17_a_failed_or_missing_action_or_another_key_shape_keeps_the_item_op
     assert (
         counts["collector_stale:action_not_found"] == 2
     )  # missing, and the one keyed for another case
-    assert counts["collector_stale:key_shape_refused"] == 2
+    assert counts["collector_stale:key_shape_refused"] == 3
     assert counts["resolved:collector_stale:collector_healthy"] == 1
     assert ("collector_stale", "remind") in item_resolver.ALLOWED
     assert ("reminder_refused", "remind") not in item_resolver.ALLOWED

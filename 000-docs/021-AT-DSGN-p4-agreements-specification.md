@@ -973,6 +973,39 @@ copy, and whether a link is enough or the PDF should be attached.
 
 Tests: `tests/test_signed_copy.py`.
 
+## 23. The signing link once more after a return (bbl.25.13, 2026-12-24)
+
+**Why.** The closing note says that a reply is enough to carry on. A reply did open the case again. But nobody sent the
+signing link again unless a person thought of it, and no new reminder or closing date started. Whoever fell silent a
+second time stayed open without end.
+
+**What happens.** A trusted reply opens a lapsed case again (`correspondence.lapse.reopen`). When an agreement of that
+case is still issued and unsigned, `agreements.signing_reminder.after_return` writes the event `signing_return_recorded`
+in the same transaction and runs the ordinary signing reminder once more, due at once. So the approved signing mail goes
+out again for the same envelope. There is no new envelope, no new wording and no new kind of action.
+
+| Rule | How it is kept |
+|---|---|
+| The answer comes first | The reminder waits, as always, until no reply and no reserved item waits for us (`person_owes_applicant`), and through quiet hours, a pause and an open address question. The staff reply page says that the link waits, before anybody settles the reply |
+| One link for each return, for two returns | The reminder gets the next number that was never used, and the event names it. `CATALYST_SIGNING_REMINDER_MAX` counts from there. At the third return a person gets the item `signing_reminder_unavailable` |
+| The times start again | One more reminder follows and one more closing note, whose key ends with the number of that link (`lapse:agreement:<instance>:<n>`). The reminder counts its business days from the day this link left, the closing note from the day the reminder left, as after the first link |
+| Only a recorded number clears the duplicate check | `workflow.onboarding_nda.own_provider_action` accepts a later link only with the event of the reminder that queued it, and only up to the maximum counted from the newest return to this agreement |
+| Whoever came back to stop gets no link | A withdrawal in that reply, or a confirmation started since, cancels the reminder. The closing still gets its date, in case the withdrawal is never confirmed |
+
+**Left to a person.** A case of the first generation, whose later links the duplicate check does not clear. Whoever
+settles the reply decides with it that the link goes out. A fixed list of sentences that would settle a plain "I want to
+continue" without a person was considered and left out: a wrong match would hide a message from everybody, and a reply
+seldom says only that.
+
+**Limits, the same as for every reminder.** Under the receipts of the seven sources no later link clears, only the first
+one. An earlier link that failed, or whose fate is unknown, stops every later one, and its own item says so. A restore to
+a moment before the return can send the link a second time. A reply that arrives after the closing was scheduled cancels
+it, and nothing schedules another. A reply to the signing mail itself is filed as mail of a known applicant, for a person,
+and opens nothing again. Somebody who forges a reply (`037`) can bring the applicant another copy of their own link and
+its reminder, at their own verified address, once that reply is settled, by a person or by Bob.
+
+Tests: `tests/test_signing_reminder.py`, `tests/test_v2_records_mode.py` and `tests/test_item_resolver.py`.
+
 ## Subsequent contractual retention decision
 
 Apply the [December 5 owner-adopted POL-10 decision](011-PP-PLAN-master-blueprint.md#corporate-retention-and-privacy-decision-december-5-2026) to signed instruments, signature evidence and provider copies. A stage change alone supplies no termination date. Retain an unsigned, partly signed or executed instrument under its applicable classification. Automatic custody-key destruction remains disabled. A specific document requires separate authorization, clearance of obligations and holds, and evidence for every usable key and plaintext copy.

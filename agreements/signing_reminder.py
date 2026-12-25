@@ -19,19 +19,28 @@ agreements.signing_mail, the seam bead bgl.8 fills: under distribution "service"
 applicant was not reminded (`signing_reminder_withheld`, one `signing_reminder_unavailable` staff item) and schedules
 nothing further; once a reminder is handed to the outbound path, the next one or, after the last, the `lapse` action
 (`lapse:agreement:<instance>`, correspondence.lapse) is scheduled in the same transaction.
+
+bbl.25.13: the closing note promises that a reply is enough to carry on. When a reply opens a case again that was closed
+over an unsigned agreement, `after_return` records the return and runs this reminder once more, due at once, under the
+next unused number. It brings the link like every other one: not before somebody has settled the reply, and not in
+quiet hours. The maximum counts from there again, so one more reminder and one more closing note
+(`lapse:agreement:<instance>:<number>`) follow. Whoever came back to withdraw gets no link. After `RETURNS_MAX` returns a
+person decides how it goes on.
 """
 
 from datetime import timedelta
 
 from django.conf import settings
 from django.db import transaction
+from django.db.models import Q
+from django.db.models.functions import Now
 
 from applications.models import TERMINAL_STAGES, Application, Stage
 from correspondence import cadence, reminders, scheduling
 from correspondence.staff_items import identity_held
 from correspondence.messages import verified_address
 from correspondence.staff_items import event, hard_bounce_open, open_item
-from workflow import business_days, ledger
+from workflow import business_days, ledger, onboarding_guard
 from workflow.models import AutomationPause, PendingAction
 
 from . import signing_mail
@@ -48,6 +57,9 @@ UNSIGNED = (
     "not_started",
 )  # (issue_status, signing_status) of an envelope the applicant has not acted on
 
+
+RETURNED = "signing_return_recorded"  # one event for each return after a closing note
+RETURNS_MAX = 2  # for each agreement
 
 MOVED_ISSUE = ("cancelled", "superseded")
 MOVED_SIGNING = ("signing_complete_verified", "cancelled")
@@ -68,15 +80,104 @@ def remind_key(instance, n: int) -> str:
     return f"{REMIND_SIGNING}:{instance.public_id}:{n}"
 
 
+def returns(instance):
+    """The returns to this agreement, the newest first. Each names `n`, the number of the mail that answers it."""
+    return instance.application.events.filter(
+        kind=RETURNED, data__instance=str(instance.public_id)
+    ).order_by("-id")
+
+
+def last_number(instance) -> int:
+    """The highest number a signing mail may have now: the configured maximum, counted from the newest return."""
+    newest = returns(instance).first()
+    return settings.CATALYST_SIGNING_REMINDER_MAX + (newest.data["n"] if newest else 0)
+
+
 def lapse_key(instance) -> str:
-    return f"{scheduling.LAPSE}:agreement:{instance.public_id}"
+    """A key is used once only (scheduling.create_action), so the closing after a return has its own."""
+    key = f"{scheduling.LAPSE}:agreement:{instance.public_id}"
+    newest = returns(instance).first()
+    return f"{key}:{newest.data['n']}" if newest else key
+
+
+def after_return(application, message) -> None:
+    """Inside the transaction in which this trusted reply opened a lapsed case again, with the application locked. A case
+    of the first generation gets no later link by itself (onboarding_nda.own_provider_action), so there a person is
+    asked, as after the last return."""
+    instance = (
+        application.agreements.filter(
+            issue_status=UNSIGNED[0],
+            signing_status=UNSIGNED[1],
+            replaced_at=None,
+            cancel_requested_at=None,
+        )
+        .order_by("-pk")
+        .first()
+    )
+    if application.stage != Stage.AGREEMENTS or instance is None:
+        return
+    ref = str(instance.public_id)
+    rows = dict(
+        PendingAction.objects.filter(
+            kind=REMIND_SIGNING, input_ref__startswith=f"{ref}:"
+        ).values_list("input_ref", "completed_at")
+    )
+    if None in rows.values():
+        return  # a safeguard: a reminder that still has to run brings the link, and its own times go on
+    n = 1 + max((int(row.partition(":")[2]) for row in rows), default=0)
+    if returns(instance).count() >= RETURNS_MAX or not onboarding_guard.v2_native(
+        application
+    ):
+        open_item(UNAVAILABLE_ITEM, f"{ref}:{n}", application=application)
+        return
+    event(
+        application,
+        RETURNED,
+        {"instance": ref, "n": n, "message": str(message.public_id)},
+        actor_ref=f"inbound:{message.public_id}",
+    )
+    scheduling.create_action(
+        REMIND_SIGNING,
+        remind_key(instance, n),
+        application.public_ref,
+        f"{ref}:{n}",
+        business_days.db_now(),
+    )
+
+
+def _stops(application, returned) -> bool:
+    """Whether the person came back to withdraw, in that reply or by a confirmation started since, also one that was
+    never used."""
+    from correspondence.lifecycle import withdrawal_intent
+    from correspondence.processing import strip_quotes
+
+    if application.withdrawals.filter(created_at__gte=returned.occurred_at).exists():
+        return True
+    reply = application.inbound_messages.filter(
+        public_id=returned.data["message"]
+    ).first()
+    return reply is not None and withdrawal_intent(strip_quotes(reply.derived_text))
+
+
+def waiting(application) -> bool:
+    """Whether a signing mail of this case is due and only waits, for example for a reply that nobody has settled. The
+    staff reply page says so, because settling the reply lets it go."""
+    return (
+        PendingAction.objects.filter(
+            kind__in=(REMIND_SIGNING, signing_mail.KIND),
+            subject_id=application.public_ref,
+            status=Status.QUEUED,
+        )
+        .filter(Q(due_at__lte=Now()) | ~Q(last_error__in=("", "signing_link_recent")))
+        .exists()
+    )
 
 
 def schedule(instance, n: int = 1) -> bool:
     """Inside the caller's transaction: reminder `n`, due this agreement's business days on (correspondence.cadence).
     False (nothing scheduled) when reminders are off or `n` is past the maximum."""
     days = cadence.signing_reminder_days(instance)
-    if days <= 0 or n > settings.CATALYST_SIGNING_REMINDER_MAX:
+    if days <= 0 or n > last_number(instance):
         return False
     scheduling.create_action(
         REMIND_SIGNING,
@@ -171,7 +272,7 @@ class RemindSigning:
         )
         if application is None or instance is None:
             return Decision(Status.FAILED, "agreement_not_found")
-        if not n.isdigit() or int(n) > settings.CATALYST_SIGNING_REMINDER_MAX:
+        if not n.isdigit() or int(n) > last_number(instance):
             return Decision(Status.CANCELLED, "beyond_maximum")
         if application.stage in TERMINAL_STAGES:
             return Decision(Status.CANCELLED, "application_closed")
@@ -186,6 +287,14 @@ class RemindSigning:
             return Decision(
                 Status.CANCELLED, "stage_moved"
             )  # a lapsed application is the lapse's to reopen
+        returned = returns(instance).filter(data__n=int(n)).first()
+        if returned and _stops(application, returned):
+            # No new link. The closing keeps its date, in case the withdrawal is never confirmed.
+            return Decision(
+                Status.CANCELLED,
+                "withdrawal_stated",
+                write=lambda: schedule_lapse(instance),
+            )
         if (
             stopped(application)
             or AutomationPause.objects.filter(

@@ -14,7 +14,7 @@ Two triggers schedule the `lapse` action, each under its own unique key so one c
   the last clarification reminder (or of the question itself when no reminder is configured), beside the staff
   escalation that already exists. The E3 projection holds it while a reply is pending and cancels it with the question.
 - `lapse:agreement:<instance>`: agreements.signing_reminder creates it once the signing reminder has been handed to the
-  outbound path.
+  outbound path. After a return it has the number of the mail that answered the return at its end.
 
 `Lapse` (`lapse`, automated, redeliverable: its whole effect is one fenced database transaction) locks the application,
 then the question when there is one, and lapses only if every condition still holds: the stage is the one the trigger
@@ -34,7 +34,8 @@ The note goes in the thread of the latest accepted automated message (correspond
 `reopen` runs inside the caller's transaction with the application locked: on a trusted reply (correspondence.inbound,
 when the reply is associated) or on a signature the provider shows (agreements.completion.apply_read), the stage
 returns to the one recorded by the lapse, with an `application_reopened` event saying what brought it back. The normal
-automation then continues: the reply is processed, the completed envelope advances the agreements.
+automation then continues: the reply is processed, the completed envelope advances the agreements. After a reply, an
+agreement that still waits for its signature gets its link once more (agreements.signing_reminder.after_return).
 """
 
 from datetime import timedelta

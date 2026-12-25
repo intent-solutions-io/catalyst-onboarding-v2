@@ -321,9 +321,11 @@ def own_provider_action(instance, effect, action_id):
         return False
     number = int(later[1])
     if effect == "send_signing_link":
-        # The reminder writes this event in the transaction that queues its copy of the link.
+        from agreements.signing_reminder import last_number
+
+        # The reminder writes this event in the transaction that queues its copy of the link, also after a return.
         return (
-            number <= settings.CATALYST_SIGNING_REMINDER_MAX
+            number <= last_number(instance)
             and case.events.filter(
                 kind="signing_reminder_queued", data__instance=ref, data__n=number
             ).exists()

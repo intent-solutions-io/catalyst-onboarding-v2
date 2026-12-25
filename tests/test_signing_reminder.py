@@ -25,6 +25,7 @@ from correspondence.models import (
     StaffItem,
 )
 from correspondence.roles import OPERATOR, TEMPLATE_OWNER
+from correspondence.staff_items import resolve_item
 from tests.test_agreements import (  # noqa: F401  (fixture chain and helpers)
     a,
     activate,
@@ -1275,3 +1276,305 @@ def test_bbl25_10_a_repeated_link_waits_the_days_its_agreement_was_sent_with(
     run_worker()
     # Looked at when the step starts and once more right before the mail goes out.
     assert set(waits) == {(signing_mail.KIND, expected, 1)}
+
+
+# --- bbl.25.13: the link once more after a return ---------------------------------------------------------------------
+#
+# The closing note promises that a reply is enough to carry on. The case opened again by itself, but the signing link was
+# not sent again, and no reminder and no closing followed.
+
+
+def thirty_days_pass(env, app):
+    """Synthetic setup: our mails and the answers that a person entered on this case are thirty days older."""
+    app.outbound_messages.update(sent_at=Now() - timedelta(days=30))
+    owner = env.committed.connect("owner", autocommit=True)
+    table = "correspondence_staffitemresolution"
+    owner.execute(f"ALTER TABLE {table} DISABLE TRIGGER catalyst_append_only")
+    try:
+        owner.execute(
+            f"UPDATE {table} r SET resolved_at = r.resolved_at - interval '30 days' FROM correspondence_staffitem i"
+            " WHERE r.item_id = i.id AND i.application_id = %s",
+            [app.pk],
+        )
+    finally:
+        owner.execute(f"ALTER TABLE {table} ENABLE TRIGGER catalyst_append_only")
+
+
+def quiet_until_closed(env, app, instance):
+    """The reminder's copy went out, the quiet days passed and the case closed with one more note."""
+    notes = ApprovedMessage.objects.filter(application=app, kind="lapse_note").count()
+    due_now("remind_signing")
+    run_worker()
+    thirty_days_pass(env, app)
+    due_now("lapse")
+    app = Application.objects.get(pk=app.pk)
+    assert app.stage == "lapsed", [
+        (r.idempotency_key, r.status, r.last_error) for r in lapses()
+    ]
+    assert (
+        ApprovedMessage.objects.filter(application=app, kind="lapse_note").count()
+        == notes + 1
+    )
+    return app
+
+
+def closed_for_silence(env, monkeypatch):
+    app = issued(env, monkeypatch)
+    approve_lapse_wording(env)
+    collection_complete()
+    app = quiet_until_closed(env, app, nda(app))
+    assert len(link_mails()) == 2 and returned(app) == []
+    return app, nda(app)
+
+
+def returned(app):
+    return [row.data["n"] for row in events(app, signing_reminder.RETURNED)]
+
+
+def writes_back(app, text="I am still interested. What do you need from me?"):
+    """What the collector does with a trusted reply (correspondence.inbound), for a message nothing processed yet."""
+    from django.db import transaction
+
+    from correspondence import inbound
+
+    message = a_reply(app)
+    message.derived_text = text
+    message.save(update_fields=["derived_text"])
+    with transaction.atomic():
+        locked = Application.objects.select_for_update().get(pk=app.pk)
+        inbound.admit_trusted_reply(message, locked, [])
+    assert Application.objects.get(pk=app.pk).stage == "agreements"
+    return message
+
+
+def dealt_with(app, message):
+    """A person answered the reply and nothing about it is open any more."""
+    PendingAction.objects.filter(kind="process_reply", status="queued").update(
+        status="cancelled"
+    )
+    for item in StaffItem.objects.filter(application=app, status="open"):
+        assert resolve_item(item, code="reviewed", actor_ref="synthetic-staff")
+    processed(message)
+
+
+def reminder(instance, n):
+    return PendingAction.objects.filter(
+        idempotency_key=signing_reminder.remind_key(instance, n)
+    ).first()
+
+
+def link(instance, series):
+    return PendingAction.objects.filter(
+        idempotency_key=signing_mail.action_key(instance, series)
+    ).first()
+
+
+def test_bbl25_13_a_return_brings_the_link_once_and_starts_the_times_again(
+    service, monkeypatch
+):
+    app, instance = closed_for_silence(service, monkeypatch)
+    message = writes_back(app)
+    assert returned(app) == [2]
+    # The reply waits for a person, so the link does too.
+    due_now("remind_signing")
+    waits = reminder(instance, 2)
+    assert (waits.status, waits.last_error, waits.attempts) == (
+        "queued",
+        "human_reply_pending",
+        0,
+    )
+    assert link(instance, 2) is None and len(link_mails()) == 2
+    dealt_with(app, message)
+    due_now("remind_signing")
+    due_now("send_signing_link")
+    assert link(instance, 2).status == "done" and len(link_mails()) == 3
+    run_worker()
+    assert len(link_mails()) == 3
+    # One more reminder, counted from the day this link left, and then one more closing.
+    last = reminder(instance, 3)
+    assert last.status == "queued"
+    assert last.due_at == business_days.after(last.created_at, 5)
+    app = quiet_until_closed(service, app, instance)
+    assert len(link_mails()) == 4 and reminder(instance, 4) is None
+    assert [row.idempotency_key for row in lapses()] == [
+        f"lapse:agreement:{instance.public_id}",
+        f"lapse:agreement:{instance.public_id}:2",
+    ]
+    assert len(service.fake.calls("POST", "/envelope/use")) == 1
+
+
+def test_bbl25_13_a_second_reply_is_no_second_return(service, monkeypatch):
+    app, instance = closed_for_silence(service, monkeypatch)
+    dealt_with(app, writes_back(app))
+    for kind in ("remind_signing", "send_signing_link", "remind_signing"):
+        due_now(kind)
+    assert reminder(instance, 3).status == "done"
+    writes_back(app)
+    assert returned(app) == [2] and reminder(instance, 4) is None
+
+
+def test_bbl25_13_the_link_after_a_return_waits_for_the_morning(
+    service, monkeypatch, settings
+):
+    app, instance = closed_for_silence(service, monkeypatch)
+    dealt_with(app, writes_back(app))
+    night = reminders.db_now()
+    settings.CATALYST_REMINDER_QUIET_START_HOUR = night.hour
+    settings.CATALYST_REMINDER_QUIET_END_HOUR = (night.hour + 1) % 24
+    monkeypatch.setattr(reminders, "db_now", lambda: night)
+    due_now("remind_signing")
+    waits = reminder(instance, 2)
+    assert (waits.status, waits.last_error) == ("queued", "quiet_hours")
+    assert link(instance, 2) is None and len(link_mails()) == 2
+
+
+def test_bbl25_13_a_signature_after_the_repeated_link_completes_the_agreement(
+    service, monkeypatch
+):
+    app, instance = closed_for_silence(service, monkeypatch)
+    dealt_with(app, writes_back(app))
+    due_now("remind_signing")
+    due_now("send_signing_link")
+    assert link(instance, 2).status == "done" and len(link_mails()) == 3
+    service.fake.sign(instance.envelope_id)
+    reads_now()
+    assert nda(app).signing_status == "signing_complete_verified"
+    due_now("remind_signing")
+    assert reminder(instance, 3).status == "cancelled" and len(link_mails()) == 3
+
+
+def test_bbl25_13_a_second_return_gets_one_more_link_and_a_third_a_person(
+    service, monkeypatch
+):
+    app, instance = closed_for_silence(service, monkeypatch)
+    for number in (2, 4):
+        dealt_with(app, writes_back(app))
+        due_now("remind_signing")
+        due_now("send_signing_link")
+        assert link(instance, number).status == "done"
+        app = quiet_until_closed(service, app, instance)
+    sent = len(link_mails())
+    writes_back(app)
+    assert returned(app) == [2, 4] and reminder(instance, 6) is None
+    [item] = StaffItem.objects.filter(
+        application=app, reason_code="signing_reminder_unavailable", status="open"
+    )
+    assert item.dedupe_key == f"{instance.public_id}:6"
+    assert len(link_mails()) == sent == 6
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"signing_status": "partially_signed"},
+        {"cancel_requested_at": Now()},
+        {"replaced_at": Now(), "replacement_reason": "integrity_replaced"},
+    ],
+    ids=["signed in part", "cancelled", "replaced"],
+)
+def test_bbl25_13_an_agreement_that_moved_on_gets_no_repeated_link(
+    service, monkeypatch, change
+):
+    app, instance = closed_for_silence(service, monkeypatch)
+    type(instance).objects.filter(pk=instance.pk).update(**change)
+    writes_back(app)
+    assert returned(app) == [] and reminder(instance, 2) is None
+
+
+def test_bbl25_13_somebody_who_signs_first_gets_no_link(service, monkeypatch):
+    """The old link still works. Whoever uses it while the reply waits for its answer needs no new one."""
+    app, instance = closed_for_silence(service, monkeypatch)
+    message = writes_back(app)
+    service.fake.sign(instance.envelope_id)
+    reads_now()
+    dealt_with(app, message)
+    due_now("remind_signing")
+    assert (reminder(instance, 2).status, link(instance, 2)) == ("cancelled", None)
+    assert nda(app).signing_status == "signing_complete_verified"
+
+
+@pytest.mark.parametrize("how", ["in the reply", "by a confirmation"])
+def test_bbl25_13_somebody_who_came_back_to_withdraw_gets_no_link(
+    service, monkeypatch, how
+):
+    from provisioning.models import WithdrawalConfirmation
+
+    app, instance = closed_for_silence(service, monkeypatch)
+    if how == "in the reply":
+        message = writes_back(app, "Hello,\n\nI want to withdraw my application.\n")
+    else:
+        message = writes_back(app)
+        WithdrawalConfirmation.objects.create(
+            application=app,
+            recipient=app.email_key,
+            state="expired",
+            requested_by="staff:synthetic",
+        )
+    dealt_with(app, message)
+    due_now("remind_signing")
+    assert (reminder(instance, 2).status, reminder(instance, 2).last_error) == (
+        "cancelled",
+        "withdrawal_stated",
+    )
+    assert link(instance, 2) is None and len(link_mails()) == 2
+    # Whoever never confirms the withdrawal is closed after the usual quiet days, not left open without end.
+    closing = lapses()[-1]
+    assert closing.idempotency_key == f"lapse:agreement:{instance.public_id}:2"
+    assert closing.due_at == business_days.after(closing.created_at, 10)
+
+
+def test_bbl25_13_a_case_from_the_first_generation_goes_to_a_person(
+    service, monkeypatch
+):
+    from workflow import onboarding_guard
+
+    app, instance = closed_for_silence(service, monkeypatch)
+    monkeypatch.setattr(onboarding_guard, "v2_native", lambda application: False)
+    writes_back(app)
+    assert returned(app) == [] and reminder(instance, 2) is None
+    assert StaffItem.objects.filter(
+        application=app,
+        reason_code="signing_reminder_unavailable",
+        dedupe_key=f"{instance.public_id}:2",
+        status="open",
+    ).exists()
+
+
+def test_bbl25_13_a_reminder_that_still_has_to_run_is_not_doubled(service, monkeypatch):
+    """A safeguard: if a reminder still has to run when the case opens again, its times go on."""
+    from django.db import transaction
+
+    from applications.stages import transition
+    from correspondence import lapse
+
+    app = issued(service, monkeypatch)
+    instance = nda(app)
+    with transaction.atomic():
+        transition(
+            app.pk,
+            ("agreements",),
+            "lapsed",
+            event_kind=lapse.LAPSED_EVENT,
+            data={"from": "agreements"},
+            actor_type="system",
+            actor_ref="synthetic",
+        )
+    writes_back(app)
+    assert returned(app) == [] and [r.input_ref for r in reminders_for(instance)] == [
+        f"{instance.public_id}:1"
+    ]
+
+
+def test_bbl25_13_the_reply_page_says_that_the_link_waits_for_the_answer(
+    service, monkeypatch
+):
+    from tests.test_staff_screens import client, url
+
+    app, instance = closed_for_silence(service, monkeypatch)
+    message = writes_back(app)
+    page = url("reply", message.public_id)
+    viewer = client(staff(service, "reply-reader", OPERATOR))
+    note = "A mail with the signing link waits for this reply"
+    assert note in viewer.get(page).content.decode()
+    dealt_with(app, message)
+    assert note not in viewer.get(page).content.decode()
