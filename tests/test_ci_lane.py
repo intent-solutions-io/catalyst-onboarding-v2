@@ -530,15 +530,20 @@ def junit(*cases, **attributes):
 def passing():
     return {
         index: junit(
-            (module[:-3].replace("/", "."), "test_one", ""),
-            (module[:-3].replace("/", "."), "test_two[1]", ""),
+            *(
+                (module[:-3].replace("/", "."), name, "")
+                for module in ci_lane.DOCS_TESTS[index::4]
+                for name in ("test_one", "test_two[1]")
+            )
         )
-        for index, module in enumerate(ci_lane.DOCS_TESTS[:4])
+        for index in range(4)
     }
 
 
 def test_the_docs_aggregate_counts_each_documentation_test_exactly_once():
-    assert ci_shards.merge_docs(passing(), 4) == (8, 4)
+    modules = len(ci_lane.DOCS_TESTS)
+    assert modules > 4  # one shard runs two of them
+    assert ci_shards.merge_docs(passing(), 4) == (2 * modules, modules)
 
 
 @pytest.mark.parametrize(
@@ -546,6 +551,9 @@ def test_the_docs_aggregate_counts_each_documentation_test_exactly_once():
     [
         lambda r: r.pop(3),  # a shard's evidence is missing
         lambda r: r.update({4: r[0]}),  # an extra shard
+        lambda r: r.update(
+            {0: junit(("tests.test_acceptance", "t", ""))}
+        ),  # the shard's second module ran nothing
         lambda r: r.update(
             {1: junit(("tests.test_custody_rotation", "t", "<failure message='x'/>"))}
         ),

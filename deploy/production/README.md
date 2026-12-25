@@ -647,7 +647,7 @@ those documents is a third identity, `catalyst-supply-identity` (`inputs_uid`), 
 the publisher: it owns the `inputs` directory (0750, group `catalyst-capture-identity`, so the producer reads and cannot
 write it) and each file in it (0640, one link). The producer never owns its inputs and the supplier can never write a pin
 or a capture. Without both documents, fresh, the producer refuses, withdraws every pin it can and exits non-zero (a failure before the configuration is read cannot withdraw anything: those pins end by their own life, at most 180 seconds). Its
-configuration is `/etc/catalyst/onboarding-source/identity-capture.json` (`root:catalyst-cust-identity`, 0640):
+configuration is `/etc/catalyst/onboarding-source/identity-capture.json` (`root:catalyst-capture-identity`, 0640; the publisher of that source, a member of that group, can read it: it holds no secret):
 `capture_uid`, `inputs_uid`, `publisher_uid` (three different uids; `publisher_uid` is checked for distinctness only), `pins`, `captures`, `inputs`, `batch_directory`,
 `dataset` (`identity-projection-1`) and `retirement_receipt`, and optionally `firstgen_max_age_seconds` and
 `provider_max_age_seconds` (integers that can only shorten the defaults). The unit's own timeout is 20 seconds, so the
@@ -673,7 +673,7 @@ normalization and the 180-second freshness bound (the pin's own life) are the mo
 `workflow/onboarding_correspondence_capture.py`. The supplier is a third identity (`inputs_uid`), owns the `inputs`
 directory (0750, group `catalyst-capture-correspondence`) and the file (0640, one link). Without a fresh listing the
 producer refuses and the correspondence publisher holds every obligation. Its configuration is
-`/etc/catalyst/onboarding-source/correspondence-capture.json` (`root:catalyst-cust-correspondence`, 0640): `capture_uid`,
+`/etc/catalyst/onboarding-source/correspondence-capture.json` (`root:catalyst-capture-correspondence`, 0640; the publisher of that source can read it: it holds no secret): `capture_uid`,
 `inputs_uid`, `publisher_uid` (three different uids), `pins`, `captures`, `inputs`, `batch_directory`, `dataset`
 (`correspondence-projection-1`), `signing_base_url` and optionally `sent_max_age_seconds` (an integer that can only
 shorten the default). `signing_base_url` is the origin the agreement service signs at (https, a host and nothing else),
@@ -695,7 +695,8 @@ write. It digests with `workflow.onboarding_digests`, the same functions the pro
 on any mailbox failure, a document over 8 MiB (never truncated), a read that does not finish in 6 seconds or a mail whose date
 it cannot read. It opens no database connection, imports no model and reads none of the application's `CATALYST_*` settings
 or secrets: its configuration is `/etc/catalyst/onboarding-supply/correspondence.json` (`root:catalyst-supply-correspondence`,
-0640, in a directory of its own, 0750, so it is not in the publishers' configuration group) with `environment`, `host`, `user`, `password_file`, `folder` (the Sent folder's name) and `inputs`, and optionally
+0640, in the directory the three suppliers share, `root:catalyst-onboarding-supply` 0750, so it is not in the publishers'
+configuration group; each supplier's drop-in names its own group and the shared one) with `environment`, `host`, `user`, `password_file`, `folder` (the Sent folder's name) and `inputs`, and optionally
 `imap_port`, `allowed_hosts`, `user_sha256`, `denied_user_sha256`, `takeover`, `ca_file` and `test_host`, which mean what the
 application's `CATALYST_ENV`, `CATALYST_MAIL_ALLOWED_HOSTS`, `CATALYST_MAIL_USER_SHA256`, `CATALYST_MAIL_DENIED_USER_SHA256`,
 `CATALYST_MAIL_TAKEOVER` and `CATALYST_MAIL_CA_FILE` mean and are judged by the same rules, and the same client checks apply
@@ -728,15 +729,27 @@ or put in an error (a capture carries digests and counts): each instance's recip
 `new_address` and the case's `email_key`. It also reads the imported first-generation record's `v1_id` (the query reads it for a
 record of no case only: that restriction is enforced in the query, not by the grant, which is column-level and covers every
 record; the value is the legacy envelope id, used to place the record by the listing) and the agreement type's `gate`. It never reads a
-record's `data`, a provider key, a document, a signing token or a custody record. It writes only
+record's `data`, a provider key, a document, a signing token or any custody column beyond the nine the proof needs (workflow
+migration 0018 grants exactly `agreements_storeddocument` `id`, `instance_id`, `application_id`, `envelope_id`, `item_id` and
+`agreements_custodyenvelope` `document_id`, `storage_key`, `cipher_sha256`, `cipher_size`; never the key reference, the wrapping
+key's id, the scheme, the plaintext digest or size, and no write; it fails if the role is missing). It writes only
 `/srv/catalyst/onboarding-capture/agreements/{pins,captures}` and holds the agreement service's own state nowhere: instruments,
 envelopes and signatures come from the application's intent rows joined to the supplier's listing, and the provider's state
-comes from the listing alone, never from the application's own status columns. It emits no custody rows (custody is bead
-dy7.9.20) and holds on its own account: every instrument the listing shows completed whose agreement type's gate is
-`signing_and_custody` (production's setting for both the NDA and the User Agreement, "no signing-only override") is an
-`exceptions` row `custody_unproven`, whatever the application's own custody column says, until that bead delivers independent
-proof of the stored document. So nothing that rests on a completed agreement clears today: the User Agreement's steps, the
-countersign, the release and the first credentials stay held; only the first NDA's steps and `issue_nda` can clear. Its
+comes from the listing alone, never from the application's own status columns. It proves custody independently (dy7.9.20): a
+completed instrument of a type whose gate is `signing_and_custody` (production's setting for both the NDA and the User
+Agreement, "no signing-only override") gets a custody row only when (1) the application recorded stored documents for that
+instance, its case and its envelope, (2) the set of those documents' items is exactly the set of items the provider lists on the
+completed envelope (the envelope listing's `items` digests: no missing, extra or unknown item), (3) every document has a custody
+record and (4) the sealed file that record names is in `custody_listing.json` with the record's ciphertext digest and size. The
+application's own `custody_status` and `signing_status` never decide it. Anything less is the `exceptions` row
+`custody_unproven` and the case stays held, including an imported or adopted instrument with no stored document and an
+application that says `stored_verified` with nothing behind it. What this proves and what it does not: the sealed object is
+unchanged since it was sealed and is bound to an insert-only row of its case, instance, envelope and item; it does not prove the
+plaintext equals the provider's PDF (that digest was checked once, when the document was stored), and an application able to
+write both the database and the volume could fabricate a matching pair. A pin rests on the custody listing as well as the
+envelope listing and never outlives either. The custody listing is required only for a request that has a completed gated
+instance with stored documents, so the custody supplier being down never holds a person with nothing stored. After a restore,
+hold the cycle (disable its timer) until a fresh custody listing has been written from the restored volume. Its
 `exceptions` stream is the universal hold (duplicate or foreign envelopes, a status that disagrees with the provider, an
 unknown outcome, a declined, expired, cancelled or replaced agreement, a recipient mismatch, historical records it cannot see
 (a member-on-file record, or an imported first-generation record of the person in any of `agreement`,
@@ -745,37 +758,67 @@ by its envelope), an ended stage, a wrong template and `custody_unproven`). The 
 `"counts": {"unplaceable_unattached_records": N}` while any imported record of no case cannot be placed (a code and an integer,
 no identifier): while N is above zero every subject is held, a hold-all that an operator reads as a counted reason.
 It reads one supplier document in `/srv/catalyst/onboarding-capture/agreements/inputs`: `envelope_listing.json`, the agreement
-service's complete envelope listing as digests (at most 8 MiB, newer than 180 seconds, with the address canary and the account's
-`tenant`). Its configuration is `/etc/catalyst/onboarding-source/agreements-capture.json`
-(`root:catalyst-cust-agreements`, 0640): `capture_uid`, `inputs_uid`, `publisher_uid` (three different uids), `pins`, `captures`,
-`inputs`, `batch_directory`, `dataset` (`agreements-projection-1`), `provider_tenant_sha256` (the enrolled account),
+service's complete envelope listing as digests (version 2 carries each envelope's `items` as digests; at most 8 MiB, newer than 180
+seconds, with the address canary and the account's `tenant`), and one in `/srv/catalyst/onboarding-capture/agreements/custody_inputs`:
+`custody_listing.json`, the custody supplier's measurement of every sealed file (below). Its configuration is
+`/etc/catalyst/onboarding-source/agreements-capture.json`
+(`root:catalyst-capture-agreements`, 0640; the publisher of that source can read it: it holds no secret): `capture_uid`, `inputs_uid`, `publisher_uid`, `custody_inputs_uid` (four different
+uids), `pins`, `captures`, `inputs`, `custody_inputs` (four different directories), `batch_directory`, `dataset`
+(`agreements-projection-1`), `provider_tenant_sha256` (the enrolled account),
 `writer_fence_sha256`, `single_writer_until` (an integer time: after it the pass is refused and no pin outlives it),
-`required_versions` (the digest of each agreement kind's approved template version) and optionally `listing_max_age_seconds`
-(an integer that can only shorten the default). The publisher's own configuration must carry the same tenant and fence.
+`required_versions` (the digest of each agreement kind's approved template version) and optionally `listing_max_age_seconds` and
+`custody_max_age_seconds` (integers that can only shorten the default 180). The publisher's own configuration must carry the same
+tenant and fence.
+
+The custody supplier (dy7.9.20) is `workflow.onboarding_custody_supplier`, run as `catalyst-onboarding-supply@custody.service`
+(the same template, the drop-in `catalyst-onboarding-supply@custody.service.d/supply-role.conf` and the launcher
+`onboarding-supply-role custody`) as its own user `catalyst-supply-custody`, the producer's `custody_inputs_uid` and a member of
+`catalyst-capture-agreements`. It lists every sealed agreement file in the custody volume (name digest, SHA-256 of the exact bytes,
+size) into `custody_listing.json` in `custody_inputs` (atomically, 0640, one link) and writes nothing else. It holds no key, opens
+no database, reads no secret and has no network (`PrivateNetwork=yes`, `RestrictAddressFamilies=AF_UNIX`). The one thing it holds
+that no other identity does is read access to the application's custody volume, which is mode 0700: the unit grants it
+`CAP_DAC_READ_SEARCH` and nothing else. That capability overrides every file mode, so the unit's mount view is empty by default
+and holds only the system's programs and libraries (of `/usr/local` its launcher alone), the onboarding interpreter,
+environment and checkout, its one configuration file, the custody volume's data directory read-only (the path is a commissioning
+parameter of the host's container runtime) and its own `custody_inputs`; `/dev/shm` and the configuration directory are replaced
+too, the message queues are its own and the root-only parts of `/sys` are closed. It denies
+`open_by_handle_at` and `name_to_handle_at` (a process with `CAP_DAC_READ_SEARCH` could otherwise open any file on the host by
+handle), and the supplier itself refuses (`view_too_wide`) when one of the paths in its `HIDDEN_PATHS` exists for it, such as
+`/etc/shadow`, `/home`, the publishers' configuration, the container socket or the host's logs. Its configuration is `/etc/catalyst/onboarding-supply/custody.json` (`root:catalyst-supply-custody`, 0640, in the
+shared directory) with `environment`, `storage` (the host path of the application's `CATALYST_AGREEMENT_STORAGE_DIR`, which
+may be a subdirectory of the volume; a subdirectory of `storage` is not read) and `inputs`. It measures every file on every
+pass, with no cache, in 6 seconds; it refuses (writing nothing; the old file ages out in 180 seconds and the producer then
+holds) a file it cannot read or that the group or others may read or write, more than 20000 files, a document over 8 MiB or a
+pass that is not whole in time. `onboarding-source-cycle` starts it beside discovery and the other suppliers (the budget is
+unchanged) and names it when it fails; there is no timer of its own. `app-health-report.sh` reports
+`onboarding.supply_custody_failed` or `_stale` when source monitoring is on. The commissioning steps, their gates and the way
+back are docs 141 step 8b.
 
 The agreements supplier is in the repository too: `workflow.onboarding_agreements_supplier`, run as
 `catalyst-onboarding-supply@agreements.service` (the template `catalyst-onboarding-supply@.service`, the drop-in
 `catalyst-onboarding-supply@agreements.service.d/supply-role.conf` and the launcher `onboarding-supply-role`) as its own user
 `catalyst-supply-agreements`, the producer's `inputs_uid` and a member of `catalyst-capture-agreements`. It reads the agreement
-service with GET requests only (a page of the envelope list and a read of each approved template, which anchors the tenant),
-holds one secret, the agreement-service token `/etc/catalyst/onboarding-source/secrets/supply_agreements_password` (`root`, 0600, loaded by
+service by three exchanges, all reads: `GET /envelope` (a page of the list), `GET /envelope/{reference}` (each approved
+template, which anchors the tenant) and `POST /envelope/get-many` (up to 20 documents by id, at most four requests at once;
+it only reads). The list carries neither `documentMeta` nor `envelopeItems`, so the DRAFT, PENDING and COMPLETED documents are
+read by id for the distribution method and the items. It holds one secret, the agreement-service token `/etc/catalyst/onboarding-source/secrets/supply_agreements_password` (`root`, 0600, loaded by
 the unit as the systemd credential `provider_token`), opens no database connection and writes `envelope_listing.json`
 atomically (0640, one link) only when the last page was reached and the count matches; it refuses, writing nothing, an
 incomplete listing, a document over 8 MiB or a read that does not finish in 6 seconds. Its configuration is
-`/etc/catalyst/onboarding-supply/agreements.json` (`root:catalyst-supply-agreements`, 0640) with `environment`,
+`/etc/catalyst/onboarding-supply/agreements.json` (`root:catalyst-supply-agreements`, 0640, in the shared directory) with `environment`,
 `provider_url`, `provider_address`, `ca_file`, `token_file`, `inputs`, `tenant_sha256` and `template_refs`, and optionally
-`allowed_hosts` and `page_size`. `onboarding-source-cycle` starts it beside discovery, so the budget is unchanged, and a
+`allowed_hosts` and `page_size` (100 by default). `onboarding-source-cycle` starts it beside discovery, so the budget is unchanged, and a
 failing supplier is named in the cycle's output while the producer refuses the stale listing and the agreements publisher
 holds. There is deliberately no timer of its own (one scheduler, the cycle's). After a refused token it backs off as the Sent
 supplier does. `app-health-report.sh` reports its unit as `onboarding.supply_agreements_failed` or `_stale` when source
 monitoring is on. The owner supplies the supplier identity, the agreement-service token, the `capture_agreements_password` login and the
 configuration keys above: see docs 141 step 8a. The token's scope is unverified (whether the agreement service can issue a token
-that reads and cannot write is not known for the installed version): the code, not the token, keeps the supplier to GET.
+that reads and cannot write is not known for the installed version): the code, not the token, keeps the supplier to these three reads.
 Commissioning gate, before the supplier or the producer is enabled: canary the token's scope (record what a write attempt is
 refused with, on a synthetic envelope only, or record that the service cannot restrict it), and confirm a known first-generation
 envelope and a known v2 envelope both appear in the listing the supplier wrote (tenant coverage: an account that does not
 cover the legacy envelopes makes every person with a record of no case hold, which is correct and not a fault of the supplier).
-Also verify the real `GET /envelope` list shape against the installed agreement-service version before enabling: the supplier
+Canary with a real write, never with the grouped read's POST. Also verify the real `GET /envelope` list shape and the real `POST /envelope/get-many` answer against the installed agreement-service version before enabling: the supplier
 refuses a page it does not recognise, so a shape the code was not written for shows as a refused listing, never as an empty one.
 Scale: the supplier's whole read must finish within 6 seconds (`deadline_exceeded`) and the document within 8 MiB; an account
 too large for either is refused, so the producer and the publisher hold (fails closed) until the bound is deliberately raised.

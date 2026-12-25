@@ -254,6 +254,10 @@ APPROVED_MIGRATIONS = {
     ("erasure", "0012_address_retention"),
     ("workflow", "0017_address_retention_source_grant"),
     (
+        "workflow",
+        "0018_capture_agreements_custody_grants",
+    ),  # dy7.9.20: the same role's reads of where each stored document is sealed
+    (
         "correspondence",
         "0032_link_welcome_template",
     ),  # bbl.14.2: the key of the one-time-link welcome (no version)

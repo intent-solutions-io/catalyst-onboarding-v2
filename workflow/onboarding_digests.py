@@ -20,6 +20,9 @@ credential and no database login, loads none of them either.
   agreement-service envelope was created from, and the digest of one recipient's address (`address_digest`, or a stable
   unkeyed digest of text that has no identity key). The agreements supplier lists them and the agreements producer compares
   them with its own rows, so the two cannot drift.
+- `item_digest(item_id)`, `custody_key_digest(storage_key)` and `CUSTODY_CANARY_DIGEST` (dy7.9.20): the digest the envelope
+  listing carries for each item of an envelope, and the digest the custody listing carries for each sealed file's name, with
+  the fixed sample key whose digest is that listing's canary. Never an item id or a file name.
 """
 
 import re
@@ -79,3 +82,36 @@ def recipient_digest(address):
         return address_digest(address)
     except ValueError, AttributeError, TypeError:
         return receipts.digest(["unkeyed", str(address)])
+
+
+def item_digest(item_id):
+    """The digest an envelope listing carries for one item (one signed document) of an envelope (dy7.9.20): never the
+    provider's item id. The agreements supplier lists these and the agreements producer compares them with the item ids of
+    its own stored documents, so the two cannot drift. Raises ValueError for anything that is not an item id."""
+    if not isinstance(item_id, str) or not re.fullmatch(
+        r"[A-Za-z0-9_-]{1,64}", item_id
+    ):
+        raise ValueError("not an item id")
+    return receipts.digest(["envelope_item", item_id])
+
+
+CUSTODY_KEY = re.compile(
+    r"[0-9a-f]{32}\.pdf"
+)  # the shape of every sealed file's name (agreements.storage.KEY)
+
+
+def custody_key_digest(storage_key):
+    """The digest a custody listing carries for one sealed file (dy7.9.20): never its name. The custody supplier lists these
+    and the agreements producer compares them with the storage keys its stored documents record, so the two cannot drift.
+    Raises ValueError for anything that is not a custody key."""
+    if not isinstance(storage_key, str) or not CUSTODY_KEY.fullmatch(storage_key):
+        raise ValueError("not a custody key")
+    return receipts.digest(["custody_file", storage_key])
+
+
+# One fixed sample key whose digest a custody listing carries as its canary: a supplier that digests as this module does,
+# and no other, can write it.
+CUSTODY_CANARY_KEY = (
+    "0123456789abcdef" * 2 + ".pdf"
+)  # a sample sealed-file name, not a secret
+CUSTODY_CANARY_DIGEST = custody_key_digest(CUSTODY_CANARY_KEY)

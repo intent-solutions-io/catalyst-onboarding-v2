@@ -30,9 +30,16 @@ ENFORCED_KINDS = frozenset({"web", "worker", "source"}) | CAPTURE_KINDS
 # code by its entry point so the mail host's allow-list (config.guards.MAIL_KINDS) judges it by what it is.
 # `supply_agreements` (dy7.9.6): the supplier of the agreements source's envelope listing
 # (workflow.onboarding_agreements_supplier). It holds a provider token of its own and no database login, opens no database
-# connection and reads the agreement service with GET requests only (its narrow view of agreements.provider has no other
-# method), so there is no role to enforce.
-SUPPLY_KINDS = frozenset({"supply_correspondence", "supply_agreements"})
+# connection and only reads the agreement service, by three exchanges: `GET /envelope`, `GET /envelope/{reference}` and
+# `POST /envelope/get-many` (a read; its narrow view of agreements.provider has no other method), so there is no role to
+# enforce.
+# `supply_custody` (dy7.9.20): the supplier of the agreements source's custody listing
+# (workflow.onboarding_custody_supplier). It measures the sealed agreement files read-only (the unit grants it read access to the
+# custody directory and nothing else), holds no database login and no key, opens no database connection and has no network,
+# so there is no role to enforce.
+SUPPLY_KINDS = frozenset(
+    {"supply_correspondence", "supply_agreements", "supply_custody"}
+)
 KINDS = ENFORCED_KINDS | SUPPLY_KINDS | {"management", "reconcile"}
 
 _declared = {"kind": "management"}

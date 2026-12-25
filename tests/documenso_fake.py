@@ -4,6 +4,15 @@ Synthetic throughout: the shapes follow the installed version's published OpenAP
 real response. Like the real API it returns per-recipient signing tokens and links, so tests prove Catalyst drops
 them (TEST-P4-24).
 
+The list of documents (`GET /envelope`) carries neither `documentMeta` nor `envelopeItems` nor `fields`, as the installed
+version's list schema does; the single read (`GET /envelope/{id}`) and the grouped read (`POST /envelope/get-many`) carry
+them. The grouped read takes exactly `{"ids": {"type": "envelopeId", "ids": [1 to 20 ids]}}` as JSON (anything else is 400),
+leaves an unknown id out without an error, answers a repeated id once and does not keep the order asked (measured on the
+installed version). `many_omit`, `many_duplicate`, `many_extra` and `many_change` make the grouped answer disagree with the
+list; `MARKERS` are strings both reads carry that must never appear in anything a caller keeps. A completed document has its
+`completedAt`, and an account without documents has 0 pages, as in the installed version. Not modelled: documents in folders
+and deleted ones, which the real list leaves out.
+
 `faults` maps "METHOD /path-prefix" to a list consumed in order; each entry is one of:
 - ("drop_after",): process the request, then close the connection without answering (an unknown outcome);
 - ("drop_before",): close without processing;
@@ -12,12 +21,15 @@ them (TEST-P4-24).
 - ("oversize",): answer 200 with a body larger than any cap;
 - ("slow", seconds): wait, then answer normally;
 - ("encoded",): answer 200 with a compressed-encoding header;
+- ("body", code, content_type, bytes): answer with exactly this status, type and body, without processing;
+- ("slow_status", seconds, code): wait, then answer that status with an empty JSON body, without processing;
 - ("truncated",): declare a longer body than is sent, then close.
 """
 
 import json
 import re
 import ssl
+import sys
 import threading
 import time
 from datetime import UTC, datetime, timedelta
@@ -31,6 +43,15 @@ from urllib.parse import parse_qs, urlsplit
 POLL = 0.02
 
 TOKEN = "synthetic-documenso-api-key"
+GROUP_LIMIT = 20  # most ids one grouped read takes
+# Strings the single and grouped reads carry, as the real ones carry titles, subjects and messages.
+MARKER_TITLE = "marker-title-text"
+MARKER_SUBJECT = "marker-subject-text"
+MARKER_MESSAGE = "marker-message-text"
+MARKERS = (MARKER_TITLE, MARKER_SUBJECT, MARKER_MESSAGE)
+ABSENT = object()  # a `many_change` value that removes the field
+# What the list of documents does not carry and the reads by id do.
+LIST_HIDDEN = ("documentMeta", "envelopeItems", "fields")
 DEFAULT_EMAIL = {
     k: True
     for k in (
@@ -66,6 +87,9 @@ class FakeDocumenso:
         self._lock, self._n, self._f, self.clock = threading.Lock(), 0, 0, 0
         # 9kg.76 review: a provider that ignores the requested order, or omits the page count, must not read as complete.
         self.list_ascending, self.list_omit_total_pages = False, False
+        # The grouped read only: ids left out, ids answered twice, entries nobody asked for, fields changed by id.
+        self.many_omit, self.many_duplicate = set(), set()
+        self.many_extra, self.many_change = [], {}
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -80,7 +104,13 @@ class FakeDocumenso:
             def do_POST(self):
                 outer._handle(self, "POST")
 
-        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        class Server(ThreadingHTTPServer):
+            def handle_error(self, request, client_address):
+                """A client that has gone is part of a test. Its traceback, written while Python ends, could abort the run."""
+                if not isinstance(sys.exception(), OSError):
+                    super().handle_error(request, client_address)
+
+        self.server = Server(("127.0.0.1", 0), Handler)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(tls_pair.cert, tls_pair.key)
         self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
@@ -122,8 +152,12 @@ class FakeDocumenso:
             if complete and all(
                 r["signingStatus"] == "SIGNED" for r in env["recipients"]
             ):
-                env["status"] = "COMPLETED"
-                self._mail(env, "documentCompleted", "completed_copy", lambda r: True)
+                self._complete(env)
+
+    def _complete(self, env):
+        env["status"] = "COMPLETED"
+        env["completedAt"] = datetime.now(UTC).isoformat(timespec="milliseconds")
+        self._mail(env, "documentCompleted", "completed_copy", lambda r: True)
 
     def _mail(self, env, setting, kind, who):
         """With `distributionMethod: NONE` the installed version mails no recipient, whatever the settings say: neither
@@ -224,11 +258,12 @@ class FakeDocumenso:
             "status": status,
             "type": "DOCUMENT",
             "templateId": template["number"],
-            "title": "Synthetic agreement",
+            "title": f"Synthetic agreement {MARKER_TITLE}",
             "secondaryId": f"document_{self._n}",
             "createdAt": (
                 datetime.now(UTC) + timedelta(milliseconds=self.clock)
             ).isoformat(timespec="milliseconds"),
+            "completedAt": None,
             "envelopeItems": [
                 {
                     "id": f"item_{self._n}",
@@ -242,6 +277,8 @@ class FakeDocumenso:
             # never inserted TEXT, so a reader that filters correctly drops it)
             "documentMeta": {
                 "distributionMethod": override.get("distributionMethod", "EMAIL"),
+                "subject": MARKER_SUBJECT,
+                "message": MARKER_MESSAGE,
                 "redirectUrl": override.get("redirectUrl"),
             },
             "fields": [
@@ -344,6 +381,16 @@ class FakeDocumenso:
             handler.wfile.write(b"{}")
             handler.close_connection = True
             return
+        if fault and fault[0] == "body":
+            handler.send_response(fault[1])
+            handler.send_header("Content-Type", fault[2])
+            handler.send_header("Content-Length", str(len(fault[3])))
+            handler.end_headers()
+            handler.wfile.write(fault[3])
+            return
+        if fault and fault[0] == "slow_status":
+            time.sleep(fault[1])
+            return self._send(handler, fault[2], {})
         if handler.headers.get("Authorization") != TOKEN:
             return self._send(handler, 401, {"message": "Unauthorized"})
         with self._lock:
@@ -466,9 +513,12 @@ class FakeDocumenso:
             if self.list_ascending:
                 rows.reverse()
             per, page = int(query.get("perPage", 10)), int(query.get("page", 1))
-            pages = max(1, -(-len(rows) // per))
+            pages = -(-len(rows) // per)
             body = {
-                "data": rows[(page - 1) * per : page * per],
+                "data": [
+                    {k: v for k, v in row.items() if k not in LIST_HIDDEN}
+                    for row in rows[(page - 1) * per : page * per]
+                ],
                 "count": len(rows),
                 "currentPage": page,
                 "perPage": per,
@@ -477,6 +527,8 @@ class FakeDocumenso:
             if self.list_omit_total_pages:
                 del body["totalPages"]
             return 200, body, json_
+        if method == "POST" and route == BASE + "/envelope/get-many":
+            return self._get_many(headers, body)
         if (
             method == "GET"
             and route.startswith(BASE + "/envelope/item/")
@@ -485,9 +537,53 @@ class FakeDocumenso:
             status, content_type, data = self.download
             return status, data, content_type
         if method == "GET" and route.startswith(BASE + "/envelope/"):
-            env = self.envelopes.get(route[len(BASE + "/envelope/") :])
+            ref = route[len(BASE + "/envelope/") :]
+            env = self.envelopes.get(ref)
+            if env is None and ref in self.templates:
+                template = {
+                    "id": ref,
+                    "type": "TEMPLATE",
+                    "templateId": self.templates[ref]["number"],
+                }
+                return 200, template, json_
             return (200, env, json_) if env else (404, {"message": "Not found"}, json_)
         return 404, {"message": "Not found"}, json_
+
+    def _get_many(self, headers, body):
+        json_ = "application/json"
+        try:
+            request = json.loads(body)
+        except ValueError:
+            request = None
+        asked = None
+        if (headers.get("Content-Type") or "").split(";")[0] == json_ and isinstance(
+            request, dict
+        ):
+            ids = request.get("ids")
+            if (
+                set(request) == {"ids"}
+                and isinstance(ids, dict)
+                and set(ids) == {"type", "ids"}
+                and ids["type"] == "envelopeId"
+                and isinstance(ids["ids"], list)
+                and 0 < len(ids["ids"]) <= GROUP_LIMIT
+                and all(isinstance(i, str) for i in ids["ids"])
+            ):
+                asked = ids["ids"]
+        if asked is None:
+            return 400, {"message": "Input validation failed"}, json_
+        data = []
+        for ident in reversed(list(dict.fromkeys(asked))):
+            if ident not in self.envelopes or ident in self.many_omit:
+                continue
+            row = dict(self.envelopes[ident])
+            for name, value in self.many_change.get(ident, {}).items():
+                if value is ABSENT:
+                    row.pop(name, None)
+                else:
+                    row[name] = value
+            data += [row] * (2 if ident in self.many_duplicate else 1)
+        return 200, {"data": data + self.many_extra}, json_
 
     # --- bgl.9: the company countersignature through the recipient-token routes ------------------------------------
 
@@ -587,8 +683,7 @@ class FakeDocumenso:
             recipient["signingStatus"] = "SIGNED"
             env.setdefault("_countersigned", []).append(recipient["email"])
             if all(r["signingStatus"] == "SIGNED" for r in env["recipients"]):
-                env["status"] = "COMPLETED"
-                self._mail(env, "documentCompleted", "completed_copy", lambda r: True)
+                self._complete(env)
             return 200, {"result": {"data": {"json": {"status": "SIGNED"}}}}
         return 404, {"error": {"json": {"data": {"code": "NOT_FOUND"}}}}
 

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- A signed agreement counts as stored only when the signing service, our own records and a separate measurement of the sealed files agree. Nothing of it runs yet: its programs still have to be set up on the server. ([177](000-docs/000-aars/177-AA-AACR-independent-proof-of-stored-agreements.md))
+
 - Everything from #375 to #383 is live since December 25, 2026. The status page, the authority matrix and the release record match production again, and one report closes the recovery: who still waits, how far Bob works alone, and what the first restore of a real backup showed. ([176](000-docs/000-aars/176-AA-AACR-release-live-and-recovery-closed.md))
 
 - One report counts every application, names every open decision and compares the work with the original plan. The status page, the entry files and the rule documents match production again. (#384, [175](000-docs/000-aars/175-AA-AACR-operational-continuity-and-consolidated-release.md))

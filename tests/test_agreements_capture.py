@@ -1,12 +1,13 @@
-"""dy7.9.6: the agreements source's independent capture producer (slice 1; custody is bead dy7.9.20).
+"""dy7.9.6: the agreements source's independent capture producer (slice 1; the custody proof is bead dy7.9.20, in tests/test_agreements_custody_proof.py).
 
 `workflow.onboarding_agreements_capture` is the third deriver on the custodian kit (`workflow.onboarding_capture`): a
 read-only projection of V2's own agreement intent rows plus the supplier's envelope listing, derived into exactly the
 streams `onboarding_sources.qualify` requires of the `agreements` source for each effect. These tests drive the real
 producer into the real `qualify`, the real publisher (`onboarding_sources.run_role`) and the real guard reader, with the
 publisher estate of tests/test_onboarding_sources.py, and use synthetic subjects only. Provider state comes from the
-listing alone; the application's own status columns are never a signature, and custody is never emitted (so every
-obligation that needs a stored document stays held). Each case of the owner's list of twenty is a test whose docstring
+listing alone; the application's own status columns are never a signature, and custody is emitted only on independent proof
+(tests/test_agreements_custody_proof.py): the cases here complete instances that have no stored document, so every
+obligation that needs one stays held. Each case of the owner's list of twenty is a test whose docstring
 names it.
 """
 
@@ -62,10 +63,17 @@ MIGRATION = importlib.import_module(
     "workflow.migrations.0016_capture_agreements_role_grants"
 )
 GRANTED_COLUMNS = MIGRATION.COLUMNS
+MIGRATION_18 = importlib.import_module(
+    "workflow.migrations.0018_capture_agreements_custody_grants"
+)
+CUSTODY_COLUMNS = (
+    MIGRATION_18.COLUMNS
+)  # dy7.9.20: the same role's reads of where each stored document is sealed
+ALL_COLUMNS = {**GRANTED_COLUMNS, **CUSTODY_COLUMNS}
 UNITS = ROOT / "deploy" / "production"
 # A frozen value: the producer's own query identity. It changes only when what the projection reads, or a rule that
 # changes what a capture says, changes, and then this line is the review that says so.
-QUERY_SHA256_FROZEN = "37d1882c2c49fd0a2d91711b1287778ef862ea09b0b1f4e7f11120fcf666029f"
+QUERY_SHA256_FROZEN = "294b61658ce86255a87b417299dbe6f156f8de82b5e5a836a84e41e38d67be4e"
 TENANT = receipts.digest("synthetic agreement account")
 FENCE = receipts.digest("synthetic writer fence")
 OTHER = receipts.digest("another account")
@@ -117,6 +125,9 @@ def build(estate, tmp_path, client):
     # The supplier of the listing is a third identity: neither the producer nor the agreements publisher.
     supplier = estate.owner + 5000
     inputs = estate.private(tmp_path / "agreements-inputs", supplier)
+    # The custody supplier is a fourth identity with a directory of its own (dy7.9.20).
+    custodian = estate.owner + 6000
+    custody_inputs = estate.private(tmp_path / "custody-inputs", custodian)
     assert post(client).status_code == 302
     app = Application.objects.get()
     request = cycle._request(PendingAction.objects.get(kind=sources.VERIFY))
@@ -127,6 +138,8 @@ def build(estate, tmp_path, client):
         "pins": cfg["pins"],
         "captures": cfg["captures"],
         "inputs": inputs,
+        "custody_inputs": custody_inputs,
+        "custody_inputs_uid": custodian,
         "batch_directory": estate.queue,
         "dataset": agr.DATASET,
         "provider_tenant_sha256": TENANT,
@@ -143,6 +156,8 @@ def build(estate, tmp_path, client):
         uid=uid,
         supplier=supplier,
         inputs=inputs,
+        custodian=custodian,
+        custody_inputs=custody_inputs,
         cfg=cfg,
         versions=versions,
         required=required,
@@ -166,7 +181,7 @@ def build(estate, tmp_path, client):
             [other_entry("unrelated@example.test", now)] if entries is None else entries
         )
         doc = {
-            "version": 1,
+            "version": agr.LISTING_VERSION,
             "kind": "envelope_listing",
             "canary": CANARY_DIGEST,
             "tenant": TENANT,
@@ -299,8 +314,10 @@ def entry_of(
     distribution="NONE",
     expired=False,
     age=100,
+    items=None,
 ):
-    """The supplier's listing entry for `instance`, as the provider would show it: digests only."""
+    """The supplier's listing entry for `instance`, as the provider would show it: digests only. `items` are the digests of
+    the envelope's item ids (None: the supplier could not give the whole set)."""
     rows = list(instance.recipients.order_by("signing_order"))
     now = int(time.time())
     return {
@@ -312,6 +329,7 @@ def entry_of(
         "distribution": distribution,
         "created_at": now - age,
         "completed_at": completed if completed is not None else None,
+        "items": items,
         "recipients": recipients
         if recipients is not None
         else [
@@ -338,6 +356,7 @@ def other_entry(address, now=None, status="PENDING"):
         "distribution": "NONE",
         "created_at": now - 3600,
         "completed_at": None,
+        "items": None,
         "recipients": [
             {
                 "address": recipient_digest(address),
@@ -1088,8 +1107,9 @@ def test_dy796_case11_missing_custody_holds_a_completed_history_and_the_first_cr
     cap,
 ):
     """Case 11 (a hold): every completed agreement of the default gate owes a stored, verified document. This slice emits
-    no custody row (custody is bead dy7.9.20) and holds each completed instrument itself as `custody_unproven`, so the
-    continuation and the credentials hold for that reason even with a custody row added by hand."""
+    no custody row for an instance with no stored document (the proof is bead dy7.9.20) and holds each such instrument
+    itself as `custody_unproven`, so the continuation and the credentials hold for that reason even with a custody row
+    added by hand."""
     nda, ua, entries = both_complete(cap)
     asked = ask(cap, "provision_invite")
     streams = held_for(cap, asked, entries, because=["custody_unproven"])
@@ -1151,7 +1171,7 @@ def test_dy796_custody_unproven_holds_a_completed_nda_whatever_the_applications_
 
 @pytest.mark.django_db
 def test_dy796_case11_no_effect_ever_carries_a_custody_row(cap):
-    """Case 11: whatever the case holds, the custody stream is empty in this slice."""
+    """Case 11: whatever the case holds, the custody stream is empty while no stored document backs a completed instance."""
     nda, ua, entries = both_complete(cap)
     for effect in ("provision_invite", "provision_welcome_password", sources.RELEASE):
         extra = continuation(cap) if effect in sources.CONTINUATION else {}
@@ -1184,7 +1204,7 @@ def test_dy796_case12_a_stale_listing_refuses_every_request_and_pins_nothing(cap
         {"complete": DROP},
         {"count": 7},
         {"envelopes": "none"},
-        {"version": 2},
+        {"version": 1},
         {"kind": "sent_listing"},
         {"observed_at": "yesterday"},
         {"tenant": "not a digest"},
@@ -1845,8 +1865,8 @@ def test_dy796_the_query_identity_is_stable_and_is_not_another_producers():
     assert agr.QUERY_SHA256 not in (corr.QUERY_SHA256, identity.QUERY_SHA256)
     assert agr.DATASET not in (corr.DATASET, identity.DATASET)
     assert (
-        agr.READS == GRANTED_COLUMNS
-    )  # what the projection reads is exactly what the role is granted
+        agr.READS == ALL_COLUMNS
+    )  # what the projection reads is exactly what the role is granted (0016 and 0018)
 
 
 def test_dy796_the_query_identity_follows_what_the_producer_reads_and_how_it_holds():
@@ -1994,7 +2014,7 @@ def test_dy796_the_capture_role_holds_select_on_exactly_the_migrations_columns()
         )
         membership = cursor.fetchone()
     readable = {(table, column) for table, column, select, _ in rows if select}
-    assert readable == {(t, c) for t, cols in GRANTED_COLUMNS.items() for c in cols}
+    assert readable == {(t, c) for t, cols in ALL_COLUMNS.items() for c in cols}
     assert not any(write for *_, write in rows)
     assert whole_tables == 0 and sequences == 0
     assert attributes == (False, False, False, False, False, False, True)
@@ -2071,9 +2091,11 @@ def test_dy796_the_columns_the_producer_reads_are_exactly_the_columns_the_migrat
         assert not re.search(r"\b[A-Z]\d+\b", bare), sql[:80]
         # (a whole alias such as U0 or T3, not a column's own name such as v1_id, which the ORM aliases to itself)
         assert not re.search(r'\bAS\s+"?[A-Za-z]\d+"?(?![\w])', bare), sql[:80]
+    # This case holds no stored document, so the two custody tables are not read here (the custody proof's own test
+    # traces them: tests/test_agreements_custody_proof.py).
     granted = {(t, c) for t, cols in GRANTED_COLUMNS.items() for c in cols}
     assert referenced == granted, referenced ^ granted
-    assert {(t, c) for t, cols in agr.READS.items() for c in cols} == referenced
+    assert {(t, c) for t, cols in agr.READS.items() for c in cols} >= referenced
 
 
 def test_dy796_provisioning_reads_back_the_capture_role_like_the_other_read_only_roles(
@@ -2133,10 +2155,17 @@ def test_dy796_migration_0016_grants_exactly_its_columns_and_reverses_cleanly(co
             ).fetchall()
         }
 
-    granted = {(t, c) for t, cols in GRANTED_COLUMNS.items() for c in cols}
+    granted = {(t, c) for t, cols in ALL_COLUMNS.items() for c in cols}
+    own = {(t, c) for t, cols in GRANTED_COLUMNS.items() for c in cols}
     assert MIGRATION.ROLE_KEY == "capture_agreements"
     assert readable() == granted
     try:
+        manage_as_owner("migrate", "workflow", "0017", "--verbosity", "0")
+        assert readable() == own  # 0018's reverse took exactly its own columns
+        assert owner.execute(
+            "SELECT 1 FROM django_migrations WHERE app = 'workflow'"
+            " AND name = '0017_address_retention_source_grant'"
+        ).fetchone()  # and nothing else was reverted to get there
         manage_as_owner("migrate", "workflow", "0015", "--verbosity", "0")
         assert readable() == set()
     finally:
@@ -2213,7 +2242,14 @@ def test_dy796_the_producer_is_bound_to_its_own_login_and_process_role(
         ),
     ):
         call_command("run_worker", exit_when_idle=True, stdout=StringIO())
-    for kind in ("web", "worker", "reconcile", "capture_identity", "supply_agreements"):
+    for kind in (
+        "web",
+        "worker",
+        "reconcile",
+        "capture_identity",
+        "supply_agreements",
+        "supply_custody",
+    ):
         problems = guards.process_role_problems(
             SimpleNamespace(CATALYST_PROCESS_ROLE="capture_agreements"), kind
         )
@@ -2427,6 +2463,7 @@ def test_dy796_the_host_unit_runs_the_producer_as_the_custodian_with_its_own_log
     }
     assert readonly == {
         "/srv/catalyst/onboarding-capture/agreements/inputs",
+        "/srv/catalyst/onboarding-capture/agreements/custody_inputs",
         "/var/lib/catalyst/onboarding-history/batch",
     }
     assert not any(
