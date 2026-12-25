@@ -33,7 +33,7 @@ from typing import Protocol
 from django.conf import settings
 from django.core.exceptions import PermissionDenied
 from django.db import IntegrityError, transaction
-from django.db.models import F, Q
+from django.db.models import BooleanField, ExpressionWrapper, F, Q
 from django.db.models.functions import Least, Lower, Now
 from django.utils.module_loading import import_string
 
@@ -84,6 +84,7 @@ from .staff_items import (
     OWNER_ACTION_REASON,
     clean_note,
     event,
+    from_our_own_address,
     open_item,
     owner_action_key,
     resolve_item,
@@ -1651,9 +1652,19 @@ def close_reply_without_outcome(
 
 
 def digest_messages():
-    return InboundMessage.objects.filter(
-        application__isnull=True, status=Inbound.EXCEPTION, exception_reason="unmatched"
-    ).order_by("received_at", "pk")
+    """The rolling digest's mail that nobody has looked at yet: letters from somebody else first, then the notices from
+    our own address (`own`, bbl.25.20), each oldest first."""
+    return (
+        InboundMessage.objects.filter(
+            application__isnull=True,
+            status=Inbound.EXCEPTION,
+            exception_reason="unmatched",
+        )
+        .annotate(
+            own=ExpressionWrapper(from_our_own_address(), output_field=BooleanField())
+        )
+        .order_by("own", "received_at", "pk")
+    )
 
 
 @transaction.atomic

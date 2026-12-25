@@ -26,9 +26,10 @@ from .models import (
 from .lifecycle import collector_freshness
 from .scheduling import REMINDER_KINDS
 from .common import DECIDABLE
-from .staff_items import unowned_human_replies
+from .staff_items import mail_without_a_case, unowned_human_replies
 
-# bbl.18.5: how long a person's reply may wait with no owner before it is reported as an anomaly.
+# bbl.18.5: how long a person's reply may wait with no owner before it is reported as an anomaly. bbl.25.20: the same bound
+# for mail that belongs to no application.
 UNOWNED_REPLY_BOUND = timedelta(hours=24)
 # bbl.18.5: how long automated mail may wait for a person (a trusted reply or a reserved item) before it is reported.
 HELD_FOR_PERSON_BOUND = timedelta(hours=72)
@@ -183,6 +184,16 @@ def reply_health() -> dict:
         if unowned
         else None
     )
+    # bbl.25.20: mail that belongs to no application and that nobody has looked at yet. Counts and an age only. Notices from
+    # our own address and mail with a machine's headers never raise the anomaly.
+    letters, notices, machine = mail_without_a_case()
+    oldest_letter = letters.values_list("received_at", flat=True).first()
+    report["mail_without_a_case"] = letters.count()
+    report["oldest_mail_without_a_case_seconds"] = (
+        int((timezone.now() - oldest_letter).total_seconds()) if oldest_letter else None
+    )
+    report["own_notices_without_a_case"] = notices.count()
+    report["machine_mail_without_a_case"] = machine.count()
     # bbl.18.5: automated mail that has waited for a person longer than the bound. The age is that of the unbroken hold: from
     # the latest `automated_mail_held_for_person` event with `began` true for the row (reminders.record_hold), so a hold
     # whose cause changes (a reply, then an item) keeps its first start, and a hold that follows a look that was not a hold
@@ -221,6 +232,11 @@ def reply_health() -> dict:
         )
         + (["unowned_human_reply"] if unowned else [])
         + (["mail_held_for_person"] if held_since else [])
+        + (
+            ["mail_without_a_case"]
+            if oldest_letter is not None and oldest_letter < cutoff
+            else []
+        )
     )
     return report
 

@@ -4427,6 +4427,14 @@ P6_SUPPORTING = {
         "test_inbound::test_bbl25_18_an_html_only_reply_keeps_the_lines_its_writer_saw",
         "test_inbound::test_bbl25_18_the_last_line_of_the_answer_is_read_as_its_writer_wrote_it",
     ],
+    "bbl.25.20 mail that belongs to no application is counted in the health report and in the daily digest, with the age of the oldest, until somebody has looked at it: kept for review it still counts, after a day it is an anomaly, notices from our own address and mail marked as automatic are counted apart and raise none, our own notices are listed last, no person is named, and a failing check is printed": [
+        "test_claims_and_unmatched::test_bbl25_20_a_letter_that_belongs_to_no_application_is_reported_until_somebody_looked_at_it",
+        "test_claims_and_unmatched::test_bbl25_20_a_newer_letter_never_makes_the_oldest_look_younger",
+        "test_claims_and_unmatched::test_bbl25_20_two_different_letters_with_one_message_id_both_count",
+        "test_claims_and_unmatched::test_bbl25_20_our_own_notices_are_counted_apart_and_listed_last",
+        "test_claims_and_unmatched::test_bbl25_20_a_letter_too_large_to_read_counts_and_machine_mail_is_counted_apart",
+        "test_claims_and_unmatched::test_bbl25_20_a_failing_check_is_named_and_the_digest_still_goes_out",
+    ],
     "bbl.25.13 whoever answers the closing note while an agreement still waits for the signature gets the approved signing mail once more by itself as soon as the reply is settled, then one reminder and one closing date again, for two returns; the third return and a case of the first generation go to a person; nobody gets it who withdrew, signed or lost the agreement in the meantime, and the duplicate check clears only a number that the events of a return record": [
         "test_item_resolver::test_bbl17_a_collector_stale_item_resolves_only_when_the_collector_is_observed_healthy_and_the_action_has_not_failed",
         "test_signing_reminder::test_bbl25_13_a_case_from_the_first_generation_goes_to_a_person",

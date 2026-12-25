@@ -3,16 +3,27 @@ unmatched mail is filed by rule (attached to the one open applicant whose addres
 item). Synthetic data only."""
 
 import json
+from datetime import timedelta
 from io import StringIO
 
 import pytest
 from django.core.management import call_command
 from django.core.management.base import CommandError
+from django.db import connection
+from django.test import Client
+from django.urls import reverse
+from django.utils import timezone
 
 from applications.models import ApplicationEvent
 from assessments import coordinator
 from config import authority
+from correspondence.health import reply_health
 from correspondence.models import InboundMessage, StaffItem
+from correspondence.processing import (
+    digest_messages,
+    resolve_exception,
+    review_digest,
+)
 from tests.test_inbound import collect, mailbox, reply, sent_question, tls  # noqa: F401  (fixtures and helpers)
 from tests.test_outbound import p2, ready, verified_application  # noqa: F401
 from workflow.models import PendingAction
@@ -212,9 +223,7 @@ def test_9kg106_the_rollup_refiles_existing_unmatched_items(mailbox, monkeypatch
     )
 
     # Acknowledgment identifies exactly the examined message. Later arrivals and escalations remain visible.
-    from correspondence.processing import digest_messages, review_digest
     from correspondence.common import Refused
-    from correspondence.processing import resolve_exception
 
     item = StaffItem.objects.get(reason_code="unmatched_mail_digest", status="open")
     with pytest.raises(Refused):
@@ -236,3 +245,190 @@ def test_9kg106_the_rollup_refiles_existing_unmatched_items(mailbox, monkeypatch
     assert StaffItem.objects.filter(
         reason_code="unmatched_review", status="open"
     ).exists()
+
+
+# --- bbl.25.20 ----------------------------------------------------------------------------------------------------
+
+
+def _digest():
+    out = StringIO()
+    call_command("catalyst_owner_digest", stdout=out)
+    return out.getvalue()
+
+
+def _reported():
+    """What the daily digest says about mail that belongs to no application."""
+    [line] = [
+        line
+        for line in _digest().splitlines()
+        if line.startswith("Mail without an application")
+    ]
+    return line.removeprefix("Mail without an application, ")
+
+
+def _counts():
+    report = reply_health()
+    return (
+        report["mail_without_a_case"],
+        report["own_notices_without_a_case"],
+        "mail_without_a_case" in report["anomalies"],
+    )
+
+
+class _Clock:
+    """A clock that runs some hours ahead, for the health report only: the database lets nobody move an arrival time."""
+
+    def __init__(self, hours, since=None):
+        self.now = lambda: (since or timezone.now()) + timedelta(hours=hours)
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_bbl25_20_a_letter_that_belongs_to_no_application_is_reported_until_somebody_looked_at_it(
+    mailbox, monkeypatch
+):
+    assert _counts() == (0, 0, False)
+    assert _reported() == (
+        "not looked at yet: 0 (besides 0 from our own address and 0 marked as automatic)"
+    )
+    _, message = sent_question(mailbox)
+    mailbox.imap.deliver(_stranger(message, 1))
+    collect()
+    assert _counts() == (1, 0, False)  # reported at once, an alarm after a day
+    [letter] = digest_messages()
+    assert _reported() == (
+        f"not looked at yet: 1, oldest since {letter.received_at:%Y-%m-%d}"
+        " (besides 0 from our own address and 0 marked as automatic)"
+    )
+    monkeypatch.setattr("correspondence.health.timezone", _Clock(25))
+    report = reply_health()
+    assert _counts() == (1, 0, True)
+    assert report["oldest_mail_without_a_case_seconds"] >= 25 * 3600
+    for text in (_digest(), json.dumps(report)):
+        assert letter.from_address not in text and str(letter.public_id) not in text
+    # Kept open for a person, it still counts; it leaves the report once that person settled it.
+    review_digest(
+        StaffItem.objects.get(reason_code="unmatched_mail_digest", status="open"),
+        [letter.public_id],
+        "needs_review",
+        mailbox.operator,
+    )
+    assert _counts() == (1, 0, True)
+    resolve_exception(
+        StaffItem.objects.get(reason_code="unmatched_review").pk,
+        "dismiss",
+        mailbox.operator,
+        note="synthetic",
+    )
+    assert _counts() == (0, 0, False)
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_bbl25_20_a_newer_letter_never_makes_the_oldest_look_younger(
+    mailbox, monkeypatch
+):
+    _, message = sent_question(mailbox)
+    for number in (1, 2):
+        mailbox.imap.deliver(_stranger(message, number))
+        collect()
+    older, newer = digest_messages()
+    assert older.received_at < newer.received_at
+    # A day has passed for the older letter and not yet for the newer one.
+    between = older.received_at + (newer.received_at - older.received_at) / 2
+    monkeypatch.setattr("correspondence.health.timezone", _Clock(24, since=between))
+    assert _counts() == (2, 0, True)
+    assert reply_health()["oldest_mail_without_a_case_seconds"] >= 24 * 3600
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_bbl25_20_two_different_letters_with_one_message_id_both_count(mailbox):
+    _, message = sent_question(mailbox)
+    for body in ("A first synthetic letter.", "A second synthetic letter."):
+        mailbox.imap.deliver(
+            reply(
+                message,
+                in_reply_to=False,
+                sender="stranger1@unknown.example.test",
+                message_id="one-id",
+                body=body,
+            )
+        )
+    collect()
+    assert sorted(
+        InboundMessage.objects.values_list("exception_reason", flat=True)
+    ) == ["message_id_conflict", "unmatched"]
+    assert _counts() == (2, 0, False)
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_bbl25_20_our_own_notices_are_counted_apart_and_listed_last(
+    mailbox, settings, monkeypatch
+):
+    _, message = sent_question(mailbox)
+    ours = settings.DEFAULT_FROM_EMAIL
+    for sender in (ours, ours.upper()):  # a sender line may be written in any case
+        mailbox.imap.deliver(reply(message, in_reply_to=False, sender=sender))
+    collect()
+    with monkeypatch.context() as later:
+        later.setattr("correspondence.health.timezone", _Clock(48))
+        assert _counts() == (0, 2, False)  # never an alarm, never out of sight
+    assert _reported() == (
+        "not looked at yet: 0 (besides 2 from our own address and 0 marked as automatic)"
+    )
+    mailbox.imap.deliver(_stranger(message, 2))
+    collect()
+    assert [m.own for m in digest_messages()] == [False, True, True]
+    assert _counts() == (1, 2, False)
+    item = StaffItem.objects.get(reason_code="unmatched_mail_digest", status="open")
+    client = Client()
+    client.force_login(type(mailbox.operator).objects.get(pk=mailbox.operator.pk))
+    text = client.get(
+        reverse("correspondence_staff:item", args=[item.public_id])
+    ).content.decode()
+    assert (
+        "3 unexamined: 1 from somebody else (0 of them marked as automatic), listed first"
+        in text
+    )
+    assert text.count("(from our own address)") == 2
+    review_digest(item, [digest_messages()[0].public_id], "examined", mailbox.operator)
+    assert _counts() == (0, 2, False)
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_bbl25_20_a_letter_too_large_to_read_counts_and_machine_mail_is_counted_apart(
+    mailbox, settings
+):
+    _, message = sent_question(mailbox)
+    mailbox.imap.deliver(
+        reply(
+            message,
+            in_reply_to=False,
+            sender="robot@unknown.example.test",
+            headers=("Auto-Submitted: auto-replied",),
+        )
+    )
+    collect()
+    robot = InboundMessage.objects.get()
+    assert (robot.classification, robot.exception_reason) == ("automatic", "unmatched")
+    assert _counts() == (0, 0, False)
+    assert reply_health()["machine_mail_without_a_case"] == 1  # apart, never dropped
+    assert "and 1 marked as automatic)" in _reported()
+    settings.CATALYST_MAIL_MAX_MESSAGE_BYTES = 200
+    mailbox.imap.deliver(_stranger(message, 3))
+    collect()
+    item = StaffItem.objects.get(reason_code="inbound_oversize", status="open")
+    assert _counts() == (1, 0, False)
+    resolve_exception(item.pk, "acknowledge", mailbox.operator)
+    assert _counts() == (0, 0, False)
+
+
+@pytest.mark.usefixtures("runtime_agent")
+def test_bbl25_20_a_failing_check_is_named_and_the_digest_still_goes_out(
+    mailbox, monkeypatch
+):
+    def broken():
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT 1/0")  # a database error, which ends a transaction
+
+    monkeypatch.setattr(coordinator, "mail_without_a_case", broken)
+    assert _reported() == "check failed (defect): DataError"
+    assert "Health still active" in _digest()

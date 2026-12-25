@@ -79,6 +79,7 @@ from correspondence.staff_items import (
     REOWN_EVENT,
     blocking_items,
     event as staff_event,
+    mail_without_a_case,
     open_item,
     resolve_item,
     technical_items,  # bbl.18.5: moved to staff_items so the reminder holds share it; still `coordinator.technical_items`
@@ -1918,10 +1919,31 @@ def digest() -> str:
     for item in tier3:
         ref = item.application.reference if item.application else "-"
         lines.append(f"  {ref}  {item.reason_code}  since {item.opened_at:%Y-%m-%d}")
+    lines.extend(_mail_without_a_case_lines())
     lines.extend(_resolver_lines())
     lines.extend(_standing_backfill_lines())
     lines.extend(_health_lines())
     return "\n".join(lines)
+
+
+def _mail_without_a_case_lines() -> list[str]:
+    """bbl.25.20: the mail from somebody else that belongs to no application and that nobody has looked at yet, every day,
+    also when there is none: a letter never drops out of the report because no application was found for it. A count and a
+    date only. A failure is printed as a defect: the digest always goes out."""
+    try:
+        with transaction.atomic():  # a savepoint: a failed check cannot poison the digest's read-only transaction
+            letters, notices, machine = mail_without_a_case()
+            oldest = letters.values_list("received_at", flat=True).first()
+            count, own, automatic = letters.count(), notices.count(), machine.count()
+        since = f", oldest since {oldest:%Y-%m-%d}" if oldest else ""
+        return [
+            f"Mail without an application, not looked at yet: {count}{since}"
+            f" (besides {own} from our own address and {automatic} marked as automatic)"
+        ]
+    except Exception as exc:
+        return [
+            f"Mail without an application, check failed (defect): {type(exc).__name__}"
+        ]
 
 
 def _resolver_lines() -> list[str]:

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Mail that belongs to no application is counted in the daily report until somebody has looked at it, and raises an alarm after a day. ([174](000-docs/000-aars/174-AA-AACR-mail-without-an-application-stays-in-the-report.md))
+
 - Whoever answers the closing email gets the signing link once more by itself, then one reminder and one closing date. ([173](000-docs/000-aars/173-AA-AACR-signing-link-again-after-a-return.md))
 
 - A reply that has only a formatted version keeps its line breaks. (#381, [172](000-docs/000-aars/172-AA-AACR-line-breaks-of-an-html-only-reply.md))
