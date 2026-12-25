@@ -22,6 +22,7 @@ from tests.test_agreements_custody_proof import (  # noqa: F401  (fixtures)
     seal,
     vault,
 )
+from tests.test_custody_encryption import command
 from tests.test_onboarding_sources import publisher_estate  # noqa: F401
 from workflow import onboarding_agreements_capture as agr
 from workflow import onboarding_agreements_supplier as envelopes
@@ -223,7 +224,7 @@ def test_dy7920_the_runbooks_configuration_files_have_the_keys_the_programs_requ
 
 @pytest.mark.django_db
 def test_dy7920_the_runbooks_two_counts_are_right_on_what_the_real_programs_write(
-    cap, vault, chain, monkeypatch, capsys
+    cap, vault, chain, monkeypatch
 ):
     """Gates (a) and (c) as the document prints them, run on a listing of the real envelope supplier and one of the real
     custody supplier: counts only, right when everything is there and short by one when a file is changed or missing."""
@@ -250,10 +251,10 @@ def test_dy7920_the_runbooks_two_counts_are_right_on_what_the_real_programs_writ
     )
     assert run.stdout == "1 COMPLETED items NONE\n"
     compare = re.search(
-        r"manage\.py shell -v 0 -c '\n(import json, sys\n.*?)^' < ",
+        r"manage\.py (catalyst_custody_keys --compare-listing) \\\n  < \S+/custody_inputs/(\S+)\n",
         step_8b(),
-        re.S | re.M,
-    )[1]
+    )
+    assert compare[2] == agr.CUSTODY_FILE
     file = vault / sealed.storage_key
     whole = file.read_bytes()
     for change, files, measured in (
@@ -266,8 +267,34 @@ def test_dy7920_the_runbooks_two_counts_are_right_on_what_the_real_programs_writ
         measure(cap, vault)
         assert len(listed(cap)["files"]) == files
         monkeypatch.setattr(sys, "stdin", StringIO(json.dumps(listed(cap))))
-        exec(compare, {})
-        assert capsys.readouterr().out == f"1 records, {measured} measured\n"
+        code, report = command(*compare[1].split())
+        assert (code, report["ok"]) == (0 if measured else 1, bool(measured))
+        assert (report["records"], report["measured"]) == (1, measured)
+        assert report["storage"] == str(vault)
+
+
+@pytest.mark.django_db
+def test_dy7920_the_comparison_never_passes_without_records_or_on_another_file(
+    monkeypatch, settings, tmp_path
+):
+    settings.CATALYST_AGREEMENT_STORAGE_DIR = str(tmp_path)
+    for listing, code in (
+        ('{"files": []}', None),
+        ("", "listing_unreadable"),
+        ("[]", "listing_unreadable"),
+        ('{"count": 0}', "listing_unreadable"),
+        ('{"files": [{"key": "a"}]}', "listing_unreadable"),
+        ('{"files": ["a"]}', "listing_unreadable"),
+        (
+            '{"files": [{"key": [], "cipher_sha256": "", "size": 1}]}',
+            "listing_unreadable",
+        ),
+    ):
+        monkeypatch.setattr(sys, "stdin", StringIO(listing))
+        exit_code, report = command("catalyst_custody_keys", "--compare-listing")
+        assert (exit_code, report["ok"]) == (1, False), listing
+        assert report.get("refused") == code, listing
+        assert report.get("records") == (None if code else 0), listing
 
 
 def test_dy7920_gate_b_tries_every_path_the_custody_supplier_refuses_to_see():

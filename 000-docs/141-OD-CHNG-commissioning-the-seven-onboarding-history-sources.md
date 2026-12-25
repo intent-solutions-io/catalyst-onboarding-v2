@@ -515,17 +515,16 @@ done
   owner of the host change writes down the role of the token's user in the team, and counts again with each renewal of
   `single_writer_until` (below).
 - **The storage path.** `storage` in `custody.json` is the host path of the application's `CATALYST_AGREEMENT_STORAGE_DIR`,
-  which can be a subdirectory of the volume. Read that one setting from the running application, never a group of settings (it
-  comes from the application's configuration file, so `printenv` does not show it), and the two ends of the volume:
+  which can be a subdirectory of the volume. The status command above prints that one setting of the running application as
+  `storage` (it comes from the application's configuration file, so `printenv` does not show it; never print a group of
+  settings). This prints the two ends of the volume:
 
 ```sh
-/usr/local/sbin/catalyst-v2-compose exec -T web python manage.py shell -v 0 \
-  -c 'from django.conf import settings; print(settings.CATALYST_AGREEMENT_STORAGE_DIR)'
 docker inspect "$(/usr/local/sbin/catalyst-v2-compose ps -q web)" --format \
   '{{range .Mounts}}{{if eq .Name "catalyst-production_catalyst-custody"}}{{.Source}} {{.Destination}}{{end}}{{end}}'
 ```
 
-  The second line prints the volume's data directory on the host and its place in the container. `storage` is the setting with
+  First the volume's data directory on the host, then its place in the container. `storage` in `custody.json` is the setting with
   the second replaced by the first. The data directory is `/var/lib/docker/volumes/catalyst-production_catalyst-custody/_data`,
   the path the drop-in binds; if the host's differs, the drop-in and `storage` change together.
 
@@ -874,24 +873,16 @@ systemctl daemon-reload
   Expect one `No such file or directory` for each path of the list and no other line from `ls`: a name printed without that
   message is visible, and `/dev/shm` must be empty.
 
-- **(c) The measurement covers the store.** Read the setting again and compare it with `storage`, as above: a complete old copy of
-  the files would pass the comparison that follows. Then compare every custody record with the listing, by name, content and size:
+- **(c) The measurement covers the store.** Compare every custody record with the listing, by name, content and size:
 
 ```sh
-/usr/local/sbin/catalyst-v2-compose exec -T web python manage.py shell -v 0 -c '
-import json, sys
-from agreements.models import CustodyEnvelope
-from workflow.onboarding_digests import custody_key_digest
-
-measured = {(f["key"], f["cipher_sha256"], f["size"]) for f in json.load(sys.stdin)["files"]}
-columns = CustodyEnvelope.objects.values_list("storage_key", "cipher_sha256", "cipher_size")
-records = [(custody_key_digest(key), digest, size) for key, digest, size in columns]
-print(len(records), "records,", sum(r in measured for r in records), "measured")
-' < /srv/catalyst/onboarding-capture/agreements/custody_inputs/custody_listing.json
+/usr/local/sbin/catalyst-v2-compose exec -T web python manage.py catalyst_custody_keys --compare-listing \
+  < /srv/catalyst/onboarding-capture/agreements/custody_inputs/custody_listing.json
 ```
 
-  The two numbers are equal and not 0. Repeat this after every restore and every change of that setting: a wrong path gives an
-  empty listing that looks successful.
+  Expect `"ok": true` with the counts `records` and `measured`. The two numbers are equal and not 0. The line also prints the
+  setting as `storage`: compare it with `custody.json`, as above, because a complete old copy of the files would pass the count.
+  Repeat this after every restore and every change of that setting: a wrong path gives an empty listing that looks successful.
 
 - **(d) End to end.** `tests/test_agreements_custody_proof.py` passes on the release commit. In it a synthetic completed agreement with a
   stored document clears the advance; with its file taken away it is held, and it clears on the next pass once the file is back. Do

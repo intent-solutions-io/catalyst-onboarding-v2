@@ -34,6 +34,7 @@ The separate program can't read an agreement. It has no key, no network and no w
 | The program that measures | New. It has an account of its own on the server and measures every sealed file on every run |
 | The comparison | It writes "document verified" only when the three sources agree. It never looks at the application's own note that a document is stored |
 | Database | One migration. It lets the program that compares read nine columns: which documents we stored, and the name, fingerprint and size of each sealed file. No key and no fingerprint of the readable text |
+| A command that counts | New. It counts how many of our records the measurement covers, by name, content and size, and changes nothing. One of the four tests on the server uses it |
 | The set-up on the server | The commands in order, four tests before the first use, and one way back that also works when the set-up stopped halfway ([request 141](../141-OD-CHNG-commissioning-the-seven-onboarding-history-sources.md), step 8b) |
 
 **Another way was possible:** to read every document one by one. With several hundred documents that doesn't fit into the time one run has.
@@ -53,24 +54,27 @@ Two last readers found two more there. If another part of the set-up had been ca
 
 That trial was run by hand and isn't part of the repository. The hosted tests check the order of the commands, that every block can be read and stops at its first failure, the settings files, and the counting in two of the four tests.
 
+**What the first hosted run found.** One of 6,618 tests failed. It keeps a rule of this repository: no written step may tell somebody to open the application's programming console. Two checks of the new step did, both only to read something. They use the new command now, and it has tests of its own. The local runs had left out the test file with that rule.
+
 The throwaway copy has stand-ins for the service manager and the programs, so the first run on the real server still has its own four tests.
 
 ## Verification
 
 | Check | Result |
 |---|---|
-| The proof, the measuring program, the written commands and the register of the tests | All passed on this version: 115 for the proof itself, and 246 for the written commands, the measuring program and the register, together with the personal-data scan, the test selection and the short list for documents |
+| The last correction: the rule about written steps, the written commands, the new command, the custody keys and their health, the register of the tests, the personal-data scan, the test selection and the short list for documents | All 360 passed on this version |
+| The proof and the measuring program | All passed before the last correction, which changes neither: 115 for the proof itself, and 246 for the measuring program together with the written commands and the register |
 | The program that reads the signing service, and the comparison | 271 passed. No file these tests use has changed since |
 | Everything else the change can reach: the short list for documents, test selection, roles, the cycle, results per person, the personal-data scan | 388 of 390 passed. The two others had counted on a fixed number of test files. They are corrected and pass in the run above |
 | The parts of the application that use the changed test copy of the signing service | 262 passed, among them the program that reads our sent mail, which has one changed line |
 | The written commands on a throwaway copy of a server, also with a failure at every single command | 391 checks, none wrong. 872 times one command failed and the step was then repeated, and 212 times it was taken back after the failure: every time the throwaway copy was as it should be |
 | The finished unit in an isolated test with invented files | It measured the files, saw nothing else of the server, and refused to work when its view was made wider |
-| This revision: the complete suite | Not run when this report was written. The hosted run of the exact head has to pass before the merge, and its result is recorded on the pull request |
+| The complete suite, hosted | On the version before the last correction 6,617 of 6,618 tests passed (above). On this revision it hadn't run when this report was written. It has to pass on the exact head before the merge, and the result is recorded on the pull request |
 | On the production server | Not run. Nothing was set up there |
 
 The checks used isolated PostgreSQL and a local copy of the signing service that answers like the version in production.
 
-**Reviews.** All readers were agents that had no part in writing the change. Seven read the first finished version, three the corrected one, and two more the last corrections and this report (above). One of these two approved. The other asked for the two corrections in the way back, and they are made. The verdict on the exact head is recorded on the pull request.
+**Reviews.** All readers were agents that had no part in writing the change. Seven read the first finished version, three the corrected one, and two more the last corrections and this report (above). One of these two approved. The other asked for the two corrections in the way back, and they are made. Two others approved the version that went into the first hosted run. The correction after it gets a reading of its own, and the verdict on the exact head is recorded on the pull request.
 
 ## Known limits
 
@@ -93,6 +97,7 @@ The migration only gives read rights on nine columns to one database role. There
 | What the plan saved | Before the first line was written, five specialists read the version of December 21 and one measured the real answers of the signing service's version in a local copy. That is how the missing details were found |
 | What would have found it earlier | A test copy of the service that is compared with the real one before the code is written against it |
 | What the reviews cost | Seven agents read for 53 minutes and used 1.76 million tokens. They found nothing wrong in the programs and seven required corrections in the commands, which a trial on a copy of a server before the review would have found for less. The second reading took three agents three minutes and 0.58 million tokens, the last one two agents two and a half minutes and 0.31 million. The reading of the exact head is not in these numbers. |
+| One hosted run too many | About 22 minutes. Five test files read our documents, and all five belong in the local run when a document changes. One was left out |
 | Not run here on purpose | The complete suite. The hosted run of the exact head does it |
 | Billed cost and agent compute | Not measured |
 

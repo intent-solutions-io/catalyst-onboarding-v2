@@ -3,6 +3,7 @@ the clear before 9kg.34, and key recovery by the named holder.
 
     manage.py catalyst_custody_keys --provision
     manage.py catalyst_custody_keys --status
+    manage.py catalyst_custody_keys --compare-listing < custody_listing.json
     manage.py catalyst_custody_keys --migrate --confirm
     manage.py catalyst_custody_keys --recover --expect-head <identity:seq:hash | none>
     manage.py catalyst_custody_keys --reap-orphans [--confirm] [--min-age-seconds N]
@@ -16,7 +17,10 @@ the clear before 9kg.34, and key recovery by the named holder.
   the journal records as destroyed and whether any of them is still present, sealed documents whose key is missing
   (recoverable from the mirror, or lost), migrated documents whose plaintext file is still on disk, and keys no
   document names. `ok` is true only when nothing is in the clear, no destroyed key is present, no key is missing and
-  the mirror holds every key.
+  the mirror holds every key. `storage` is the directory the sealed files are in (CATALYST_AGREEMENT_STORAGE_DIR).
+- `--compare-listing` (read-only, dy7.9.20): reads the custody supplier's listing (workflow.onboarding_custody_supplier)
+  on stdin and counts the custody records it measures, by name, content and size. `ok` is true only when there are
+  records and every one is measured; an input that is no such listing is refused (`listing_unreadable`).
 - `--migrate --confirm`: for each document stored in the clear, read it (verified against its recorded plaintext
   hash), seal it under a new name and a new key, verify that the sealed copy opens to the same bytes, record its
   envelope (committed), then remove the plaintext file; then remove any plaintext a migration interrupted after its
@@ -50,15 +54,18 @@ the clear before 9kg.34, and key recovery by the named holder.
   check that no key file is still under it and every live key opens under the current one, and journal the
   retirement. The old key's id is the `from_key` that `--rotate` printed.
 
-Every output is one JSON line of counts and codes, never a key, a document's bytes or a person's data, and states the
-claim's scope: v2's custody copy only; the provider's copy is under P4-D-15 until POL-10. Exit 0 when the action
-succeeded (for `--status`: when `ok`), 1 otherwise. Not for a web or worker process.
+Every output is one JSON line of counts and codes (and that directory), never a key, a document's bytes or a person's
+data, and states the claim's scope: v2's custody copy only; the provider's copy is under P4-D-15 until POL-10. Exit 0
+when the action succeeded (for `--status` and `--compare-listing`: when `ok`), 1 otherwise. Not for a web or worker
+process.
 """
 
 import json
 import os
+import sys
 import time
 
+from django.conf import settings
 from django.core.management.base import BaseCommand
 from django.db import IntegrityError, connection, transaction
 from django.db.models.functions import Now
@@ -80,6 +87,11 @@ class Command(BaseCommand):
         )
         action.add_argument(
             "--status", action="store_true", help="report the keys' state (read-only)"
+        )
+        action.add_argument(
+            "--compare-listing",
+            action="store_true",
+            help="count the custody records a measured listing on stdin covers (read-only)",
         )
         action.add_argument(
             "--migrate",
@@ -145,6 +157,7 @@ class Command(BaseCommand):
         *args,
         provision,
         status,
+        compare_listing,
         migrate,
         recover,
         reap_orphans,
@@ -165,7 +178,13 @@ class Command(BaseCommand):
                 self.emit(keystore.provision(), True)
             elif status:
                 report = state()
-                self.emit(report, report["healthy"])
+                self.emit({**report, "storage": stored_in()}, report["healthy"])
+            elif compare_listing:
+                report = compare(sys.stdin)
+                self.emit(
+                    {**report, "storage": stored_in()},
+                    report["measured"] == report["records"] > 0,
+                )
             elif migrate:
                 if not confirm:
                     self.refuse("confirm_required")
@@ -192,6 +211,33 @@ class Command(BaseCommand):
             self.refuse(exc.code)
         except storage.StorageError as exc:
             self.refuse(str(exc))
+
+
+def stored_in() -> str:
+    return str(settings.CATALYST_AGREEMENT_STORAGE_DIR)
+
+
+def compare(listing) -> dict:
+    """How many custody records the measured listing covers, by name (its digest), content and size: counts only."""
+    from workflow.onboarding_digests import custody_key_digest
+
+    try:
+        measured = {
+            (f["key"], f["cipher_sha256"], f["size"])
+            for f in json.load(listing)["files"]
+        }
+    except KeyError, TypeError, ValueError:
+        raise storage.StorageError("listing_unreadable") from None
+    records = [
+        (custody_key_digest(key), digest, size)
+        for key, digest, size in CustodyEnvelope.objects.values_list(
+            "storage_key", "cipher_sha256", "cipher_size"
+        )
+    ]
+    return {
+        "records": len(records),
+        "measured": sum(record in measured for record in records),
+    }
 
 
 def state() -> dict:

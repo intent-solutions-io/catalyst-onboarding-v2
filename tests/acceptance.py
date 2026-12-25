@@ -3724,6 +3724,7 @@ P6_SUPPORTING = {
         "test_custody_runbook::test_dy7920_a_block_of_the_set_up_stops_at_the_first_failure_and_says_so",
         "test_custody_runbook::test_dy7920_the_runbooks_configuration_files_have_the_keys_the_programs_require",
         "test_custody_runbook::test_dy7920_the_runbooks_two_counts_are_right_on_what_the_real_programs_write",
+        "test_custody_runbook::test_dy7920_the_comparison_never_passes_without_records_or_on_another_file",
         "test_custody_runbook::test_dy7920_gate_b_tries_every_path_the_custody_supplier_refuses_to_see",
         "test_custody_runbook::test_dy7920_the_runbook_states_what_commissioning_and_its_limits_need",
         "test_custody_runbook::test_dy7920_the_texts_name_the_three_exchanges_and_none_says_get_only",
