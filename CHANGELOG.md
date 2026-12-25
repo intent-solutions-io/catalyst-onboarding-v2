@@ -7,7 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- One report counts every application, names every open decision and compares the work with the original plan. The status page, the entry files and the rule documents match production again. ([175](000-docs/000-aars/175-AA-AACR-operational-continuity-and-consolidated-release.md))
+- Everything from #375 to #383 is live since December 25, 2026. The status page, the authority matrix and the release record match production again, and one report closes the recovery: who still waits, how far Bob works alone, and what the first restore of a real backup showed. ([176](000-docs/000-aars/176-AA-AACR-release-live-and-recovery-closed.md))
+
+- One report counts every application, names every open decision and compares the work with the original plan. The status page, the entry files and the rule documents match production again. (#384, [175](000-docs/000-aars/175-AA-AACR-operational-continuity-and-consolidated-release.md))
 
 - Mail that belongs to no application is counted in the daily report until somebody has looked at it, and raises an alarm after a day. (#383, [174](000-docs/000-aars/174-AA-AACR-mail-without-an-application-stays-in-the-report.md))
 

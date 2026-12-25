@@ -9,30 +9,30 @@ tables) is in git history at `579255f`.
 | Document | `006-LS-STAT-status` |
 | Earlier snapshot | 2026-12-20T19:10Z (`catalyst_health` and named settings in the running worker, read-only counts, repository state) |
 | Classification | Public; aggregate counts only |
-| Latest operational review | 2026-12-25T03:41Z (read-only production census of every application; every message without an application was compared on December 24) |
-| Milestone reports | [175](000-aars/175-AA-AACR-operational-continuity-and-consolidated-release.md), [174](000-aars/174-AA-AACR-mail-without-an-application-stays-in-the-report.md), [173](000-aars/173-AA-AACR-signing-link-again-after-a-return.md), [172](000-aars/172-AA-AACR-line-breaks-of-an-html-only-reply.md), [171](000-aars/171-AA-AACR-shorter-times-for-new-requests-only.md), [170](000-aars/170-AA-AACR-fewer-of-our-own-notes-hold-a-step.md), [169](000-aars/169-AA-AACR-the-owners-answers-on-ai-tools-and-naming.md), [168](000-aars/168-AA-AACR-a-copy-of-every-signed-agreement.md), [167](000-aars/167-AA-AACR-two-corrections-before-the-next-release.md), [166](000-aars/166-AA-AACR-last-blocked-applicants-and-member-password-reset.md), [165](000-aars/165-AA-AACR-production-recovery-access-and-applicant-delivery.md), [164](000-aars/164-AA-AACR-permanent-journeys-and-reply-automation-readiness.md), [163](000-aars/163-AA-AACR-applicant-recovery-window-and-missing-operations.md), [162](000-aars/162-AA-AACR-reply-continuation-qualification-and-release-readiness.md), [161](000-aars/161-AA-AACR-autonomous-onboarding-operational-acceptance-and-applicant-backlog-recovery.md), [160](000-aars/160-AA-AACR-staff-assistance-and-mail-verification.md), [159](000-aars/159-AA-AACR-private-staff-browser-access.md), [158](000-aars/158-AA-AACR-approved-admissions-and-applicant-progression.md), [157](000-aars/157-AA-AACR-applicant-operations-and-correspondence.md), [156](000-aars/156-AA-AACR-operational-recovery-and-applicant-obligations.md), [155](000-aars/155-AA-AACR-production-release-and-applicant-recovery.md), [154](000-aars/154-AA-AACR-applicant-recovery-and-automation-integrity.md) |
+| Latest operational review | 2026-12-25T11:12Z (read-only production census of every application; the stored letters, the archive of a former mailbox and the owner's mail since December 10 were searched for every person on the same day) |
+| Milestone reports | [176](000-aars/176-AA-AACR-release-live-and-recovery-closed.md), [175](000-aars/175-AA-AACR-operational-continuity-and-consolidated-release.md), [174](000-aars/174-AA-AACR-mail-without-an-application-stays-in-the-report.md), [173](000-aars/173-AA-AACR-signing-link-again-after-a-return.md), [172](000-aars/172-AA-AACR-line-breaks-of-an-html-only-reply.md), [171](000-aars/171-AA-AACR-shorter-times-for-new-requests-only.md), [170](000-aars/170-AA-AACR-fewer-of-our-own-notes-hold-a-step.md), [169](000-aars/169-AA-AACR-the-owners-answers-on-ai-tools-and-naming.md), [168](000-aars/168-AA-AACR-a-copy-of-every-signed-agreement.md), [167](000-aars/167-AA-AACR-two-corrections-before-the-next-release.md), [166](000-aars/166-AA-AACR-last-blocked-applicants-and-member-password-reset.md), [165](000-aars/165-AA-AACR-production-recovery-access-and-applicant-delivery.md), [164](000-aars/164-AA-AACR-permanent-journeys-and-reply-automation-readiness.md), [163](000-aars/163-AA-AACR-applicant-recovery-window-and-missing-operations.md), [162](000-aars/162-AA-AACR-reply-continuation-qualification-and-release-readiness.md), [161](000-aars/161-AA-AACR-autonomous-onboarding-operational-acceptance-and-applicant-backlog-recovery.md), [160](000-aars/160-AA-AACR-staff-assistance-and-mail-verification.md), [159](000-aars/159-AA-AACR-private-staff-browser-access.md), [158](000-aars/158-AA-AACR-approved-admissions-and-applicant-progression.md), [157](000-aars/157-AA-AACR-applicant-operations-and-correspondence.md), [156](000-aars/156-AA-AACR-operational-recovery-and-applicant-obligations.md), [155](000-aars/155-AA-AACR-production-release-and-applicant-recovery.md), [154](000-aars/154-AA-AACR-applicant-recovery-and-automation-integrity.md) |
 
 ## December 25 operational update
 
-Production serves `52ef73f`. `main` is ahead of it: #375 to #383 are merged and wait for one consolidated release, which needs the owner's
-approval. [Report 175](000-aars/175-AA-AACR-operational-continuity-and-consolidated-release.md) opens with the current counts, every open decision with a recommendation, the
-comparison with the original plan and the next steps in order.
+Production has served `58e0ba5` since December 25, 2026, 09:13 UTC, with everything from #375 to #383. `main` is ahead of it only by documents and the list of migrations in production.
+[Report 176](000-aars/176-AA-AACR-release-live-and-recovery-closed.md) opens with six plain answers, then the counts, the decisions that wait for the
+owner, how far Bob works alone, and where building goes on. It closes the recovery that began on December 23.
 
-**Catalyst operational health: attention required.** 15 of the 25 applicants who had waited on us have advanced, and 6 are active. Of 215 applications, 119 have
-completed onboarding, 1 is an active member who needs help with the mailbox password, 5 wait on us, 32 wait on the person within the normal time, 6 are held for
-good reason and 52 are inactive. Nobody is stuck on a technical failure. Every text for the people who wait on us is written and needs the owner's yes.
+**Catalyst operational health: attention required, for three people.** One member has waited for more than two weeks for a new mailbox password. Two
+people asked early in December to end their signed NDA, and the final confirmation is still open (`catalyst-v2-bbl.18.1`). Of the 215 applications,
+122 have completed onboarding, 1 waits on us, 34 wait on the person, 3 are held for good reason and 55 are inactive. Nobody is stuck on a technical failure. Of the 25 applicants who had waited on us, 16 have advanced and 7 are active.
 
-A member who loses the mailbox password still needs a person here to get back in. The reset is merged (#375) and needs the release. Automatic
-answers to replies stay off: they need a compatible approved pack and independent qualification. Keep `catalyst-v2-bbl.24` open through
-independent operational acceptance.
+A member who loses the mailbox password can choose a new one alone on a page of ours, if they once confirmed a private address. 33 active members never did
+(`catalyst-v2-bbl.25.25`). Every newly completed agreement brings its signer a way to the signed document. Automatic answers to replies stay off: they
+need a newer assessment version and enough compared readings (`catalyst-v2-bbl.24.1`).
 
 ## Revisions
 
 | Item | Value |
 |---|---|
-| Main at review | `58e0ba5` (#383, 2026-12-25) |
-| Production | `52ef73f` (#373), index `sha256:c3176a1b22f4…fcb0`, deployment `20261224T032000Z-52ef73f-r1`, live 03:30 UTC, workflow through 0017 |
-| Gap | Merged and not released: #375 to #383, with three migrations. Agreement capture remains disabled. Browser access to the staff site is deployed and not commissioned. |
+| Main at review | `842e686` (#384, 2026-12-25), and the change that brought this page |
+| Production | `58e0ba5` (#383), index `sha256:8496adfef475…9171`, deployment `20261225T090000Z-58e0ba5-r1`, live 2026-12-25T09:13Z, correspondence through 0034, provisioning through 0014, workflow through 0017 |
+| Gap | Documents, and the list of migrations in production. Agreement capture remains disabled. Browser access to the staff site is deployed and not commissioned. |
 | Released tag | `v0.2.0` (`21c29a5`) |
 
 ## Automation profile in production (named-setting readback)
@@ -40,10 +40,11 @@ independent operational acceptance.
 Intake `open`; assessment level 1 (advisory; Builder 8 approved, record 35); reply interpretation level 1 (advisory;
 the quote-location fix is live, bead `9kg.120`); routine advance level 2 (conforms on its record, 039 section 12.1; clarification questions restored, bead `9kg.124`);
 agent correspondence level 2 (kept by the owner on 2026-12-19; the two knowledge-answer approvals were recorded
-that day, and no answer has been sent yet); countersign `automatic`; mailbox release `automatic`; onboarding history mode `v2_records` until
-2027-03-31 (moved once, by the owner's decision of December 23, in force since 2026-12-24T03:39Z); credential mode `one_time_link` with the link welcome approved
-(template version 73, 2026-12-19T21:44Z); Bob's moot-item resolver on; all five standing backfills on; community
-grants off (not configured); hold notice off (wording not approved).
+that day, and no answer had been sent by 2026-12-25T10:19Z); countersign `automatic`; mailbox release `automatic`; onboarding history mode `v2_records` until
+2027-03-31 (moved once, by the owner's decision of December 23, in force since 2026-12-24T03:39Z); credential mode `one_time_link` with the complete link welcome
+(second version, in use since 2026-12-25); Bob's moot-item resolver on; all five standing backfills on; community
+grants off (not configured); hold notice off (wording not approved); the shorter waiting times off until about 2027-01-01. All of
+them were read again on 2026-12-25 at 10:19 UTC. The table in 039 section 11 has most of them.
 
 ## Operational health on December 20 (historical)
 
@@ -59,28 +60,26 @@ grants off (not configured); hold notice off (wording not approved).
 
 ## Current initiative and blockers
 
-- **Milestone 1.5B** remains in progress. Review the restricted dispositions through authorized
-  staff channels. The advisory readings of every waiting applicant were settled person by person on December 23. One is
-  left, for an active member, and one review item is still open on a reply that has been answered. An accepted outbound email alone cannot prove it addressed an incoming request. The correction
-  that restores human review for narrowly defined paused replies is live and was used that evening.
+- **Milestone 1.5** is closed with report 176. What was still open under it moved to the subject it belongs to.
+- **Milestone 2** goes on: first the independent proof of stored agreements (`catalyst-v2-dy7.9.20`), then the lists from the
+  mail host and the first system that show who is already known (`catalyst-v2-dy7.9.21`).
 - **Model use** remains `minimax:MiniMax-M3` for all seven approved purposes. There is no
   independently qualified fallback route. See `catalyst-v2-9dx`.
 - **March 31, 2027** is the last day of the temporary V2 history, for people who started in this system. It was moved once and is
   not extended again by itself. Agreement capture is
   deployed and disabled. Seven-source commissioning, independent recovery proof and journal
   shipment remain open: `catalyst-v2-9kg.127` for recovery.
-- **Inactivity** uses the existing production intervals. The shorter ones are merged (#380) and switched off. They would
-  apply only to people who are asked after the switch. Never shorten the general intervals: that would cut short what
-  people were promised.
+- **Inactivity** uses the existing production intervals. The shorter ones are live and switched off. The owner said yes to
+  switching them on about January 1, 2027. They apply only to people who are asked after the switch. Never shorten the
+  general intervals: that would cut short what people were promised.
 - **Earlier business matters** in report 149 include hold-notice wording and an external
   organization approval. This review supplies no evidence of closure for those matters.
 
 ## Next milestone
 
-The next step is one consolidated release of `main`. It waits for the owner's approval, which has to include either a
-receipt of a real restore or an exception for this one release. Preserve Milestone 2 at `e12315b`. Resume `dy7.9.20` and `dy7.9.21` only after operational
-acceptance, independent review and new owner direction. Review [register 090](090-RA-REFF-remediation-register.md)
-before any new implementation.
+Milestone 2 needs the work kept at `e12315b` on top of today's version, one initiative at a time under document 009. The next release
+needs its own owner approval, and either a receipt of a real restore or an exception for that one release. Review
+[register 090](090-RA-REFF-remediation-register.md) before any new implementation.
 
 ## Authoritative evidence
 
@@ -91,6 +90,6 @@ before any new implementation.
 | Release control and exceptions | [032](032-OD-CHNG-release-control-and-host-requests.md), [`deploy/production/guarded-rollout.md`](../deploy/production/guarded-rollout.md) |
 | Engineering reports | [000-INDEX](000-INDEX.md), register [090](090-RA-REFF-remediation-register.md) |
 | Live production state | `catalyst_health`, `catalyst_owner_digest`, `catalyst_case_status` on the production host (read-only) |
-| Work state | Beads (`bd ready`, `bd show catalyst-v2-bbl.24`) |
+| Work state | Beads (`bd ready`, `bd show catalyst-v2-dy7.9.20`) |
 
 Refresh this page at each material milestone. Do not add history here; history belongs in AARs.

@@ -662,13 +662,14 @@ every other release.
 restores a real backup set into a throwaway target, checks it, removes it and writes the receipt. The gate accepts only a
 receipt of that kind whose effect journal is the live one, so a synthetic drill's receipt no longer satisfies it. The
 [monthly procedure](../deploy/production/production-restore.md) names who does each part. A monthly run needs nothing from
-the person who keeps the independent key. The off-host journal copy, which the procedure requires, is still missing. Until
-it exists and the first real restore has passed, each release needs its own exception.
+the person who keeps the independent key. The off-host journal copy, which the procedure requires, is still missing. The first
+real restore ran on December 25, 2026: the data matched the set, and the run stopped at the repeated erasures without a receipt
+([report 176](000-aars/176-AA-AACR-release-live-and-recovery-closed.md)). Until both are done, each release needs its own exception.
 
-**Exceptions used.** Every release since December 19, 2026 used one of its own (reports 149 to 152 and 155). The last two are
-`20261223T230800Z-c32bea1-r1`, on the owner's typed approval of December 23 at 22:54 UTC, and `20261224T032000Z-52ef73f-r1`, on
-his typed approval of December 24 at 03:14 UTC (`catalyst-v2-bbl.24`). Each was bound to its deployment, its commit and its image.
-All are used up, and the next release needs a new one or a receipt of a real restore.
+**Exceptions used.** Every release since December 19, 2026 used one of its own (reports 149 to 152 and 155). The last three are
+`20261223T230800Z-c32bea1-r1`, on the owner's typed approval of December 23 at 22:54 UTC, `20261224T032000Z-52ef73f-r1`, on
+his typed approval of December 24 at 03:14 UTC, and `20261225T090000Z-58e0ba5-r1`, on his typed approval of December 25 at 08:15 UTC
+(`catalyst-v2-bbl.24`). Each was bound to its deployment, its commit and its image. All are used up, and the next release needs a new one or a receipt of a real restore.
 
 ## 5. Production image identity for release approval
 

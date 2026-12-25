@@ -96,18 +96,18 @@ BASELINE: dict[str, str] = {
 # reverses a migrated database to exactly these and requires the schema, grants, triggers and function bodies to equal
 # a database migrated from scratch to them. UPDATE THIS DICTIONARY IN THE SAME CHANGE THAT RECORDS A NEW SERVING
 # RELEASE (each deploy): set every app to its newest migration in the image now serving. Release serving at the time of
-# writing: 52ef73f2bd73 (deploy 20261224T032000Z-52ef73f-r1; leaves read back from production
-# django_migrations on 2026-12-24).
+# writing: 58e0ba560a2d (deploy 20261225T090000Z-58e0ba5-r1; leaves read back from production
+# django_migrations on 2026-12-25).
 SERVING_LEAVES: dict[str, str] = {
     "accounts": "0008_runtime_principal",
     "agreements": "0015_adopted_countersign_claim",
     "applications": "0012_event_agent_actor",
     "assessments": "0015_agent_approval_purposes",
-    "correspondence": "0033_address_retention",
+    "correspondence": "0034_signed_copy_templates",
     "crm": "0002_grants",
     "erasure": "0012_address_retention",
     "firstgen": "0002_protection",
-    "provisioning": "0012_sealed_expiry_index",
+    "provisioning": "0014_member_reset_protection",
     "workflow": "0017_address_retention_source_grant",
 }
 # Later migrations that contracting() flags but a reviewer found safe for the previous image, with the reason.

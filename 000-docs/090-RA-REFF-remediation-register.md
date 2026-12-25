@@ -88,6 +88,8 @@ Allowed status values are Not started, Authorized, In progress, Blocked, Awaitin
 
 ## Operational recovery integration
 
+[Report 176](000-aars/176-AA-AACR-release-live-and-recovery-closed.md) records the release of #375 to #383 as `58e0ba5` on December 25, 2026, the nine people of report 175, the test whether Bob works alone and the first restore of a real backup (catalyst-v2-bbl.24, catalyst-v2-bbl.25). It closes the recovery that began on December 23. Where the paragraphs below say "not released" or that the incident is open, that was true when they were written.
+
 [Report 174](000-aars/174-AA-AACR-mail-without-an-application-stays-in-the-report.md) records that mail without an application stays in the daily report until somebody has looked at it (catalyst-v2-bbl.25.20). No applicant advances with it. It is merged as #383 and not released.
 
 [Report 175](000-aars/175-AA-AACR-operational-continuity-and-consolidated-release.md) counts every application, names every open decision and prepares one release of #375 to #383 (catalyst-v2-bbl.24, catalyst-v2-bbl.25). No applicant advances with it, and nothing is released.
