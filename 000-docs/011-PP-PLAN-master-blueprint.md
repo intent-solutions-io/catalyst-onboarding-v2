@@ -1212,8 +1212,20 @@ may have no working mailbox, and mail does not authenticate); giving the web pro
 between web and worker stays).
 
 **Consequence.** Changing a leaver's password only in the mail panel no longer removes access; removing access means
-closing or pausing the case, or suspending the mailbox. 35 of 116 members could not use the page on the day it was built, and 33 of
-122 on the day of the release, because they never confirmed a private address (`catalyst-v2-bbl.25.25`).
+closing or pausing the case, or suspending the mailbox. 35 of 116 members could not use the page on the day it was built, most of
+them because they never confirmed a private address, and 33 of 122 on the day of the release (`catalyst-v2-bbl.25.25`).
+
+**Addendum, December 25, 2026: the members who were never asked to confirm an address (`catalyst-v2-bbl.25.25`).** The owner
+approved self-service password recovery for them too (section 4.6, decision 2026-12-25-standing-operations). The integration lead
+decided how. The link may go to the address on file when the person's own completed User Agreement was signed from that address.
+The import kept that fact, and nothing in the application can write it (`023` section 18.1). Built, not released
+([report 179](000-aars/179-AA-AACR-a-password-link-without-a-confirmed-address.md)). Rejected:
+
+- **A person checks each of them.** That is what the owner's decision ends.
+- **Ask them to confirm the address first.** Whoever opens such a mail controls the address. That does not show that it belongs to the
+  member. The signature does.
+- **Count the imported addresses as confirmed from now on.** The proof is enough for one link. A confirmed contact would let every
+  other mail and check use it, and nobody has decided that.
 
 ## Owner decision on a temporary V2-records mode, December 18, 2026
 

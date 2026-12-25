@@ -9,6 +9,7 @@ re-run creates nothing; a failed person is reported while the others import; and
 everything the import wrote about them.
 """
 
+import hashlib
 import json
 import os
 import sys
@@ -28,6 +29,7 @@ from applications.models import (
 from assessments.models import QualificationDecision
 from correspondence.models import ApprovedMessage, OutboundMessage
 from firstgen import threads
+from firstgen.mailboxes import signed_address
 from firstgen.models import ImportedCase, ImportedRecord, ImportRun
 from provisioning.models import AddressReservation, ProvisioningRequest
 from tests.firstgen_v1 import V1, new_id
@@ -732,6 +734,39 @@ def test_bgl16_replies_to_first_generation_threads_associate_by_message_id_and_r
         v1_table="outbound_message", data__template="owner_reply_notice"
     )
     assert notice.application is None and notice.message_id
+
+
+def test_bbl_25_25_the_import_keeps_what_proves_a_members_private_address(v1):
+    """The proof is made of the import's own rows: the signer's digest, under the envelope of the person's own completed
+    User Agreement. Both members were never asked to confirm an address; only the first signed from theirs."""
+    signer, other = "p71@example.test", "p72@example.test"
+    for n, address in enumerate((signer, other)):
+        case = v1.case(
+            "active",
+            f"Person 7{n + 1}",
+            address,
+            reference=f"CAT-SG00-007{n + 1}",
+            verified=False,
+            hours=n * 10,
+        )
+        v1.agreement(case, "nda", "archived", n * 10 + 1)
+        ua = v1.agreement(case, "user_agreement", "archived", n * 10 + 2)
+        v1.insert(
+            "ua_details_capture",
+            envelope_id=f"envelope_{ua.lower()}",
+            case_id=case,
+            agreement_id=ua,
+            outcome="service_details",
+            signer_email_sha256=hashlib.sha256(signer.encode()).hexdigest(),
+            completed_at=v1.at(n * 10 + 3),
+            first_seen_at=v1.at(n * 10 + 3),
+            updated_at=v1.at(n * 10 + 3),
+        )
+    _, report = import_v1(v1)
+    assert report["failures"] == []
+    apps = {app.email: app for app in Application.objects.all()}
+    assert {app.contact_verified_at for app in apps.values()} == {None}
+    assert signed_address(apps[signer]) == signer and signed_address(apps[other]) == ""
 
 
 # --- idempotency and failure ----------------------------------------------------------------------------------------

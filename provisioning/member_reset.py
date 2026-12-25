@@ -7,8 +7,8 @@ the mail password. So the web process can neither send the link nor set a passwo
 - `request_reset` (the public page): for an active member it records a reset and queues `member_reset_send`. It answers
   nothing: the page is the same whatever happened.
 - `SendReset` (`member_reset_send`, automated, never redelivered): mints the token, commits `send_unknown`, sends the
-  link to the verified private address and stores only the token's SHA-256. An older link keeps working until the newer
-  mail was accepted.
+  link to the member's proven private address (`recovery_address`) and stores only the token's SHA-256. An older link
+  keeps working until the newer mail was accepted.
 - `choose` (the link's POST): seals the password for the worker (`reveal.seal_handover`), commits `chosen` and queues
   `member_reset_set`.
 - `SetPassword` (`member_reset_set`, never redelivered): commits `setting` with the sealed value destroyed in the same
@@ -56,7 +56,12 @@ from correspondence.staff_items import (
     open_item,
     resolve_item,
 )
-from firstgen.mailboxes import ownership_unreviewed, settled_absent, transferred
+from firstgen.mailboxes import (
+    ownership_unreviewed,
+    settled_absent,
+    signed_address,
+    transferred,
+)
 from workflow import ledger, onboarding_guard
 from workflow.models import PendingAction
 
@@ -122,6 +127,13 @@ def company_address(text: str) -> str:
     return address if domain == company else ""
 
 
+def recovery_address(application) -> str:
+    """Where the link goes: the private address the member confirmed, or the one that signed the User Agreement when the
+    first generation never asked them to confirm one. "" when neither is proven. Only this module may use the second:
+    everything else that writes to a person needs `verified_address`."""
+    return verified_address(application) or signed_address(application)
+
+
 def reset_problem(application, request) -> str:
     """ "" or the first reason this member may not reset the password now. The caller holds the locks."""
     if application.stage != Stage.ACTIVE:
@@ -151,7 +163,7 @@ def reset_problem(application, request) -> str:
         .exists()
     ):
         return "address_changing"
-    if not credentials._outside_company(verified_address(application) or ""):
+    if not credentials._outside_company(recovery_address(application)):
         return "no_private_address"
     if hard_bounce_open(application):
         return "hard_bounce_open"
@@ -261,12 +273,18 @@ def request_reset(address: str) -> None:
             return
         settle(rows.filter(state="send_unknown"), "superseded", "replaced")
         row = MemberReset.objects.create(
-            request=request, recipient=verified_address(application)
+            request=request, recipient=recovery_address(application)
         )
         core.record(
             application,
             "member_reset_requested",
-            {"request": str(request.public_id), "reset": str(row.public_id)},
+            {
+                "request": str(request.public_id),
+                "reset": str(row.public_id),
+                "address": "confirmed"
+                if verified_address(application)
+                else "signed_agreement",
+            },
             ACTOR,
         )
         _queue(SEND, application, row, f"{SEND}:{row.public_id}")
@@ -380,7 +398,7 @@ def refresh_after(row) -> int:
 def _usable(application, request, row) -> bool:
     return (
         not reset_problem(application, request)
-        and verified_address(application) == row.recipient
+        and recovery_address(application) == row.recipient
     )
 
 
@@ -551,7 +569,7 @@ class _Reset(_Action):
 
     def _guarded(self, claim, application, request, row) -> str:
         problem = reset_problem(application, request)
-        if not problem and verified_address(application) != row.recipient:
+        if not problem and recovery_address(application) != row.recipient:
             problem = "recipient_changed"
         if not problem and onboarding_guard.before_dispatch(
             application, EFFECT, input_ref=str(row.public_id), claim=claim
@@ -824,7 +842,7 @@ class SetPassword(_Reset):
                     row.request.application_id, row.request_id
                 )
                 problem = reset_problem(application, request)
-                if not problem and verified_address(application) != row.recipient:
+                if not problem and recovery_address(application) != row.recipient:
                     problem = "recipient_changed"
         except Exception as exc:  # nothing was changed
             logger.warning(

@@ -3,7 +3,9 @@ made by the real journey to activation against the fake mail host, the reset mai
 login check answers from what the fake mail host would accept.
 """
 
+import hashlib
 import html
+import json
 import logging
 import re
 from datetime import timedelta
@@ -19,6 +21,7 @@ from django.db.models import DateTimeField, ExpressionWrapper, Value
 from django.db.models.functions import Now
 from django.test import Client
 from django.utils import timezone
+from psycopg import Error as PsycopgError
 
 from agreements import completion, keystore
 from applications.models import Application
@@ -31,7 +34,8 @@ from correspondence.models import (
     StaffItem,
 )
 from correspondence.staff_items import blocking_items, open_item
-from firstgen.mailboxes import RECONCILED
+from firstgen.mailboxes import RECONCILED, signed_address
+from firstgen.models import ImportedRecord
 from provisioning import adapter, closure, member_reset, reveal, views
 from provisioning.models import (
     AccessRevocation,
@@ -1531,3 +1535,212 @@ def test_dy7_11_3_the_action_is_bobs_delegated_system_run():
     run = authority.SYSTEM_RUNS["reset_member_password"]
     assert run.kind == member_reset.SEND
     assert settings.CATALYST_ACTION_HANDLERS[run.kind]
+
+
+# --- bbl.25.25: a member of the first generation who was never asked to confirm a private address --------------------
+
+ENVELOPE = "synthetic-envelope-ua"
+
+
+def fingerprint(address):
+    return hashlib.sha256(address.encode()).hexdigest()
+
+
+def imported_record(member, table, v1_id, data, attached=True):
+    """A row as the owner-run import writes it. The application's own login may not (the test below)."""
+    member.env.committed.connect("owner", autocommit=True).execute(
+        "INSERT INTO firstgen_importedrecord (v1_table, v1_id, kind, message_id, target, data, run_ref, application_id)"
+        " VALUES (%s, %s, %s, '', '', %s, %s, %s)",
+        [
+            table,
+            v1_id,
+            table,
+            json.dumps(data),
+            str(uuid4()),
+            member.app.pk if attached else None,
+        ],
+    )
+
+
+def on_file(member, address):
+    """Another address on the case. Only the owner's login can do that; the application's cannot (the last test)."""
+    member.env.committed.connect("owner", autocommit=True).execute(
+        "UPDATE applications_application SET email = %s WHERE id = %s",
+        [address, member.app.pk],
+    )
+    return Application.objects.get(pk=member.app.pk)
+
+
+def signed_in_the_first_generation(member, address="ada@example.test", **changes):
+    """No confirmed address, and the records of a User Agreement that `address` signed. `changes` breaks one of them."""
+    Application.objects.filter(pk=member.app.pk).update(contact_verified_at=None)
+    agreement = {
+        "document_type": "user_agreement",
+        "status": "archived",
+        "provider_ref": ENVELOPE,
+    }
+    imported_record(member, "agreement", "ua", agreement | changes.get("agreement", {}))
+    imported_record(
+        member,
+        "ua_details_capture",
+        changes.get("envelope", ENVELOPE),
+        {
+            "outcome": "service_details",
+            "signer_email_sha256": changes.get("digest", fingerprint(address)),
+        },
+        attached=changes.get("attached", True),
+    )
+
+
+def test_bbl_25_25_a_first_generation_member_gets_the_link_where_the_agreement_was_signed(
+    member,
+):
+    signed_in_the_first_generation(member)
+    path = link(member)
+    assert mail.outbox[-1].to == ["ada@example.test"] == [latest().recipient]
+    assert events("member_reset_requested").get().data["address"] == "signed_agreement"
+    assert page(path)[0] == 200 and choose(path).status_code == 303
+    run_worker()
+    assert latest().state == "done" and host_calls() == [("set_password", *BOX)]
+    assert FakeMailHost.current_passwords[BOX] == NEW
+    # It proves where one link may go and nothing else: no other mail may use it, and the case is as it was.
+    app = Application.objects.get(pk=member.app.pk)
+    assert app.contact_verified_at is None and app.stage == "active"
+    assert member_reset.verified_address(app) is None
+    assert not items() and not events("contact_verified").filter(
+        occurred_at__gt=latest().created_at
+    )
+
+
+def test_bbl_25_25_a_confirmed_address_is_used_and_said_to_be_one(member):
+    imported_record(
+        member,
+        "agreement",
+        "ua",
+        {
+            "document_type": "user_agreement",
+            "status": "archived",
+            "provider_ref": ENVELOPE,
+        },
+    )
+    imported_record(
+        member,
+        "ua_details_capture",
+        ENVELOPE,
+        {"signer_email_sha256": fingerprint("ada@example.test")},
+    )
+    # The confirmed contact alone replaces the proof, before any change of address.
+    assert signed_address(Application.objects.get(pk=member.app.pk)) == ""
+    move_address(member)  # confirmed here, later than the signature
+    app = Application.objects.get(pk=member.app.pk)
+    assert signed_address(app) == "" and link(member)
+    assert latest().recipient == "ada.new@example.test"
+    assert events("member_reset_requested").get().data["address"] == "confirmed"
+    # And so does the confirmed change alone: the address on file is still the one that signed.
+    Application.objects.filter(pk=member.app.pk).update(contact_verified_at=None)
+    app = Application.objects.get(pk=member.app.pk)
+    assert app.email == "ada@example.test" and signed_address(app) == ""
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"digest": fingerprint("somebody.else@example.test")},
+        {"digest": None},
+        {"envelope": "another-envelope"},
+        {"attached": False},
+        {"agreement": {"status": "sent"}},
+        {"agreement": {"document_type": "nda"}},
+        {"agreement": {"provider_ref": None}},
+    ],
+    ids=[
+        "another-signer",
+        "no-signer-recorded",
+        "another-envelope",
+        "a-capture-of-no-case",
+        "not-completed",
+        "only-the-nda",
+        "no-envelope-recorded",
+    ],
+)
+def test_bbl_25_25_without_the_whole_proof_there_is_no_link_and_one_item(
+    member, changes
+):
+    signed_in_the_first_generation(member, **changes)
+    ask()
+    run_worker()
+    assert signed_address(Application.objects.get(pk=member.app.pk)) == ""
+    assert not MemberReset.objects.exists() and not mail.outbox
+    assert events("member_reset_refused").get().data["reason"] == "no_private_address"
+    assert items().count() == 1
+
+
+def test_bbl_25_25_the_address_counts_as_typed_or_in_lower_case_and_never_in_the_company_domain(
+    member,
+):
+    signed_in_the_first_generation(member)
+    assert signed_address(on_file(member, "Ada@Example.test")) == "Ada@Example.test"
+    assert signed_address(on_file(member, "ada.example@example.test")) == ""
+    typed, company = "Ada.Other@Example.test", "ada.other@team.example.test"
+    for envelope, signer in (("second", typed), ("third", company)):
+        imported_record(
+            member,
+            "agreement",
+            f"ua-{envelope}",
+            {
+                "document_type": "user_agreement",
+                "status": "completed",
+                "provider_ref": envelope,
+            },
+        )
+        imported_record(
+            member,
+            "ua_details_capture",
+            envelope,
+            {"signer_email_sha256": fingerprint(signer)},
+        )
+    # The signing service kept this one as it was typed.
+    assert signed_address(on_file(member, typed)) == typed
+    app = on_file(member, company)
+    assert signed_address(app) == company
+    with transaction.atomic():
+        assert member_reset.reset_problem(app, member.request) == "no_private_address"
+
+
+def test_bbl_25_25_the_link_ends_when_the_address_on_file_is_no_longer_the_signers(
+    member,
+):
+    signed_in_the_first_generation(member)
+    path = link(member)
+    on_file(member, "ada.new@example.test")
+    assert page(path)[0] == 404 and choose(path).status_code == 404
+    run_worker()
+    assert not FakeMailHost.calls and latest().state == "sent"
+
+
+def test_bbl_25_25_the_application_can_write_neither_the_proof_nor_the_address(member):
+    """The proof rests on records that only the owner's import writes and that nobody can change, and on the address on
+    file, which no login of the application can change."""
+    row = dict(
+        v1_table="ua_details_capture",
+        v1_id=ENVELOPE,
+        kind="ua_details_capture",
+        application=member.app,
+        data={"signer_email_sha256": fingerprint("intruder@example.test")},
+        run_ref=uuid4(),
+    )
+    with pytest.raises(DatabaseError), transaction.atomic():
+        ImportedRecord.objects.create(**row)
+    signed_in_the_first_generation(member)
+    with pytest.raises(DatabaseError), transaction.atomic():
+        ImportedRecord.objects.filter(v1_id=ENVELOPE).update(data=row["data"])
+    with pytest.raises(DatabaseError), transaction.atomic():
+        Application.objects.filter(pk=member.app.pk).update(
+            email="intruder@example.test"
+        )
+    owner = member.env.committed.connect("owner", autocommit=True)
+    with pytest.raises(PsycopgError):
+        owner.execute(
+            "UPDATE firstgen_importedrecord SET data = %s WHERE v1_id = %s",
+            [json.dumps(row["data"]), ENVELOPE],
+        )

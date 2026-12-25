@@ -899,8 +899,8 @@ continue to apply. Code and synthetic results alone do not establish release of 
 
 Bead `dy7.11.3`. The owner chose a set-your-own link for the member reset on December 9 and approved building it on
 2026-12-24. One part departs from the choice of December 9: no history clearance is bound to the link (18.3; `011`,
-"Member password reset, December 24, 2026"). The release and every text a member sees are separate approvals. Built with synthetic tests only; nothing is
-released. Code: `provisioning/member_reset.py`.
+"Member password reset, December 24, 2026"). The release and every text a member sees are separate approvals. The page has been live since December 25,
+2026. The proof by signature in 18.1 (`bbl.25.25`) is built with synthetic tests and not released. Code: `provisioning/member_reset.py`.
 
 The web process holds the custody wrapping key and not the mail host key; the worker holds the mail host key and the mail
 password. The web process therefore asks, and the worker sends and sets, through the one ledger.
@@ -909,8 +909,8 @@ password. The web process therefore asks, and the worker sends and sets, through
 
 1. `/setup/new-password/` takes one field, the company mailbox address (ASCII only). Every company address gets the same
    answer, no sooner than one second after it was sent, so the time taken does not show who is a member.
-2. For an active member whose case passes the checks, `member_reset_send` mails a link to the verified private address.
-   Only the token's SHA-256 is stored. The link lasts as long as a setup link (24 hours). An older link stops working only
+2. For an active member whose case passes the checks, `member_reset_send` mails a link to the member's proven private address
+   (below). Only the token's SHA-256 is stored. The link lasts as long as a setup link (24 hours). An older link stops working only
    after the newer mail was accepted.
 3. `/setup/<token>/` shows the form. Opening it changes nothing. The choice is sealed for the worker (AES-256-GCM under a
    key derived from the custody wrapping key) and `member_reset_set` is queued.
@@ -919,6 +919,21 @@ password. The web process therefore asks, and the worker sends and sets, through
    minutes.
 
 A reset never changes the case stage, creates a `CredentialSetup`, an activation or a welcome, or sends a second mail.
+
+**Which address is proven (`bbl.25.25`).** The one the member confirmed. The first generation never asked some of its members to
+confirm one. For them the address on file counts when the import holds two records of their own case: a completed User
+Agreement, and the signing service's entry for the same envelope with the SHA-256 of the signer's address, and that digest is
+the address on file, as typed or in lower case. Whoever signed could read the mail at that address: the first generation mailed the
+signing link there, the signing service sent none itself, and nobody signed through an open template link (`034`, items 10 and
+13; read back on the signing server on December 25, 2026). A few agreements are older than the first generation. Their links
+were mailed by hand, and each of those mails was looked up the same day: it went to the signer.
+
+Only the owner-run import writes these records, nobody can change them, and no login of the application can change the address on
+file. An address confirmed in this system replaces the proof (`firstgen/mailboxes.py`, `signed_address`). A member who is attached
+later (`firstgen/adoption.py`) has no such records in their case, so this proof never covers them.
+
+The proof is good for this link only. It sets no confirmed contact, and no other mail may use it (`recovery_address`). The event
+`member_reset_requested` records which of the two it was: `confirmed` or `signed_agreement`.
 
 ### 18.2 States
 
@@ -938,7 +953,7 @@ The database holds one pending reset per request, one in `sent`, `chosen` or `se
 
 `reset_problem` is asked when the link is requested, before it is sent, when the page is used and before the host is
 called: not an active member, no active mailbox, stopped or revoked, paused or under a restore hold, identity hold, an
-address change or withdrawal in progress, no verified private address outside the company domain, open hard bounce,
+address change or withdrawal in progress, no proven private address outside the company domain (18.1), open hard bounce,
 mailbox not proven ours, or the authority switched off (`reset_member_password`). The onboarding guard's
 `member_password_reset` is exempt from the history receipt for active members only. The agreements' prerequisites are not
 asked: a reset gives back access the member already has.
@@ -979,8 +994,16 @@ clients are enough to keep this page closed while they continue, and they can sl
 says so at warning level, and members are helped by a person. A second request within 15 minutes of a sent link sends nothing. Passwords: 12 to 72
 printable ASCII characters without spaces, not containing the mailbox name, not a common or numeric password.
 
-Not covered: a member whose record has no verified private address, whose mailbox is not proven ours, or who is paused
-or on an identity hold cannot use the page. On the day it was built that was 35 of 116 members; they are helped by a person. Changing a leaver's password only
+Not covered: a member whose private address is neither confirmed nor proven by the signature, whose mailbox is not proven ours,
+or who is paused or on an identity hold cannot use the page; they are helped by a person. On the day the page was built that was
+35 of 116 members, most of them for want of a confirmed address. The signature closes that gap for every one of the 33 who were
+left on December 25, 2026 (a read-only check of that day). An earlier member without a case in this system cannot use the page. Attaching them
+(`firstgen/adoption.py`) does not open it by itself: such a case starts paused and without a confirmed address, and the proof by
+signature never covers it. Until it is open to them, an agent first makes sure of three things: the request is the member's own,
+they are still a member, and the mailbox is theirs and nobody has taken the access away. A signature shows none of that. If one of
+them is open, a person decides, and nothing is changed before. Then the agent looks up on the signing server which address signed the
+member's own User Agreement, sets a new password and hands it over with a link that opens once, for that one address, after a code by
+email. Never in a message. Without such a signature a person decides too. Changing a leaver's password only
 in the mail panel no longer removes access, because an active member can ask for a link. Removing access means closing or
 pausing the case, or suspending the mailbox. A pause placed in the moment between the last check and the mail host call
 does not stop that one change, so whoever sets a password in the mail panel to remove access must check a minute later

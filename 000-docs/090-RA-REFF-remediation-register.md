@@ -88,6 +88,8 @@ Allowed status values are Not started, Authorized, In progress, Blocked, Awaitin
 
 ## Operational recovery integration
 
+[Report 179](000-aars/179-AA-AACR-a-password-link-without-a-confirmed-address.md) records how a member who never confirmed a private address gets the link for a new mailbox password: at the address that signed their User Agreement (catalyst-v2-bbl.25.25). No applicant advances with it. It is not released.
+
 [Report 178](000-aars/178-AA-AACR-letters-that-arrive-after-an-erasure.md) records how a letter that arrives after an erasure is settled, so that a restore can finish (catalyst-v2-9kg.128). No applicant advances with it. It is not released.
 
 [Report 177](000-aars/177-AA-AACR-independent-proof-of-stored-agreements.md) records the proof from outside the application that every signed agreement is stored (catalyst-v2-dy7.9.20), the first piece of Milestone 2 after the recovery. No applicant advances with it. It is not released, and its programs are not set up on the server.

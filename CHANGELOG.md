@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Members who came over from the first system and never confirmed a private address can use the page for a lost mailbox password too. The link goes to the address that signed their User Agreement, and nowhere else. It is not released yet. ([179](000-docs/000-aars/179-AA-AACR-a-password-link-without-a-confirmed-address.md))
+
 - A letter that arrives after somebody's data was erased can be erased too, or kept, by a decision that a restore carries out again. Until now such a letter kept a restored system locked. It is not released yet. ([178](000-docs/000-aars/178-AA-AACR-letters-that-arrive-after-an-erasure.md))
 
 - A signed agreement counts as stored only when the signing service, our own records and a separate measurement of the sealed files agree. Nothing of it runs yet: its programs still have to be set up on the server. ([177](000-docs/000-aars/177-AA-AACR-independent-proof-of-stored-agreements.md))
