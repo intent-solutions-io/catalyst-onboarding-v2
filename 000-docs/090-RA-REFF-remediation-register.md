@@ -88,6 +88,8 @@ Allowed status values are Not started, Authorized, In progress, Blocked, Awaitin
 
 ## Operational recovery integration
 
+[Report 181](000-aars/181-AA-AACR-session-closeout-efficiency-and-milestone-2-handoff.md) closes the engineering session of December 23 to 25, 2026 (catalyst-v2-0es.1): the applicants, the position against the blueprint, the open decisions, an engineering retrospective and the next three initiatives. Documents only. No applicant advances with it.
+
 [Report 180](000-aars/180-AA-AACR-a-broken-model-connection-is-retried.md) records that during an assessment or the reading of a reply a refused or broken connection to the model provider is tried again for up to a day, like every other passing fault of the provider (catalyst-v2-9dx.8). The other uses of the model keep their shorter bounds (catalyst-v2-9dx.9). No applicant advances with it. It is not released.
 
 [Report 179](000-aars/179-AA-AACR-a-password-link-without-a-confirmed-address.md) records how a member who never confirmed a private address gets the link for a new mailbox password: at the address that signed their User Agreement (catalyst-v2-bbl.25.25). No applicant advances with it. It is not released.

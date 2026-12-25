@@ -148,6 +148,12 @@ Lead with **Catalyst operational health** (healthy, attention required or critic
    wait. Keep queue counts and historical attempts in supporting evidence. Separate merged, deployed, enabled and
    independently verified changes.
 
+**Added by the owner on December 25, 2026 (`catalyst-v2-0es.1`).** For every outstanding obligation name who is responsible,
+how long the person has waited and the next action. Search every mailbox and record from which we write to people before
+reporting that somebody had no answer. Keep apart what the system did by itself, what an engineering agent did and what
+the owner did. An acknowledgment, a draft or a closed task resolves nothing for an applicant. Help that was given and
+access that the person has confirmed are two different states.
+
 ## 5. Slices and what each unlocks
 
 This was the December 2 implementation plan, with slices K, L, M, N and O added by a28.5, bbl.12, a28.3, a28.9 and dy7.11.3. The Class column maps each slice's actions to the four classes of section 3 (by tier). Section 9 controls current interpretation of slice availability.

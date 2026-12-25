@@ -58,7 +58,7 @@ This is the single source for how work is authorized. `CLAUDE.md` and `AGENTS.md
    uncommitted changes; use a branch per task.
 3. Publication follows the task: commit and push only the change set the task authorizes; open
    pull requests as drafts unless told otherwise; subagents never publish. Authority to commit, push
-   or merge comes from the owner's instruction in the current session. The applicable owner or maintainer profile governs Git and Dolt actions within the authorized scope.
+   or merge comes from the owner's instruction in the current session or from a standing grant (section 2.5). The applicable owner or maintainer profile governs Git and Dolt actions within the authorized scope.
    Managed Beads defaults apply only where no active authority has been established.
 4. Never force-push, rewrite published history, or bypass the merge guard.
 5. No production action, provider write, applicant contact, DNS, proxy or secret change without
@@ -200,6 +200,42 @@ Before a permitted exception begins, attach its existing decision and Bead refer
 For each attempt capture UTC time, command/service and revision, effective principal, returned status, transaction or immutable business reference, resulting ledger action and independent provider receipt where applicable. Have the worker dispatch normal queued work. Record whether an effect was merely prepared, queued, dispatched, accepted, confirmed, refused or uncertain. Reconcile uncertain earlier effects before considering a fresh effect. Keep the decision-maker distinct from the person/process executing. A supplied approval reference and OS username identify a claim and mechanism; corroborate them with primary authorization and authenticated host/session records.
 
 End the exception as soon as its work completes, the time limit is reached or the owner revokes it. Stop on changed scope, identity conflict, unexpected effect, absent evidence or a new irreversible operation. A new grant requires a new primary instruction. Reconcile actual against expected work, document unresolved effects, close the restricted receipt with independent review, and preserve immutable history. Use the existing Bead and appropriate restricted evidence store. Ordinary policy-authorized runtime work needs no case-specific operator exception.
+
+### 2.5 Standing engineering preferences (owner, December 25, 2026)
+
+They say how sections 2 to 10 are applied and replace none of the protections there. [Report 181](000-aars/181-AA-AACR-session-closeout-efficiency-and-milestone-2-handoff.md) has the measurements behind them.
+
+**Sessions**
+
+- Start a substantial initiative in a fresh session wherever that is practical. One session has one bounded objective. Its completion criteria are written into its Bead before the first change.
+- Beads, project memory and the reports carry the work to the next session. What has been verified and written down is read, not investigated again.
+- Don't carry unrelated operational, architectural and administrative work through one session that keeps growing. Hand over at the natural end of a piece of work.
+
+**Independent review**
+
+- Effort follows risk and complexity. A routine change gets one qualified independent review. A sensitive change gets the specialists it needs.
+- A further round is about a named open finding. Unchanged work isn't reviewed broadly again.
+- Targeted regression tests and a realistic trial of the deployment steps run before the review, so that it doesn't have to find what a test can.
+- The mandatory independent acceptance and the repository, security and production requirements stay as they are.
+
+**Development and CI**
+
+- One feature branch at a time. The approved initiative is merged before the next one gets a branch.
+- Cheap targeted tests come first, in a reproducible environment that was checked before an expensive run starts. Redundant runs of the complete suite are avoided.
+- Required checks run while independent useful work goes on. Exact-revision review and the merge protections stay.
+- Every report records engineering time, review overhead and avoidable repeats. The number of tests, agents, commands or documents is no measure of engineering success.
+
+**Scope**
+
+- Keep the business objective in view: autonomous onboarding comes first. Fix what affects the current acceptance criteria. Record every other discovery in an existing Bead and schedule it there.
+- Take the smallest maintainable solution that meets the approved requirements. Avoid unnecessary infrastructure, frameworks, governance layers and administrative mechanisms.
+- Keep genuine owner decisions apart from routine engineering decisions that are already delegated.
+
+**Reporting** follows [039 section 4](039-AT-DECR-autonomous-operating-model-and-authority-matrix.md#operational-accountability-and-reporting).
+
+**From the measurements, an engineering practice and not an owner order:** finish all texts before the branch is published. Each later sentence needs a new complete run and a new approval of the exact version.
+
+**Standing authority.** A grant that the owner recorded as standing stays valid after a change of session, within its original scope and until its end. A grant for one action, one revision or one session ends with it. A standing grant doesn't widen section 2.4.
 
 ## 3. Beads discipline
 
