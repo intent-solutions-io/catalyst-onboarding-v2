@@ -99,7 +99,7 @@ OUTCOMES = {
     "partial": "partial",
     "not_addressed": "not_addressed",
 }
-QUOTE_STRIP_VERSION = 1
+QUOTE_STRIP_VERSION = 2  # 2: a line that begins with "On" above a complete attribution is kept (bbl.25.18)
 # 9kg.99: the actor recorded on everything the reply policy applies (links, the item resolution, the event).
 REPLY_POLICY_VERSION = "1"
 REPLY_POLICY_ACTOR = f"policy:reply_interpretation:v{REPLY_POLICY_VERSION}"
@@ -500,10 +500,12 @@ _ATTRIBUTION_START = re.compile(r"^\s*on\b.{1,200}$", re.I)
 def _attribution_at(lines: list, i: int) -> bool:
     if _ATTRIBUTION.match(lines[i]):
         return True
-    # A wrapped "On <date>, <name>\n wrote:" attribution.
+    # A wrapped "On <date>, <name>\n wrote:" attribution. A line that begins with "On" above a complete one is the
+    # person's own: "On second thought, I would like to withdraw." (bbl.25.18)
     return (
         i + 1 < len(lines)
         and _ATTRIBUTION_START.match(lines[i]) is not None
+        and _ATTRIBUTION.match(lines[i + 1]) is None
         and lines[i + 1].strip().lower().endswith("wrote:")
     )
 

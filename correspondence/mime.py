@@ -21,10 +21,12 @@ from urllib.parse import unquote
 from applications.links import CONFIRM_PATH, SETUP_PATH, WITHDRAW_PATH
 
 # 2: one alternative of a multipart/alternative is kept, the plain text unless it is empty (9kg.120)
-DERIVATION_VERSION = 2
+# 3: an HTML part keeps the line breaks its reader saw, so no two lines run together (bbl.25.18)
+DERIVATION_VERSION = 3
 # 2: P5 set-your-own-password links (5B.2); 3: withdrawal confirmation links (5B.3);
 # 4: a plaintext welcome password quoted back in a reply (9kg.119)
-# 5: a signing link or a signed-copy link quoted back in a reply (bbl.26)
+# 5: a signing link or a signed-copy link quoted back in a reply (bbl.26); a password whose label the mail breaks over
+#    two lines or that somebody writes in a sentence, and a word under a complete personal link stays (bbl.25.18)
 REDACTION_VERSION = 5
 MAX_DEPTH = 5
 MAX_PARTS = 50
@@ -35,26 +37,28 @@ SIGNING_REDACTED = "[signing link removed]"
 CREDENTIAL_REDACTED = "[credential removed]"
 FILED_COPY_HEADER = "X-Catalyst-Filed-Copy"
 # The confirmation path is CONFIRM_PATH and the P5 setup path SETUP_PATH, shared with config/redaction.py. A token may be wrapped across lines,
-# including quoted continuations ("\n> "), so line breaks inside the token are part of the match.
+# including quoted continuations ("\n> "), so line breaks inside the token are part of the match. A link of ours ends with
+# a slash: what stands on the line under a complete one is not part of it (bbl.25.18).
 _CONFIRM = re.compile(
     r"(?i)(?:"
     + "|".join(re.escape(p) for p in (CONFIRM_PATH, SETUP_PATH, WITHDRAW_PATH))
     + ")"
-    + r"(?:[^\s\"'<>)\]]|\r?\n[> \t]*(?=[A-Za-z0-9_\-:.=%/]+[ \t]*(?:\r?\n|$)))+"
+    + r"(?:[^\s\"'<>)\]]|(?<![A-Za-z0-9_-]{12}/)(?:(?<==) )?\r?\n[> \t]*(?=[A-Za-z0-9_\-:.=%/]+[ \t]*(?:\r?\n|$)))+"
 )
 # bbl.26: the two paths of the signing host that carry a signer's own token: the signing page and the signed document.
 # Both open that person's agreement without a session, for as long as the document exists. They are a kind of their own:
 # their removal alone does not change what the staff clearance accepts (`reply_review.UNREMARKABLE`), so the line under a
 # link has to stay as the person wrote it. A signer's token has 21 characters, so the pattern counts them. One line break
 # may stand among them, and then the token has to end right after the last one: anything looser would let a short path in
-# prose take the lines under it, a "Withdraw" included. What stands under a complete link is not touched. An HTML part
-# can lose its line breaks and glue the next word to the link, so the rest of a link is the known path of the document
-# and what follows a separator, never a bare word. Whatever is no token by this rule ends with its line.
+# prose take the lines under it, a "Withdraw" included. What stands under a complete link is not touched. A stored
+# HTML part can have lost its line breaks (before derivation version 3) and glue the next word to the link, so the rest of
+# a link is the known path of the document and what follows a separator, never a bare word. Whatever is no token by this
+# rule ends with its line.
 _SIGNER_TOKEN_CHARS = 21
 _SLASH = r"(?:/|%(?:25){0,9}2F)"  # still encoded when more than one mail gateway rewrote the link
 _TOKEN_CHAR = r"[A-Za-z0-9_-]"
 _LINK_CHAR = r"[^\s\"'<>)\]]"
-_TOKEN_BREAK = r"[ \t\xa0]*(?:\r*\n[ \t\xa0>|]*){1,2}"  # quoted, after a trailing space (format=flowed), one blank line
+_TOKEN_BREAK = r"=?[ \t\xa0]*(?:\r*\n[ \t\xa0>|]*){1,2}"  # quoted, after a trailing space or a soft break, one blank line
 _SIGNER_TOKEN = "|".join(
     [f"{_TOKEN_CHAR}{{{_SIGNER_TOKEN_CHARS}}}"]
     + [
@@ -72,21 +76,26 @@ _SIGNING = re.compile(
 _MSGID = re.compile(r"<[^<>\s]+>")
 # 9kg.119: a plaintext welcome password quoted back in a reply. Only the value is replaced; the label stays. The label
 # is `initial|temporary [mailbox|email] password`, or a bare `Password` followed by a colon. The value is the single
-# token after it: on the same line, glued to the label (a table cell leaves no separator), or after up to four line
-# breaks with quote markers (the HTML part of the welcome puts the value alone on the next line), optionally inside
+# token after it: on the same line, glued to the label (a table cell stored before derivation version 3), or after up to
+# four line breaks with quote markers (the HTML part of the welcome puts the value alone on the next line), optionally inside
 # markdown emphasis and behind one opening wrapper character (a quote, `<`, `(` or `[`). A no-break space counts as a
 # space. A value is credential-shaped: 8 to 72 characters without white space, containing a letter and a digit (a bare
 # label also needs a lower-case letter and an upper-case one, the classes `generate_password` guarantees), so prose
 # such as "my password is not working" or "Change this password the first time you sign in" is never touched. Every
 # repeat is bounded, so a long run of white space cannot make the match slow.
 _SP = r"[ \t\xa0]"  # a space, a tab or a no-break space
+# Between the words of a label: spaces, or one line break with quote markers (bbl.25.18).
+_WORDS = r"(?:[ \t\xa0]+|[ \t\xa0]{0,20}\r?\n[ \t\xa0>]{0,20})"
 _EMPH = r"[*_`]{0,4}"
 _BREAKS = (
     r"(?:[ \t\xa0>]{0,20}\r?\n){0,4}[ \t\xa0>]{0,20}"  # up to four quoted line breaks
 )
 _WRAP = r"[\"'<(\[]?"  # one opening wrapper before the value
 _TOKEN = r"[^\s*<>\"'`]"
-_GAP = f"{_EMPH}{_SP}{{0,3}}:?{_SP}{{0,3}}{_EMPH}{_BREAKS}{_EMPH}{_WRAP}"
+# A table can put the colon in front of the value (bbl.25.18).
+_GAP = (
+    f"{_EMPH}{_SP}{{0,3}}:?{_SP}{{0,3}}{_EMPH}{_BREAKS}(?::{_SP}{{0,3}})?{_EMPH}{_WRAP}"
+)
 _VALUE = f"{_TOKEN}{{8,72}}(?!{_TOKEN})"
 
 
@@ -96,10 +105,10 @@ def _has(chars: str) -> str:
 
 _CREDENTIAL_LABELLED = re.compile(
     r"(?P<label>\b(?i:(?:initial|temporary)"
-    + _SP
-    + r"+(?:(?:mailbox|e-?mail)"
-    + _SP
-    + r"+)?password)"
+    + _WORDS
+    + r"(?:(?:mailbox|e-?mail)"
+    + _WORDS
+    + r")?password)"
     + _GAP
     + ")"
     + _has("[0-9]")
@@ -108,20 +117,27 @@ _CREDENTIAL_LABELLED = re.compile(
 )
 _CREDENTIAL_BARE = re.compile(
     r"(?<![A-Za-z0-9])(?P<label>(?i:password)"
-    + _EMPH
-    + _SP
-    + r"{0,3}:"
-    + _SP
-    + r"{0,3}"
-    + _EMPH
-    + _BREAKS
-    + _EMPH
-    + _WRAP
+    + f"{_EMPH}{_BREAKS}:{_SP}{{0,3}}{_EMPH}{_BREAKS}{_EMPH}{_WRAP}"
     + ")"
     + _has("[0-9]")
     + _has("[a-z]")
     + _has("[A-Z]")
     + _VALUE
+)
+# bbl.25.18: in a sentence ("this is my temporary password.", "the password you sent was:") up to 60 characters may stand
+# between the word and the value, on its line or above it, and one line end in front of "is" or a sign. Only a value exactly
+# as `generate_password` makes it counts there: 12 to 72 letters and digits of all three classes, a word of its own. So "the
+# password is SHA256-hashed", a date, a ticket number and an address keep their words.
+_LETTER_OR_DIGIT = "[A-Za-z0-9]"
+_CREDENTIAL_SENTENCE = re.compile(
+    r"(?<![A-Za-z0-9])(?P<label>(?i:password)"
+    + rf"(?:{_SP}{{0,3}}\r?\n[ \t\xa0>]{{0,20}}(?=(?i:is)\b|[:=\-\u2013\u2014]))?[^\n]{{0,60}}?"
+    + rf"(?:(?<=[\s:=\"'<(\[*`\u2018\u201c\u201e\u00ab])|{_SP}{{0,3}}\r?\n(?:[ \t\xa0>]{{0,20}}\r?\n){{0,3}}[ \t\xa0>]{{0,20}}"
+    + rf"{_EMPH}[\"'<(\[\u2018\u201c\u201e\u00ab]?))"
+    + "".join(
+        f"(?={_LETTER_OR_DIGIT}{{0,72}}{kind})" for kind in ("[0-9]", "[a-z]", "[A-Z]")
+    )
+    + rf"{_LETTER_OR_DIGIT}{{12,72}}(?![A-Za-z0-9@/_-])"
 )
 
 
@@ -152,37 +168,82 @@ class Derived:
     complete_plain_body: bool = False
 
 
+_BLOCKS = frozenset(
+    "address article aside blockquote center dd details div dl dt fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6"
+    " header hr li main menu nav ol p pre section summary table title tr ul".split()
+)
+_MORE_THAN_ONE_BLANK_LINE = re.compile(r"\n[ \t\r\xa0]*(?:\n[ \t\r\xa0]*)+\n")
+_SOURCE_SPACE = " \t\r\n\f"  # white space of the source; a no-break space is something the reader sees
+
+
 class _Text(HTMLParser):
-    """HTML to text: tags dropped, link targets kept as text so redaction sees them; nothing is rendered."""
+    """HTML to text: tags dropped, link targets kept as text so redaction sees them; nothing is rendered. A `br` breaks
+    the line, a block starts and ends one, and a table cell ends with a space (bbl.25.18): "Yes" and "Withdraw" on two
+    lines stay two words, for the reader and for every search for a whole word. A line end of the source stays a line
+    end, except beside a break: `Yes<br>` with a line end behind it is one break, as its reader saw."""
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.out = []
         self.skip = 0
+        self.fresh = True  # nothing stands on the line yet
+        self.gap = ""  # white space of the source after the last word; it counts only if a word follows on the line
+
+    def _space(self, white):
+        """One space, or the line ends of the source, two at most and without their indentation."""
+        if white:
+            self.gap = "\n" * min((self.gap + white).count("\n"), 2) or " "
+
+    def _write(self, text):
+        if not self.fresh:
+            self.out.append(self.gap)
+        self.out.append(text)
+        self.gap, self.fresh = "", False
+
+    def _break(self):
+        # "=" at the end of a line would look like a soft break of the transport, which `redact_counts` takes out.
+        self.out.append(" \n" if self.out and self.out[-1].endswith("=") else "\n")
+        self.gap, self.fresh = "", True
 
     def handle_starttag(self, tag, attrs):
         if tag in ("script", "style"):
             self.skip += 1
+        if tag == "br" or (tag in _BLOCKS and not self.fresh):
+            self._break()
+        if tag in ("td", "th"):
+            self._space(" ")
         for name, value in attrs:
             if name in ("href", "src") and value:
-                self.out.append(f" <{value}> ")
+                self._write(f" <{value}> ")
 
     def handle_endtag(self, tag):
         if tag in ("script", "style") and self.skip:
             self.skip -= 1
-        if tag in ("p", "br", "div", "li", "tr"):
-            self.out.append("\n")
+        if (tag in _BLOCKS or tag == "br") and not self.fresh:
+            self._break()
+        if tag in ("td", "th"):
+            self._space(" ")
 
     def handle_data(self, data):
-        if not self.skip:
-            self.out.append(data)
+        if self.skip:
+            return
+        words = data.strip(_SOURCE_SPACE)
+        if not words:
+            self._space(data)
+            return
+        start = data.index(words[0])
+        self._space(data[:start])
+        self._write(words)
+        self._space(data[start + len(words) :])
 
 
 def html_to_text(html: str) -> str:
     parser = _Text()
     parser.feed(html)
     parser.close()
-    return "".join(parser.out)
+    # One blank line at most: a mail can hold many empty lines, and the rule that finds a quoted password reaches over
+    # four line ends.
+    return _MORE_THAN_ONE_BLANK_LINE.sub("\n\n", "".join(parser.out))
 
 
 def redact_counts(text: str, *, normalize: bool = True) -> tuple[str, dict]:
@@ -207,10 +268,13 @@ def redact_counts(text: str, *, normalize: bool = True) -> tuple[str, dict]:
     text, bare = _CREDENTIAL_BARE.subn(
         lambda match: match["label"] + CREDENTIAL_REDACTED, text
     )
+    text, sentence = _CREDENTIAL_SENTENCE.subn(
+        lambda match: match["label"] + CREDENTIAL_REDACTED, text
+    )
     counts = {
         "confirmation_link": links,
         "signing_link": signing,
-        "credential": labelled + bare,
+        "credential": labelled + bare + sentence,
     }
     return clean(text), {kind: n for kind, n in counts.items() if n}
 

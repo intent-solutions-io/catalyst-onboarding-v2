@@ -322,9 +322,11 @@ collector opens it read-only and never deletes or moves it.
 - Content: `size`, `original_sha256`, and `derived_text` with its provenance fields:
   - `derivation_version` and `redaction_version`. Derivation version 2 (9kg.120) keeps one alternative of a
     `multipart/alternative`: the `text/plain` part when its text has content (unless it is a stub beside a long HTML body),
-    otherwise the HTML part's text, so the applicant's sentences are stored once. Other text types in an
+    otherwise the HTML part's text, so the applicant's sentences are stored once. Derivation version 3 (bbl.25.18) keeps
+    the line breaks of an HTML part: a `br` breaks the line, a block starts and ends one, a line end of the source beside
+    such a break counts for nothing, a table cell ends with a space, and there is one blank line at most. Other text types in an
     alternative (a calendar, for example) are kept only when neither has content. Attachments and omitted parts are recorded as before. Messages
-    stored under version 1 are not re-derived by that change: their digests are pinned by recorded readings, so
+    stored under an earlier version are not re-derived by either change: their digests are pinned by recorded readings, so
     a re-read is an owner decision made from the dry run's `with_proof_pins` count. A row whose source can no
     longer be read keeps its derivation version (only its redaction version advances), and is counted as
     `source_unavailable`;
@@ -392,7 +394,8 @@ collector opens it read-only and never deletes or moves it.
    the same way, within the depth cap.
 5. **Redact.** Every confirmation-path URL is replaced by a fixed marker (D-24), including:
    - percent-encoded forms;
-   - forms broken across lines;
+   - forms broken across lines (what stands on the line under a link that ends with its final slash is not part of it,
+     bbl.25.18);
    - forms in quoted or forwarded material;
    - forms in link targets recovered from HTML.
 
@@ -402,14 +405,18 @@ collector opens it read-only and never deletes or moves it.
    label, is replaced by `[credential removed]`, and the count is recorded as `redactions["credential"]`.
    The label is `initial` or `temporary` (optionally `mailbox` or `email`) followed by `password`, or a bare
    `Password` followed by a colon. A no-break space counts as a space. The value is the single token after
-   it: on the same line, glued to the label (a table cell leaves no separator), or after up to four line
+   it: on the same line, glued to the label (a table cell of a text stored before derivation version 3), or after up to four line
    breaks with quote markers (the HTML part of the welcome puts the value alone on the next line), inside
    markdown emphasis or not and behind one opening quote, `<`, `(` or `[` or not. It must be credential-shaped: 8 to 72 characters without white
    space, with a letter and a digit (a bare label also needs both letter cases). Ordinary prose, such as
    "my password is not working", is left alone. Known limits: a value longer than 72 characters, one
    split by white space, a label more than four line breaks from its value, a value with an asterisk or
    quotation mark inside it, and a password quoted without any label are not found. **No universal secret
-   detection is promised.**
+   detection is promised.** With version 5 (bbl.25.18) the label may also be broken over two lines, and the colon may
+   stand in front of the value, as in a table of three columns. In a sentence ("this is my temporary password.", "the
+   password you sent was:") up to 60 characters may stand between the word and the value, on its line or the line above
+   it. Only a value made like ours counts there: 12 to 72 letters and digits with a small letter, a capital and a digit, a
+   word of its own. So another word of that shape right after "password", a user name for example, is hidden too.
 
    **Redaction version 5 (bbl.26): a signing link quoted back in a reply.** Our signing mails and the mail with the
    signed copy (`021` section 22) carry a link with the signer's own token. In every inbound mail, a path that starts
@@ -418,10 +425,10 @@ collector opens it read-only and never deletes or moves it.
    clearance of the mailbox away (`reply_review.UNREMARKABLE`), as every other kind does. So the line under the link
    has to stay exactly as the person wrote it. A signer's token has 21 characters, as every one that the installed
    signing service has issued, and the pattern counts them. One line break right behind the path or inside the token
-   belongs to the link, also after a trailing space, with one blank line, and behind the quote marks `>` and `|`, but
-   only when the token ends right after its 21st character. Anything looser would let a short path in prose take the
-   lines under it, a "Withdraw" included. What stands under a complete link is not touched, nor is a word that an HTML
-   part without line breaks glued to it. Known limits: the same path on another website or in prose
+   belongs to the link, also after a trailing space or the "=" of a soft break, with one blank line, and behind the
+   quote marks `>` and `|`, but only when the token ends right after its 21st character. Anything looser would let a short path in prose take the
+   lines under it, a "Withdraw" included. What stands under a complete link is not touched, nor is a word that a text
+   stored before derivation version 3 has glued to it. Known limits: the same path on another website or in prose
    ("review/sign/decline") is removed too, up to the end of the word or its 21st character. There, and after a link
    that was cut off, the first word of the next line goes with it when both together have exactly 21. A word that is
    glued to what a mail gateway appended goes with the link. A link that a mail gateway rewrote in another way than by
@@ -1180,7 +1187,8 @@ One independent `catalyst-independent-qa` review of PR #22 found 4 HIGH, 14 MEDI
 - Bounces read the delivery-status report's first per-recipient `Status` and `Final-Recipient`, stored in
   `auto_markers`.
 - The P3 interface is the `ReplyInterpreter` protocol in `correspondence/processing.py` (not a separate
-  `interpreter.py`). `strip_quotes` provides the quote-stripped view, version 1.
+  `interpreter.py`). `strip_quotes` provides the quote-stripped view, version 1. Version 2 (bbl.25.18) keeps a last line
+  of the answer that begins with "On" and stands directly above a complete "On ... wrote:".
 
 ### 10.9 2B.3 specialist reviews (2026-10-13)
 

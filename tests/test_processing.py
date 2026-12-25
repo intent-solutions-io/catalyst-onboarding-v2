@@ -626,10 +626,14 @@ def test_m9_the_migration_opens_one_item_for_each_earlier_attention_event(mailbo
         ("Line one\n> quoted\nLine two", "Line one\nLine two"),
         ("Answer\n-----Original Message-----\nold text", "Answer"),
         ("> only quoted", ""),
+        (  # bbl.25.18: the last line of the answer begins like an attribution, and the real one follows at once
+            "Hello,\nOn second thought, I would like to withdraw.\nOn 11/6/26 3:04 PM, Synthetic Team wrote:\n> q",
+            "Hello,\nOn second thought, I would like to withdraw.",
+        ),
     ],
 )
 def test_p2_44_quote_stripping_golden_cases(text, stripped):
-    assert processing.QUOTE_STRIP_VERSION == 1
+    assert processing.QUOTE_STRIP_VERSION == 2
     assert processing.strip_quotes(text) == stripped
 
 
