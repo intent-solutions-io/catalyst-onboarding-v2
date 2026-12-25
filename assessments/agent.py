@@ -12,8 +12,9 @@ enabled.
 
 One attempt = at most 2 model requests (the call and one repair, `retries=1`): an output that fails
 `schema.problems` raises `ModelRetry` once, then `UnexpectedModelBehavior` ends the attempt as invalid output.
-SDK and transport retries do not exist here (the live client is built with zero retries); the ledger's attempt bound
-is the only other retry layer. Production has no local input/output/cumulative token cap; provider request-rate
+SDK and transport retries do not exist here (the live client is built with zero retries); the ledger is the only other
+retry layer: its attempt bound, which `workflow.provider_retry` extends for a failure that waiting can fix (t1x.4, for
+the assessment and the reading of a reply). Production has no local input/output/cumulative token cap; provider request-rate
 pacing and Retry-After apply to each actual request, including repairs.
 
 oc4.9, the live-call protections (018 section 21), all in the one checked-run path the assessment, the reply

@@ -526,7 +526,7 @@ GATE-S1 and GATE-P2.
 | TEST-P3-24 | delimiter and role-marker injection is neutralized; the rendered request keeps its fencing | 3B.2 |
 | TEST-P3-25 | malformed output: one repair, never a third request in the attempt; nothing partial stored. Since 2026-12 (`9kg.104`) a rejected attempt is followed by one further attempt (the action's attempt bound, `CATALYST_ASSESSMENT_ATTEMPTS`) before the run ends for staff; every request stays counted | 3B.2 |
 | TEST-P3-26 | budgets per run and per application, including a race for the last unit on separate connections | 3B.2 |
-| TEST-P3-27 | provider timeout and server error: at most the stated attempts, then `failed` | 3B.2 |
+| TEST-P3-27 | provider timeout and server error: at most the stated attempts, then `failed`. Since 2026-12 (`t1x.4`) tried again for up to 24 hours first, see section 14 | 3B.2 |
 | TEST-P3-28 | input changed between freeze and call: `refused: input_changed`, no call | 3B.2 |
 | TEST-P3-29 | minimization: canary values (name, email, identifiers, notes, headers) never appear in the request | 3B.2 |
 | TEST-P3-30 | the live-model guard refuses every environment; no key is read; real requests are disabled in tests | 3B.2 |
@@ -751,6 +751,16 @@ boundary. Their findings were applied before merge; the dispositions are below.
     release one assessment rejected on its first attempt succeeded on its second, at temperature 0. `activate_reply_interpretation --again` (owner-run, with an approval reference) queues one new
     reading for a reply whose newest reading ended that way before this change. A reply too long to send, a
     spent budget and a model that may not be used are not asked for again.
+  - **Amended 2026-12 (`t1x.4`, `9dx.8`), failed provider calls:** for the assessment and the reading of a reply, a
+    failure that waiting can fix no longer ends after two attempts. A time-out, a throttle (429) and a fault of the
+    provider (5xx) since December 2, and with `9dx.8` a connection that is refused or breaks off, are tried again
+    on the widening schedule of `workflow/provider_retry.py`: after 5, 15 and 45 minutes, 2 hours, then every 6
+    hours, for up to 24 hours from the first such failure of that run or reply. Only then does the staff item
+    open. The action's `max_attempts` rises with each such retry. Any other failure of the call (a refused key, a
+    wrong model name, an answer that can't be read) keeps two attempts. The drafting and checking of a question
+    (three tries, an hour apart) and an agent's answer (two tries) keep their own bounds (`9dx.9`). For these
+    failures this replaces the two attempts of section 6 and TEST-P3-27, and "interpretation is not retried" in
+    section 16.
 - **Live models.** They are refused in three layers:
   1. `ALLOW_MODEL_REQUESTS = False` is set when `assessments/agent.py` is imported, which is the only path to a
      model. **Deviation from 5.5:** it is not set in `ready()`, because importing PydanticAI costs about 2 s in
@@ -966,7 +976,7 @@ boundary):
   concurrency cap (section 6). It is bounded by its own per-message attempts (2), the per-application daily cap
   and the shared daily budget.
 - **Interpretation is not retried** after a provider error: the reply goes to staff without a proposal (the
-  attempt is still counted).
+  attempt is still counted). Replaced in 2026-12 (`t1x.4`), see the amendments in section 14.
 - **Quotes containing redaction placeholders** cannot be located in the stored reply, so such quotes are refused.
 - **Answer text.** Confirmed answers send the reply's own text (quoted material and our words removed), not
   staff-selected spans: staff confirmation records no spans.
