@@ -1212,8 +1212,8 @@ may have no working mailbox, and mail does not authenticate); giving the web pro
 between web and worker stays).
 
 **Consequence.** Changing a leaver's password only in the mail panel no longer removes access; removing access means
-closing or pausing the case, or suspending the mailbox. 35 of 116 members could not use the page on the day it was built, and 33 of
-122 on the day of the release, because they never confirmed a private address (`catalyst-v2-bbl.25.25`).
+closing or pausing the case, or suspending the mailbox. 35 of 116 members could not use the page on the day it was built, most of
+them because they never confirmed a private address, and 33 of 122 on the day of the release (`catalyst-v2-bbl.25.25`).
 
 **Addendum, December 25, 2026: the members who were never asked to confirm an address (`catalyst-v2-bbl.25.25`).** The owner
 approved self-service password recovery for them too (section 4.6, decision 2026-12-25-standing-operations). The integration lead
