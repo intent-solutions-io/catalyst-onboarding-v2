@@ -1,8 +1,8 @@
 # Production configuration
 
-The base stack runs the existing wave-one configuration. The optional
-`parity.compose.yaml` overlay admits the replacement workflow through a mounted,
-digest-bound JSON file. It does not approve models, templates, custody or case migration.
+Production runs the base stack with the `parity.compose.yaml` overlay, which admits
+the workflow through a mounted, digest-bound JSON file. The base stack alone is the
+earlier wave-one configuration and does not serve applicants. The overlay does not approve models, templates, custody or case migration.
 Those records and the provider canaries remain prerequisites to activation.
 
 The operator supplies an absolute `CATALYST_PARITY_CONFIG` path and its SHA-256 as
@@ -265,7 +265,7 @@ monitoring and content-free alert output are exercised using the recording stub.
 
 This is local rehearsal evidence. No notification is delivered, no production timer is
 installed, and no off-host recovery is demonstrated. Those checks remain open in
-`catalyst-v2-9kg.28` and `catalyst-v2-9kg.78.4`; production restore and deploy drills also
+`catalyst-v2-9kg.78.4`; production restore and deploy drills also
 remain unfinished. A passing local drill must not close these live acceptance gates.
 
 ### Application monitoring on the serving host

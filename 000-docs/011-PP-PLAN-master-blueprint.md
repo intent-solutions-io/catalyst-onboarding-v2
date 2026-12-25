@@ -4,7 +4,7 @@
 |---|---|
 | Document | `011-PP-PLAN-master-blueprint` (the only master blueprint for this repository) |
 | Version | 1.7.2 (the decision record on the member password reset, December 24, 2026; 1.7.1: the decision record on credential delivery by one-time link, December 11, 2026, amends D-54's welcome row in section 4.3; 1.7.0: section 5 refreshed for the acting CTO delegation of 2026-12-10 and the four authority classes of `039`; 1.6.0 D-55 recorded: the owner-approved decline-notice wording and the default-off still-in-review note, 2026-11-07; 1.5.0 D-54 mirrored from the owner decision notes in `bgl.1`, status reconciled 2026-10-31; 1.4.0 recorded D-51, the council record `030` adopting the `029` section 14 decisions provisionally, 2026-10-23; 1.3.0 recorded D-50, the gate boundaries for one internal production launch and the PL-A task table, 2026-10-23; 1.2.0 corrected the status and added the selection-quality contract, section 11, 2026-10-14; 1.1.0 recorded the ADR decisions of 2026-10-10) |
-| Status | **APPROVED IN SCOPE** (section 10 and dated decisions in section 4). P1-P5 and staging have their recorded synthetic sign-offs. D-53 authorized bounded wave-one production on 2026-10-29; D-54 mirrors the owner's nine parity decisions recorded in Beads on 2026-10-31, effective at activation under the swap plan and provider canaries. The full replacement workflow is not verified live. Current evidence is in `006`; open policies retain their recorded limits. |
+| Status | **APPROVED IN SCOPE** (section 10 and dated decisions in section 4). P1-P5 and staging have their recorded synthetic sign-offs. D-53 authorized bounded wave-one production on 2026-10-29; D-54 mirrors the owner's nine parity decisions recorded in Beads on 2026-10-31, effective at activation under the swap plan and provider canaries. The replacement workflow has run in production since November 2026, and the first-generation service was retired on 2026-11-11. Current evidence is in `006`; open policies retain their recorded limits. |
 | Owner | Jeremy Longshore (product owner and approver) |
 | Reviewers | `catalyst-django-architect` (build design), `catalyst-independent-qa` (independent review); results in section 9 |
 | Date | 2026-10-09 (section 5 revised 2026-12-10; decision record added 2026-12-13) |
@@ -12,8 +12,8 @@
 | Conventions | Intent Blueprint Docs 3.0.0 (stable IDs, evidence status, lifecycle links); doc-filing v4.5 |
 | Supersedes | nothing; the earlier planning drafts named in section 2 were not available |
 
-> **Status reconciled 2026-11-01:** the combined parity implementation is deployed on the US host; live provider
-> activation and the full first-generation cutover remain unverified. Read `006` for the
+> **Status reconciled 2026-12-25:** this system is production, and the first-generation service was retired on
+> 2026-11-11. A restore from a real backup and automatic handling of replies (level 2) are not proven. Read `006` for the
 > dated evidence snapshot and Beads for current task state. Earlier synthetic-only statements describe their
 > original scopes; later owner decisions apply only as recorded. D-54 mirrors existing owner answers, not new
 > agent-created approvals.
@@ -685,7 +685,7 @@ The table records the original phase restrictions. Apply the dated amendments in
 | Create or change staff accounts and groups | owner (POL-13) | PROPOSED |
 | Pause or resume automation for one application | staff in a group the owner names (POL-13) | PROPOSED |
 | MiniMax assessment output | advisory only; never an authorization | OWNER-DECIDED (D-04) |
-| Coding agents and hooks | no authority over the live workflow | OWNER-DECIDED (D-10) |
+| Coding agents and hooks | no authority over the live workflow. Amended on December 23, 2026: an agent with a staff account of its own may enter a decision that the owner has approved by typed approval (§4.6, typed approval) | OWNER-DECIDED (D-10; 2026-12-23) |
 
 ## 6. Open policy register
 
@@ -1136,10 +1136,8 @@ obligation are rechecked at dispatch, nothing is blindly replayed, and a wait en
 approve the link welcome wording, a release, a canary, a change of
 `CATALYST_PROVISIONING_CREDENTIAL_MODE` or any production action; each is a separate act (`038` section 9 lists the gates).
 The owner approved the content of the link welcome wording on 2026-12-17 (bead `bbl.14`; the
-wording is kept outside this repository); the exact version is still to be published as a draft and approved with
-`approve_template_version`. Status: the engineering slices `bbl.14.1` to `bbl.14.6` are merged with synthetic tests
-only; nothing is deployed. A read-only receipt of 2026-12-18 shows production on `one_time_password` (`039` §11); it
-stays so until the owner-approved flip (report 147).
+wording is kept outside this repository) and the exact version (73) on 2026-12-19. Status: live since December 19, 2026.
+Production runs `one_time_link` for every new round (`039` §11), and Bob may run `provisioning_link_reissue` (report 150).
 
 ## Member password reset, December 24, 2026
 
@@ -1196,9 +1194,9 @@ and again if the mode has lapsed, so the reversion to the seven-source policy is
 
 **Decision `owner-2026-12-23-v2-records-until-march-31`.** On December 23, 2026 the owner decided to move the end date once, to
 March 31, 2027, for V2-native applicants. Imported cases keep the full check, and nothing extends the mode further. The code
-accepts the date since `catalyst-v2-bbl.25.14`. The decision takes effect once that code is released and the server's profile
-names the new date, in that order ([guarded rollout](../deploy/production/guarded-rollout.md), History mode). Until then the
-mode ends on January 15, 2027.
+accepts the date since `catalyst-v2-bbl.25.14`. The decision has been in force since 2026-12-24T03:39Z, after the release of
+`52ef73f` and the change of the server's profile ([guarded rollout](../deploy/production/guarded-rollout.md), History mode).
+The mode ends on March 31, 2027.
 
 **Supplement `owner-2026-12-18-catalyst-remove-72h-history-wait` (same day).** The 72-hour onboarding-history evidence
 wait is no longer the gate to exception handling. An eligible V2-native applicant proceeds as soon as the deterministic

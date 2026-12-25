@@ -28,14 +28,15 @@ Every case is one application record in PostgreSQL that moves through these stag
    or over budget goes to staff. Declines are always a human decision.
 3. **Follow-up questions** (`correspondence/`): the assessment can ask the applicant questions by email. An inbox
    collector reads replies over IMAP, threads them to the mail we sent, trusts a reply threaded to our message from
-   the applicant's verified address, and has the model read the answers. When every question is satisfied the case
-   is re-assessed with no staff click; partial or flagged answers wait for staff. Reminders, lapse and reopen,
-   bounces and autoresponders are handled.
+   the applicant's verified address, and has the model read the answers. Production runs reply level 1: the reading
+   is advice, and a person confirms each outcome. At level 2 a case whose questions are all satisfied would be
+   assessed again with no staff click. Reminders, lapse and reopen, bounces and autoresponders are handled.
 4. **Agreements** (`agreements/`): NDA, then User Agreement, through Documenso. One envelope per document, completion
    confirmed by a fresh provider read, automatic countersign, signing reminders, and Catalyst's own encrypted copy
    of each signed document with audited retrieval.
-5. **Mailbox** (`provisioning/`): creates the company mailbox at MXroute, sets a one-time password, checks the
-   login and sends the welcome. If the mail host is unreachable, setup waits and retries instead of failing.
+5. **Mailbox** (`provisioning/`): creates the company mailbox at MXroute, sets a generated password, checks the
+   login and sends a welcome with a one-time link that shows the password once. The case becomes active when the
+   member opens it. If the mail host is unreachable, setup waits and retries instead of failing.
    Withdrawal and closure revoke access.
 
 ## Around the journey
@@ -52,9 +53,9 @@ Every case is one application record in PostgreSQL that moves through these stag
 
 Automation is gated by configuration, not code edits: each automatic step (assessment, routine advance, reply
 interpretation, countersign, mailbox release) has an activation level and a start-up guard (`config/guards.py`,
-`config/parity.py`). Owner-run management commands handle catch-up and recovery, dry run by default
-(for example `activate_assessment`, `correspondence_retrust`, `activate_reply_interpretation --again`,
-`provisioning_setup_resume`, `catalyst_mail_cursor_start`).
+`config/parity.py`). Owner-run management commands handle catch-up and recovery. `correspondence_retrust` and
+`provisioning_setup_resume` do nothing without `--apply`. `activate_assessment` acts at once unless you pass
+`--dry-run`. `activate_reply_interpretation` and `catalyst_mail_cursor_start` have no dry run and act at once.
 
 ## Stack
 

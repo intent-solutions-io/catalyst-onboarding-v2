@@ -22,9 +22,10 @@ the protected `release` environment. The protections land before any deploy cred
 `030` Q7).
 
 **The merge guard is not server-side enforcement.** `safe-merge` runs on the owner's machine. It refuses a merge
-unless every registered check passed on the exact head, but it binds only someone who uses it. Today anyone with
-write access can push to `main` or merge without checks (`009` section 5.5, readback of 2026-10-18; `9kg.35` readback
-of 2026-10-23). Only a GitHub ruleset and a protected environment are enforced by GitHub itself.
+unless every registered check passed on the exact head, but it binds only someone who uses it. Until October 29, 2026
+anyone with write access could push to `main` or merge without checks. Since then the ruleset `main-protections` refuses
+both for everyone, and since November 1 the image scan is the third required check (section 1.8). Only a GitHub ruleset
+and a protected environment are enforced by GitHub itself.
 
 ### 1.2 The intended controls
 
@@ -664,8 +665,10 @@ receipt of that kind whose effect journal is the live one, so a synthetic drill'
 the person who keeps the independent key. The off-host journal copy, which the procedure requires, is still missing. Until
 it exists and the first real restore has passed, each release needs its own exception.
 
-**Exceptions used.** The deployment `20261223T230800Z-c32bea1-r1` on December 23, 2026 used one, on the owner's typed approval of
-22:54 UTC that day (`catalyst-v2-bbl.24`). It was bound to that deployment, its commit and its image, and it is used up.
+**Exceptions used.** Every release since December 19, 2026 used one of its own (reports 149 to 152 and 155). The last two are
+`20261223T230800Z-c32bea1-r1`, on the owner's typed approval of December 23 at 22:54 UTC, and `20261224T032000Z-52ef73f-r1`, on
+his typed approval of December 24 at 03:14 UTC (`catalyst-v2-bbl.24`). Each was bound to its deployment, its commit and its image.
+All are used up, and the next release needs a new one or a receipt of a real restore.
 
 ## 5. Production image identity for release approval
 

@@ -281,6 +281,9 @@ when this version was written; the beads are the state.
 > readback is recorded only in this table. It is not live state and is not evidence of
 > any later release. **Refresh this section at each release** by repeating the named-setting receipt (never a
 > dump of settings by prefix) and replacing the values with their date and release.
+>
+> **Not read again since.** Production has moved on with `e53b4e3`, `a46a45b`, `c32bea1` and, since 2026-12-24T03:30Z, `52ef73f`.
+> The row of the history mode holds the value of December 24. Every other row is the reading of December 19.
 
 | Setting | Value | Reading |
 |---|---|---|
@@ -340,7 +343,7 @@ A promotion is READY only when all six criteria below are met, in a record on th
 | 2 | Agreement with human outcomes | At least 95 percent of the sample matches what an eligible human independently decided or did, from the staff's actual outcome or a blind review of a sample. Every disagreement is classified by reason code. |
 | 3 | No unsafe disagreement | Of the disagreements, none is one where the policy would have acted and the human held, declined, escalated or sent it elsewhere. |
 | 4 | Zero safety-gate violations | In the whole window, no event in which the shadow reading would have acted past a gate: the duplicate-onboarding guard, an automation pause, an identity or mail hold, a daily cap, a reserved Tier 3 action, sender trust, or a missing model-use approval. No applicant identifier, address or message text in the evidence or the logs. |
-| 5 | Dry-run receipt | The dry-run output of the activation command for that level (for example `activate_reply_interpretation`), or where none exists a dry-run of the policy against the current queue, showing counts and codes only, taken on the release that will run the level. |
+| 5 | Dry-run receipt | The dry-run output of the activation command for that level where it has one (for example `activate_assessment --dry-run`), otherwise a dry-run of the policy against the current queue, showing counts and codes only, taken on the release that will run the level. `activate_reply_interpretation` has no dry run and queues readings at once. |
 | 6 | Rollback by setting | The previous value is recorded, and returning to it was shown in a synthetic run to stop new acts within one worker cycle and leave queued work held, not completed. Matrix actions are also deniable through `CATALYST_AGENT_DISABLED_ACTIONS` where the release provides it. |
 
 **The decision record on the bead** names the level and release, the window and sample size, the agreement rate, the
