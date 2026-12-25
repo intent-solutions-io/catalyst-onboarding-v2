@@ -18,10 +18,23 @@ What `onboarding_sources.qualify` requires of the identity capture, and so what 
 - `aliases`, `conflicts` and `revocations`: every address this subject also holds, every other claim to this address and
   every address that has been superseded. `qualify` accepts none, so any one of them holds the obligation for review.
 
-Inputs (the two custodian documents are required; with either absent, stale or malformed the producer refuses and
-writes no pin). Both live in `config["inputs"]`, owned by the supplier (`config["inputs_uid"]`), a third identity beside
-the producer and the publisher: the supplier can mislead this deriver but cannot write a pin, and the producer cannot
-write its own inputs (`config["publisher_uid"]` is checked for distinctness only). An address is always its digest, `address_digest(address)`, which is
+Inputs (two documents are required; with either absent, untrusted or malformed, or a stale provider proof, the producer
+refuses and writes no pin):
+
+- `provider_proof.json` lives in `config["inputs"]`, owned by the supplier (`config["inputs_uid"]`,
+  `workflow.onboarding_mailhost_supplier`), a third identity beside the producer and the publisher: the supplier can
+  mislead this deriver but cannot write a pin, and the producer cannot write its own inputs (`config["publisher_uid"]`
+  is checked for distinctness only).
+- The first-generation address list (dy7.9.21) is made once from the archive of the retired system
+  (`workflow.onboarding_firstgen_list`), because that content can no longer change. It is the file `config["firstgen_file"]`,
+  owned by root with no group-write or other access in a directory that is too, outside `inputs`. The network-facing
+  supplier cannot read it, because its unit's view does not hold that directory (it runs in the producer's group, so the
+  file's mode alone would let it). Its bytes must have the SHA-256 `config["firstgen_sha256"]`, checked before
+  anything is parsed, so nobody can swap or edit it unnoticed. It has no age limit. The hash says nothing about
+  completeness: the tool refuses a case count other than the one it is given, and this producer refuses a list without
+  records.
+
+An address is always its digest, `address_digest(address)`, which is
 `receipts.digest(applications.identity.email_key(address))` (the SHA-256 of the JSON string of the identity key), never
 the address. So that a custodian proves it digests addresses the way this producer compares them (NFKC, case folding,
 IDNA, as `email_key` does), each document carries a `canary`: the digest of one fixed synthetic address,
@@ -31,12 +44,17 @@ IDNA, as `email_key` does), each document carries a `canary`: the digest of one 
     CANARY_DIGEST  = 056bbdd6740c022808d31f7cc23010b530eb220f39beded5e000ffa48096cac7
 
 which the producer recomputes. A document whose canary differs was digested another way, and is refused (`input_malformed`).
-The canary proves the supplier's tool digests addresses as this producer does; it does not prove each record.
+The canary proves the writer's tool digests addresses as this producer does; it does not prove each record.
 
-`firstgen_addresses.json` (the archive custodian's complete listing, at most `FIRSTGEN_MAX_AGE` seconds old):
+The first-generation list (`observed_at` is when it was made, never in the future):
     {"version": 1, "kind": "firstgen_addresses", "retirement_receipt": <64 hex, the same value as the flask_history
-     source's>, "canary": <CANARY_DIGEST>, "observed_at": <unix seconds>, "complete": true, "count": <n>,
-     "records": [{"subject": <64 hex, opaque and stable per person>, "original": <64 hex>, "confirmed": <64 hex or "">}]}
+     source's>, "canary": <CANARY_DIGEST>, "observed_at": <unix seconds>, "complete": true, "count": <n, at least 1>,
+     "records": [{"subject": <64 hex, opaque, stable per archive case or revision>, "original": <64 hex>,
+                  "confirmed": <64 hex or "">}]}
+It holds every intake and revision address the archive keeps in readable form for a case. A record attached to no case
+has none and is not listed: the archive keeps only a hash of such a signer's address, made in a form this producer cannot
+reproduce with certainty, so it is not used. Everybody who came over from the first system is listed with their own
+address, so this source holds them (`firstgen_prior_claim`), and nothing in this producer clears that.
 
 `provider_proof.json` (the provider custodian's complete listing of the company mailboxes and forwarders as of
 `observed_at`, at most `PROVIDER_MAX_AGE` seconds old; a pin never outlives it):
@@ -53,13 +71,16 @@ Another case's address change to this case's address is a competing claim in eve
 opens an `identity_conflict` staff item (`correspondence.address_change.conflict`) whose decision is whether the other
 address belongs to the applicant, an identity dispute reserved for a person. It therefore holds until a person's
 decision on that dispute is readable by this producer. That is a tracked follow-up: the producer does not read staff
-items, so nothing here clears a `conflict` row. (`RULES` 3.)
+items, so nothing here clears a `conflict` row. (`RULES` 3.) The first-generation list is the pinned one, without an
+age limit. (`RULES` 4.)
 
-Configuration may only tighten the freshness bounds: `firstgen_max_age_seconds` and `provider_max_age_seconds` must be
-integers above zero and no larger than the defaults.
+Configuration may only tighten the provider proof's freshness bound: `provider_max_age_seconds` must be an integer above
+zero and no larger than the default.
 """
 
+import hashlib
 import logging
+import os
 import uuid
 
 from django.core.exceptions import (
@@ -75,6 +96,7 @@ from correspondence.models import AddressChange
 from . import onboarding_receipts as receipts
 from . import onboarding_sources as sources
 from .onboarding_capture import (
+    INPUT_LIMIT,
     Derived,
     Refusal,
     read_input,
@@ -84,14 +106,13 @@ from .onboarding_digests import (  # noqa: F401  (CANARY_ADDRESS is part of the 
     CANARY_ADDRESS,
     CANARY_DIGEST,
     address_digest,
+    claim_digest,
 )
 
 logger = logging.getLogger(__name__)
 
 DATASET = "identity-projection-1"
-FIRSTGEN_FILE = "firstgen_addresses.json"
 PROVIDER_FILE = "provider_proof.json"
-FIRSTGEN_MAX_AGE = 86400
 PROVIDER_MAX_AGE = 180
 # The one list of what the projection reads. Workflow migration 0012's COLUMNS is the grant, and a test holds the two equal.
 READS = {
@@ -105,7 +126,7 @@ READS = {
     "correspondence_addresschange": ("application_id", "new_address", "state"),
 }
 # Bumped whenever a rule below changes what a capture says, so a pin from before the change is never accepted after it.
-RULES = 3
+RULES = 4
 QUERY_SHA256 = receipts.digest({"dataset": DATASET, "reads": READS, "rules": RULES})
 PENDING, CONFIRMED, UNPROVEN = (
     "pending_first_challenge",
@@ -132,13 +153,7 @@ REVOCATION_KINDS = {"v2_superseded_address", "firstgen_superseded"}
 # defined once in `workflow.onboarding_digests`, shared with the supplier (dy7.9.13) so the two sides cannot drift.
 
 
-def _address(value):
-    """The digest of one address's identity key; an address that has no key is digested as typed, never dropped, so a
-    malformed claim still appears as a claim."""
-    try:
-        return address_digest(value)
-    except ValueError, AttributeError:
-        return receipts.digest(["unkeyed", str(value)])
+_address = claim_digest  # an address without an identity key is digested as typed, never dropped
 
 
 def _hex_list(value, *, unique=True):
@@ -149,11 +164,27 @@ def _hex_list(value, *, unique=True):
     return value
 
 
+def _firstgen_bytes(config):
+    """The pinned list's exact bytes. It is root's file, not the supplier's, and the hash is checked before anything is
+    parsed, so a swapped or edited list is never read as one."""
+    parent, name = os.path.split(config["firstgen_file"])
+    try:
+        raw = sources.read_protected(parent, name, INPUT_LIMIT, receipts.RUNTIME_OWNER)
+    except FileNotFoundError:
+        raise Refusal("input_missing") from None
+    except OSError, ValueError:
+        raise Refusal("input_untrusted") from None
+    if hashlib.sha256(raw).hexdigest() != config["firstgen_sha256"]:
+        raise Refusal("input_untrusted")
+    return raw
+
+
 def _firstgen(config, now):
     # The archive's own identity is configuration, not an input: a missing or malformed value is a configuration fault.
     sources.require(sources.hex_digest(config.get("retirement_receipt")))
-    doc = read_input(config, FIRSTGEN_FILE)
+    raw = _firstgen_bytes(config)
     try:
+        doc = sources._json(raw)
         sources.require(
             isinstance(doc, dict)
             and set(doc)
@@ -174,6 +205,7 @@ def _firstgen(config, now):
             and sources.hex_digest(doc["retirement_receipt"])
             and doc["retirement_receipt"] == config["retirement_receipt"]
             and isinstance(doc["records"], list)
+            and doc["records"]  # an empty archive list would read every address as new
             and type(doc["count"]) is int
             and doc["count"] == len(doc["records"])
         )
@@ -191,13 +223,11 @@ def _firstgen(config, now):
             subjects.add(row["subject"])
             for address in {row["original"], row["confirmed"]} - {""}:
                 by_address.setdefault(address, []).append(row)
-    except ValueError:
+    except ValueError, RecursionError:
         raise Refusal("input_malformed") from None
-    require_fresh(
-        doc["observed_at"],
-        now,
-        _limit(config, "firstgen_max_age_seconds", FIRSTGEN_MAX_AGE),
-    )
+    # No age limit: the content is pinned and can no longer change. A time in the future is still not one.
+    if type(doc["observed_at"]) is not int or not 0 < doc["observed_at"] <= now:
+        raise Refusal("input_malformed")
     return by_address
 
 
@@ -259,12 +289,14 @@ class IdentityDeriver:
     query_sha256 = QUERY_SHA256
 
     def check_config(self, config):
-        """The bounds are checked with the rest of the configuration, before anything is read."""
-        _limit(config, "firstgen_max_age_seconds", FIRSTGEN_MAX_AGE)
+        """The bound and the pinned list's place are checked with the rest of the configuration, before anything is read."""
+        path = config.get("firstgen_file")
+        sources.require(isinstance(path, str) and os.path.isabs(path))
+        sources.require(sources.hex_digest(config.get("firstgen_sha256")))
         _limit(config, "provider_max_age_seconds", PROVIDER_MAX_AGE)
 
     def prepare(self, config, now):
-        """Both custodian documents, checked once. Either one failing refuses every request of the pass."""
+        """Both input documents, checked once. Either one failing refuses every request of the pass."""
         mailboxes, forwarders, provider_until = _provider(config, now)
         return {
             "firstgen": _firstgen(config, now),

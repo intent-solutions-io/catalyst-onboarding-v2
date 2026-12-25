@@ -88,6 +88,8 @@ Allowed status values are Not started, Authorized, In progress, Blocked, Awaitin
 
 ## Operational recovery integration
 
+[Report 182](000-aars/182-AA-AACR-two-lists-that-show-who-is-already-known.md) records the two lists that show who already has a claim to an address, one from the mail host and one from the first system (catalyst-v2-dy7.9.21), and the corrected check of the key file for all three suppliers (catalyst-v2-dy7.21.8). It is the second piece of Milestone 2 after the recovery. No applicant advances with it. It is not released, and its programs are not set up on the server.
+
 [Report 181](000-aars/181-AA-AACR-session-closeout-efficiency-and-milestone-2-handoff.md) closes the engineering session of December 23 to 25, 2026 (catalyst-v2-0es.1): the applicants, the position against the blueprint, the open decisions, an engineering retrospective and the next three initiatives. Documents only. No applicant advances with it.
 
 [Report 180](000-aars/180-AA-AACR-a-broken-model-connection-is-retried.md) records that during an assessment or the reading of a reply a refused or broken connection to the model provider is tried again for up to a day, like every other passing fault of the provider (catalyst-v2-9dx.8). The other uses of the model keep their shorter bounds (catalyst-v2-9dx.9). No applicant advances with it. It is not released.

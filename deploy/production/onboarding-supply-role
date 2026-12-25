@@ -9,5 +9,7 @@ case "$1" in
         exec /opt/catalyst/onboarding-python/bin/python -m workflow.onboarding_agreements_supplier --config "/etc/catalyst/onboarding-supply/agreements.json" --require-environment production ;;
     custody)
         exec /opt/catalyst/onboarding-python/bin/python -m workflow.onboarding_custody_supplier --config "/etc/catalyst/onboarding-supply/custody.json" --require-environment production ;;
+    identity)
+        exec /opt/catalyst/onboarding-python/bin/python -m workflow.onboarding_mailhost_supplier --config "/etc/catalyst/onboarding-supply/identity.json" --require-environment production ;;
     *) exit 2 ;;
 esac

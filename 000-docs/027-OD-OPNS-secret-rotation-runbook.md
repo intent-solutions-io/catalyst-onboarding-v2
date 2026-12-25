@@ -95,6 +95,9 @@ provider variables until P6-D-6.
 
 - **Routine:** rotate at the provider, then the file, then recreate the worker.
 - **Leak:** revoke the old value at the provider first.
+- **Second copy of the mail host's key:** `/etc/catalyst/onboarding-source/secrets/supply_identity_password`, made for the identity
+  supplier before step 8c of [document 141](141-OD-CHNG-commissioning-the-seven-onboarding-history-sources.md). Whenever that file
+  exists, replace both in the same go. A forgotten copy ends `auth_failed`, and the identity source then holds everything.
 - **Status:** a procedure, not tested until the pilot.
 
 **Custody wrapping key** (`custody_wrapping_key`, 9kg.34; mounted in web and worker and the owner-run custody

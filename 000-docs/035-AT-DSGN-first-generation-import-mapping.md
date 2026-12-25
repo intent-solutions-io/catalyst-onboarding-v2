@@ -557,7 +557,7 @@ envelope id. Exit 0 when every entry is adopted or unchanged, 1 when one is refu
 
 ## 18. Commissioning historical evidence for a single outbound obligation
 
-The November 3 import is a bounded snapshot. The November 11 retirement fenced the Flask writers. Neither operation continuously observes identities, membership, mailboxes, signatures or later correspondence. The release operator must establish each source below before commissioning the read-only mount defined in [blueprint 011](011-PP-PLAN-master-blueprint.md#evidence-required-to-release-one-dispatch).
+The November 3 import is a bounded snapshot. The Flask writers had stopped before the archive was written, and they never ran again. Neither the import nor that retirement continuously observes identities, membership, mailboxes, signatures or later correspondence. The release operator must establish each source below before commissioning the read-only mount defined in [blueprint 011](011-PP-PLAN-master-blueprint.md#evidence-required-to-release-one-dispatch).
 
 | Source | Evidence the responsible operator must verify |
 |---|---|

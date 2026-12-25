@@ -13,6 +13,7 @@ credential and no database login, loads none of them either.
   folding, IDNA), never the address. Raises ValueError for anything that is not an address. `CANARY_DIGEST` is the digest of
   `CANARY_ADDRESS`, one fixed synthetic address (a fullwidth capital, mixed case, a sharp s, an IDN domain), which proves a
   supplier's tool normalizes as the producer does.
+- `claim_digest(value)` (dy7.9.21): `address_digest`, or a stable unkeyed digest of text that has no identity key.
 - `message_key(value)` and `message_digest(value)`: the key of one Message-ID header value (surrounding whitespace and
   one pair of angle brackets removed, the case kept) and the digest of that key. `MESSAGE_CANARY_DIGEST` is the digest of
   the key of `CANARY_MESSAGE_ID`.
@@ -43,6 +44,16 @@ def address_digest(address):
 CANARY_DIGEST = address_digest(CANARY_ADDRESS)
 
 CANARY_MESSAGE_ID = "  <Canary.Msg+1.Id@Example.TEST>  "
+
+
+def claim_digest(value):
+    """The digest of one address as the identity source's producer compares a claim: `address_digest`, and for text with
+    no identity key the stable unkeyed digest of that text, never dropped, so a malformed claim still appears as a claim.
+    The producer and the first-generation list tool (dy7.9.21) both use this one function, so they cannot drift."""
+    try:
+        return address_digest(value)
+    except ValueError, AttributeError:
+        return receipts.digest(["unkeyed", str(value)])
 
 
 def message_key(value):
