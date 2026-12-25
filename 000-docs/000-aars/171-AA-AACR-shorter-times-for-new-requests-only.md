@@ -81,7 +81,7 @@ A fourth reader read the corrected version and approved it with small changes. A
 
 ## Release and undo
 
-Merging changes nothing in production. There is no migration. The setting is empty until the owner says yes. The previous image is the way back. It doesn't know the setting, so there everybody has the longer times.
+Merging changes nothing in production. There is no migration. The setting is empty until the owner says yes. The previous image is the way back. It doesn't know the setting, so everything that is planned from then on has the longer times. A reminder or a closing that is already planned keeps its day, or comes later when a hold of ours has ended meanwhile or the signing link left on a later day (corrected with report 172).
 
 ## Engineering efficiency and accountability
 

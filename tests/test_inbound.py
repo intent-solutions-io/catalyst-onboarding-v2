@@ -593,8 +593,8 @@ def test_bbl26_a_signing_link_quoted_in_a_reply_keeps_no_token(mailbox, path):
     )
     html = mime.derive(alternative(("text/html", page)), max_text_chars=10_000)
     assert html.redactions == {"signing_link": 5} and "Got it." in html.text
-    assert f"{mime.SIGNING_REDACTED}Withdraw" in html.text
-    assert f"{mime.SIGNING_REDACTED}.I withdraw my application." in html.text
+    assert f"{mime.SIGNING_REDACTED}\nWithdraw\n" in html.text
+    assert f"{mime.SIGNING_REDACTED}.\nI withdraw my application." in html.text
     assert token not in received.derived_text + html.text
 
 
@@ -1734,15 +1734,13 @@ def test_9kg_119_the_gap_between_label_and_value_survives_what_real_html_text_pu
     assert mime.redact_counts(far) == (far, {})
 
 
-def test_9kg_119_a_table_cell_value_glued_to_its_label_is_redacted_in_the_derivative():
+def test_9kg_119_a_password_in_the_table_cell_after_its_label_is_redacted_in_the_derivative():
     value = welcome_value()
     html = (
         f"<table><tr><td>Initial password</td><td>{value}</td></tr>"
         f"<tr><th>Initial password</th><th>{value}</th></tr></table>"
     )
-    assert f"Initial password{value}" in mime.html_to_text(
-        html
-    )  # the glued text is what is stored today
+    assert f"Initial password {value}" in mime.html_to_text(html)  # bbl.25.18
     raw = (
         b"From: ada@example.test\r\nSubject: Re: welcome\r\nMIME-Version: 1.0\r\n"
         b"Content-Type: text/html; charset=utf-8\r\n\r\n" + html.encode() + b"\r\n"
@@ -1771,7 +1769,7 @@ def test_9kg_119_a_hostile_body_of_repeated_labels_is_redacted_in_bounded_time()
 
 def test_9kg_119_the_residual_check_flags_a_label_far_from_a_mixed_case_token_and_nothing_else():
     value = welcome_value()
-    far = f"The old password was reset on request, so please use this one instead: {value}"
+    far = f"The old password was reset on request by the team on Friday morning, so please use this one instead: {value}"
     assert mime.redact_counts(far) == (far, {})  # no rule reaches it
     assert mime.residual_suspect(far)
     assert mime.residual_suspect(f"my passcode is {value}")
@@ -1932,7 +1930,7 @@ def test_9kg_119_the_report_counts_residual_suspects_without_blocking_the_stamp(
     mailbox, monkeypatch
 ):
     value = welcome_value()
-    far = f"The old password was reset on request, so please use this one instead: {welcome_value()}"
+    far = f"The old password was reset on request by the team on Friday morning, so please use this one instead: {welcome_value()}"
     seed_history(mailbox, f"Initial password: {value}", far, HISTORY_NOTE)
     never_opens_the_mailbox(monkeypatch)
     dry, line = rederive("--redaction-only")
@@ -2217,8 +2215,8 @@ def test_p2_18_a_reply_to_a_closed_application_is_never_applied_to_a_newer_one(m
 
 def test_p2_44_derivation_golden_case_for_the_current_derivation_version():
     assert (
-        mime.DERIVATION_VERSION == 2
-    )  # a change of output must bump the version and add a golden case (9kg.120: one alternative)
+        mime.DERIVATION_VERSION == 3
+    )  # a change of output must bump the version and add a golden case (9kg.120, bbl.25.18)
     raw = (
         b"From: Ada <ada@example.test>\r\nMessage-ID: <g1@example.test>\r\nMIME-Version: 1.0\r\n"
         b"Content-Type: multipart/alternative; boundary=a\r\n\r\n"
@@ -2636,8 +2634,8 @@ def test_9kg_120_two_plain_parts_outside_an_alternative_are_both_kept():
     assert "First part." in text and "Second part." in text
 
 
-def test_9kg_120_ingest_stores_derivation_version_2_and_one_copy(mailbox):
-    assert mime.DERIVATION_VERSION == 2
+def test_9kg_120_ingest_stores_the_derivation_version_and_one_copy(mailbox):
+    assert mime.DERIVATION_VERSION == 3
     _, message = sent_question(mailbox)
     head = (
         reply(message)
@@ -2654,8 +2652,186 @@ def test_9kg_120_ingest_stores_derivation_version_2_and_one_copy(mailbox):
     )
     collect()
     received = InboundMessage.objects.get()
-    assert received.derivation_version == 2
+    assert received.derivation_version == 3
     assert received.derived_text.count("I wrote the parser.") == 1
+
+
+@pytest.mark.parametrize(
+    ("html", "lines"),
+    [
+        ('<div dir="ltr">Yes<div>I confirm</div></div>', ["Yes", "I confirm"]),
+        ("Yes<br>I confirm", ["Yes", "I confirm"]),
+        ("Yes<br/>I confirm<br />Ada", ["Yes", "I confirm", "Ada"]),
+        ("Yes<br>\nI confirm \r\n<br />\r\n  Ada", ["Yes", "I confirm", "Ada"]),
+        ("<div>Yes</div>\n\n<div>\n  I confirm\n</div>", ["Yes", "I confirm"]),
+        ("<h1>Hello</h1>Withdraw", ["Hello", "Withdraw"]),
+        ("<ul><li>One<li>Two</ul>Three", ["One", "Two", "Three"]),
+        ("<table><tr><td>Yes</td><td>Ada</td></tr></table>", ["Yes Ada"]),
+        (
+            "<table><tr><th>Name</th><th>Day</th></tr><tr><td>Ada</td><td>Friday</td></tr></table>",
+            ["Name Day", "Ada Friday"],
+        ),
+        ("<table><tr><td>Yes<td>No</table>", ["Yes No"]),
+        ("<menu>Yes</menu>Withdraw", ["Yes", "Withdraw"]),
+        ("<b>Yes</b> <i>I confirm</i>", ["Yes I confirm"]),
+        ("<p>One <b>two</b>\n<i>three</i></p>", ["One two", "three"]),
+        (
+            "<style>p{color:red}</style>Yes<blockquote>No</blockquote>",
+            ["Yes", "No"],
+        ),
+        ("One<br><br><br><br>Two", ["One", "", "Two"]),
+        ("With<b>draw</b> it, un<wbr>opened", ["Withdraw it, unopened"]),
+    ],
+)
+def test_bbl25_18_an_html_only_reply_keeps_the_lines_its_writer_saw(html, lines):
+    text = mime.derive(alternative(("text/html", html)), max_text_chars=10_000).text
+    assert [line.strip() for line in text.strip().split("\n")] == lines
+
+
+def test_bbl25_18_an_html_only_reply_is_read_without_the_mail_it_answers():
+    from correspondence import lifecycle, processing
+
+    mails = (
+        '<div dir="ltr">Hello<div>{}</div></div><br><div class="gmail_quote"><div>On Fri, Nov 6, 2026, Synthetic Team '
+        '&lt;<a href="mailto:team@example.test">team@example.test</a>&gt; wrote:<br></div><blockquote>I would like to '
+        "withdraw is all you need to say.</blockquote></div>",
+        '<div dir="ltr">Hello<div>{}</div></div><div>On Fri, Nov 6, 2026, Synthetic Team<br>\nwrote:<br>\nI would like to '
+        "withdraw is all you need to say.</div>",
+        # only line breaks: before version 3 this was one line, so the quoted wish was read as the person's own
+        '<div dir="ltr">Hello<br>{}<br><br>On Fri, Nov 6, 2026, Synthetic Team wrote:<br>I would like to withdraw is all '
+        "you need to say.</div>",
+    )
+
+    def intent(answer, mail):
+        html = mail.format(answer)
+        text = mime.derive(alternative(("text/html", html)), max_text_chars=10_000).text
+        own = processing.strip_quotes(text)
+        assert own == f"Hello\n{answer}"
+        return lifecycle.withdrawal_intent(own)
+
+    for mail in mails:
+        assert intent("Please withdraw my application.", mail)
+        assert not intent(
+            "Thank you, I will sign today.", mail
+        )  # only the quoted mail says it
+
+
+@pytest.mark.parametrize(
+    ("answer", "last"),
+    [
+        (  # Thunderbird: the paragraph stands directly above the line that introduces the quoted mail
+            "<p>Hello,</p>\n    <p>On second thought, I would like to withdraw.</p>\n    ",
+            "On second thought, I would like to withdraw.",
+        ),
+        (  # the "=" at the end of an address is no soft break of the transport
+            "My work: https://files.example.test/cv?id=QWRhIEFkYQ=<br>Please withdraw my application.",
+            "Please withdraw my application.",
+        ),
+    ],
+)
+def test_bbl25_18_the_last_line_of_the_answer_is_read_as_its_writer_wrote_it(
+    answer, last
+):
+    from correspondence import lifecycle, processing
+
+    html = (
+        f'{answer}<div class="moz-cite-prefix">On 11/6/26 3:04 PM, Synthetic Team wrote:<br>\n    </div>\n    '
+        '<blockquote type="cite"><p>Old mail</p></blockquote>'
+    )
+    text = mime.derive(alternative(("text/html", html)), max_text_chars=10_000).text
+    own = processing.strip_quotes(text)
+    assert own.split("\n")[-1] == last and "Old mail" not in own
+    assert lifecycle.withdrawal_intent(own)
+
+
+@pytest.mark.parametrize("path", ["/confirm/", "/setup/", "/withdraw/"])
+def test_bbl25_18_a_word_under_a_complete_link_is_no_part_of_it(path):
+    link = f"https://onboarding.example.test{path}{'Ab1-' * 11}/"
+    text = f"I opened {link}\nWithdraw\nAda"
+    stored = f"I opened https://onboarding.example.test{mime.REDACTED}\nWithdraw\nAda"
+    assert mime.redact_counts(text) == (stored, {"confirmation_link": 1})
+    html = f"<div>{text}</div>".replace("\n", "<br>")
+    derived = mime.derive(alternative(("text/html", html)), max_text_chars=10_000)
+    assert derived.text.strip() == stored
+
+
+def test_bbl25_18_a_quoted_password_stays_hidden_however_the_html_breaks_its_line():
+    value = welcome_value()
+    for html in (
+        f"Initial password<br>{value}",
+        "Initial password" + "<br>" * 9 + value,
+        "Initial password" + "<br/>" * 9 + value,
+        f"<div>Initial password</div>\n\n\n\n\n<div>\n\n<b>{value}</b></div>",
+        f"<tr><td>Password:</td></tr>\n<tr><td>\n{value}\n</td></tr>",
+        f"Initial<br>password: {value}",
+        f"Initial <br>\npassword {value}",
+        f"<tr>\n<td>Password </td>\n<td>&nbsp;:&nbsp;</td>\n<td>{value}</td>\n</tr>",
+        f"<dl><dt>Initial password</dt><dd>: {value}</dd></dl>",
+    ):
+        derived = mime.derive(alternative(("text/html", html)), max_text_chars=10_000)
+        assert value not in derived.text, html
+        assert derived.redactions == {"credential": 1}, html
+
+
+def test_bbl25_18_a_password_somebody_writes_in_a_sentence_is_hidden_too():
+    value = welcome_value()
+    for text in (
+        f"My temporary password is:\n\n{value}\nIt does not work.",
+        f"The initial mailbox password is {value} and it fails",
+        f"My password is\n{value}",
+        f"> Initial password - {value}",
+        f"Initial password \u2013 {value}",
+        f"> Initial mailbox\r\n> password\r\n> {value}",
+        f"Temporary password = {value}",
+        f"Password : {value}",
+        f"This is my temporary password.\n{value}\nPlease help",
+        f"My temporary password\nis {value} and it fails",
+        f"The password you sent me on Friday was:{value}",
+        f"Here is the initial password (copied):\n> {value}",
+        f"My temporary password \u2014 {value}",
+        f"My temporary password is \u201c{value}\u201d and it fails",
+        f"This is my temporary password.\n\u201c{value}\u201d\nPlease help",
+    ):
+        redacted, counts = mime.redact_counts(text)
+        assert value not in redacted and counts == {"credential": 1}, text
+        html = "<div>" + text.replace("\n", "<br>") + "</div>"
+        derived = mime.derive(alternative(("text/html", html)), max_text_chars=10_000)
+        assert value not in derived.text, html
+    for prose in (
+        "My password is not working since November 6, 2026.",
+        "The temporary password is\nnot accepted on 2026-11-06.",
+        "My initial password - the one from November - was refused.",
+        "In my project the password is SHA256-hashed before it is stored.",
+        "The initial password is 16-characters long.",
+        "Temporary password - 06-Nov-2026 - still not working.",
+        "The right address for my initial password is ada1815@example.test, not the old one.",
+        "I tried the temporary password:\n- Outlook2021: refused\n- webmail: refused",
+        "The page for the temporary password is https://portal.example.test/V2/Help2026 and it fails.",
+        "The password page shows Catalyst2026User@example.test as my user name.",
+        "I tried the password on Outlook2021 and it was refused.",
+    ):
+        assert mime.redact_counts(prose) == (prose, {})
+
+
+@pytest.mark.parametrize(
+    "line_end", ["<br>", "<br>\n", "\n<br>\r\n", " <br> ", "</div>\n<div>", "=<br>"]
+)
+def test_bbl25_18_a_key_wrapped_by_the_html_leaves_no_half_behind(line_end):
+    halves = "Ab1-" * 5, "Cd2_" * 5
+    wrapped = f"https://onboarding.example.test/setup/{halves[0]}{line_end}{halves[1]}{line_end}Thanks for this"
+    derived = mime.derive(
+        alternative(("text/html", f"<div>{wrapped}</div>")), max_text_chars=10_000
+    )
+    assert not [half for half in halves if half in derived.text], derived.text
+    assert derived.redactions == {"confirmation_link": 1}
+    assert "Thanks for this" in derived.text
+    halves = "Ab1-" * 3, "Cd2_" * 2 + "e"  # a signer's token has 21 characters
+    wrapped = f"https://sign.example.test/sign/{halves[0]}{line_end}{halves[1]}{line_end}Thanks for this"
+    derived = mime.derive(
+        alternative(("text/html", f"<div>{wrapped}</div>")), max_text_chars=10_000
+    )
+    assert not [half for half in halves if half in derived.text], derived.text
+    assert derived.redactions == {"signing_link": 1}
 
 
 def nested_alternative():
