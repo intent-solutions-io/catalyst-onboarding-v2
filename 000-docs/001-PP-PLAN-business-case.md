@@ -47,4 +47,4 @@ approval prerequisites, and no protected information in public places.
 
 ## Decision
 
-Pending: owner approval of the build contract (`011`).
+Approved in scope on October 9, 2026 (`011` section 10).

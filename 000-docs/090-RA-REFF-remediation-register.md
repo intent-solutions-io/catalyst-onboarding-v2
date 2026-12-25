@@ -88,27 +88,29 @@ Allowed status values are Not started, Authorized, In progress, Blocked, Awaitin
 
 ## Operational recovery integration
 
-[Report 174](000-aars/174-AA-AACR-mail-without-an-application-stays-in-the-report.md) records that mail without an application stays in the daily report until somebody has looked at it (catalyst-v2-bbl.25.20). No applicant advances with it, and it is not released.
+[Report 174](000-aars/174-AA-AACR-mail-without-an-application-stays-in-the-report.md) records that mail without an application stays in the daily report until somebody has looked at it (catalyst-v2-bbl.25.20). No applicant advances with it. It is merged as #383 and not released.
 
-[Report 173](000-aars/173-AA-AACR-signing-link-again-after-a-return.md) records that whoever answers the closing email gets the signing link once more (catalyst-v2-bbl.25.13). No applicant advances the moment it goes in, and it is not released.
+[Report 175](000-aars/175-AA-AACR-operational-continuity-and-consolidated-release.md) counts every application, names every open decision and prepares one release of #375 to #383 (catalyst-v2-bbl.24, catalyst-v2-bbl.25). No applicant advances with it, and nothing is released.
 
-[Report 172](000-aars/172-AA-AACR-line-breaks-of-an-html-only-reply.md) records that a reply with only a formatted version keeps its line breaks (catalyst-v2-bbl.25.18). No applicant advances with it, and it is not released.
+[Report 173](000-aars/173-AA-AACR-signing-link-again-after-a-return.md) records that whoever answers the closing email gets the signing link once more (catalyst-v2-bbl.25.13). No applicant advances the moment it goes in. It is merged as #382 and not released.
 
-[Report 171](000-aars/171-AA-AACR-shorter-times-for-new-requests-only.md) records the shorter reminder and closing times the owner approved on December 21, for new requests only (catalyst-v2-bbl.25.10). They are switched off. No applicant advances with it, and it is not released.
+[Report 172](000-aars/172-AA-AACR-line-breaks-of-an-html-only-reply.md) records that a reply with only a formatted version keeps its line breaks (catalyst-v2-bbl.25.18). No applicant advances with it. It is merged as #381 and not released.
 
-[Report 170](000-aars/170-AA-AACR-fewer-of-our-own-notes-hold-a-step.md) records that our own bookkeeping no longer holds an applicant's next step, apart from two kinds of notes that can be about the person (catalyst-v2-bbl.25.1). Nobody was found who had waited because of the old rule. No applicant advances with it, and it is not released.
+[Report 171](000-aars/171-AA-AACR-shorter-times-for-new-requests-only.md) records the shorter reminder and closing times the owner approved on December 21, for new requests only (catalyst-v2-bbl.25.10). They are switched off. No applicant advances with it. It is merged as #380 and not released.
 
-[Report 169](000-aars/169-AA-AACR-the-owners-answers-on-ai-tools-and-naming.md) records three answers of the owner of December 23, on AI tools for agreements, on AI tools for the training materials and on naming the company, in the list of approved answers (catalyst-v2-dy7.12.9). No applicant advances with it, and it is not released.
+[Report 170](000-aars/170-AA-AACR-fewer-of-our-own-notes-hold-a-step.md) records that our own bookkeeping no longer holds an applicant's next step, apart from two kinds of notes that can be about the person (catalyst-v2-bbl.25.1). Nobody was found who had waited because of the old rule. No applicant advances with it. It is merged as #379 and not released.
 
-[Report 168](000-aars/168-AA-AACR-a-copy-of-every-signed-agreement.md) records the copy of each signed agreement that our signing mails promise and that no agreement in this system had ever brought its signer (catalyst-v2-bbl.26). No applicant advances with it. It is not released, and its wording waits for the owner.
+[Report 169](000-aars/169-AA-AACR-the-owners-answers-on-ai-tools-and-naming.md) records three answers of the owner of December 23, on AI tools for agreements, on AI tools for the training materials and on naming the company, in the list of approved answers (catalyst-v2-dy7.12.9). No applicant advances with it. It is merged as #378 and not released.
 
-[Report 167](000-aars/167-AA-AACR-two-corrections-before-the-next-release.md) records two corrections before the next release: the note about an unanswered question closes by itself once the answer is recorded (catalyst-v2-bbl.25.16), and the key of a reset link stays out of the proxy log (catalyst-v2-dy7.11.3). No applicant advances with it today, and it is not released.
+[Report 168](000-aars/168-AA-AACR-a-copy-of-every-signed-agreement.md) records the copy of each signed agreement that our signing mails promise and that no agreement in this system had ever brought its signer (catalyst-v2-bbl.26). No applicant advances with it. It is merged as #377 and not released, and its wording waits for the owner.
 
-[Report 166](000-aars/166-AA-AACR-last-blocked-applicants-and-member-password-reset.md) records the release that freed the last five waiting applicants, a password reset for members under catalyst-v2-dy7.11.3, two standard answers and two request pages that now say what happens, and the open owner decisions, for catalyst-v2-bbl.24. The causes that held the 25 applicants are gone, and one new answer waits for the owner. The reset is not released.
+[Report 167](000-aars/167-AA-AACR-two-corrections-before-the-next-release.md) records two corrections before the next release: the note about an unanswered question closes by itself once the answer is recorded (catalyst-v2-bbl.25.16), and the key of a reset link stays out of the proxy log (catalyst-v2-dy7.11.3). No applicant advances with it today. It is merged as #376 and not released.
+
+[Report 166](000-aars/166-AA-AACR-last-blocked-applicants-and-member-password-reset.md) records the release that freed the last five waiting applicants, a password reset for members under catalyst-v2-dy7.11.3, two standard answers and two request pages that now say what happens, and the open owner decisions, for catalyst-v2-bbl.24. The causes that held the 25 applicants are gone, and one new answer waits for the owner. The reset is merged as #375 and not released.
 
 [Report 165](000-aars/165-AA-AACR-production-recovery-access-and-applicant-delivery.md) records the command that writes a restore receipt from a real restore (none has been made yet), the signing-reminder correction, the review of every rule that can hold an applicant and the open owner decisions under catalyst-v2-9kg.78.9, for catalyst-v2-bbl.24. It is integrated as #371 and in production since December 23. 14 of 25 waiting applicants advanced. catalyst-v2-bbl.25.14 was released on December 24 as #373. It freed the five remaining applicants and carries the new end date of the V2-records rule. Internal holds that need no person's decision continue under catalyst-v2-bbl.25.
 
-[Report 163](000-aars/163-AA-AACR-applicant-recovery-window-and-missing-operations.md) records the retained-address command, the admission and duplicate-delivery corrections, and what still waits on a release and a signed-in person under catalyst-v2-bbl.24.
+[Report 163](000-aars/163-AA-AACR-applicant-recovery-window-and-missing-operations.md) records the retained-address command and the admission and duplicate-delivery corrections under catalyst-v2-bbl.24. They are merged as #368 and in production since December 23. What waited for a signed-in person rests on the owner's typed approval now (011 §4.6).
 
 [Report 164](000-aars/164-AA-AACR-permanent-journeys-and-reply-automation-readiness.md) keeps the journeys to activation as permanent tests and records why reply automation stays advisory under catalyst-v2-bbl.24.9.
 

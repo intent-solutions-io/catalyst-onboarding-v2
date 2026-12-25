@@ -81,7 +81,7 @@ waived by schedule. Component names refer to `003` section "Component design".
 | REQ-020 | Logs never contain tokens, full email bodies or applicant personal data beyond internal identifiers; token-bearing query strings are redacted at the proxy and in Django. | MUST, invariant | all; `003` security model | PROPOSED |
 | REQ-021 | Every environment that runs tests, staging or production uses PostgreSQL; the application refuses to start on any other database engine. | MUST, invariant | settings; D-02 | OWNER-DECIDED |
 | REQ-022 | Non-production environments cannot reach real providers (MXroute, Documenso, MiniMax, Twenty); settings refuse provider credentials and non-sink mail hosts outside production. | MUST, invariant | settings; D-10; D-28 | PROPOSED. Amended by D-28 (`016` A-4, 2026-10-12): isolated local SMTP and IMAP test servers are allowed in `development` and `test` only, with a connect-time peer check; real providers stay refused |
-| REQ-023 | No development hook, CI job or coding agent operates the live applicant workflow. | MUST, invariant | `009` section 6; D-10 | OWNER-DECIDED |
+| REQ-023 | No development hook, CI job or coding agent operates the live applicant workflow. | MUST, invariant | `009` section 6; D-10 | OWNER-DECIDED. Amended 2026-12-23: an agent may enter a decision that the owner approved by typed approval, through a staff account of its own (`011` section 4.6) |
 | REQ-024 | No live first-generation record is discarded; a separate approved compatibility plan precedes cutover. | MUST, invariant | epic PL; D-14; POL-15 | OWNER-DECIDED (principle) |
 | REQ-025 | Production data has backups and a demonstrated restore before real applicants use the system. | MUST | operations; P6 | PROPOSED |
 | REQ-026 | Only assigned onboarding paths route to Django; the LMS default route is unchanged; the cutover is reversible. | MUST | proxy; D-09 | OWNER-DECIDED (principle) |
@@ -103,7 +103,7 @@ waived by schedule. Component names refer to `003` section "Component design".
 
 Measures are derived from the dossier and job tables, so they need no separate instrumentation
 store. **No numerical target is set.** A target needs a stated rationale and owner approval (POL-16).
-No measured value exists yet.
+The first measured values are in reports 165, 166 and 175. How long people wait on us is not measured yet (`0es.4`).
 
 | ID | Measure | How measured |
 |---|---|---|

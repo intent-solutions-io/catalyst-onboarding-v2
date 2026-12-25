@@ -7,11 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- Mail that belongs to no application is counted in the daily report until somebody has looked at it, and raises an alarm after a day. ([174](000-docs/000-aars/174-AA-AACR-mail-without-an-application-stays-in-the-report.md))
+- One report counts every application, names every open decision and compares the work with the original plan. The status page, the entry files and the rule documents match production again. ([175](000-docs/000-aars/175-AA-AACR-operational-continuity-and-consolidated-release.md))
 
-- Whoever answers the closing email gets the signing link once more by itself, then one reminder and one closing date. ([173](000-docs/000-aars/173-AA-AACR-signing-link-again-after-a-return.md))
+- Mail that belongs to no application is counted in the daily report until somebody has looked at it, and raises an alarm after a day. (#383, [174](000-docs/000-aars/174-AA-AACR-mail-without-an-application-stays-in-the-report.md))
+
+- Whoever answers the closing email gets the signing link once more by itself, then one reminder and one closing date. (#382, [173](000-docs/000-aars/173-AA-AACR-signing-link-again-after-a-return.md))
 
 - A reply that has only a formatted version keeps its line breaks. (#381, [172](000-docs/000-aars/172-AA-AACR-line-breaks-of-an-html-only-reply.md))
+
+- Shorter reminder and closing times for new requests are built and switched off. (#380, [171](000-docs/000-aars/171-AA-AACR-shorter-times-for-new-requests-only.md))
+
+- Our own bookkeeping notes no longer hold an applicant's next step. (#379, [170](000-docs/000-aars/170-AA-AACR-fewer-of-our-own-notes-hold-a-step.md))
+
+- Three answers of the owner, on AI tools and on naming the company, are approved answers. (#378, [169](000-docs/000-aars/169-AA-AACR-the-owners-answers-on-ai-tools-and-naming.md))
+
+- Each newly completed agreement brings its signer an email with the way to the signed document, once the text of that email is approved. (#377, [168](000-docs/000-aars/168-AA-AACR-a-copy-of-every-signed-agreement.md))
+
+- The note about an unanswered question closes once the answer is recorded, and the key of a reset link stays out of the proxy log. (#376, [167](000-docs/000-aars/167-AA-AACR-two-corrections-before-the-next-release.md))
+
+- An active member who lost the mailbox password can choose a new one through a link to the verified private address. (#375, [166](000-docs/000-aars/166-AA-AACR-last-blocked-applicants-and-member-password-reset.md))
+
+- Our own holds no longer let a person's request run out, and staff can confirm that two forms belong to one case. (#373, [165](000-docs/000-aars/165-AA-AACR-production-recovery-access-and-applicant-delivery.md))
+
+- The page that asks for access names all Claude certification exams. (#370, [165](000-docs/000-aars/165-AA-AACR-production-recovery-access-and-applicant-delivery.md))
 
 - A signing reminder, and an agreement that a decision-maker sends again, can leave again. While the owner's records rule is in force, the duplicate check knew only the first signing link of an agreement. A later one was refused for six hours, then held and handed to the owner while the closing clock kept running. A later link now passes only when the system itself recorded it for that case. The reminder, a repeated link and the closing note also wait while an earlier link can still leave and count from the day it left, so nobody gets two copies at once or a closing note right behind a late link. If the first link failed before it was sent, or is held, the reminder brings it, provided the cause has cleared by the time the reminder is due. A mailbox release that waits for new mail tries again instead of going to the owner at its first look, and goes to a person after six hours if nothing changes. ([165](000-docs/000-aars/165-AA-AACR-production-recovery-access-and-applicant-delivery.md))
 
@@ -26,6 +44,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - [Reply continuation qualification](000-docs/000-aars/162-AA-AACR-reply-continuation-qualification-and-release-readiness.md) records the combined release candidate and the separate production promotion gates.
 
 - [Autonomous onboarding acceptance](000-docs/000-aars/161-AA-AACR-autonomous-onboarding-operational-acceptance-and-applicant-backlog-recovery.md) verifies ordinary activation and records the remaining reply and operational blockers.
+
+- Mailbox passwords no longer travel by email. A new member gets a link that shows the password once and stops working after a day. An unopened link becomes a note for a person, and Bob can send a fresh one with a fresh password. (#315, #319 to #322, #334, #352, [147](000-docs/000-aars/147-AA-AACR-bbl-14-one-time-link-credential-delivery.md))
+
+- A welcome password that somebody quotes in a reply is no longer stored, and stored ones can be removed. (#348, [150](000-docs/000-aars/150-AA-AACR-december-19-second-release-containment-recoveries-and-link-welcome.md))
+
+- Bob closes his own note once a case has an owner again, opens a stopped link round again, repeats a failed assessment and repeats a routine step that a missing approval had stopped. The health report names approvals that no longer fit. (#324, #349, #353, [150](000-docs/000-aars/150-AA-AACR-december-19-second-release-containment-recoveries-and-link-welcome.md), [151](000-docs/000-aars/151-AA-AACR-december-20-release-approval-health-routine-requeue-and-the-receipt-step-root-cause.md))
+
+- Bob can't mark a reply as answered without an answer. What the owner promised to do himself stays on the list until it is recorded, and a member's reply never loses its owner. (#323, #326, #327)
+
+- A person who applied through this system passes the duplicate check on this system's own records, for a time the owner has limited. (#343, [149](000-docs/000-aars/149-AA-AACR-december-19-production-release-and-bob-activation.md))
+
+- The programs that can collect independent evidence for three of the seven sources of the duplicate check are built: identity, correspondence and agreements. They are switched off and have collected nothing yet. (#355, #356, #358, #359, #361, [152](000-docs/000-aars/152-AA-AACR-december-20-milestone-capture-producers-released-census-and-january-15-risk.md), [153](000-docs/000-aars/153-AA-AACR-december-21-milestone-1-correspondence-retry-and-agreements-history-capture.md))
+
+- A question, a staff reply or a welcome that the mail server clearly refused is sent again, a limited number of times. (#360, [153](000-docs/000-aars/153-AA-AACR-december-21-milestone-1-correspondence-retry-and-agreements-history-capture.md))
+
+- Reminders no longer stop while the mail collector works, an answer is found across line breaks, a missing address confirmation is shown to staff, and an activation counts after a replaced link. (#316, #350, #362, [154](000-docs/000-aars/154-AA-AACR-applicant-recovery-and-automation-integrity.md), [155](000-docs/000-aars/155-AA-AACR-production-release-and-applicant-recovery.md))
+
+- Staff set up their sign-in in a private browser session, a recovery keeps the second factor, and replies on paused cases reach a person again. (#365, #366, [156](000-docs/000-aars/156-AA-AACR-operational-recovery-and-applicant-obligations.md), [159](000-docs/000-aars/159-AA-AACR-private-staff-browser-access.md))
+
+- Releases are guarded: the package comes from a reviewed builder, every stage is checked on the host, and the application stops when a check fails. Without a recent receipt of a restore, a release needs the owner's exception for that one release. (#328 to #333, #335, #338, #340, #344, #345, #347, #354, [149](000-docs/000-aars/149-AA-AACR-december-19-production-release-and-bob-activation.md), [151](000-docs/000-aars/151-AA-AACR-december-20-release-approval-health-routine-requeue-and-the-receipt-step-root-cause.md))
+
+- The record of outside effects can be copied to a second machine. The installer and the drill exist; it is not switched on. (#336, #337, #339)
+
+- First audit of the tests, with coverage and a code scan as advice only. Two tests no longer depend on the load of the machine. (#318, #325)
+
+- Status page, decisions of the owner and reports of these weeks. (#341, #342, #346, #351, #357, #363, #364, #367, #372)
 
 ## [v0.2.0] - 2026-12-11
 

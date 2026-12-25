@@ -67,6 +67,9 @@ A proposal is not an approval, and a synthetic gate pass is not authorization fo
   this public repository, PRs or Beads history.
 - Product jobs (inbox polling, reminders, signing checks) are application jobs, never agent hooks.
   Preserve guards, feature switches and human decision boundaries unless the task authorizes a change.
+- The owner does not sign in to the staff site. His typed approval is his decision, and an agent enters
+  exactly that through a staff account of its own, for one session (`011` section 4.6).
+- `main` can be ahead of production. Read the status page `006` before you call something live.
 
 ## Working agreement (canonical: `009` section 2)
 
@@ -97,6 +100,35 @@ Additional implementation worktrees require an explicit owner exception. Preserv
 | `scripts/`, `deploy/` | Check scripts, release tooling and deployment definitions; live operations require authorization |
 | `requirements/`, `pyproject.toml`, `compose.yaml` | Hash-locked dependencies, Python tooling and isolated test containers |
 | `000-docs/` | Indexed specifications, decisions, evidence and after-action reports |
+| `erasure/`, `firstgen/`, `crm/` | Erasure and retention, first-generation import with provenance, Twenty CRM projection |
+
+## Architecture in brief
+
+Read `README.md` for the applicant journey. These cross-cutting mechanisms span several apps:
+
+- **One case record.** Each case is an application in `applications/models.py`. Its stages run from
+  `submitted` to `active`, plus terminal and paused stages. Intake, assessment, correspondence,
+  agreements and provisioning each move the case through their own stages.
+- **Pending-action ledger, one worker.** Every background step is a row in the `workflow/` ledger.
+  `manage.py run_worker` claims rows with `SKIP LOCKED` under a lease and runs the handler outside
+  any transaction. It finishes the row in a single fenced transaction, so a worker with a stale lease
+  records nothing. What its handler already did at a provider is not undone: every handler has to be safe
+  to repeat or end as uncertain. Action kinds map to handlers in `config/settings.py`
+  (`CATALYST_ACTION_HANDLERS`). A kind without a handler is never claimed. The module docstring of
+  `workflow/ledger.py` states the rules. Do not add a second queue or scheduler.
+- **Effect journal.** `workflow/journal.py` keeps a hash-chained JSON Lines file outside the
+  database. After a restore, `config/post_restore.py` replays it. Any new provider or irreversible
+  effect must be classified in `workflow/effects.py`. `tests/test_effect_registry.py` fails when an
+  effect is missing, stale or misclassified.
+- **Activation by configuration.** Settings gate the automatic steps (assessment, routine advance,
+  reply interpretation, countersign, mailbox release). **The owner-run `activate_*` commands act at
+  once.** Pass `--dry-run` first; `activate_reply_interpretation` has none. Recovery commands such as
+  `provisioning_setup_resume` and `correspondence_retrust` do nothing without `--apply`. The start-up
+  guards in `config/guards.py` and `config/parity.py` run in `CatalystConfig.ready()` and refuse to
+  start any process with unsafe settings or secrets.
+- **Providers behind fakes.** Tests use local fakes or PydanticAI test models for MXroute (SMTP,
+  IMAP, mailbox API), Documenso, MiniMax and Twenty. One container image serves every process kind:
+  web, worker, fetcher and one-off commands.
 
 ## Canonical commands
 
@@ -104,9 +136,12 @@ Run from the repository root:
 
 ```bash
 bd ready                              # available work; inspect the relevant bead before claiming
+python3 scripts/install_fast_checks.py  # once per clone: staged-file format and lint hook
 scripts/check-docs.sh                 # Markdown lint and document index check
 scripts/test.sh                       # full suite in digest-pinned Python and PostgreSQL containers
 PYTEST_ARGS="-v tests/test_intake.py" scripts/test.sh  # targeted feedback, not a gate
+PYTEST_ARGS="-v tests/test_intake.py::test_name tests/test_acceptance.py" scripts/test.sh  # one test plus the register check
+git diff --name-only origin/main... | xargs python3 scripts/select_tests.py  # modules a branch reaches
 ruff check .                          # use the version locked in requirements/lint.txt
 ```
 
@@ -124,7 +159,9 @@ the audit command is in `009` section 5.1. If `.claude/agents/` changes, run
 ## Task tracking and memory
 
 Use the Beads CLI (`bd`) and the tracked [source and authority guide](000-docs/009-DR-STND-developer-workflow-and-quality-contract.md#11-finding-the-governing-source). A locally installed Beads skill can supplement the tracked procedure. Inspect the active shared Bead before implementation and record verification and handoff evidence there.
-Run `bd prime` when context is missing or stale. Never hand-edit `.beads/issues.jsonl`.
+Run `bd prime` when context is missing or stale. Never hand-edit `.beads/issues.jsonl`;
+the copy in git is out of date. On a new clone run `bd --sandbox bootstrap --dry-run` first, and go on only if the
+plan says "clone from remote" (`009`, "Opening the shared tracker in a fresh checkout").
 
 Use `bd remember` for persistent project knowledge; do not create Markdown task lists or repository
 `MEMORY.md` files. Personal auto memory outside the repository is a convenience, not project policy
