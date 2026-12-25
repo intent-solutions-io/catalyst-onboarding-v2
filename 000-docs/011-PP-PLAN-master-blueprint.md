@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Document | `011-PP-PLAN-master-blueprint` (the only master blueprint for this repository) |
-| Version | 1.7.2 (the decision record on the member password reset, December 24, 2026; 1.7.1: the decision record on credential delivery by one-time link, December 11, 2026, amends D-54's welcome row in section 4.3; 1.7.0: section 5 refreshed for the acting CTO delegation of 2026-12-10 and the four authority classes of `039`; 1.6.0 D-55 recorded: the owner-approved decline-notice wording and the default-off still-in-review note, 2026-11-07; 1.5.0 D-54 mirrored from the owner decision notes in `bgl.1`, status reconciled 2026-10-31; 1.4.0 recorded D-51, the council record `030` adopting the `029` section 14 decisions provisionally, 2026-10-23; 1.3.0 recorded D-50, the gate boundaries for one internal production launch and the PL-A task table, 2026-10-23; 1.2.0 corrected the status and added the selection-quality contract, section 11, 2026-10-14; 1.1.0 recorded the ADR decisions of 2026-10-10) |
+| Version | 1.7.3 (the decision record on the session closeout, December 25, 2026; 1.7.2: the decision record on the member password reset, December 24, 2026; 1.7.1: the decision record on credential delivery by one-time link, December 11, 2026, amends D-54's welcome row in section 4.3; 1.7.0: section 5 refreshed for the acting CTO delegation of 2026-12-10 and the four authority classes of `039`; 1.6.0 D-55 recorded: the owner-approved decline-notice wording and the default-off still-in-review note, 2026-11-07; 1.5.0 D-54 mirrored from the owner decision notes in `bgl.1`, status reconciled 2026-10-31; 1.4.0 recorded D-51, the council record `030` adopting the `029` section 14 decisions provisionally, 2026-10-23; 1.3.0 recorded D-50, the gate boundaries for one internal production launch and the PL-A task table, 2026-10-23; 1.2.0 corrected the status and added the selection-quality contract, section 11, 2026-10-14; 1.1.0 recorded the ADR decisions of 2026-10-10) |
 | Status | **APPROVED IN SCOPE** (section 10 and dated decisions in section 4). P1-P5 and staging have their recorded synthetic sign-offs. D-53 authorized bounded wave-one production on 2026-10-29; D-54 mirrors the owner's nine parity decisions recorded in Beads on 2026-10-31, effective at activation under the swap plan and provider canaries. The replacement workflow has run in production since November 2026, and the first-generation service was retired on 2026-11-11. Current evidence is in `006`; open policies retain their recorded limits. |
 | Owner | Jeremy Longshore (product owner and approver) |
 | Reviewers | `catalyst-django-architect` (build design), `catalyst-independent-qa` (independent review); results in section 9 |
@@ -14,7 +14,7 @@
 
 > **Status reconciled 2026-12-25:** this system is production, and the first-generation service was retired on
 > 2026-11-11. A restore from a real backup and automatic handling of replies (level 2) are not proven. Read `006` for the
-> dated evidence snapshot and Beads for current task state. Earlier synthetic-only statements describe their
+> dated evidence snapshot, [report 181](000-aars/181-AA-AACR-session-closeout-efficiency-and-milestone-2-handoff.md) section 8 for the position of every phase, and Beads for current task state. Earlier synthetic-only statements describe their
 > original scopes; later owner decisions apply only as recorded. D-54 mirrors existing owner answers, not new
 > agent-created approvals.
 
@@ -629,6 +629,26 @@ a person steps in only for a genuine exception.
 
 It approves no release, no exception for a release, no new model for real applicants, and not the proposed rule for letters that
 arrive after an erasure.
+
+**Decision 2026-12-25-session-closeout.** On December 25, 2026 at 20:35 UTC the owner ended the running engineering session with a
+written directive (`catalyst-v2-0es.1`). His exact words are in the restricted operator record. The directive confirms what is in
+force and sets how engineering sessions work from now on (`009` section 2.5).
+
+- **Objective.** Autonomous onboarding is the first business objective. Routine operational work belongs to Bob and the authorized
+  operational agents.
+- **Standing authority survives a change of session,** within its original scope and until its end. That includes the admission
+  after a complete answer and all eight points of the decision above.
+- **Who does what.** The external assistant stays the designated operational assistant within its authenticated authority. Counsel
+  handles legal matters. Approved contracts and legal protections stay unchanged unless he authorizes a change.
+- **Waiting and closing.** People who don't answer are handled by the established inactivity and closing rules. The normal time an
+  applicant takes is kept apart from a delay that the company causes.
+- **Reporting.** Distinct people and real obligations count (`039` section 4).
+- **Models.** Continuity and several qualified fallbacks stay an engineering priority.
+- **Infrastructure.** The project uses its existing, authorized infrastructure and resources. It uses neither AWS nor Astra.
+- **Protections.** Those for recovery, privacy, identity and production releases stay as they are.
+
+It approves no release, no exception, no new model and none of the open decisions in
+[report 181](000-aars/181-AA-AACR-session-closeout-efficiency-and-milestone-2-handoff.md), section 15. A recommendation is never recorded as his approval.
 
 **Closing after a hold of ours (`catalyst-v2-bbl.25.14`).** The quiet days before a closing note (ten, or five for whoever has the
 shorter times) start again when our own hold on the case ends: a pause is lifted, an item that reserves the case for a person is resolved, a waiting reply is settled, or a person

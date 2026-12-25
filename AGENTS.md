@@ -26,6 +26,16 @@ PR through reviewed merge and evidence-backed closure. Before editing, run the s
 Resume the active Bead after handoff. Inventory conflicts and preserve unique work. Owner-authorized
 exceptions require a recorded return path. This policy takes precedence over managed Beads defaults.
 
+## Standing engineering preferences
+
+Follow [009 §2.5](000-docs/009-DR-STND-developer-workflow-and-quality-contract.md#25-standing-engineering-preferences-owner-december-25-2026) (owner, December 25, 2026).
+Start a substantial initiative in a fresh session, with one bounded objective and its completion criteria in the Bead first. Begin with the
+latest session closeout ([report 181](000-docs/000-aars/181-AA-AACR-session-closeout-efficiency-and-milestone-2-handoff.md))
+and the status page `006`. Read what is recorded and don't investigate it again. Run cheap tests and a trial of the deployment steps before a review.
+Give a routine change one qualified independent review, a sensitive one its specialists, and start a further round only for a named finding.
+Record other discoveries in their Bead. Standing grants survive a change of session within their scope; a recommendation is never an approval.
+Also, as an engineering practice and not an owner order: finish all texts before publishing.
+
 ## Privacy and retention
 
 Use the owner decision in [blueprint 011 §4.6](000-docs/011-PP-PLAN-master-blueprint.md#corporate-retention-and-privacy-decision-december-5-2026) and the published corporate retention policy for privacy work. Verify subject scope, record class, minimization, access, holds, third-party interests, provider evidence, retries, immutable receipts and restore suppression. Eligibility, case-specific authority, operational activation and external completion require separate evidence.

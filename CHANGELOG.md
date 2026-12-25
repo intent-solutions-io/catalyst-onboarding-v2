@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- One report closes the engineering session of December 23 to 25: where every applicant and every phase of the plan stands, what is merged and not live, ten open decisions, what the session cost and why, and exactly which piece comes next. The owner's practices for sessions, reviews, tests, scope and reporting are in the workflow contract. ([181](000-docs/000-aars/181-AA-AACR-session-closeout-efficiency-and-milestone-2-handoff.md))
+
 - If the connection to the model provider is refused or breaks off while an application is assessed or a reply is read, the system tries again for up to a day before it asks a person. Until now it gave up after two tries. It is not released yet. ([180](000-docs/000-aars/180-AA-AACR-a-broken-model-connection-is-retried.md))
 
 - Members who came over from the first system and never confirmed a private address can use the page for a lost mailbox password too. The link goes to the address that signed their User Agreement, and nowhere else. It is not released yet. ([179](000-docs/000-aars/179-AA-AACR-a-password-link-without-a-confirmed-address.md))
