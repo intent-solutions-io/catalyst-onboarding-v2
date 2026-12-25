@@ -37,6 +37,7 @@ from workflow.models import AutomationPause
 from . import outbound, processing, staff_actions, staff_intervention
 from .common import DECIDABLE, Refused, can
 from .models import (
+    AUTOMATED_CLASSIFICATIONS,
     ApprovedMessage,
     InboundMessage,
     MailboxCursor,
@@ -202,9 +203,15 @@ def item_detail(request, public_id):
         pending = processing.digest_messages()
         digest = {
             "count": pending.count(),
+            "letters": pending.filter(own=False).count(),
+            "machine": pending.filter(
+                own=False, classification__in=AUTOMATED_CLASSIFICATIONS
+            ).count(),
             "messages": list(pending[:25]),
             "exceptional": StaffItem.objects.filter(
-                reason_code__in=["unmatched_review", "ambiguous_thread"], status="open"
+                application__isnull=True,
+                dedupe_key__startswith="inbound:",
+                status="open",
             ).count(),
             "associated": StaffItem.objects.filter(
                 reason_code="unmatched_known_applicant", status="open"

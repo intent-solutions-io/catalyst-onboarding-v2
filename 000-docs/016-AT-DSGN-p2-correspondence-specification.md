@@ -760,7 +760,7 @@ built and tested **in the B task that creates its tables**, never first in 2C.
 | Signal | Definition | Built in |
 |---|---|---|
 | G1 Collector | `complete_through_at` older than k × the poll interval; a `blocked` cursor (by reason); an unblocked cursor with no `queued` or `running` collect action (broken chain); `consecutive_failures` | 2B.2 |
-| G2 Oldest unprocessed | the oldest `awaiting_processing` message, overall and per application; messages with `identity_state = unestablished` | 2B.3 |
+| G2 Oldest unprocessed | the oldest `awaiting_processing` message, overall and per application; messages with `identity_state = unestablished`; since bbl.25.20 also the mail that belongs to no application and that nobody has looked at yet (count, age of the oldest, an anomaly after 24 hours; notices from our own address and mail marked as automatic are counted apart and raise none), which the daily digest repeats every day | 2B.3 |
 | G3 Sends | messages by disposition, including `retries_exhausted` and `transport_blocked`; `unknown` and `sending` attempts older than the lease; `rejected_permanent` | 2B.1 |
 | G4 Overdue conversations | reminders queued past due by more than a margin; open questions with no live reminder while under the maximum | 2B.4 |
 | G5 Staff items | open items by reason and age; paused applications by pause age | 2B.4 |

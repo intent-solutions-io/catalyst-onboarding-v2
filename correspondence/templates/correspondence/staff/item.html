@@ -22,12 +22,11 @@ sender matches the verified address: {{ message.from_matches_verified_address|ye
 {% endif %}
 {% if digest %}
 <h2>Unmatched correspondence review</h2>
-<p>The correspondence operator owns this queue. {{ digest.count }} unexamined.
+<p>The correspondence operator owns this queue. {{ digest.count }} unexamined: {{ digest.letters }} from somebody else ({{ digest.machine }} of them marked as automatic), listed first, the others from our own address.
 {{ digest.associated }} case-associated items and {{ digest.exceptional }} exceptional items await disposition.</p>
 <form method="post" action="{% url 'correspondence_staff:resolve' item.public_id %}">{% csrf_token %}
 {% for entry in digest.messages %}
-{% if forloop.first %}<p>Oldest unexamined message arrived {{ entry.received_at|date:"Y-m-d H:i" }} UTC.</p>{% endif %}
-<p><label><input type="checkbox" name="message" value="{{ entry.public_id }}"> Examined</label> <a href="{% url 'correspondence_staff:reply' entry.public_id %}">Read message received {{ entry.received_at|date:"Y-m-d H:i" }} UTC</a></p>
+<p><label><input type="checkbox" name="message" value="{{ entry.public_id }}"> Examined</label> <a href="{% url 'correspondence_staff:reply' entry.public_id %}">Read message received {{ entry.received_at|date:"Y-m-d H:i" }} UTC</a>{% if entry.own %} (from our own address){% elif entry.classification != "human" %} (marked as automatic){% endif %}</p>
 {% endfor %}
 {% if digest.count %}
 <button name="code" value="examined">Examined, no action needed</button>

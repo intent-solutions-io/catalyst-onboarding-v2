@@ -9,8 +9,10 @@ and events carry identifiers and reason codes only: never an address, subject or
 import re
 import uuid
 
+from django.conf import settings
 from django.db import IntegrityError, models, transaction
-from django.db.models import Max, Q
+from django.db.models import CharField, Exists, Max, OuterRef, Q, Value
+from django.db.models.functions import Cast, Concat
 
 from applications.links import CONFIRM_PATH
 from applications.models import ApplicationEvent
@@ -20,6 +22,7 @@ from workflow.onboarding_guard import REPEAT_CONFIRMED
 
 from .common import Refused
 from .models import (
+    AUTOMATED_CLASSIFICATIONS,
     InboundMessage,
     StaffItem,
     StaffItemResolution,
@@ -401,6 +404,47 @@ def unowned_human_replies(application=None, *, open_cases_only: bool = False):
 
         messages = messages.exclude(application__stage__in=TERMINAL_STAGES)
     return [m for m in messages.order_by("received_at", "pk") if reply_unowned(m)]
+
+
+def from_our_own_address():
+    """Mail whose sender line is the address this service writes from: the signing service sends its notices from it."""
+    return Q(from_address__iexact=settings.DEFAULT_FROM_EMAIL)
+
+
+def mail_without_a_case():
+    """bbl.25.20: the stored mail that belongs to no application and that nobody has looked at yet, oldest first, as three
+    queries: what somebody else sent, what came from our own address, and what somebody else's machine sent, by its
+    headers. Nobody has looked at it while it is still on the rolling digest's list (`unmatched`) or an open item of its
+    own names it (too large or impossible to read, two messages with one id, several applications, kept for review). Our
+    own notices are most of this mail and would hide a letter among them. They and the machine's mail are counted apart
+    and not dropped: anyone can write a sender line, a person's mail can carry a machine's headers, and a bounce can be
+    about our own mail."""
+    rows = (
+        InboundMessage.objects.filter(
+            application__isnull=True, status=InboundMessage.Status.EXCEPTION
+        )
+        .filter(
+            Q(exception_reason="unmatched")
+            | Exists(
+                StaffItem.objects.filter(
+                    status=StaffItem.Status.OPEN,
+                    dedupe_key=Concat(
+                        Value("inbound:"),
+                        Cast(OuterRef("public_id"), CharField()),
+                        output_field=CharField(),
+                    ),
+                )
+            )
+        )
+        .order_by("received_at", "pk")
+    )
+    others = rows.exclude(from_our_own_address())
+    machine = Q(classification__in=AUTOMATED_CLASSIFICATIONS)
+    return (
+        others.exclude(machine),
+        rows.filter(from_our_own_address()),
+        others.filter(machine),
+    )
 
 
 def technical_items():
