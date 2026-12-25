@@ -873,14 +873,17 @@ systemctl daemon-reload
   Expect one `No such file or directory` for each path of the list and no other line from `ls`: a name printed without that
   message is visible, and `/dev/shm` must be empty.
 
-- **(c) The measurement covers the store.** Compare every custody record with the listing, by name, content and size:
+- **(c) The measurement covers the store.** Take a new measurement and compare every custody record with it, by name, content
+  and size:
 
 ```sh
-/usr/local/sbin/catalyst-v2-compose exec -T web python manage.py catalyst_custody_keys --compare-listing \
+systemctl start catalyst-onboarding-supply@custody.service \
+&& /usr/local/sbin/catalyst-v2-compose exec -T web python manage.py catalyst_custody_keys --compare-listing \
   < /srv/catalyst/onboarding-capture/agreements/custody_inputs/custody_listing.json
 ```
 
-  Expect `"ok": true` with the counts `records` and `measured`. The two numbers are equal and not 0. The line also prints the
+  When the first command fails, nothing is compared and the gate has not passed: the listing on disk is then an old one. Expect
+  `"ok": true` with the counts `records` and `measured`. The two numbers are equal and not 0. The line also prints the
   setting as `storage`: compare it with `custody.json`, as above, because a complete old copy of the files would pass the count.
   Repeat this after every restore and every change of that setting: a wrong path gives an empty listing that looks successful.
 

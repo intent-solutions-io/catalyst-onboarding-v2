@@ -56,25 +56,28 @@ That trial was run by hand and isn't part of the repository. The hosted tests ch
 
 **What the first hosted run found.** One of 6,618 tests failed. It keeps a rule of this repository: no written step may tell somebody to open the application's programming console. Two checks of the new step did, both only to read something. They use the new command now, and it has tests of its own. The local runs had left out the test file with that rule.
 
+Two readers approved that correction and found two small gaps. The check that counts our records could have passed on an old measurement, so it takes a new one first now. And no test had a case with one document there and one missing. Now there is one.
+
 The throwaway copy has stand-ins for the service manager and the programs, so the first run on the real server still has its own four tests.
 
 ## Verification
 
 | Check | Result |
 |---|---|
-| The last correction: the rule about written steps, the written commands, the new command, the custody keys and their health, the register of the tests, the personal-data scan, the test selection and the short list for documents | All 360 passed on this version |
-| The proof and the measuring program | All passed before the last correction, which changes neither: 115 for the proof itself, and 246 for the measuring program together with the written commands and the register |
+| The correction after the first hosted run: the rule about written steps, the written commands, the new command, the custody keys and their health, the register of the tests, the personal-data scan, the test selection and the short list for documents | All 360 passed |
+| The two small changes after that, in the written commands and in one test | The five test files that read our documents ran again: all 138 passed on this version |
+| The proof and the measuring program | All passed before these corrections, which change neither: 115 for the proof itself, and 246 for the measuring program together with the written commands and the register |
 | The program that reads the signing service, and the comparison | 271 passed. No file these tests use has changed since |
 | Everything else the change can reach: the short list for documents, test selection, roles, the cycle, results per person, the personal-data scan | 388 of 390 passed. The two others had counted on a fixed number of test files. They are corrected and pass in the run above |
 | The parts of the application that use the changed test copy of the signing service | 262 passed, among them the program that reads our sent mail, which has one changed line |
 | The written commands on a throwaway copy of a server, also with a failure at every single command | 391 checks, none wrong. 872 times one command failed and the step was then repeated, and 212 times it was taken back after the failure: every time the throwaway copy was as it should be |
 | The finished unit in an isolated test with invented files | It measured the files, saw nothing else of the server, and refused to work when its view was made wider |
-| The complete suite, hosted | On the version before the last correction 6,617 of 6,618 tests passed (above). On this revision it hadn't run when this report was written. It has to pass on the exact head before the merge, and the result is recorded on the pull request |
+| The complete suite, hosted | In the first hosted run 6,617 of 6,618 tests passed (above). On this revision it hadn't run when this report was written. It has to pass on the exact head before the merge, and the result is recorded on the pull request |
 | On the production server | Not run. Nothing was set up there |
 
 The checks used isolated PostgreSQL and a local copy of the signing service that answers like the version in production.
 
-**Reviews.** All readers were agents that had no part in writing the change. Seven read the first finished version, three the corrected one, and two more the last corrections and this report (above). One of these two approved. The other asked for the two corrections in the way back, and they are made. Two others approved the version that went into the first hosted run. The correction after it gets a reading of its own, and the verdict on the exact head is recorded on the pull request.
+**Reviews.** All readers were agents that had no part in writing the change. Seven read the first finished version, three the corrected one, and two more the last corrections and this report (above). One of these two approved. The other asked for the two corrections in the way back, and they are made. Two others approved the version that went into the first hosted run. Two more approved the correction after it and asked for the two small changes. The verdict on the exact head is recorded on the pull request.
 
 ## Known limits
 

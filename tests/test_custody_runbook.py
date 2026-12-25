@@ -227,7 +227,8 @@ def test_dy7920_the_runbooks_two_counts_are_right_on_what_the_real_programs_writ
     cap, vault, chain, monkeypatch
 ):
     """Gates (a) and (c) as the document prints them, run on a listing of the real envelope supplier and one of the real
-    custody supplier: counts only, right when everything is there and short by one when a file is changed or missing."""
+    custody supplier: counts only, right when everything is there and short by one when a file is changed or missing. Gate (c)
+    measures first: after a refused measurement the listing on disk is an old one."""
     nda = instance_of(
         cap,
         signing="signing_complete_verified",
@@ -237,7 +238,8 @@ def test_dy7920_the_runbooks_two_counts_are_right_on_what_the_real_programs_writ
     made = chain.envelope(nda)
     chain.fake.sign(made["id"], 0, complete=False)
     chain.fake.sign(made["id"], 1)
-    _, (sealed,) = seal(cap, nda, tuple(i["id"] for i in made["envelopeItems"]))
+    items = tuple(i["id"] for i in made["envelopeItems"])
+    _, (sealed, _) = seal(cap, nda, (*items, "envelope_item_second"))
     chain.supply()
     answer = re.search(
         r"envelope_listing\.json <<'EOF'\n(.*?)^EOF$", step_8b(), re.S | re.M
@@ -251,25 +253,28 @@ def test_dy7920_the_runbooks_two_counts_are_right_on_what_the_real_programs_writ
     )
     assert run.stdout == "1 COMPLETED items NONE\n"
     compare = re.search(
-        r"manage\.py (catalyst_custody_keys --compare-listing) \\\n  < \S+/custody_inputs/(\S+)\n",
+        r"^systemctl start catalyst-onboarding-supply@custody\.service \\\n&& \S+ exec -T web python"
+        r" manage\.py (catalyst_custody_keys --compare-listing) \\\n  < \S+/custody_inputs/(\S+)\n",
         step_8b(),
+        re.M,
     )
     assert compare[2] == agr.CUSTODY_FILE
     file = vault / sealed.storage_key
     whole = file.read_bytes()
+    # Two records: one covered of two is not enough.
     for change, files, measured in (
-        (lambda: None, 1, 1),
-        (lambda: file.write_bytes(bytes([whole[0] ^ 1]) + whole[1:]), 1, 0),
-        (lambda: file.write_bytes(whole), 1, 1),
-        (file.unlink, 0, 0),
+        (lambda: None, 2, 2),
+        (lambda: file.write_bytes(bytes([whole[0] ^ 1]) + whole[1:]), 2, 1),
+        (lambda: file.write_bytes(whole), 2, 2),
+        (file.unlink, 1, 1),
     ):
         change()
         measure(cap, vault)
         assert len(listed(cap)["files"]) == files
         monkeypatch.setattr(sys, "stdin", StringIO(json.dumps(listed(cap))))
         code, report = command(*compare[1].split())
-        assert (code, report["ok"]) == (0 if measured else 1, bool(measured))
-        assert (report["records"], report["measured"]) == (1, measured)
+        assert (code, report["ok"]) == ((0, True) if measured == 2 else (1, False))
+        assert (report["records"], report["measured"]) == (2, measured)
         assert report["storage"] == str(vault)
 
 
