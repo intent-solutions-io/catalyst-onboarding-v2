@@ -28,11 +28,26 @@ account the owner enrolled (the application's `CATALYST_AGREEMENT_TENANT_SHA256`
 templates' references in that account. `token_file` holds the token: one line of a regular file of the supplier's own with no
 group or other access (a systemd credential).
 
-GET only. It reaches the agreement service through `EnvelopeReader`, a view of the client with two operations, a page of the
-envelope list and a read of one template, each a literal GET: no create, distribute, cancel, countersign, download or
+Three exchanges, all reads. It reaches the agreement service through `EnvelopeReader`, a view of the client with three
+operations, each a literal pair of method and path: `GET /envelope` (a page of the list of documents), `GET
+/envelope/{reference}` (the read of one approved template) and `POST /envelope/get-many` (up to 20 documents by id). The
+POST only reads; it is used because the list carries neither `documentMeta` nor `envelopeItems`, and reading some hundreds
+of documents one by one does not fit in a pass. There is no create, distribute, cancel, countersign, download or
 signing-token read, and no public attribute that reaches the client. Whether the service can issue a token that reads and
-cannot write is not known for the installed version (it has not been canaried), so the code, not the token, is what keeps this
-to reads; a test holds that every exchange the module makes is a literal GET.
+cannot write is not known for the installed version (it has not been canaried), so the code, not the token, is what keeps
+this to reads; a test holds that the module's exchanges are exactly these three.
+
+The grouped read. After the list is whole, the DRAFT, PENDING and COMPLETED documents (no others) are asked for in groups
+of at most 20 ids, at most four requests at the same time. An answer carries recipient tokens, names and typed values, so
+the worker that reads it keeps only, for each id it asked for: the status (one of the known values), the distribution
+method (only exactly `NONE` or `EMAIL`, else empty; never `UNKNOWN`, which would make the producer refuse the whole listing)
+and the digests of the item ids. No part of an answer reaches an exception, a log line or a status line. A document that
+is missing from the answer, comes twice or has another status than in the list is written with the status `UNKNOWN`, `items`
+null and an empty `distribution`: the two reads disagree, so neither is relied on and the producer holds that one person until
+they agree. An element that is no object or was not asked for is ignored. A refused,
+unreadable, wrongly wrapped or too large answer ends the pass and nothing is written: the failing worker stops the others
+before their next request, and when several refusals have finished, a refused token is reported first, then a rate limit,
+so that the cool-down is still written.
 
 What it writes. The tenant anchor first: each approved template is read (a GET of the template's reference must answer a
 template of that reference); only after every anchor reads does the listing claim the enrolled `tenant`, so a retired account
@@ -44,19 +59,30 @@ refuse it as stale after 180 seconds; nothing is truncated, withdrawn or deleted
 `envelope` (the digest of its id), `external` (of its external key), `template` (`provider_template_digest` of its template
 number, or empty), `status`, `distribution`, `created_at` and `completed_at` (unix seconds; the latter null until completed)
 and its recipients as `address` (`recipient_digest`, from `workflow.onboarding_digests`, the module the producer imports as
-well, so the two cannot drift), `role`, `order`, `signing` and `expired`. No name, address, document, token or signing link is
-ever in the file. A creation time after `observed_at` (a service clock ahead of ours) is lowered to it, counted as `clamped`.
+well, so the two cannot drift), `role`, `order`, `signing` and `expired`. Version 2 (dy7.9.20) adds `items`: the sorted
+`item_digest` of every item id the grouped read lists on the envelope, or null when the set is not known whole (the service
+lists none, more than `ITEM_LIMIT`, a repeated item, one that is no item id or a non-object element; counted from the raw
+list, never from the client's parse, which keeps the first twenty), so the producer can require that the stored documents are
+exactly the envelope's items and never reads a short list as the whole one. No name, address, document, item id, token or
+signing link is ever in the file. A creation time after `observed_at` (a service clock ahead of ours) is lowered to it,
+counted as `clamped`.
 The digests are pseudonymous, not anonymous (see `workflow.onboarding_sent_supplier`; keyed digests are bead dy7.21.1): the
 file's mode and group are its protection.
 
 What it refuses, writing nothing: any failure of the service (not configured, TLS refused, unreachable, peer refused, token
 refused, rate limited, an answer it cannot read), a missing or foreign template anchor (`anchor_failed`), a list that is not
 whole (`listing_incomplete`), a document over 8 MiB (`workflow.onboarding_capture.INPUT_LIMIT`, `listing_too_large`; never
-truncated) and a read that is not whole in 6 seconds (`deadline_exceeded`: enforced before each request, with one more
-network wait of 5 inside the unit's 12). It exits 0 after writing the file, 1 after a refusal and 2 when its configuration,
+truncated) and a read that is not whole in 6 seconds (`deadline_exceeded`: the deadline is checked before each request
+starts, and an answer to a request that started in time counts when it arrives within its own 5 seconds, so the pass ends
+inside the unit's 12). It exits 0 after writing the file, 1 after a refusal and 2 when its configuration,
 credential or arguments are unreadable (a bad `--config` value is never echoed). `--require-environment production`, which the
 production launcher passes, refuses any other `environment`. It prints one JSON line of counts, a fixed code and `elapsed_ms`,
 and logs the same: never an address, a template, an envelope or the token.
+
+Size limits. One response is at most 1 MiB, which a group of 20 documents reaches at about 130 fields per document on average;
+the pass is then refused (`protocol_error`), never cut short. At about 600 documents the pass no longer fits its 6 seconds,
+and the list pages would have to be read at the same time as well. The status line of a written listing shows how near both
+limits are: `largest_answer` (bytes of the largest grouped answer) and `elapsed_ms`.
 
 The token rate. After a refused token the next runs, inside a cool-down, end `auth_backoff` without connecting: 5 minutes,
 doubling with each further refused token up to 1 hour, recorded as a time in one small file
@@ -76,7 +102,9 @@ import logging
 import os
 import re
 import stat
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -92,6 +120,7 @@ from . import onboarding_sources as sources
 from .onboarding_capture import INPUT_LIMIT
 from .onboarding_digests import (
     CANARY_DIGEST,
+    item_digest,
     provider_template_digest,
     recipient_digest,
 )
@@ -103,9 +132,16 @@ LISTING_FILE = "envelope_listing.json"  # the producer's own name for it (a test
 IO_TIMEOUT = 5  # seconds for one exchange; the unit's own timeout is 12 and the whole read is bounded below
 PASS_DEADLINE = 6  # seconds, monotonic, for the whole read: with one more exchange (IO_TIMEOUT) inside the unit's 12
 CREDENTIAL_LIMIT = 4096
-PAGE_SIZE = 50
+PAGE_SIZE = 100
 PAGE_SIZE_LIMIT = 100
+LISTING_VERSION = 2  # 2 (dy7.9.20): each entry also carries `items`; the producer refuses any other version
+ITEM_LIMIT = 20  # most items one entry lists; an envelope with more is listed with `items` null, never a truncated set
 MAX_TEMPLATES = 8
+GROUP_SIZE = 20  # most ids one grouped read takes (the service refuses more)
+GROUP_WORKERS = 4  # most grouped reads at the same time
+READ_STATUSES = frozenset(
+    {"DRAFT", "PENDING", "COMPLETED"}
+)  # the only documents read by id
 RESPONSE_LIMIT = 1048576  # bytes of one response, the client's own default
 # The token rate (as the Sent supplier's): a refused token is not tried again until a cool-down has passed, starting at
 # AUTH_BASE seconds and doubling for each further refusal up to AUTH_CAP; a service that cannot be reached or trusted, or that
@@ -153,6 +189,10 @@ REASONS = frozenset(
     }
 )
 TEMPLATE_REF = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+class _Stopped(Exception):
+    """A grouped read that did not start, because another one had already failed."""
 
 
 class Refused(Exception):
@@ -302,14 +342,20 @@ def _object(response):
 
 
 class EnvelopeReader:
-    """A view of the agreement-service client with two operations, both GET: a page of the list of documents and the read of
-    one template. Nothing it holds names a verb, a body or a path chosen by a caller, and it has no public attribute that
-    reaches the client; `provider.exchange` is called only here, and only with the literal "GET"."""
+    """A view of the agreement-service client with three operations: a page of the list of documents, the read of one
+    template and the read of up to `GROUP_SIZE` documents by id. The last is a POST that only reads: the service takes the
+    ids in a body, and the list carries neither `documentMeta` nor `envelopeItems`. Nothing it holds names a verb, a body key
+    or a path chosen by a caller, and it has no public attribute that reaches the client; `provider.exchange` is called only
+    here, and only with three literal pairs of method and path."""
 
     def __init__(self, deadline, clock=time.monotonic):
         self._deadline, self._clock = deadline, clock
+        self._stop = threading.Event()  # set by the first grouped read that fails
+        self._sizes = []  # bytes of each grouped answer; appending is safe between the worker threads
 
     def _check(self):
+        if self._stop.is_set():
+            raise _Stopped
         if self._clock() > self._deadline:
             raise Refused("deadline_exceeded")
 
@@ -351,6 +397,101 @@ class EnvelopeReader:
         if body.get("id") != ref or body.get("type") != "TEMPLATE":
             raise Refused("anchor_failed")
 
+    def details(self, ids):
+        """`{id: [(status, distribution, items), ...]}` for the asked ids the service answers, one tuple per element, so a
+        doubled answer shows. Nothing else of the answer leaves this method: see `project`."""
+        if not 0 < len(ids) <= GROUP_SIZE:
+            raise ValueError("a grouped read takes 1 to 20 ids")
+        body = json.dumps({"ids": {"type": "envelopeId", "ids": list(ids)}}).encode()
+        self._check()
+        try:
+            response = provider.exchange(
+                "POST",
+                "/envelope/get-many",
+                body=body,
+                content_type="application/json",
+            )
+        except provider.ProviderError as exc:
+            raise Refused(classify(exc)) from None
+        self._sizes.append(len(response.body))
+        data = _object(response).get("data")
+        if not isinstance(data, list):
+            raise Refused("protocol_error")
+        asked, found = set(ids), {}
+        for raw in data:
+            kept = project(raw, asked)
+            if kept is not None:
+                found.setdefault(kept[0], []).append(kept[1:])
+        return found
+
+    def _group(self, ids):
+        """`(details, None)` or `(None, code)` of one group, for a worker thread: only a fixed code leaves it, never an
+        exception (which could hold the answer), and a failure stops the groups that have not yet sent their request."""
+        try:
+            return self.details(ids), None
+        except _Stopped:
+            return None, None
+        except Refused as exc:
+            code = exc.code
+        except Exception as exc:  # the type only, never its text
+            logger.warning(
+                "agreements supplier: a grouped read failed (%s)", type(exc).__name__
+            )
+            code = "unexpected"
+        self._stop.set()
+        return None, code
+
+
+def project(raw, asked):
+    """`(id, status, distribution, items)` of one element of a grouped answer, or None for one that is no object or whose
+    id was not asked for. The status is one of `READ_STATUSES` or empty, the distribution exactly `NONE`, `EMAIL`
+    or empty, and the items are digests (`items_for`), so nothing of the answer itself is in the result."""
+    if not isinstance(raw, dict):
+        return None
+    ident = raw.get("id")
+    if not isinstance(ident, str) or ident not in asked:
+        return None
+    status = raw.get("status")
+    meta = raw.get("documentMeta")
+    method = meta.get("distributionMethod") if isinstance(meta, dict) else None
+    return (
+        ident,
+        status if isinstance(status, str) and status in READ_STATUSES else "",
+        method if method in ("NONE", "EMAIL") else "",
+        items_for(raw),
+    )
+
+
+def read_details(reader, ids):
+    """`{id: [(status, distribution, items), ...]}` of every asked id the service answers, read in groups, several at once,
+    or Refused with the code of the failure that matters most: a refused token, then a rate limit, then the first."""
+    groups = [ids[i : i + GROUP_SIZE] for i in range(0, len(ids), GROUP_SIZE)]
+    found, codes = {}, []
+    if not groups:
+        return found
+    pool = ThreadPoolExecutor(max_workers=GROUP_WORKERS)
+    try:
+        futures = [pool.submit(reader._group, group) for group in groups]
+        for future in as_completed(futures):
+            answer, code = future.result()
+            if code:
+                codes.append(code)
+                break
+            found.update(answer or {})
+    finally:
+        pool.shutdown(cancel_futures=True)  # waits for the requests in flight
+    codes += [
+        f.result()[1]
+        for f in futures
+        if f.done() and not f.cancelled() and f.result()[1]
+    ]
+    if codes:
+        for code in ("auth_failed", "rate_limited"):
+            if code in codes:
+                raise Refused(code)
+        raise Refused(codes[0])
+    return found
+
 
 # --- the listing -----------------------------------------------------------------------------------------------------
 
@@ -368,9 +509,27 @@ def _epoch(text):
     return int(moment.timestamp())
 
 
+def items_for(raw):
+    """The sorted digests of the item ids of one raw document, or None when the set is not known whole: the document does
+    not list its items, lists none, lists more than `ITEM_LIMIT` (the client's own parse truncates there, so it is counted
+    here from the raw list), lists a repeated item or one that is not an item id. A producer holds on None (a missing
+    receipt never establishes absence): it never reads a short list as the whole one."""
+    listed = raw.get("envelopeItems")
+    if not isinstance(listed, list) or not 0 < len(listed) <= ITEM_LIMIT:
+        return None
+    try:
+        found = [item_digest(i.get("id")) for i in listed if isinstance(i, dict)]
+    except ValueError:
+        return None
+    if len(found) != len(listed) or len(set(found)) != len(found):
+        return None
+    return sorted(found)
+
+
 def entry_for(raw, observed_at):
     """`(entry, clamped)` for one document of the list, from the client's own allowlist (tokens and signing links never
-    reach it) plus the completion time. Raises Refused("unreadable_entry") for a document whose creation time cannot be read."""
+    reach it) plus the completion time. `distribution` and `items` are empty and null until the grouped read fills them.
+    Raises Refused("unreadable_entry") for a document whose creation time cannot be read."""
     try:
         document = provider.envelope(raw)
     except provider.ProviderError:
@@ -393,9 +552,10 @@ def entry_for(raw, observed_at):
             "external": receipts.digest(document.external_id),
             "template": template,
             "status": document.status,
-            "distribution": document.distribution,
+            "distribution": "",
             "created_at": min(created, observed_at),
             "completed_at": completed,
+            "items": None,
             "recipients": sorted(
                 (
                     {
@@ -415,7 +575,8 @@ def entry_for(raw, observed_at):
 
 
 def read_listing(conf, deadline=None):
-    """`(entries, observed_at, clamped)` of every document in the account, through the supplier's narrow view, or Refused.
+    """`(entries, observed_at, clamped, largest)` of every document in the account, through the supplier's narrow view, or
+    Refused. `largest` is the size of the largest grouped answer in bytes.
 
     The tenant anchors are read first. The listing claims to be complete, so it is complete or it is refused: the last
     page must be reached, the count the service reports must be the same on every page, and the distinct documents collected
@@ -428,6 +589,7 @@ def read_listing(conf, deadline=None):
     for ref in conf["template_refs"]:
         reader.template(ref)
     entries, clamped, count, number = {}, 0, None, 1
+    wanted = {}  # id -> entry digest, of the documents read by id
     while True:
         data, total, pages = reader.page(number)
         if count is None:
@@ -442,6 +604,8 @@ def read_listing(conf, deadline=None):
                 raise Refused("listing_incomplete")  # the pages moved under the read
             entries[entry["envelope"]] = entry
             clamped += lowered
+            if entry["status"] in READ_STATUSES:
+                wanted[raw["id"]] = entry["envelope"]
         if number >= pages:
             break
         if not data:
@@ -449,12 +613,20 @@ def read_listing(conf, deadline=None):
         number += 1
     if len(entries) != count:
         raise Refused("listing_incomplete")
-    return [entries[key] for key in sorted(entries)], observed_at, clamped
+    details = read_details(reader, list(wanted))
+    for ident, key in wanted.items():
+        answered = details.get(ident, [])
+        if len(answered) == 1 and answered[0][0] == entries[key]["status"]:
+            _, entries[key]["distribution"], entries[key]["items"] = answered[0]
+        else:  # not exactly once with the list's own status: no step may rest on either read of this document
+            entries[key]["status"] = "UNKNOWN"
+    largest = max(reader._sizes, default=0)
+    return [entries[key] for key in sorted(entries)], observed_at, clamped, largest
 
 
 def build_document(entries, observed_at, tenant):
     return {
-        "version": 1,
+        "version": LISTING_VERSION,
         "kind": "envelope_listing",
         "canary": CANARY_DIGEST,
         "tenant": tenant,
@@ -482,7 +654,7 @@ def supply(conf):
     """One listing pass under the settings already applied (`settings_values`) and the kind already declared. Returns the
     counts of what was written; raises Refused, having written nothing."""
     deadline = time.monotonic() + PASS_DEADLINE  # the whole pass
-    entries, observed_at, clamped = read_listing(conf, deadline)
+    entries, observed_at, clamped, largest = read_listing(conf, deadline)
     document = build_document(entries, observed_at, conf["tenant_sha256"])
     size = write_document(conf["inputs"], document)
     return {
@@ -490,6 +662,7 @@ def supply(conf):
         "recipients": sum(len(e["recipients"]) for e in entries),
         "clamped": clamped,
         "bytes": size,
+        "largest_answer": largest,
     }
 
 
@@ -623,8 +796,6 @@ def _say(result, code=None, **counts):
 
 
 class _Parser(argparse.ArgumentParser):
-    allow_abbrev = False
-
     def error(self, message):
         # argparse would echo the offending argument, which could be a path or a value: say a fixed thing instead.
         _say("refused", "not_configured")
@@ -637,7 +808,7 @@ def main(argv=None):
     def elapsed():
         return {"elapsed_ms": int((time.monotonic() - started) * 1000)}
 
-    parser = _Parser(description=__doc__.split("\n\n")[0])
+    parser = _Parser(description=__doc__.split("\n\n")[0], allow_abbrev=False)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument(
         "--require-environment",

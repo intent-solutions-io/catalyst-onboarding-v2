@@ -4,27 +4,38 @@ The agreements source of the seven-source onboarding cycle attests, for one obli
 already has: which envelopes exist for them in the agreement service, in what state, and that nothing else there, in the
 first-generation record or in the member-on-file record, makes the obligation a repeat. `workflow.onboarding_capture` is
 the producer; this module is its deriver for the `agreements` dataset. It reads a read-only projection of V2's own intent
-rows (`READS`; workflow migration 0016 grants its role exactly those columns) and one supplier document, the agreement
-service's envelope listing (`envelope_listing.json`, written by `workflow.onboarding_agreements_supplier`), and it creates,
-distributes, cancels and marks nothing: its only writes are its own capture and pin.
+rows (`READS`; workflow migrations 0016 and 0018 grant its role exactly those columns) and two supplier documents, the
+agreement service's envelope listing (`envelope_listing.json`, written by `workflow.onboarding_agreements_supplier`) and the
+custody listing of the sealed files (`custody_listing.json`, written by `workflow.onboarding_custody_supplier`), and it
+creates, distributes, cancels and marks nothing: its only writes are its own capture and pin.
 
 Provider state comes from the listing only. The status an instance claims (`issue_status`, `signing_status`) is compared
 with the listing and never taken from it: an instance that says issued, or signed, while the listing says otherwise is an
 exception, never a signature. A fact the producer cannot establish from the listing is not asserted, so an obligation that
 needs it stays held (the December 6 rule: a missing receipt or source never establishes absence).
 
-The supplier document (version 1): `{version, kind: "envelope_listing", canary, tenant, observed_at, complete, count,
+The supplier document (version 2): `{version, kind: "envelope_listing", canary, tenant, observed_at, complete, count,
 envelopes}`. `canary` is `CANARY_DIGEST` (the supplier normalizes addresses as this module does), `tenant` is the digest of
 the agreement account the listing was read from and must equal the producer's own `provider_tenant_sha256`, `complete` is
 true only when the supplier reached the last page and the count matched, and each envelope is `{envelope, external,
-template, status, distribution, created_at, completed_at, recipients: [{address, role, order, signing, expired}]}`, every
-identifier a digest. An input that is missing, untrusted, malformed, incomplete, for another tenant or older than 180
+template, status, distribution, created_at, completed_at, items, recipients: [{address, role, order, signing, expired}]}`,
+every identifier a digest. `items` is the sorted digests of the envelope's item ids, or null when the supplier cannot give the
+whole set (the service lists none, more than the bound or a repeated one), and null holds. An input that is missing, untrusted, malformed, incomplete, for another tenant or older than 180
 seconds refuses every request (`input_missing`, `input_untrusted`, `input_malformed`, `input_stale`); so does a lapsed
 writer fence (`input_stale`), and a pin never outlives the listing, the fence or the batch.
 
+The custody document (version 1, dy7.9.20): `{version, kind: "custody_listing", canary, observed_at, complete, count, files:
+[{key, cipher_sha256, size}]}`: for every sealed file in the custody storage directory, the digest of its name (`key`), the
+SHA-256 of its exact bytes and their size, measured by a separate identity that holds no database login, no key and no network
+(`workflow.onboarding_custody_supplier`). `canary` is `CUSTODY_CANARY_DIGEST`. It lives in the supplier's own directory
+(`custody_inputs`, owned by `custody_inputs_uid`, a fourth identity). It refuses like the envelope listing (`input_missing`,
+`input_untrusted`, `input_malformed` for a repeated file, `input_stale` after 180 seconds), but only for a request that needs
+it: a completed instance of a gated type with a stored document. A person who has nothing stored is not held by it.
+
 The producer's own configuration carries what the publisher's does: `provider_tenant_sha256`, `writer_fence_sha256`,
 `single_writer_until` (the end of the single-writer interval the owner enrolled; a lapsed fence refuses the pass) and
-`required_versions` (the approved template digest of each agreement kind). The pin carries `tenant`,
+`required_versions` (the approved template digest of each agreement kind), and `custody_inputs`, `custody_inputs_uid` and
+optionally `custody_max_age_seconds` (can only tighten 180). The pin carries `tenant`,
 `writer_fence_sha256` and `single_writer_until`, and the capture carries `tenant`, as `onboarding_sources.observe` requires.
 
 What `onboarding_sources.qualify` requires, and so what is derived, by effect:
@@ -33,10 +44,10 @@ What `onboarding_sources.qualify` requires, and so what is derived, by effect:
   recipients and external key, the target's envelope (from the listing: DRAFT or PENDING, the distribution, whether every
   slot is unsigned), the case's other instances as history, no custody and no exception.
 - A continuation (`advance_agreements`, `countersign_agreement`, `provision`, `provision_create`, `provision_activate`,
-  `initial_welcome`): the case's own history. Completed history needs a custody row, which this slice never emits (custody
-  is bead dy7.9.20), so a continuation whose history holds a document a custodian must verify stays held.
+  `initial_welcome`): the case's own history. Completed history of a gated type needs a custody row, which is emitted only
+  when the stored document is proven (below); otherwise the continuation stays held.
 - First credentials (`provision_invite`, `provision_welcome_password`): both instruments with their issue and completion
-  times, completed envelopes and every required signature. Custody is required and never emitted: held.
+  times, completed envelopes, every required signature and, for each, a proven custody row.
 - Every other effect, and the first NDA (`issue_nda`): every stream empty. That is possible only when the complete, fresh
   listing proves no envelope exists for the person's addresses, the case has no instance and nothing is historical.
 
@@ -51,12 +62,28 @@ first-generation record of no case keeps no personal column, so it can be placed
 when the listing shows that envelope with one of the person's addresses, and it holds the person when it cannot be placed (an
 envelope the listing does not hold), so a listing that does not cover the first-generation account holds every person while
 such a row exists. `custody_unproven` is an instrument the listing shows completed whose type's gate is not signing alone
-(`signing_and_custody`, the production setting for both kinds): no independent proof of the stored document exists until bead
-dy7.9.20, so the application's own custody column never decides it. An envelope in the listing for one of the person's addresses that none of the case's instances names is
+(`signing_and_custody`, the production setting for both kinds) and whose stored document is not proven (below); the
+application's own custody column never decides it. An envelope in the listing for one of the person's addresses that none of the case's instances names is
 `foreign_envelope`. Nothing is resolved here: the producer captures a conflict truthfully and the publisher holds it.
+
+Custody proof (dy7.9.20). A completed instrument of a gated type gets a custody row `{case, kind, instance, version,
+envelope, state: "document_verified"}` (the credential form adds `issued_at` and `completed_at`) only when ALL hold, none
+of them read from `custody_status` or `signing_status`: (1) it has stored documents (`StoredDocument`, bound by instance), each
+of this case's application and of this instance's envelope; (2) the digests of their item ids are exactly the `items` the
+provider lists on the completed envelope (not null, none missing, none extra); (3) each has a `CustodyEnvelope`; (4) the file
+that record names (its own `storage_key`, which differs from the document's when migrated) is in the custody listing with
+the record's `cipher_sha256` and size. An instance with no stored document (imported, adopted, or not yet stored) never gets one,
+so it stays held. The request's own `custody` claim (`stored_verified`) is compared by `qualify` with this row, so a claim
+without proof, or a proof the application does not claim, is a mismatch and holds. What is proven, and what is not: the sealed
+object each provider-listed item has is unchanged since it was sealed (the seal authenticates its name, key reference and plaintext
+digest) and was bound to an insert-only row. It is not proven that the plaintext is the provider's signed PDF (agreements.storage
+states that limit), and anyone who can write both the database and the volume as the application could fabricate a matching row and
+file for an envelope that really completed. A pin rests on the custody listing as well as the envelope listing: it ends with the
+earlier, so a file that goes missing shows in the next pass and no pin outlives the listing it rests on.
 """
 
 import logging
+import os
 import uuid
 from types import SimpleNamespace
 
@@ -71,7 +98,9 @@ from agreements.models import (
     AgreementInstance,
     AgreementRecipient,
     AgreementTemplateVersion,
+    CustodyEnvelope,
     EnvelopeAttempt,
+    StoredDocument,
 )
 from agreements.services import template_digest
 from applications.identity import email_key
@@ -88,6 +117,9 @@ from . import onboarding_sources as sources
 from .onboarding_capture import Derived, Refusal, read_input, require_fresh
 from .onboarding_digests import (
     CANARY_DIGEST,
+    CUSTODY_CANARY_DIGEST,
+    custody_key_digest,
+    item_digest,
     provider_template_digest,
     recipient_digest,
 )
@@ -96,11 +128,15 @@ logger = logging.getLogger(__name__)
 
 DATASET = "agreements-projection-1"
 LISTING_FILE = "envelope_listing.json"
+LISTING_VERSION = 2  # 2 (dy7.9.20): each entry carries `items`; a version-1 document is refused as malformed
 LISTING_MAX_AGE = 180
+CUSTODY_FILE = "custody_listing.json"  # the custody supplier's own document, in its own directory (`custody_inputs`)
+CUSTODY_MAX_AGE = 180  # a configured bound can only tighten it
+MAX_DOCUMENTS = 20  # stored documents examined for one instance (the supplier lists at most this many items); more is unproven
 MAX_INSTANCES = (
     50  # agreement instances examined for one case; more is refused, never truncated
 )
-# The one list of what the projection reads. Workflow migration 0016's COLUMNS is the grant, and a test holds the two equal.
+# The one list of what the projection reads. The COLUMNS of workflow migrations 0016 and 0018 are the grant; a test holds them equal.
 READS = {
     "agreements_agreementinstance": (
         "agreement_type_id",
@@ -139,6 +175,21 @@ READS = {
     "applications_memberagreementonfile": ("email_key",),
     "correspondence_addresschange": ("application_id", "new_address"),
     "firstgen_importedrecord": ("application_id", "v1_id", "v1_table"),
+    # dy7.9.20: which documents the application holds for an instance and where each is sealed, never what they say: not the
+    # plaintext digest or size, the key reference, the wrapping key or the sealing scheme.
+    "agreements_storeddocument": (
+        "application_id",
+        "envelope_id",
+        "id",
+        "instance_id",
+        "item_id",
+    ),
+    "agreements_custodyenvelope": (
+        "cipher_sha256",
+        "cipher_size",
+        "document_id",
+        "storage_key",
+    ),
 }
 # The vocabulary of the supplier's document (a test holds it equal to the supplier's own).
 STATUSES = ("DRAFT", "PENDING", "COMPLETED", "REJECTED", "CANCELLED", "UNKNOWN")
@@ -189,7 +240,7 @@ UNCERTAIN_ISSUE = ("create_uncertain", "distribute_uncertain")
 CANCELLED_ISSUE = ("cancel_pending", "cancel_uncertain", "cancelled")
 UNCERTAIN_ATTEMPTS = ("sending", "unknown")
 # Bumped whenever a rule below changes what a capture says, so a pin from before the change is never accepted after it.
-RULES = 2
+RULES = 3
 QUERY_SHA256 = receipts.digest(
     {
         "dataset": DATASET,
@@ -236,7 +287,7 @@ def _listing(config, now):
                 "count",
                 "envelopes",
             }
-            and doc["version"] == 1
+            and doc["version"] == LISTING_VERSION
             and doc["kind"] == "envelope_listing"
             and doc["canary"] == CANARY_DIGEST
             and doc["complete"] is True
@@ -266,6 +317,7 @@ def _listing(config, now):
                     "distribution",
                     "created_at",
                     "completed_at",
+                    "items",
                     "recipients",
                 }
                 and sources.hex_digest(entry["envelope"])
@@ -283,6 +335,15 @@ def _listing(config, now):
                     )
                 )
                 and isinstance(entry["recipients"], list)
+                and (
+                    entry["items"] is None
+                    or (
+                        isinstance(entry["items"], list)
+                        and 0 < len(entry["items"]) <= MAX_DOCUMENTS
+                        and all(sources.hex_digest(i) for i in entry["items"])
+                        and len(set(entry["items"])) == len(entry["items"])
+                    )
+                )
             )
             for recipient in entry["recipients"]:
                 sources.require(
@@ -310,6 +371,60 @@ def _listing(config, now):
         "until": doc["observed_at"] + max_age,
         "tenant": doc["tenant"],
     }
+
+
+def _custody_listing(config, now):
+    """The custody supplier's listing of every sealed file, checked once: `{digest of file name: (digest of its bytes, its
+    size)}` and the time a pin resting on it may last. Its own directory and identity (`custody_inputs`,
+    `custody_inputs_uid`), never the envelope listing's. Missing, untrusted, malformed (a repeated file included),
+    incomplete, from a foreign tool (the canary) or older than the bound refuses; a custody row is never inferred."""
+    doc = read_input(
+        {
+            **config,
+            "inputs": config["custody_inputs"],
+            "inputs_uid": config["custody_inputs_uid"],
+        },
+        CUSTODY_FILE,
+    )
+    try:
+        sources.require(
+            isinstance(doc, dict)
+            and set(doc)
+            == {
+                "version",
+                "kind",
+                "canary",
+                "observed_at",
+                "complete",
+                "count",
+                "files",
+            }
+            and doc["version"] == 1
+            and doc["kind"] == "custody_listing"
+            and doc["canary"] == CUSTODY_CANARY_DIGEST
+            and doc["complete"] is True
+            and isinstance(doc["files"], list)
+            and type(doc["count"]) is int
+            and doc["count"] == len(doc["files"])
+            and type(doc["observed_at"]) is int
+        )
+        files = {}
+        for item in doc["files"]:
+            sources.require(
+                isinstance(item, dict)
+                and set(item) == {"key", "cipher_sha256", "size"}
+                and sources.hex_digest(item["key"])
+                and sources.hex_digest(item["cipher_sha256"])
+                and type(item["size"]) is int
+                and item["size"] >= 0
+                and item["key"] not in files
+            )
+            files[item["key"]] = (item["cipher_sha256"], item["size"])
+    except ValueError:
+        raise Refusal("input_malformed") from None
+    max_age = _limit(config, "custody_max_age_seconds", CUSTODY_MAX_AGE)
+    require_fresh(doc["observed_at"], now, max_age)
+    return {"files": files, "until": doc["observed_at"] + max_age}
 
 
 def _entries(state, envelope, external):
@@ -367,6 +482,7 @@ def _assess(instance, state, attempts):
         "entry": None,
         "progress": None,
         "unsigned": False,
+        "custody": False,
         "envelope": envelope,
         "external": external,
         "found": found,
@@ -468,6 +584,26 @@ class AgreementsDeriver:
             )
         )
         _limit(config, "listing_max_age_seconds", LISTING_MAX_AGE)
+        # dy7.9.20: the custody supplier is a fourth identity with a directory of its own: it is neither the producer, the
+        # envelope supplier nor the publisher, and its directory is none of the producer's own.
+        uids = [
+            config.get(k)
+            for k in (
+                "capture_uid",
+                "inputs_uid",
+                "publisher_uid",
+                "custody_inputs_uid",
+            )
+        ]
+        sources.require(all(type(u) is int and u > 0 for u in uids))
+        sources.require(len(set(uids)) == 4)
+        sources.require(config.get("custody_inputs") not in (None, ""))
+        paths = [
+            os.path.realpath(os.fspath(config[k]))
+            for k in ("pins", "captures", "inputs", "custody_inputs")
+        ]
+        sources.require(len(set(paths)) == 4)
+        _limit(config, "custody_max_age_seconds", CUSTODY_MAX_AGE)
 
     def prepare(self, config, now):
         if now >= config["single_writer_until"]:
@@ -478,6 +614,15 @@ class AgreementsDeriver:
         state["fence_until"] = config["single_writer_until"]
         state["until"] = min(state["until"], config["single_writer_until"])
         state["required"] = dict(config["required_versions"])
+        state["unproven"] = (
+            set()
+        )  # completed instances this pass left `custody_unproven`
+        try:
+            state["custody"] = _custody_listing(config, now)
+        except Refusal as exc:
+            # Refused only for a request that needs the proof (a completed instance with stored documents): the supplier
+            # of this one input being down must not hold a person who has nothing stored yet.
+            state["custody"] = exc
         try:
             with transaction.atomic():
                 state["unplaceable"] = self._unplaceable(state)
@@ -489,10 +634,14 @@ class AgreementsDeriver:
 
     @staticmethod
     def report(state):
-        """Counts for the pass's output: how many imported first-generation agreement records of no case the listing cannot
-        place (a code and an integer, no identifier). While it is above zero every subject is held (a hold-all)."""
-        count = state.get("unplaceable")
-        return {"unplaceable_unattached_records": count} if count else {}
+        """Counts for the pass's output, each a code and an integer, never an identifier: how many imported first-generation
+        agreement records of no case the listing cannot place (while it is above zero every subject is held, a hold-all), and
+        how many completed agreements of this pass's cases stayed `custody_unproven`."""
+        counts = {
+            "unplaceable_unattached_records": state.get("unplaceable"),
+            "custody_unproven": len(state.get("unproven", ())),
+        }
+        return {name: count for name, count in counts.items() if count}
 
     @staticmethod
     def _unplaceable(state):
@@ -587,6 +736,7 @@ class AgreementsDeriver:
         target = None
         if effect in sources.NDA_STEPS:
             target = self._target(instances, request)
+        until = state["until"]
         for instance, f in zip(instances, facts):
             self._versions(instance, f, effect, target, state)
             if (
@@ -594,9 +744,18 @@ class AgreementsDeriver:
                 and f["entry"]["status"] == "COMPLETED"
                 and instance["gate"] != SIGNING_ONLY
             ):
-                # A completed agreement whose type owes a stored, verified document: nothing here proves the document, whatever
-                # the application's own custody column says (dy7.9.20 delivers that proof), so it holds.
-                f["reasons"].add("custody_unproven")
+                # A completed agreement whose type owes a stored, verified document holds unless the stored document is
+                # proven independently (`_custody`), whatever the application's own custody column says.
+                f["custody"], listed_until = self._custody(
+                    instance, f, app["id"], state
+                )
+                if listed_until is not None:
+                    until = min(
+                        until, listed_until
+                    )  # a pin never outlives the custody listing it rests on
+                if not f["custody"]:
+                    f["reasons"].add("custody_unproven")
+                    state["unproven"].add(instance["id"])
             applicants = {
                 recipient_digest(r["email"])
                 for r in instance["recipients"]
@@ -622,13 +781,10 @@ class AgreementsDeriver:
                 for reason in f["reasons"]
             ]
         streams = self._rows(case, effect, request, instances, facts, target)
-        streams[
-            "custody"
-        ] = []  # never emitted by this slice (dy7.9.20): custody-binding obligations stay held
         streams["exceptions"] = _ordered(exceptions)
         return Derived(
             identities=identities,
-            lives_until=state["until"],
+            lives_until=until,
             capture_extra={"tenant": state["tenant"]},
             pin_extra={
                 "tenant": state["tenant"],
@@ -637,6 +793,66 @@ class AgreementsDeriver:
             },
             streams=streams,
         )
+
+    @staticmethod
+    def _custody(instance, f, app_id, state):
+        """`(proven, until)` for one completed instance of a type whose gate needs a stored document (dy7.9.20).
+
+        Proven only when every fact is independent of what the application says about custody: the instance has stored
+        documents bound to this case, this instance and this envelope; the set of their items is exactly the set the provider
+        lists on the completed envelope (no missing, extra or unknown item); each has a custody record; and the file each
+        record names is in the custody supplier's listing with the same digest and size. `until` is when the custody listing
+        this read rests on ends (None when it was not consulted: an instance with no stored document is never proven, and
+        then no listing is needed to say so). A custody listing that is refused refuses the request only when it is needed."""
+        entry = f["entry"]
+        documents = list(
+            StoredDocument.objects.filter(instance_id=instance["id"]).values(
+                "id", "application_id", "envelope_id", "item_id"
+            )[: MAX_DOCUMENTS + 1]
+        )
+        if not documents:
+            return (
+                False,
+                None,
+            )  # imported, adopted or not yet stored: nothing here to prove
+        listing = state["custody"]
+        if isinstance(listing, Refusal):
+            raise listing
+        until = listing["until"]
+        if (
+            len(documents) > MAX_DOCUMENTS
+            or entry["items"] is None
+            or f["progress"] != "all"
+            or any(
+                d["application_id"] != app_id
+                or not instance["envelope_id"]
+                or d["envelope_id"] != instance["envelope_id"]
+                for d in documents
+            )
+        ):
+            return False, until
+        try:
+            stored = {item_digest(d["item_id"]) for d in documents}
+        except ValueError:
+            return False, until
+        if len(stored) != len(documents) or stored != set(entry["items"]):
+            return False, until
+        sealed = {
+            row["document_id"]: row
+            for row in CustodyEnvelope.objects.filter(
+                document_id__in=[d["id"] for d in documents]
+            ).values("document_id", "storage_key", "cipher_sha256", "cipher_size")
+        }
+        if set(sealed) != {d["id"] for d in documents}:
+            return False, until
+        for row in sealed.values():
+            try:
+                key = custody_key_digest(row["storage_key"])
+            except ValueError:
+                return False, until
+            if listing["files"].get(key) != (row["cipher_sha256"], row["cipher_size"]):
+                return False, until
+        return True, until
 
     @staticmethod
     def _unattached_history(state, digests):
@@ -786,13 +1002,15 @@ class AgreementsDeriver:
     def _history(self, case, instance, f, countersign):
         """The own-history rows of one instance, as `qualify` derives them from the case's own history."""
         base = self._base(case, instance, f)
-        out = {"instruments": [base], "envelopes": [], "signatures": []}
+        out = {"instruments": [base], "envelopes": [], "signatures": [], "custody": []}
         entry = f["entry"]
         if entry is None or entry["status"] not in ("DRAFT", "PENDING", "COMPLETED"):
             return out
         out["envelopes"].append({**base, "status": entry["status"]})
         if entry["status"] == "COMPLETED" and f["progress"] == "all":
             out["signatures"].append({**base, "state": "all_required_verified"})
+            if f["custody"]:
+                out["custody"].append({**base, "state": "document_verified"})
         elif (
             countersign is not None
             and instance["ref"] == countersign
@@ -829,7 +1047,7 @@ class AgreementsDeriver:
         )
 
     def _rows(self, case, effect, request, instances, facts, target):
-        streams = {"instruments": [], "envelopes": [], "signatures": []}
+        streams = {"instruments": [], "envelopes": [], "signatures": [], "custody": []}
         countersign = request["input"] if effect == sources.COUNTERSIGN else None
         for instance, f in zip(instances, facts):
             if effect in sources.NDA_STEPS and instance is target:
@@ -884,6 +1102,8 @@ class AgreementsDeriver:
             streams["envelopes"].append({**row, "state": "completed"})
             if f["progress"] == "all":
                 streams["signatures"].append({**row, "state": "all_required_verified"})
+                if f["custody"]:
+                    streams["custody"].append({**row, "state": "document_verified"})
 
 
 DERIVER = AgreementsDeriver()

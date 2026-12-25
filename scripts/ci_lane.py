@@ -61,12 +61,13 @@ FAILURE = (
 # 000-docs are deliberately absent (agent instructions and policy documents take the full lane, G11).
 DOCS_ROOT_FILES = frozenset({"README.md", "CHANGELOG.md", "CONTRIBUTING.md"})
 
-# The tests that read project documents, run in the docs lane in place of the suite (one module per shard).
+# The tests that read project documents, run in the docs lane in place of the suite (at least one module per shard).
 DOCS_TESTS = (
     "tests/test_acceptance.py",  # specifications 005, 016, 018, 021, 023, 026 and AAR 028
     "tests/test_custody_rotation.py",  # runbook 027
     "tests/test_personal_data_scan.py",  # every filed evidence-class document (config/personal_data_scan.py)
     "tests/test_staff_roles.py",  # the staff-role guard reads every Markdown file below 000-docs
+    "tests/test_custody_runbook.py",  # runbook 141, step 8b
 )
 
 # Every tracked Python or shell file that names a document path, checked by hand: either a docs-lane module above

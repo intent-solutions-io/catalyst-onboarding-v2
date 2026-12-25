@@ -509,7 +509,7 @@ fi
             "source": {"readable_tables": 12, "writable_tables": 0, "schema_create": False},
             "capture_identity": {"readable_tables": 3, "writable_tables": 0, "schema_create": False},
             "capture_correspondence": {"readable_tables": 17, "writable_tables": 0, "schema_create": False},
-            "capture_agreements": {"readable_tables": 9, "writable_tables": 0, "schema_create": False},
+            "capture_agreements": {"readable_tables": 11, "writable_tables": 0, "schema_create": False},
             "member_of": {}, "current_user_is_app": True,
         })  # fmt: skip
         # The same readback before the first migration (the old schema): every role exists, and the grants that only the

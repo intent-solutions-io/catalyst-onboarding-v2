@@ -625,8 +625,6 @@ def _say(result, code=None, **counts):
 
 
 class _Parser(argparse.ArgumentParser):
-    allow_abbrev = False
-
     def error(self, message):
         # argparse would echo the offending argument, which could be a path or a value: say a fixed thing instead.
         _say("refused", "not_configured")
@@ -639,7 +637,7 @@ def main(argv=None):
     def elapsed():
         return {"elapsed_ms": int((time.monotonic() - started) * 1000)}
 
-    parser = _Parser(description=__doc__.split("\n\n")[0])
+    parser = _Parser(description=__doc__.split("\n\n")[0], allow_abbrev=False)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument(
         "--require-environment",

@@ -1250,7 +1250,7 @@ def test_dy7913_the_unit_runs_the_supplier_as_its_own_user_with_one_credential_a
     )  # the only secret it can read is its credential
     groups = [line for line in lines if line.startswith("SupplementaryGroups=")]
     assert groups == [
-        "SupplementaryGroups=catalyst-supply-correspondence"
+        "SupplementaryGroups=catalyst-supply-correspondence catalyst-onboarding-supply"
     ]  # not the publishers' configuration group
     credentials = [line for line in lines if line.startswith("LoadCredential=")]
     assert credentials == [
@@ -2069,6 +2069,7 @@ def test_dy7913_a_bad_argument_is_never_echoed(capsys):
         ["--config"],
         [],
         ["--config", "x", "/marker/private/path"],
+        ["--conf", "/marker/private/path"],  # a shortened name is not completed
     ):
         with pytest.raises(SystemExit) as exc:
             supplier.main(argv)

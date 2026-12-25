@@ -12,9 +12,15 @@ systemctl start catalyst-onboarding-supply@correspondence.service &
 supplier=$!
 systemctl start catalyst-onboarding-supply@agreements.service &
 agreements_supplier=$!
+# dy7.9.20: the custody supplier measures the sealed agreement files in the same slot (its own pass is bounded at 6 seconds, the
+# unit's timeout is the same 12), with the same consequence: the agreements producer refuses a custody listing older than 180
+# seconds for any request that needs it, so a completed agreement stays held while the others carry on.
+systemctl start catalyst-onboarding-supply@custody.service &
+custody_supplier=$!
 systemctl start catalyst-onboarding-source@discover.service
 wait "$supplier" || { echo "onboarding-source-cycle: the correspondence supplier failed" >&2; status=1; }
 wait "$agreements_supplier" || { echo "onboarding-source-cycle: the agreements supplier failed" >&2; status=1; }
+wait "$custody_supplier" || { echo "onboarding-source-cycle: the custody supplier failed" >&2; status=1; }
 # dy7.9.3, dy7.9.7, dy7.9.6: the identity, correspondence and agreements sources' own producers write their capture and pin for this batch
 # before any publisher reads them. They run concurrently, so the cycle's budget counts the slower one once:
 # 12 s discovery + 20 s producers + 7 x 12 s publishers + 12 s assembler = 128 s of the 135 s.

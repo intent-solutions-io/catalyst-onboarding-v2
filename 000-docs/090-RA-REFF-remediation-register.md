@@ -88,6 +88,8 @@ Allowed status values are Not started, Authorized, In progress, Blocked, Awaitin
 
 ## Operational recovery integration
 
+[Report 177](000-aars/177-AA-AACR-independent-proof-of-stored-agreements.md) records the proof from outside the application that every signed agreement is stored (catalyst-v2-dy7.9.20), the first piece of Milestone 2 after the recovery. No applicant advances with it. It is not released, and its programs are not set up on the server.
+
 [Report 176](000-aars/176-AA-AACR-release-live-and-recovery-closed.md) records the release of #375 to #383 as `58e0ba5` on December 25, 2026, the nine people of report 175, the test whether Bob works alone and the first restore of a real backup (catalyst-v2-bbl.24, catalyst-v2-bbl.25). It closes the recovery that began on December 23. Where the paragraphs below say "not released" or that the incident is open, that was true when they were written.
 
 [Report 174](000-aars/174-AA-AACR-mail-without-an-application-stays-in-the-report.md) records that mail without an application stays in the daily report until somebody has looked at it (catalyst-v2-bbl.25.20). No applicant advances with it. It is merged as #383 and not released.

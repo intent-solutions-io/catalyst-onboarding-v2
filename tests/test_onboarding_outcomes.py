@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 from datetime import timedelta
 from io import StringIO
+import hashlib
 import json
 import time
 import uuid
@@ -856,6 +857,216 @@ def test_original_nda_published_created_distributed_and_mailed_once(
         )
         == 1
     )
+
+
+# --- dy7.9.20: the distribution method the real supplier reads is what the guard holds on --------------------------
+
+
+def _supply(estate, conf, uid):
+    """One pass of the real envelope supplier against the fake, as its own identity."""
+    from tests.documenso_fake import TOKEN
+    from workflow import onboarding_agreements_supplier as supplier
+
+    estate.reader[0] = uid
+    try:
+        with override_settings(**supplier.settings_values(conf, TOKEN)):
+            return supplier.supply(conf)
+    finally:
+        estate.reader[0] = estate.owner
+
+
+@pytest.mark.parametrize(
+    ("fault", "at"),
+    [
+        (None, ""),
+        ("email", "distribute_agreement"),
+        ("omitted", "distribute_agreement"),
+        ("status", "distribute_agreement"),
+        ("email", "send_signing_link"),
+        ("omitted", "send_signing_link"),
+        ("status", "send_signing_link"),
+    ],
+)
+def test_dy7920_the_real_supplier_and_producer_carry_the_nda_distribution_to_the_guard(
+    otp, settings, monkeypatch, publisher_estate, tmp_path, tls, fault, at
+):
+    """The agreements source's evidence for distributing the NDA and sending its link is the real supplier's listing of the
+    fake, derived by the real producer; the other sources' rows are the fixture's. A proper case runs; a distribution of
+    EMAIL, a document the grouped read leaves out or one with another status holds, and nothing is sent."""
+    from tests.test_countersign_release import PDF
+    from agreements import services, signing_mail
+    from correspondence.models import (
+        MessageTemplate,
+        MessageTemplateVersion,
+        OutboundMessage,
+    )
+    from tests.test_agreements import activate as activate_nda, admitted, nda
+    from tests.test_onboarding_sources import TENANT, _streams
+    from workflow import ledger, onboarding_guard as guard, onboarding_nda
+    from workflow import onboarding_agreements_capture as agr, onboarding_capture as kit
+    from workflow import onboarding_receipts as receipts, onboarding_sources as sources
+    from workflow.management.commands import catalyst_onboarding_cycle as cycle
+
+    # Production runs the service mode; the default is the provider's own.
+    settings.CATALYST_AGREEMENT_DISTRIBUTION = "service"
+    settings.CATALYST_AGREEMENT_SIGNING_BASE_URL = "https://sign.example.test"
+    settings.CATALYST_AGREEMENT_COMPANY_EMAIL = COMPANY
+    settings.CATALYST_AGREEMENT_COMPANY_NAME = "Synthetic Company"
+    settings.CATALYST_AGREEMENT_COMPANY_ROLE = "SIGNER"
+    settings.CATALYST_AGREEMENT_TENANT_SHA256 = TENANT
+    settings.CATALYST_AGREEMENT_WRITER_SHA256 = onboarding_nda.writer_tag(TENANT)
+    company_templates(otp, "SIGNER")
+    otp.fake.download = (200, "application/pdf", PDF)
+    signing_mail.SEED.create_templates(MessageTemplate, MessageTemplateVersion)
+    real_version(
+        otp.committed,
+        "agreement_link_nda",
+        2,
+        "Hello $display_name, please sign at $link.",
+    )
+    app = admitted(otp, monkeypatch)
+    activate_nda()
+    monkeypatch.setattr(guard, "_isolated_recipient", lambda aliases: False)
+    estate = publisher_estate
+    required = {"nda": services.template_digest(otp.template)}
+    estate.configs["agreements"].update(
+        provider_tenant_sha256=TENANT,
+        writer_fence_sha256=receipts.digest("exclusive fake tenant"),
+        required_versions=required,
+    )
+    # The producer's two suppliers are identities of their own, with directories of their own.
+    supplier_uid, custodian_uid = estate.owner + 5000, estate.owner + 6000
+    inputs = estate.private(tmp_path / "agreements-inputs", supplier_uid)
+    custody_inputs = estate.private(tmp_path / "custody-inputs", custodian_uid)
+    supply_conf = {
+        "environment": "test",
+        "provider_url": f"https://documenso.example.test:{otp.fake.port}/api/v2",
+        "provider_address": "127.0.0.1",
+        "ca_file": tls.ca,
+        "token_file": "/not/read/by/supply",
+        "inputs": str(inputs),
+        "tenant_sha256": TENANT,
+        "template_refs": [otp.template.provider_template_ref],
+    }
+
+    def produce(request):
+        cfg = estate.configs["agreements"]
+        cfg.update(dataset=agr.DATASET, query_sha256=agr.QUERY_SHA256)
+        config = {
+            "capture_uid": cfg["capture_uid"],
+            "inputs_uid": supplier_uid,
+            "publisher_uid": estate.uids["agreements"],
+            "pins": cfg["pins"],
+            "captures": cfg["captures"],
+            "inputs": inputs,
+            "custody_inputs": custody_inputs,
+            "custody_inputs_uid": custodian_uid,
+            "batch_directory": estate.queue,
+            "dataset": agr.DATASET,
+            "provider_tenant_sha256": TENANT,
+            "writer_fence_sha256": cfg["writer_fence_sha256"],
+            "single_writer_until": int(time.time()) + 3600,
+            "required_versions": required,
+        }
+        _supply(estate, supply_conf, supplier_uid)
+        estate.reader[0] = cfg["capture_uid"]
+        try:
+            result = kit.run(agr.DERIVER, config)
+        finally:
+            estate.reader[0] = estate.owner
+        assert (result["captured"], result["refused"]) == (1, 0), result
+
+    discovery = {"batch_directory": estate.queue, "limit": 25}
+    for kind in (
+        "issue_nda",
+        "create_agreement",
+        "distribute_agreement",
+        "send_signing_link",
+    ):
+        broken = kind == at
+        estate.reader[0] = estate.owner
+        assert cycle.discover(discovery)["requested"] == 1
+        (request,) = sources.load_batch(discovery)["requests"]
+        assert request["effect"] == kind
+        app.refresh_from_db()
+        action = PendingAction.objects.get(pk=request["action"])
+        real = kind in ("distribute_agreement", "send_signing_link")
+        if broken:
+            envelope_id = nda(app).envelope_id
+            if fault == "email":
+                otp.fake.many_change[envelope_id] = {
+                    "documentMeta": {"distributionMethod": "EMAIL"}
+                }
+            elif fault == "omitted":
+                otp.fake.many_omit.add(envelope_id)
+            else:
+                otp.fake.many_change[envelope_id] = {
+                    "status": "PENDING" if kind == "distribute_agreement" else "DRAFT"
+                }
+        for role in sources.STREAMS:
+            if role == "agreements" and real:
+                produce(request)
+                continue
+            rows = _streams(role, request)
+            if role == "agreements" and kind in sources.NDA_STEPS:
+                instance = nda(app)
+                (instrument,) = rows["instruments"]
+                instrument["provider_pdf_sha256"] = hashlib.sha256(PDF).hexdigest()
+                slots = list(
+                    instance.recipients.order_by("signing_order").values(
+                        "who", "role", "signing_order", "required", "email", "name"
+                    )
+                )
+                assert instrument["participants"] == receipts.digest(slots)
+                rows["envelopes"] = [
+                    {
+                        **instrument,
+                        "envelope": receipts.digest(env["id"]),
+                        "status": env["status"],
+                        "distribution": env["documentMeta"]["distributionMethod"],
+                        "all_slots_unsigned": True,
+                    }
+                    for env in otp.fake.envelopes.values()
+                ]
+            if role == "correspondence" and kind == "send_signing_link":
+                from tests.test_correspondence_capture import build
+
+                producer = build(estate, tmp_path, None, app=app, request=request)
+                producer.config["signing_base_url"] = "https://sign.example.test"
+                producer.write_listing()
+                assert producer.run()["captured"] == 1
+                continue
+            estate.capture(role, request, rows, int(time.time()))
+        for role, uid in estate.uids.items():
+            estate.reader[0] = uid
+            sources.run_role(role, estate.configs[role], cycle.native)
+        estate.reader[0] = estate.owner
+        sources.run_role("assemble", estate.assembler)
+        if broken:
+            with pytest.raises(ledger.AwaitingSourceEvidence):
+                guard.before_dispatch(
+                    app, kind, input_ref=action.input_ref, claim=action
+                )
+            break
+        assert (
+            guard.before_dispatch(app, kind, input_ref=action.input_ref, claim=action)
+            == ""
+        )
+        assert ledger.run_one({kind: ledger.handlers()[kind]})
+        action.refresh_from_db()
+        assert (action.status, action.attempts) == ("done", 1), action.last_error
+    # Nothing beyond the last step that ran was sent: no distribution, and no message with the link.
+    sent = OutboundMessage.objects.filter(
+        application=app, template_key="agreement_link_nda"
+    )
+    distributed = len(otp.fake.calls("POST", "/envelope/distribute"))
+    assert otp.fake.emails == []
+    if at == "distribute_agreement":
+        assert distributed == 0 and not sent.exists()
+    elif at == "send_signing_link":
+        assert distributed == 1 and not sent.exists()
+    else:
+        assert distributed == 1 and sent.get().status == "accepted"
 
 
 # --- dy7.11.1: continuation evidence for a case already in progress -----------------------------------------------

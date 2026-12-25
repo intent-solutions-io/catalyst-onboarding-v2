@@ -482,6 +482,7 @@ def test_9kg_34_documents_stored_in_the_clear_are_sealed_by_the_operator_and_the
         and report["ok"]
         and report["in_the_clear"] == 0
         and report["sealed"] == 2
+        and report["storage"] == str(custody)
     )
     assert (
         command("catalyst_custody_keys", "--migrate", "--confirm")[1]["sealed"] == 0

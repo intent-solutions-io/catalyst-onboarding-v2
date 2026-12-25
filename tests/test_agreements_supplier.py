@@ -1,9 +1,9 @@
 """dy7.9.6: the agreements source's supplier, `workflow.onboarding_agreements_supplier`.
 
-It reads the agreement service's envelope listing with GET requests only and writes the one document the agreements capture
-producer reads, `envelope_listing.json`, atomically, as digests. These tests run the real supplier against the local fake of
-the agreement service (tests/documenso_fake.py, over TLS on loopback) and hold what the design names: GET only, a listing that
-is complete or refused, the tenant anchor, the size limit, the pass deadline, the token rate, the atomic write, no database,
+It reads the agreement service's envelope listing with three read exchanges (two GETs and the grouped read, a POST) and writes
+the one document the agreements capture producer reads, `envelope_listing.json`, atomically, as digests. These tests run the
+real supplier against the local fake of the agreement service (tests/documenso_fake.py, over TLS on loopback) and hold what
+the design names: reads only, a listing that is complete or refused, the tenant anchor, the size limit, the pass deadline, the token rate, the atomic write, no database,
 no application settings and nothing identifying in the output. Synthetic addresses only.
 """
 
@@ -14,6 +14,7 @@ import os
 import stat
 import subprocess
 import sys
+import threading
 import time
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -23,7 +24,12 @@ from django.test import override_settings
 
 from agreements import provider
 from config import runtime
-from tests.documenso_fake import BASE, TOKEN, FakeDocumenso
+from tests.documenso_fake import (
+    ABSENT,
+    MARKERS as FAKE_MARKERS,
+    TOKEN,
+    FakeDocumenso,
+)
 from tests.support import ROOT
 from tests.tls_certs import generate
 from workflow import onboarding_agreements_capture as agr
@@ -44,27 +50,6 @@ MARKERS = (
 )
 FIRST = {"id": 7001, "email": "marker.person@example.test", "name": "Ada Example"}
 SECOND = {"id": 7002, "email": "company@example.test", "name": "Ada Two"}
-
-
-class Fake(FakeDocumenso):
-    """The agreement service's fake, which also answers the read of an approved template as the tenant anchor needs: a
-    template of that reference (the real response's shape is unverified; the supplier asks only its id and type)."""
-
-    def _route(self, method, route, path, headers, body):
-        ref = route[len(BASE + "/envelope/") :]
-        if (
-            method == "GET"
-            and route.startswith(BASE + "/envelope/")
-            and ref in self.templates
-            and ref not in self.envelopes
-        ):
-            template = {
-                "id": ref,
-                "type": "TEMPLATE",
-                "templateId": self.templates[ref]["number"],
-            }
-            return 200, template, "application/json"
-        return super()._route(method, route, path, headers, body)
 
 
 @pytest.fixture(scope="session")
@@ -106,7 +91,7 @@ def write_config(tmp_path, conf, mode=0o640):
 def est(tmp_path, tls, monkeypatch):
     """The agreement service's fake with an approved template, the supplier's configuration (owned as the estate operator's
     would be), its credential and its inputs directory, with the settings the supplier would apply and its kind."""
-    fake = Fake(tls.documenso).start()
+    fake = FakeDocumenso(tls.documenso).start()
     ref, number, _ = fake.template()
     conf = config_for(tmp_path, tls, fake, template_refs=[ref])
     monkeypatch.setattr(receipts, "RUNTIME_OWNER", os.geteuid())
@@ -138,7 +123,6 @@ def envelope(est, external="marker-external-key", signed=False, **fields):
     if signed:
         est.fake.sign(made["id"], 0, complete=False)
         est.fake.sign(made["id"], 1)
-        made["completedAt"] = datetime.now(UTC).isoformat()
     return made
 
 
@@ -157,6 +141,24 @@ def listing(est):
     return json.loads((est.inputs / supplier.LISTING_FILE).read_text())
 
 
+def entry_of_(est, made):
+    return {e["envelope"]: e for e in listing(est)["envelopes"]}[
+        receipts.digest(made["id"])
+    ]
+
+
+def items_digests(made):
+    return sorted(digests.item_digest(i["id"]) for i in made["envelopeItems"])
+
+
+def grouped(est):
+    """The ids of every grouped read the fake received, one list per request."""
+    return [
+        json.loads(r["body"])["ids"]["ids"]
+        for r in est.fake.calls("POST", "/envelope/get-many")
+    ]
+
+
 def refused(est, code, **changes):
     """The pass ends with `code`, and nothing new or changed is in the inputs directory."""
     before = {p.name: p.read_bytes() for p in est.inputs.iterdir()}
@@ -171,7 +173,7 @@ def refused(est, code, **changes):
 
 
 def test_dy796_the_supplier_writes_the_document_the_contract_names(est):
-    made = envelope(est)
+    made = envelope(est, override={"distributionMethod": "NONE"})
     done = envelope(est, external="marker-external-key-2", signed=True)
     counts = supplier.supply(est.conf)
     doc = listing(est)
@@ -185,7 +187,8 @@ def test_dy796_the_supplier_writes_the_document_the_contract_names(est):
         "count",
         "envelopes",
     }
-    assert doc["version"] == 1 and doc["kind"] == "envelope_listing"
+    assert doc["version"] == supplier.LISTING_VERSION == agr.LISTING_VERSION == 2
+    assert doc["kind"] == "envelope_listing"
     assert doc["canary"] == digests.CANARY_DIGEST and doc["tenant"] == TENANT
     assert doc["complete"] is True and doc["count"] == len(doc["envelopes"]) == 2
     assert (
@@ -198,8 +201,9 @@ def test_dy796_the_supplier_writes_the_document_the_contract_names(est):
     assert mine["external"] == receipts.digest("marker-external-key")
     assert mine["template"] == digests.provider_template_digest(est.number)
     assert (mine["status"], mine["completed_at"]) == ("DRAFT", None)
-    assert mine["distribution"] in agr.DISTRIBUTION
+    assert mine["distribution"] == "NONE"
     finished = by_envelope[receipts.digest(done["id"])]
+    assert finished["distribution"] == "EMAIL"
     assert finished["status"] == "COMPLETED" and finished["completed_at"] > 0
     assert sorted(
         (r["address"], r["role"], r["signing"]) for r in finished["recipients"]
@@ -263,24 +267,115 @@ def test_dy796_a_document_created_after_the_read_began_is_dated_no_later_than_it
     assert doc["envelopes"][0]["created_at"] <= doc["observed_at"]
 
 
-# --- GET only ------------------------------------------------------------------------------------------------------
+# --- the items of each envelope (dy7.9.20) -----------------------------------------------------------------------------
 
 
-def test_dy796_every_request_the_supplier_makes_is_a_get_and_carries_only_the_token(
+def test_dy7920_each_entry_lists_the_digests_of_its_items_and_never_an_item_id(est):
+    made = envelope(est, signed=True)
+    est.fake.envelopes[made["id"]]["envelopeItems"] = [
+        {"id": "item_marker_b"},
+        {"id": "item_marker_a"},
+    ]
+    supplier.supply(est.conf)
+    (entry,) = listing(est)["envelopes"]
+    assert entry["items"] == sorted(
+        digests.item_digest(i) for i in ("item_marker_a", "item_marker_b")
+    )
+    text = (est.inputs / supplier.LISTING_FILE).read_text()
+    assert "item_marker" not in text
+    config = {
+        "inputs": est.conf["inputs"],
+        "inputs_uid": os.geteuid(),
+        "capture_uid": os.geteuid() + 1,
+        "provider_tenant_sha256": TENANT,
+    }
+    state = agr._listing(
+        config, int(time.time())
+    )  # the producer's own reader accepts the entry as written
+    assert len(state["by_envelope"]) == 1
+
+
+@pytest.mark.parametrize(
+    "items",
+    [
+        None,
+        [],
+        "item_a",
+        {"id": "item_a"},
+        [{"id": "item_a"}, {"id": "item_a"}],  # a repeated item
+        [
+            {"id": "item_a"},
+            "item_b",
+        ],  # an element the client's own parse would drop silently
+        [
+            {"id": f"item_{n}"} for n in range(supplier.ITEM_LIMIT + 1)
+        ],  # more than the bound: never a truncated set
+    ],
+)
+def test_dy7920_the_items_are_null_when_the_set_is_not_known_whole(est, items):
+    """The producer holds on null: a short list is never read as the whole one, and the client's own parse (which keeps the
+    first twenty) is not trusted for the count. A healthy second document keeps its items."""
+    made, healthy = envelope(est), envelope(est, external="healthy")
+    if items is None:
+        del est.fake.envelopes[made["id"]]["envelopeItems"]
+    else:
+        est.fake.envelopes[made["id"]]["envelopeItems"] = items
+    supplier.supply(est.conf)
+    assert entry_of_(est, made)["items"] is None
+    assert entry_of_(est, healthy)["items"] == items_digests(healthy)
+
+
+def test_dy7920_exactly_the_bound_of_items_is_listed_whole(est):
+    made = envelope(est)
+    est.fake.envelopes[made["id"]]["envelopeItems"] = [
+        {"id": f"item_{n}"} for n in range(supplier.ITEM_LIMIT)
+    ]
+    supplier.supply(est.conf)
+    assert len(listing(est)["envelopes"][0]["items"]) == supplier.ITEM_LIMIT
+
+
+def test_dy7920_an_item_whose_id_is_not_an_item_id_is_null_for_that_document_only(
     est,
 ):
-    envelope(est)
+    made, healthy = envelope(est), envelope(est, external="healthy")
+    est.fake.envelopes[made["id"]]["envelopeItems"] = [{"id": "has space"}]
+    supplier.supply(est.conf)
+    assert entry_of_(est, made)["items"] is None
+    assert entry_of_(est, healthy)["items"] == items_digests(healthy)
+    assert listing(est)["count"] == 2
+
+
+# --- reads only ----------------------------------------------------------------------------------------------------
+
+
+def test_dy796_every_request_the_supplier_makes_is_one_of_three_reads_and_carries_only_the_token(
+    est,
+):
+    made = envelope(est)
     supplier.supply(est.conf)
     assert est.fake.requests
-    assert {r["method"] for r in est.fake.requests} == {"GET"}
-    paths = {r["path"].split("?")[0].rsplit("/api/v2", 1)[1] for r in est.fake.requests}
-    assert paths == {"/envelope", f"/envelope/{est.ref}"}
+    sent = {
+        (r["method"], r["path"].split("?")[0].rsplit("/api/v2", 1)[1])
+        for r in est.fake.requests
+    }
+    assert sent == {
+        ("GET", "/envelope"),
+        ("GET", f"/envelope/{est.ref}"),
+        ("POST", "/envelope/get-many"),
+    }
     for r in est.fake.requests:
-        assert r["body"] == b""
+        assert r["headers"]["Authorization"] == TOKEN
         assert "token" not in r["path"].lower()
+        if r["method"] == "GET":
+            assert r["body"] == b""
+        else:
+            assert r["headers"]["Content-Type"] == "application/json"
+            assert json.loads(r["body"]) == {
+                "ids": {"type": "envelopeId", "ids": [made["id"]]}
+            }
 
 
-def test_dy796_the_module_names_exactly_two_exchanges_and_both_are_a_literal_get():
+def test_dy796_the_module_names_exactly_three_exchanges_and_the_only_post_is_the_grouped_read():
     tree = ast.parse(
         (ROOT / "workflow" / "onboarding_agreements_supplier.py").read_text()
     )
@@ -291,9 +386,20 @@ def test_dy796_the_module_names_exactly_two_exchanges_and_both_are_a_literal_get
         and isinstance(node.func, ast.Attribute)
         and node.func.attr == "exchange"
     ]
-    assert len(calls) == 2
-    for call in calls:
-        assert isinstance(call.args[0], ast.Constant) and call.args[0].value == "GET"
+
+    def literal(node):
+        if isinstance(node, ast.Constant):
+            return node.value
+        assert isinstance(node, ast.JoinedStr)  # the one path with the configured ref
+        return "".join(
+            v.value if isinstance(v, ast.Constant) else "{}" for v in node.values
+        )
+
+    assert sorted((literal(c.args[0]), literal(c.args[1])) for c in calls) == [
+        ("GET", "/envelope"),
+        ("GET", "/envelope/{}"),
+        ("POST", "/envelope/get-many"),
+    ]
     # No other call into the provider module, and no write function of it by name.
     attributes = {
         node.attr
@@ -317,7 +423,7 @@ def test_dy796_the_module_names_exactly_two_exchanges_and_both_are_a_literal_get
 def test_dy796_the_narrow_view_holds_no_public_way_to_the_client(est):
     reader = supplier.EnvelopeReader(time.monotonic() + 5)
     public = {name for name in dir(reader) if not name.startswith("_")}
-    assert public == {"page", "template"}
+    assert public == {"page", "template", "details"}
     assert not [
         v
         for v in vars(reader).values()
@@ -697,6 +803,35 @@ def test_dy796_the_command_exits_0_on_a_listing_1_on_a_refusal_and_2_on_a_bad_co
     assert json.loads(capsys.readouterr().out)["reason"] == "not_configured"
 
 
+def test_dy7920_a_shortened_option_is_refused(est, capsys):
+    """argparse completes a shortened name by default: `--conf` would then be read as `--config`."""
+    with pytest.raises(SystemExit) as ended:
+        supplier.main(["--conf", str(est.path)])
+    assert ended.value.code == 2
+    assert json.loads(capsys.readouterr().out)["reason"] == "not_configured"
+
+
+def test_dy7920_the_status_line_shows_how_near_the_largest_grouped_answer_is_to_its_limit(
+    est, command, monkeypatch, capsys
+):
+    """An answer over 1 MiB refuses the whole pass and then holds everybody, so the operator can read its size before."""
+    assert command() == 0
+    assert json.loads(capsys.readouterr().out)["largest_answer"] == 0  # no document
+    many(est, supplier.GROUP_SIZE + 1)  # two groups
+    sizes, exchange = [], provider.exchange
+
+    def recorded(method, path, **kwargs):
+        response = exchange(method, path, **kwargs)
+        if method == "POST":
+            sizes.append(len(response.body))
+        return response
+
+    monkeypatch.setattr(provider, "exchange", recorded)
+    assert command() == 0
+    largest = json.loads(capsys.readouterr().out)["largest_answer"]
+    assert len(sizes) == 2 and largest == max(sizes) > min(sizes)
+
+
 def test_dy796_an_unforeseen_failure_is_a_code_and_never_its_text(
     est, command, monkeypatch, capsys, caplog
 ):
@@ -965,3 +1100,506 @@ def test_dy796_the_launcher_runs_the_supplier_as_its_own_program_in_production_o
     assert "/etc/catalyst/onboarding-supply/agreements.json" in launcher
     assert "--require-environment production" in launcher
     assert "manage.py" not in launcher.split("agreements)")[1].split(";;")[0]
+
+
+# --- the grouped read (dy7.9.20) -----------------------------------------------------------------------------------------
+
+
+def post(body, content_type="application/json"):
+    return provider.exchange(
+        "POST", "/envelope/get-many", body=body, content_type=content_type
+    )
+
+
+def ids_body(ids):
+    return json.dumps({"ids": {"type": "envelopeId", "ids": ids}}).encode()
+
+
+def test_dy7920_the_fake_answers_the_grouped_read_as_the_installed_version_does(est):
+    made = [envelope(est, external=f"marker-external-key-{n}") for n in range(3)]
+    ids = [m["id"] for m in made]
+    rows = json.loads(provider.exchange("GET", "/envelope").body)["data"]
+    assert len(rows) == 3
+    for row in rows:
+        assert not {"documentMeta", "envelopeItems", "fields"} & set(row)
+        assert row["recipients"] and row["id"]
+    one = json.loads(provider.exchange("GET", f"/envelope/{ids[0]}").body)
+    assert one["documentMeta"] and one["envelopeItems"]
+    answer = json.loads(post(ids_body(ids + ["envelope_unknown", ids[0]])).body)
+    assert set(answer) == {"data"}
+    assert [e["id"] for e in answer["data"]] == list(
+        reversed(ids)
+    )  # each once, the unknown one left out, not in the order asked
+    assert all(e["documentMeta"] and e["envelopeItems"] for e in answer["data"])
+    for body, content_type in (
+        (ids_body([]), "application/json"),
+        (ids_body([f"e{n}" for n in range(21)]), "application/json"),
+        (json.dumps({"ids": ids}).encode(), "application/json"),
+        (b"not json", "application/json"),
+        (ids_body(ids), "text/plain"),
+    ):
+        with pytest.raises(provider.ProviderError) as exc:
+            post(body, content_type)
+        assert exc.value.status == 400
+    with override_settings(CATALYST_AGREEMENT_PROVIDER_TOKEN="wrong"):
+        with pytest.raises(provider.ProviderError) as exc:
+            post(ids_body(ids))
+        assert exc.value.status == 401
+
+
+@pytest.mark.parametrize("fault", ["omitted", "doubled", "status", "status_junk"])
+def test_dy7920_a_document_the_answer_does_not_give_exactly_once_with_the_lists_status_holds_alone(
+    est, fault
+):
+    sick = envelope(est, override={"distributionMethod": "NONE"})
+    healthy = envelope(est, external="healthy", override={"distributionMethod": "NONE"})
+    if fault == "omitted":
+        est.fake.many_omit.add(sick["id"])
+    elif fault == "doubled":
+        est.fake.many_duplicate.add(sick["id"])
+    else:
+        est.fake.many_change[sick["id"]] = {
+            "status": "PENDING" if fault == "status" else {"nested": ["x"]}
+        }
+    supplier.supply(est.conf)
+    mine, other = entry_of_(est, sick), entry_of_(est, healthy)
+    # The two reads disagree about it, so the producer gets no status to rest any step on (`status_conflict`).
+    assert (mine["status"], mine["items"], mine["distribution"]) == (
+        "UNKNOWN",
+        None,
+        "",
+    )
+    assert (other["status"], other["items"], other["distribution"]) == (
+        "DRAFT",
+        items_digests(healthy),
+        "NONE",
+    )
+    assert listing(est)["count"] == 2
+
+
+def test_dy7920_an_element_that_is_no_object_or_was_not_asked_for_is_ignored(est):
+    made = envelope(est, override={"distributionMethod": "NONE"})
+    stranger = {**made, "id": "envelope_stranger", "status": "DRAFT"}
+    est.fake.many_extra += [stranger, "text", 7, None, ["x"], {"id": 5}, {}]
+    supplier.supply(est.conf)
+    entry = entry_of_(est, made)
+    assert (entry["items"], entry["distribution"]) == (items_digests(made), "NONE")
+    assert listing(est)["count"] == 1
+
+
+def test_dy7920_the_answer_is_matched_by_id_whatever_its_order(est):
+    made = []
+    for n in range(5):
+        made.append(
+            envelope(
+                est,
+                external=f"marker-external-key-{n}",
+                override={"distributionMethod": "NONE" if n % 2 else "EMAIL"},
+            )
+        )
+    supplier.supply(est.conf)
+    for n, document in enumerate(made):
+        entry = entry_of_(est, document)
+        assert entry["items"] == items_digests(document)
+        assert entry["distribution"] == ("NONE" if n % 2 else "EMAIL")
+
+
+@pytest.mark.parametrize(
+    "meta",
+    [ABSENT, None, {}, {"distributionMethod": None}, {"distributionMethod": "POST"}],
+)
+def test_dy7920_a_distribution_that_is_not_exactly_none_or_email_is_empty_never_unknown(
+    est, meta
+):
+    made = envelope(est)
+    est.fake.many_change[made["id"]] = {"documentMeta": meta}
+    supplier.supply(est.conf)
+    entry = entry_of_(est, made)
+    assert entry["distribution"] == "" and entry["items"] == items_digests(made)
+
+
+@pytest.mark.parametrize("count", [0, 1, 20, 21, 81])
+def test_dy7920_the_documents_are_read_in_groups_of_at_most_twenty(est, count):
+    made = [envelope(est, external=f"marker-external-key-{n}") for n in range(count)]
+    supplier.supply(est.conf)
+    groups = grouped(est)
+    assert len(groups) == -(-count // 20)
+    assert all(0 < len(g) <= 20 for g in groups)
+    assert sorted(i for g in groups for i in g) == sorted(m["id"] for m in made)
+    assert all(e["items"] for e in listing(est)["envelopes"])
+
+
+@pytest.mark.parametrize("size", [0, 21])
+def test_dy7920_the_view_refuses_a_grouped_read_of_no_or_too_many_ids_without_a_request(
+    est, size
+):
+    reader = supplier.EnvelopeReader(time.monotonic() + 5)
+    with pytest.raises(ValueError):
+        reader.details([f"e{n}" for n in range(size)])
+    assert est.fake.requests == []
+
+
+def test_dy7920_only_draft_pending_and_completed_documents_are_read_by_id(est):
+    made = {
+        status: envelope(est, external=f"marker-{status}", status=status)
+        for status in ("DRAFT", "PENDING", "COMPLETED", "REJECTED", "CANCELLED")
+    }
+    supplier.supply(est.conf)
+    assert sorted(i for g in grouped(est) for i in g) == sorted(
+        made[s]["id"] for s in ("DRAFT", "PENDING", "COMPLETED")
+    )
+    for status in ("REJECTED", "CANCELLED"):
+        entry = entry_of_(est, made[status])
+        assert (entry["items"], entry["distribution"]) == (None, "")
+
+
+def test_dy7920_no_document_is_read_by_id_before_the_list_is_whole(est):
+    for n in range(5):
+        envelope(est, external=f"marker-external-key-{n}")
+    conf = {**est.conf, "page_size": 2}
+    with override_settings(**supplier.settings_values(conf, TOKEN)):
+        supplier.supply(conf)
+    methods = [r["method"] for r in est.fake.requests]
+    assert methods.index("POST") > max(
+        i for i, r in enumerate(est.fake.requests) if "page=" in r["path"]
+    )
+
+
+def test_dy7920_a_page_holds_a_hundred_documents_by_default(est):
+    envelope(est)
+    supplier.supply(est.conf)
+    assert supplier.PAGE_SIZE == 100
+    assert any("perPage=100" in r["path"] for r in est.fake.requests)
+
+
+def counted(monkeypatch, after=None):
+    """Wraps the client's exchange: the most grouped reads in flight at once, and `after(n)` called once the n-th has
+    answered."""
+    state = SimpleNamespace(live=0, peak=0, done=0)
+    lock = threading.Lock()
+    original = provider.exchange
+
+    def exchange(method, path, **kwargs):
+        if path != "/envelope/get-many":
+            return original(method, path, **kwargs)
+        with lock:
+            state.live += 1
+            state.peak = max(state.peak, state.live)
+        try:
+            return original(method, path, **kwargs)
+        finally:
+            with lock:
+                state.live -= 1
+                state.done += 1
+                done = state.done
+            if after:
+                after(done)
+
+    monkeypatch.setattr(provider, "exchange", exchange)
+    return state
+
+
+def many(est, count):
+    return [envelope(est, external=f"marker-external-key-{n}") for n in range(count)]
+
+
+def test_dy7920_at_most_four_grouped_reads_run_at_once(est, monkeypatch):
+    many(est, 81)  # five groups
+    est.fake.fault("POST /envelope/get-many", *[("slow", 0.3)] * 5)
+    state = counted(monkeypatch)
+    supplier.supply(est.conf)
+    assert (state.peak, state.done) == (4, 5)
+
+
+def test_dy7920_no_grouped_read_starts_after_the_deadline_and_one_that_started_in_time_counts(
+    est, monkeypatch
+):
+    many(est, 41)  # three groups
+    now = [0.0]
+
+    class Timed(supplier.EnvelopeReader):
+        def __init__(self, deadline):
+            super().__init__(100.0, clock=lambda: now[0])
+
+    monkeypatch.setattr(supplier, "EnvelopeReader", Timed)
+    monkeypatch.setattr(supplier, "GROUP_WORKERS", 1)
+    supplier.supply(est.conf)
+    before = (est.inputs / supplier.LISTING_FILE).read_bytes()
+
+    def late(done):
+        if done == 2:
+            now[0] = 101.0
+
+    state = counted(monkeypatch, after=late)
+    refused(est, "deadline_exceeded")
+    assert state.done == 2  # the third request never started
+    assert (est.inputs / supplier.LISTING_FILE).read_bytes() == before
+    # The deadline passes while the last request is in flight: its answer counts.
+    now[0] = 0.0
+
+    def after_last(done):
+        if done == 5:
+            now[0] = 101.0
+
+    state = counted(monkeypatch, after=after_last)
+    supplier.supply(est.conf)
+    assert state.done == 3
+
+
+@pytest.mark.parametrize(
+    ("fault", "code"),
+    [
+        (("status", 400), "protocol_error"),
+        (("status", 401), "auth_failed"),
+        (("status", 403), "auth_failed"),
+        (("status", 429), "rate_limited"),
+        (("status", 500), "protocol_error"),
+        (("redirect", "https://elsewhere.example.test/"), "protocol_error"),
+        (("oversize",), "protocol_error"),
+        (("encoded",), "protocol_error"),
+        (("truncated",), "protocol_error"),
+        (("drop_before",), "unreachable"),
+        (("body", 200, "application/json", b"not json"), "protocol_error"),
+        (("body", 200, "text/html", b'{"data": []}'), "protocol_error"),
+        (("body", 200, "application/json", b"[]"), "protocol_error"),
+        (("body", 200, "application/json", b'{"data": {}}'), "protocol_error"),
+        (("body", 200, "application/json", b'{"envelopes": []}'), "protocol_error"),
+    ],
+)
+def test_dy7920_a_refused_or_unreadable_grouped_answer_ends_the_pass_and_writes_nothing(
+    est, fault, code
+):
+    envelope(est)
+    supplier.supply(est.conf)
+    est.fake.fault("POST /envelope/get-many", fault)
+    refused(est, code)
+
+
+def test_dy7920_a_refused_token_on_the_grouped_read_starts_the_cooldown(
+    est, monkeypatch
+):
+    at(monkeypatch)
+    envelope(est)
+    est.fake.fault("POST /envelope/get-many", ("status", 401))
+    with pytest.raises(supplier.Refused) as exc:
+        supplier.run(est.conf)
+    assert exc.value.code == "auth_failed"
+    assert state_of(est)["code"] == "auth_failed"
+    sent = len(est.fake.requests)
+    with pytest.raises(supplier.Refused) as exc:
+        supplier.run(est.conf)
+    assert exc.value.code == "auth_backoff" and len(est.fake.requests) == sent
+
+
+def test_dy7920_the_first_failing_group_stops_the_groups_not_yet_sent(est):
+    many(est, 181)  # ten groups
+    est.fake.fault("POST /envelope/get-many", ("status", 500), *[("slow", 0.3)] * 9)
+    refused(est, "protocol_error")
+    assert len(grouped(est)) <= supplier.GROUP_WORKERS
+
+
+def test_dy7920_a_group_that_has_not_sent_its_request_when_another_failed_never_sends_it(
+    est,
+):
+    made = envelope(est)
+    reader = supplier.EnvelopeReader(time.monotonic() + 5)
+    reader._stop.set()
+    assert reader._group([made["id"]]) == (None, None)
+    assert grouped(est) == []
+
+
+def test_dy7920_a_refused_token_beside_a_timeout_still_writes_the_cooldown(
+    est, monkeypatch
+):
+    at(monkeypatch)
+    many(est, 21)  # two groups in flight together
+    est.fake.fault("POST /envelope/get-many", ("slow", 2), ("slow_status", 0.3, 401))
+    with override_settings(CATALYST_AGREEMENT_DEADLINE_SECONDS=1):
+        with pytest.raises(supplier.Refused) as exc:
+            supplier.run(est.conf)
+    assert exc.value.code == "auth_failed"
+    assert state_of(est)["code"] == "auth_failed"
+
+
+@pytest.mark.parametrize(
+    ("codes", "reported"),
+    [
+        (("deadline_exceeded", "rate_limited", "auth_failed"), "auth_failed"),
+        (("protocol_error", "rate_limited"), "rate_limited"),
+        (("unreachable", "protocol_error"), "unreachable"),
+    ],
+)
+def test_dy7920_of_several_refusals_a_refused_token_then_a_rate_limit_is_reported(
+    codes, reported
+):
+    """The order the refusals finish in is the order listed; all of them are in flight together."""
+    turn = [threading.Event() for _ in codes]
+    turn[0].set()
+
+    class Reader:
+        def _group(self, ids):
+            n = ids[0]
+            turn[n].wait(5)
+            if n + 1 < len(turn):
+                threading.Timer(0.05, turn[n + 1].set).start()
+            return None, codes[n]
+
+    ids = [n for n in range(len(codes)) for _ in range(20)]
+    with pytest.raises(supplier.Refused) as exc:
+        supplier.read_details(Reader(), ids)
+    assert exc.value.code == reported
+
+
+def test_dy7920_a_worker_hands_over_the_status_the_distribution_and_the_item_digests_and_nothing_else(
+    est,
+):
+    """What leaves the function that reads an answer, compared whole. The leak test below reads files, logs and output, so it
+    would not see a field that is handed over and then not used."""
+    made = envelope(est, override={"distributionMethod": "NONE"})
+    est.fake.envelopes[made["id"]]["recipients"][0]["name"] = "marker-name"
+    est.fake.type_fields(made["id"], 0, [("TEXT", 1, 1, 1, "marker-typed-text")])
+    found = supplier.EnvelopeReader(time.monotonic() + 5).details([made["id"]])
+    assert found == {made["id"]: [("DRAFT", "NONE", items_digests(made))]}
+
+
+@pytest.mark.parametrize(
+    ("raw", "kept"),
+    [
+        (
+            {
+                "id": "a",
+                "status": "PENDING",
+                "title": "marker",
+                "documentMeta": {"distributionMethod": "NONE", "message": "marker"},
+                "envelopeItems": [{"id": "item_a", "title": "marker"}],
+            },
+            ("a", "PENDING", "NONE", [digests.item_digest("item_a")]),
+        ),
+        (
+            {
+                "id": "a",
+                "status": "marker",
+                "documentMeta": {"distributionMethod": "marker"},
+                "envelopeItems": [{"id": "marker with a space"}],
+            },
+            ("a", "", "", None),
+        ),
+        (
+            {
+                "id": "a",
+                "status": {"nested": ["marker"]},
+                "documentMeta": {"distributionMethod": ["marker"]},
+                "envelopeItems": "marker",
+            },
+            ("a", "", "", None),
+        ),
+        ({"id": "a", "documentMeta": "marker"}, ("a", "", "", None)),
+        ({"id": "marker", "status": "DRAFT"}, None),  # not asked for
+        ({"id": ["a"], "status": "DRAFT"}, None),
+        ("marker", None),
+    ],
+)
+def test_dy7920_what_is_kept_of_one_answered_document_is_exactly_this(raw, kept):
+    assert supplier.project(raw, {"a"}) == kept
+
+
+LEAK_MARKERS = (
+    "marker-name",
+    "marker.person@example.test",
+    "secret-signing-token",
+    "marker-typed-text",
+    "marker-body-text",
+    "marker-external-key",
+    TOKEN,
+    *FAKE_MARKERS,
+)
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "success",
+        "401",
+        "429",
+        "500",
+        "not_json",
+        "too_large",
+        "timeout",
+        "wrong_shape",
+        "in_a_thread",
+        "odd_elements",
+    ],
+)
+def test_dy7920_nothing_of_a_grouped_answer_reaches_a_file_a_log_or_the_output(
+    est, command, monkeypatch, capsys, caplog, scenario
+):
+    made = envelope(est)
+    est.fake.envelopes[made["id"]]["recipients"][0]["name"] = "marker-name"
+    est.fake.type_fields(made["id"], 0, [("TEXT", 1, 1, 1, "marker-typed-text")])
+    body = json.dumps(
+        {"message": "marker-body-text", "data": "secret-signing-token"}
+    ).encode()
+    faults = {
+        "401": ("status", 401),
+        "429": ("body", 429, "application/json", body),
+        "500": ("body", 500, "application/json", body),
+        "not_json": ("body", 200, "application/json", b"marker-body-text {"),
+        "too_large": (
+            "body",
+            200,
+            "application/json",
+            b'{"data": "' + b"marker-body-text" * 80_000 + b'"}',
+        ),
+        "timeout": ("slow", 2),
+        "wrong_shape": ("body", 200, "application/json", body),
+    }
+    if scenario in faults:
+        est.fake.fault("POST /envelope/get-many", faults[scenario])
+    if scenario == "in_a_thread":
+
+        def explode(raw):
+            raise RuntimeError(f"marker-body-text {raw}")
+
+        monkeypatch.setattr(supplier, "items_for", explode)
+    if scenario == "odd_elements":
+        deep = "marker-body-text"
+        for _ in range(200):
+            deep = {"nested": deep}
+        est.fake.many_extra += ["marker-body-text", {"id": 5, "x": deep}, deep]
+        est.fake.many_change[made["id"]] = {
+            "status": deep,
+            "documentMeta": {"distributionMethod": "marker-body-text"},
+            "envelopeItems": [{"id": "marker body text"}],
+        }
+    seconds = 1 if scenario == "timeout" else supplier.IO_TIMEOUT
+    with override_settings(CATALYST_AGREEMENT_DEADLINE_SECONDS=seconds):
+        with caplog.at_level(logging.DEBUG):
+            status_code = command()
+    assert status_code == (0 if scenario in ("success", "odd_elements") else 1)
+    seen = capsys.readouterr()
+    files = "".join(p.read_text() for p in est.inputs.iterdir())
+    for marker in LEAK_MARKERS:
+        for text in (seen.out, seen.err, caplog.text, files):
+            assert marker not in text
+    if scenario == "in_a_thread":
+        assert json.loads(seen.out)["reason"] == "unexpected"
+        assert "RuntimeError" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        ("status", 500),
+        ("body", 200, "application/json", b"marker-body-text {"),
+        ("body", 200, "application/json", b"\xff marker-body-text"),
+    ],
+)
+def test_dy7920_the_refusal_a_grouped_read_raises_carries_no_part_of_the_answer(
+    est, fault
+):
+    envelope(est)
+    est.fake.fault("POST /envelope/get-many", fault)
+    with pytest.raises(supplier.Refused) as exc:
+        supplier.supply(est.conf)
+    assert exc.value.__context__ is None and exc.value.__cause__ is None
+    assert exc.value.args == ("protocol_error",)
