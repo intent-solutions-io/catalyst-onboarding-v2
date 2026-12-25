@@ -88,6 +88,8 @@ Allowed status values are Not started, Authorized, In progress, Blocked, Awaitin
 
 ## Operational recovery integration
 
+[Report 180](000-aars/180-AA-AACR-a-broken-model-connection-is-retried.md) records that during an assessment or the reading of a reply a refused or broken connection to the model provider is tried again for up to a day, like every other passing fault of the provider (catalyst-v2-9dx.8). The other uses of the model keep their shorter bounds (catalyst-v2-9dx.9). No applicant advances with it. It is not released.
+
 [Report 179](000-aars/179-AA-AACR-a-password-link-without-a-confirmed-address.md) records how a member who never confirmed a private address gets the link for a new mailbox password: at the address that signed their User Agreement (catalyst-v2-bbl.25.25). No applicant advances with it. It is not released.
 
 [Report 178](000-aars/178-AA-AACR-letters-that-arrive-after-an-erasure.md) records how a letter that arrives after an erasure is settled, so that a restore can finish (catalyst-v2-9kg.128). No applicant advances with it. It is not released.

@@ -2267,6 +2267,10 @@ P6_SUPPORTING = {
         "test_provider_retry::test_t1x4_defaults_are_a_120_second_request_inside_a_480_second_lease",
         "test_provider_retry::test_t1x4_the_guard_refuses_a_timeout_outside_half_the_lease_and_an_unbounded_window",
     ],
+    "9dx.8 a model connection that is refused or breaks in the provider's real client waits on the same widening schedule, and a refused key still ends after two tries": [
+        "test_provider_retry::test_9dx_8_a_connection_that_fails_in_the_real_client_waits_on_the_retry_schedule",
+        "test_provider_retry::test_9dx_8_a_key_that_the_provider_refuses_still_ends_after_two_tries",
+    ],
     "9kg.110 a mail-host outage costs a mailbox setup no password and no round: the round waits, a bounded wait ends with staff, and the owner's command reopens only what the outage stopped": [
         "test_parity_mxroute::test_9kg110_a_login_host_that_does_not_answer_sets_no_password_and_the_round_waits_then_finishes",
         "test_parity_mxroute::test_9kg110_a_round_that_waited_the_limit_is_cancelled_and_staff_are_told",

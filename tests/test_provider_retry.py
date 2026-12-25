@@ -2,9 +2,14 @@
 staff item, for assessments and reply readings alike, and it is never an assessment outcome. The request timeout is
 120 s inside a 480 s lease, and the guard keeps one attempt inside half the lease and the window bounded."""
 
+import contextlib
+import socket
+import threading
+from contextlib import contextmanager
 from datetime import timedelta
 from types import SimpleNamespace
 
+import httpx2
 import pytest
 from django.utils import timezone
 
@@ -29,6 +34,15 @@ from workflow import provider_retry
 from workflow.models import PendingAction
 
 TIMEOUT = TimeoutError("synthetic timeout")
+# The client's own way to the network, kept before tests/conftest.py replaces it for each test. The guard on sockets
+# stays in place, so it reaches this computer only.
+CLIENT = {
+    (httpx2.AsyncClient, "send"): httpx2.AsyncClient.send,
+    (
+        httpx2.AsyncHTTPTransport,
+        "handle_async_request",
+    ): httpx2.AsyncHTTPTransport.handle_async_request,
+}
 
 
 def retries(app):
@@ -166,6 +180,93 @@ def test_t1x4_a_provider_fault_waits_on_the_retry_schedule(a, monkeypatch):
     again()
     run.refresh_from_db()
     assert run.status == "succeeded" and seen["calls"] == 2
+
+
+@contextmanager
+def provider(monkeypatch, settings, answer):
+    """The live branch with the provider's real client, pointed at a port of this computer. Every request gets `answer`
+    and the connection is closed. With None, nobody listens there."""
+    from assessments import agent
+
+    for (owner, name), real in CLIENT.items():
+        monkeypatch.setattr(owner, name, real)
+    monkeypatch.setattr(agent._models, "ALLOW_MODEL_REQUESTS", False)
+    monkeypatch.setattr(agent.approval, "require", lambda use: None)
+    server, requests = socket.create_server(("127.0.0.1", 0)), []
+
+    def serve():
+        while True:
+            try:
+                peer, _ = server.accept()
+            except OSError:
+                return
+            with peer:
+                requests.append(peer.recv(65536)[:4])
+                peer.sendall(answer)
+
+    if answer is None:
+        port = server.getsockname()[1]
+        server.close()
+    else:
+        port = server.getsockname()[1]
+        threading.Thread(target=serve, daemon=True).start()
+    settings.CATALYST_ASSESSMENT_MODEL = "minimax:MiniMax-M3"
+    settings.CATALYST_ASSESSMENT_LIVE_ACTIVATION = 1
+    settings.CATALYST_ASSESSMENT_LIVE_BASE_URL = f"http://127.0.0.1:{port}/v1"
+    settings.CATALYST_ASSESSMENT_API_KEY = "synthetic-key"
+    # as in production, which has no quota that would end the retries earlier
+    settings.CATALYST_ASSESSMENT_REQUESTS_PER_SNAPSHOT = None
+    settings.CATALYST_ASSESSMENT_TOKENS_PER_APPLICATION = None
+    try:
+        yield requests
+    finally:
+        with contextlib.suppress(OSError):  # nobody listens in the refused case
+            server.shutdown(socket.SHUT_RDWR)  # closing alone does not wake accept()
+        server.close()
+
+
+@pytest.mark.parametrize(
+    ("answer", "asked"),
+    [
+        (None, 0),
+        (b"", 3),
+        (b"HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\n{", 3),
+    ],
+    ids=["refused", "closed", "cut-off"],
+)
+def test_9dx_8_a_connection_that_fails_in_the_real_client_waits_on_the_retry_schedule(
+    a, monkeypatch, settings, answer, asked
+):
+    """The library wraps what its client raises. A test that raises Python's own errors does not see that."""
+    with provider(monkeypatch, settings, answer) as requests:
+        app, run, _ = assessed(a, monkeypatch)
+        again()
+        again()
+    run.refresh_from_db()
+    app.refresh_from_db()
+    assert len(requests) == asked
+    assert [d["delay_seconds"] for d in retries(app)] == [300, 900, 2700]
+    assert {d["code"] for d in retries(app)} == {"provider_ModelConnectionError"}
+    assert (run.status, app.stage) == ("queued", "assessing") and not run.output
+    assert open_items(app, "assessment_failed") == 0
+    assert not QualificationDecision.objects.filter(application=app).exists()
+
+
+def test_9dx_8_a_key_that_the_provider_refuses_still_ends_after_two_tries(
+    a, monkeypatch, settings
+):
+    body = b'{"error": {"message": "wrong key", "type": "authentication_error"}}'
+    refused = (
+        b"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\n"
+        b"Content-Length: %d\r\n\r\n%s" % (len(body), body)
+    )
+    with provider(monkeypatch, settings, refused) as requests:
+        app, run, _ = assessed(a, monkeypatch)
+        again()
+        again()
+    run.refresh_from_db()
+    assert (run.status, len(requests), retries(app)) == ("failed", 2, [])
+    assert open_items(app, "assessment_failed") == 1
 
 
 def test_t1x4_only_429_5xx_timeouts_and_connection_errors_are_retryable():

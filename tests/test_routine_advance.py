@@ -224,6 +224,7 @@ def test_bgl12_a_live_call_runs_fenced_and_a_provider_failure_is_never_adverse(
         "APITimeoutError",
         "APIStatusError",
         "ModelHTTPError",
+        "ModelConnectionError",
     }
 
 

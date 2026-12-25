@@ -14,8 +14,9 @@ The branch is reached only when all of these hold, in this order (`agent.build_m
 5. `pydantic_ai.models.ALLOW_MODEL_REQUESTS` has been switched on by `allow_requests()`, which only the worker entry
    point calls, and which itself requires 1, 2 and 4. The web process never calls it, so it never holds a model.
 
-The client is `openai.AsyncOpenAI` over the configured base URL with zero SDK retries (the ledger's attempt bound is
-the only retry layer, 018 6) and the Catalyst request timeout as the client's own; PydanticAI's `OpenAIChatModel`
+The client is `openai.AsyncOpenAI` over the configured base URL with zero SDK retries (the ledger is the only retry
+layer: its attempt bound, and `workflow.provider_retry` for what waiting can fix) and the Catalyst request timeout as
+the client's own; PydanticAI's `OpenAIChatModel`
 (Chat Completions, tool output) runs over it. The first generation used the same provider through the same kind of
 endpoint; the model name and base URL are settings here, never literals, and no key is read by anything but the
 settings module. `openai` is imported in this module and nowhere else in `assessments` (tests/test_assessment.py pins
@@ -28,7 +29,7 @@ from urllib.parse import urlsplit
 
 from django.conf import settings
 from pydantic_ai import models as _models
-from pydantic_ai.exceptions import ModelHTTPError
+from pydantic_ai.exceptions import ModelConnectionError, ModelHTTPError
 
 from config import guards, parity
 
@@ -44,11 +45,13 @@ def named():
 
 def activated() -> bool:
     """The live activation is on and the environment is one that may hold it (test, staging)."""
-    return int(getattr(settings, "CATALYST_ASSESSMENT_LIVE_ACTIVATION", 0) or 0) >= 1 and (guards.synthetic(settings.CATALYST_ENV) or parity.enabled(settings))
+    return int(
+        getattr(settings, "CATALYST_ASSESSMENT_LIVE_ACTIVATION", 0) or 0
+    ) >= 1 and (guards.synthetic(settings.CATALYST_ENV) or parity.enabled(settings))
 
 
 def base_url_problem(url: str) -> str:
-    """"" when the base URL is usable: https to a named host, or http to a loopback literal (a fake in staging)."""
+    """ "" when the base URL is usable: https to a named host, or http to a loopback literal (a fake in staging)."""
     parts = urlsplit(url or "")
     if not parts.hostname or parts.query or parts.fragment:
         return "live_base_url_invalid"
@@ -66,9 +69,13 @@ def configured() -> str:
         return "model_not_authorized"
     if model[0] != PROVIDER:
         return "provider_not_supported"
-    if parity.enabled(settings) and parity.endpoint_problems(settings, "CATALYST_ASSESSMENT_LIVE_BASE_URL"):
+    if parity.enabled(settings) and parity.endpoint_problems(
+        settings, "CATALYST_ASSESSMENT_LIVE_BASE_URL"
+    ):
         return "live_target_not_approved"
-    problem = base_url_problem(getattr(settings, "CATALYST_ASSESSMENT_LIVE_BASE_URL", ""))
+    problem = base_url_problem(
+        getattr(settings, "CATALYST_ASSESSMENT_LIVE_BASE_URL", "")
+    )
     if problem:
         return problem
     if not getattr(settings, "CATALYST_ASSESSMENT_API_KEY", ""):
@@ -92,14 +99,25 @@ def build(provider: str, model_id: str, timeout: float):
 
     if provider != PROVIDER:
         raise ValueError("provider_not_supported")
-    client = AsyncOpenAI(base_url=settings.CATALYST_ASSESSMENT_LIVE_BASE_URL, api_key=settings.CATALYST_ASSESSMENT_API_KEY,
-                         max_retries=0, timeout=timeout)
+    client = AsyncOpenAI(
+        base_url=settings.CATALYST_ASSESSMENT_LIVE_BASE_URL,
+        api_key=settings.CATALYST_ASSESSMENT_API_KEY,
+        max_retries=0,
+        timeout=timeout,
+    )
     return OpenAIChatModel(model_id, provider=OpenAIProvider(openai_client=client))
 
 
 def transport_errors() -> tuple:
     """The provider client's failures, all of them a failed call and never an adverse result (018 6): connection,
-    timeout and status errors from the client, and PydanticAI's own wrapping of a status error."""
+    timeout and status errors from the client, and PydanticAI's own wrapping of them. Its wrapped errors are a
+    RuntimeError, so one that is missing here counts as a defect of ours: two tries and a staff item (9dx.8)."""
     from openai import APIConnectionError, APIStatusError, APITimeoutError
 
-    return (APIConnectionError, APITimeoutError, APIStatusError, ModelHTTPError)
+    return (
+        APIConnectionError,
+        APITimeoutError,
+        APIStatusError,
+        ModelHTTPError,
+        ModelConnectionError,
+    )

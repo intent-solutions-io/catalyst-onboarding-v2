@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- If the connection to the model provider is refused or breaks off while an application is assessed or a reply is read, the system tries again for up to a day before it asks a person. Until now it gave up after two tries. It is not released yet. ([180](000-docs/000-aars/180-AA-AACR-a-broken-model-connection-is-retried.md))
+
 - Members who came over from the first system and never confirmed a private address can use the page for a lost mailbox password too. The link goes to the address that signed their User Agreement, and nowhere else. It is not released yet. ([179](000-docs/000-aars/179-AA-AACR-a-password-link-without-a-confirmed-address.md))
 
 - A letter that arrives after somebody's data was erased can be erased too, or kept, by a decision that a restore carries out again. Until now such a letter kept a restored system locked. It is not released yet. ([178](000-docs/000-aars/178-AA-AACR-letters-that-arrive-after-an-erasure.md))
