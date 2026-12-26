@@ -2,7 +2,7 @@
 
 Until this change nothing outside the tests wrote an external source's pin or capture. `workflow.onboarding_capture`
 is the one kit that does, for any dataset; `workflow.onboarding_identity_capture` is the identity deriver (the restored
-first-generation archive's addresses, a projection of V2's challenges and address changes, and the provider's recipient
+a projection of V2's challenges and address changes, and the provider's recipient
 proof); `catalyst_onboarding_capture identity` is its entry point, run as its own SELECT-only database login. These
 tests drive the real producer into the real publisher (`onboarding_sources.observe`/`run_role`) and the real guard
 reader, with the publisher estate of tests/test_onboarding_sources.py, and use synthetic subjects only. A conflict is
@@ -10,7 +10,6 @@ captured truthfully and held; nothing here ever clears one.
 """
 
 import ast
-import hashlib
 import importlib
 import json
 import os
@@ -33,8 +32,6 @@ from config import guards, runtime
 from correspondence.models import AddressChange
 from tests.support import ROOT, manage_as_owner
 from tests.test_db_roles import connect  # noqa: F401  (fixture)
-from tests.test_firstgen_list import case, dump, intake, revision
-from tests.test_firstgen_list import run as run_list
 from tests.test_intake import post
 from tests.test_mailhost_supplier import (
     KEY as HOST_KEY,
@@ -67,12 +64,11 @@ from workflow.models import PendingAction
 MIGRATION = importlib.import_module(
     "workflow.migrations.0012_capture_identity_role_grants"
 )
-RETIRED = receipts.digest("synthetic retirement receipt")
 DANGLING = 2_000_000_000  # an id no row has: foreign keys are deferred, and these rows are never committed
 UNITS = ROOT / "deploy" / "production"
 # A frozen value: the producer's own query identity. It changes only when what the projection reads, or a rule that
 # changes what a capture says, changes, and then this line is the review that says so.
-QUERY_SHA256_FROZEN = "9813c1d87c0d595877fb0c9adbc4c779857aef0c2b7e259fe632281799872b6e"
+QUERY_SHA256_FROZEN = "20b6f3cac720c70704e1a958f2c4565079652d4d5a229cc1e0c9d299c11ba415"
 # The canary every custodian document carries: the digest of one fixed synthetic address, normalized as the producer
 # compares addresses (fullwidth capital, case, a sharp s and an IDN domain). Frozen here and in the module docstring.
 CANARY_ADDRESS_FROZEN = "Ｃanary.Ünï+ß@Exämple.TEST"
@@ -83,7 +79,6 @@ CANARY_DIGEST_FROZEN = (
 
 
 DROP = object()  # a field a test leaves out of a document
-FIRSTGEN_FILE = "firstgen_addresses.json"
 
 
 def key_digest(address):
@@ -104,13 +99,7 @@ def build(estate, tmp_path, client):
     assert post(client).status_code == 302
     app = Application.objects.get()
     request = cycle._request(PendingAction.objects.get(kind=sources.VERIFY))
-    # dy7.9.21: the first-generation list is root's file in root's directory (the estate operator here), outside `inputs`,
-    # and the producer's configuration names its place and the SHA-256 of its bytes.
-    pinned = estate.private(tmp_path / "firstgen-list", estate.owner)
-    listing = pinned / FIRSTGEN_FILE
     config = {
-        "firstgen_file": str(listing),
-        "firstgen_sha256": "0" * 64,
         "capture_uid": uid,
         "inputs_uid": supplier,
         "publisher_uid": estate.uids["identity"],
@@ -119,7 +108,6 @@ def build(estate, tmp_path, client):
         "inputs": inputs,
         "batch_directory": estate.queue,
         "dataset": identity.DATASET,
-        "retirement_receipt": RETIRED,
     }
     cap = SimpleNamespace(
         estate=estate,
@@ -134,11 +122,6 @@ def build(estate, tmp_path, client):
         cfg=cfg,
     )
 
-    def put_list(data):
-        """The list's bytes in its place, and the configuration's pin renewed to them."""
-        estate.put(pinned, FIRSTGEN_FILE, data, estate.owner)
-        config["firstgen_sha256"] = hashlib.sha256(data).hexdigest()
-
     def write_batch(*requests, issued=None, expires=None):
         now = int(time.time())
         issued = now if issued is None else issued
@@ -151,27 +134,8 @@ def build(estate, tmp_path, client):
         estate.put(estate.queue, "batch.json", estate.encode(batch), estate.owner)
         return batch
 
-    def write_inputs(firstgen=None, provider=None, now=None):
+    def write_inputs(provider=None, now=None):
         now = int(time.time()) if now is None else now
-        rows = [
-            {
-                "subject": receipts.digest("subject-unrelated"),
-                "original": key_digest("unrelated-original@example.test"),
-                "confirmed": "",
-            }
-        ]
-        first = {
-            "version": 1,
-            "kind": "firstgen_addresses",
-            "retirement_receipt": RETIRED,
-            "canary": identity.CANARY_DIGEST,
-            "observed_at": now - 30,
-            "complete": True,
-            "records": rows,
-            **(firstgen or {}),
-        }
-        first = {k: v for k, v in first.items() if v is not DROP}
-        first.setdefault("count", len(first["records"]))
         boxes = [key_digest("company-box@example.test")]
         forwards = [key_digest("company-forward@example.test")]
         proof = {
@@ -192,7 +156,6 @@ def build(estate, tmp_path, client):
                 "forwarders": len(proof["forwarders"]),
             },
         )
-        put_list(estate.encode(first))
         estate.put(inputs, identity.PROVIDER_FILE, estate.encode(proof), supplier)
 
     def run(**kwargs):
@@ -224,7 +187,6 @@ def build(estate, tmp_path, client):
 
     cap.write_batch, cap.write_inputs, cap.run = write_batch, write_inputs, run
     cap.run_with = run_with
-    cap.put_list, cap.listing = put_list, listing
     cap.pins, cap.captured = pins, captured_streams
     return cap
 
@@ -415,34 +377,6 @@ def own_confirmed_change(cap):
     )
 
 
-def firstgen_claim(cap):
-    cap.write_inputs(
-        firstgen={
-            "records": [
-                {
-                    "subject": receipts.digest("subject-a"),
-                    "original": cap.mine,
-                    "confirmed": "",
-                }
-            ]
-        }
-    )
-
-
-def firstgen_superseded(cap):
-    cap.write_inputs(
-        firstgen={
-            "records": [
-                {
-                    "subject": receipts.digest("subject-b"),
-                    "original": cap.mine,
-                    "confirmed": key_digest("moved@example.test"),
-                }
-            ]
-        }
-    )
-
-
 def provider_mailbox(cap):
     cap.write_inputs(provider={"mailboxes": [cap.mine]})
 
@@ -462,9 +396,6 @@ CONFLICTS = {
         "revocations",
         "v2_superseded_address",
     ),
-    "firstgen_prior_claim": (firstgen_claim, "conflicts", "firstgen_prior_claim"),
-    "firstgen_confirmed": (firstgen_superseded, "aliases", "firstgen_confirmed"),
-    "firstgen_superseded": (firstgen_superseded, "revocations", "firstgen_superseded"),
     "provider_mailbox": (provider_mailbox, "conflicts", "provider_mailbox"),
     "provider_forwarder": (provider_forwarder, "conflicts", "provider_forwarder"),
 }
@@ -623,76 +554,7 @@ def put_raw(name, data):
     return lambda cap: cap.estate.put(cap.inputs, name, data, cap.supplier)
 
 
-def put_raw_list(data):
-    return lambda cap: cap.put_list(data)
-
-
 INPUT_FAULTS = {
-    "firstgen_missing": (lambda cap: cap.listing.unlink(), "input_missing"),
-    "firstgen_empty": (
-        lambda cap: cap.write_inputs(firstgen={"records": []}),
-        "input_malformed",
-    ),
-    "firstgen_not_json": (
-        put_raw_list(b"{not json"),
-        "input_malformed",
-    ),
-    "firstgen_duplicate_field": (
-        put_raw_list(b'{"version":1,"version":1}'),
-        "input_malformed",
-    ),
-    "firstgen_incomplete": (
-        lambda cap: cap.write_inputs(firstgen={"complete": False}),
-        "input_malformed",
-    ),
-    "firstgen_count_differs": (
-        lambda cap: cap.write_inputs(firstgen={"count": 7}),
-        "input_malformed",
-    ),
-    "firstgen_bad_digest": (
-        lambda cap: cap.write_inputs(
-            firstgen={
-                "records": [
-                    {"subject": "s", "original": "o", "confirmed": ""},
-                ]
-            }
-        ),
-        "input_malformed",
-    ),
-    "firstgen_future_time": (
-        lambda cap: cap.write_inputs(firstgen={"observed_at": int(time.time()) + 3600}),
-        "input_malformed",
-    ),
-    "firstgen_other_archive": (
-        lambda cap: cap.write_inputs(
-            firstgen={"retirement_receipt": receipts.digest("other")}
-        ),
-        "input_malformed",
-    ),
-    "firstgen_extra_field": (
-        lambda cap: cap.write_inputs(firstgen={"verdict": "clear"}),
-        "input_malformed",
-    ),
-    "firstgen_canary_missing": (
-        lambda cap: cap.write_inputs(firstgen={"canary": DROP}),
-        "input_malformed",
-    ),
-    "firstgen_canary_wrong": (
-        lambda cap: cap.write_inputs(firstgen={"canary": receipts.digest("other")}),
-        "input_malformed",
-    ),
-    "firstgen_canary_digested_as_typed": (
-        lambda cap: cap.write_inputs(
-            firstgen={"canary": receipts.digest(CANARY_ADDRESS_FROZEN)}
-        ),
-        "input_malformed",
-    ),
-    "firstgen_canary_digested_without_nfkc": (
-        lambda cap: cap.write_inputs(
-            firstgen={"canary": receipts.digest(CANARY_ADDRESS_FROZEN.casefold())}
-        ),
-        "input_malformed",
-    ),
     "provider_canary_missing": (
         lambda cap: cap.write_inputs(provider={"canary": DROP}),
         "input_malformed",
@@ -1293,6 +1155,8 @@ def test_dy793_provisioning_reads_back_the_capture_role_like_the_source_role(
             "capture_identity",
             "capture_correspondence",
             "capture_agreements",
+            "capture_flask_history",
+            "capture_membership",
         }
         == set(provision.NOINHERIT)
         == set(provision.READ_ONLY)
@@ -1304,6 +1168,8 @@ def test_dy793_provisioning_reads_back_the_capture_role_like_the_source_role(
         ROLES["capture_identity"],
         ROLES["capture_correspondence"],
         ROLES["capture_agreements"],
+        ROLES["capture_flask_history"],
+        ROLES["capture_membership"],
     )
     with psycopg.connect(
         host=connection.settings_dict["HOST"],
@@ -1709,7 +1575,7 @@ def test_dy793_the_case_digest_is_the_one_a_custodian_computes_from_the_typed_ad
     cap, typed
 ):
     """For each listed form the case's stored key is `email_key(typed)`, and the producer's digest of that stored key (as
-    it is) equals `address_digest(typed)`: a first-generation record digested from the typed address matches, and the
+    it is) equals `address_digest(typed)`: a provider record digested from the typed address matches, and the
     case is held (a false clear would be worse than a hold)."""
     app = Application.objects.create(
         email=typed.strip(),
@@ -1724,87 +1590,10 @@ def test_dy793_the_case_digest_is_the_one_a_custodian_computes_from_the_typed_ad
         "identities": receipts.digest(sorted({app.email_key})),
     }
     cap.write_batch(request)
-    cap.write_inputs(
-        firstgen={
-            "records": [
-                {
-                    "subject": receipts.digest("subject-typed"),
-                    "original": identity.address_digest(typed),
-                    "confirmed": "",
-                }
-            ]
-        }
-    )
+
+    cap.write_inputs(provider={"mailboxes": [identity.address_digest(typed)]})
     assert cap.run()["captured"] == 1
     _, document = cap.captured()
-    assert "firstgen_prior_claim" in {
-        r["kind"] for r in document["streams"]["conflicts"]
-    }
-    with pytest.raises(sources.Held, match="^held_by_conflicts$"):
-        sources.qualify("identity", request, document)
-
-
-@pytest.mark.django_db
-def test_dy793_a_first_generation_address_typed_in_another_case_is_still_the_same_claim(
-    cap,
-):
-    cap.write_batch()
-    # The case holds the normalized key; the archive typed the same address in capitals.
-    cap.write_inputs(
-        firstgen={
-            "records": [
-                {
-                    "subject": receipts.digest("subject-forms"),
-                    "original": identity.address_digest(cap.address.upper()),
-                    "confirmed": "",
-                }
-            ]
-        }
-    )
-    assert cap.run()["captured"] == 1
-    assert "firstgen_prior_claim" in conflicts_of(cap)
-
-
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    "archived",
-    [
-        "ADA@BÜCHER.EXAMPLE.TEST",
-        "ada@bu\u0308cher.example.test",
-        "ada@xn--bcher-kva.example.test",
-    ],
-)
-def test_dy793_an_idn_address_in_any_form_matches_the_archive_and_is_held(
-    cap, archived
-):
-    idn = Application.objects.create(
-        email="ada@bücher.example.test",
-        email_key=email_key("ada@bücher.example.test"),
-        display_name="Idn Example",
-        stage="submitted",
-    )
-    request = {
-        **cap.request,
-        "case": str(idn.public_ref),
-        "identities": receipts.digest(sorted({idn.email_key})),
-    }
-    cap.write_batch(request)
-    cap.write_inputs(
-        firstgen={
-            "records": [
-                {
-                    "subject": receipts.digest("subject-idn"),
-                    "original": identity.address_digest(archived),
-                    "confirmed": "",
-                }
-            ]
-        }
-    )
-    assert cap.run()["captured"] == 1
-    _, document = cap.captured()
-    assert "firstgen_prior_claim" in {
-        r["kind"] for r in document["streams"]["conflicts"]
-    }
     with pytest.raises(sources.Held, match="^held_by_conflicts$"):
         sources.qualify("identity", request, document)
 
@@ -1980,8 +1769,8 @@ def test_dy793_a_cases_own_change_in_any_state_holds_that_case(
 
 
 def test_dy793_the_query_identity_changed_with_the_rule_it_changed():
-    assert identity.RULES == 4
-    for earlier in (1, 2, 3):
+    assert identity.RULES == 5
+    for earlier in (1, 2, 3, 4):
         assert (
             receipts.digest(
                 {"dataset": identity.DATASET, "reads": identity.READS, "rules": earlier}
@@ -2369,94 +2158,6 @@ def test_dy793_the_cycle_says_a_producer_failure_does_not_stop_the_others_and_is
     assert "still reports failure" in script
 
 
-# --- dy7.9.21: the pinned first-generation list --------------------------------------------------------------------------
-
-
-@pytest.mark.django_db
-def test_dy7921_a_pinned_list_is_accepted_however_old_it_is(cap):
-    cap.write_batch()
-    cap.write_inputs(firstgen={"observed_at": 1})
-    assert cap.run()["captured"] == 1
-
-
-@pytest.mark.django_db
-def test_dy7921_one_changed_byte_of_the_list_is_untrusted_and_leaves_no_pin(cap):
-    cap.write_batch()
-    cap.write_inputs()
-    assert cap.run()["captured"] == 1
-    data = cap.listing.read_bytes()
-    # The first is still the same document, only the bytes differ. The second cannot be parsed at all: it is refused for its
-    # bytes, before anything reads them as a document.
-    for changed in (data + b" ", b"{not json"):
-        cap.estate.put(cap.listing.parent, cap.listing.name, changed, cap.estate.owner)
-        result = cap.run()
-        assert result["reasons"] == {"input_untrusted": 1}
-        assert cap.pins() == []
-
-
-@pytest.mark.django_db
-def test_dy7921_a_list_that_is_not_roots_private_file_outside_the_inputs_is_refused(
-    cap,
-):
-    cap.write_batch()
-    cap.write_inputs()
-    data = cap.listing.read_bytes()
-    # In the supplier's inputs directory: the right bytes and pin, and still not root's directory.
-    cap.estate.put(cap.inputs, FIRSTGEN_FILE, data, cap.estate.owner)
-    elsewhere = str(cap.inputs / FIRSTGEN_FILE)
-    assert cap.run_with(firstgen_file=elsewhere)["reasons"] == {"input_untrusted": 1}
-    for other in (cap.supplier, cap.uid):
-        cap.estate.put(cap.listing.parent, FIRSTGEN_FILE, data, other)
-        assert cap.run()["reasons"] == {"input_untrusted": 1}
-    for mode in (0o660, 0o644):
-        cap.put_list(data)
-        cap.listing.chmod(mode)
-        assert cap.run()["reasons"] == {"input_untrusted": 1}
-    cap.put_list(data)
-    cap.listing.parent.chmod(0o755)
-    assert cap.run()["reasons"] == {"input_untrusted": 1}
-    cap.listing.parent.chmod(0o750)
-    assert cap.run()["captured"] == 1
-
-
-@pytest.mark.django_db
-@pytest.mark.parametrize(
-    "setting,value",
-    [
-        ("firstgen_file", DROP),
-        ("firstgen_file", "relative/firstgen_addresses.json"),
-        ("firstgen_file", 7),
-        ("firstgen_sha256", DROP),
-        ("firstgen_sha256", ""),
-        ("firstgen_sha256", "A" * 64),
-        ("firstgen_sha256", "a" * 63),
-    ],
-)
-def test_dy7921_a_missing_or_malformed_pin_setting_is_a_configuration_fault(
-    cap, setting, value
-):
-    cap.write_batch()
-    cap.write_inputs()
-    leave_pins(cap)
-    changed = {k: v for k, v in {**cap.config, setting: value}.items() if v is not DROP}
-    cap.config.clear()
-    cap.config.update(changed)
-    with pytest.raises(ValueError):
-        cap.run()
-    assert cap.pins() == []
-
-
-@pytest.mark.django_db
-def test_dy7921_a_list_dated_in_the_future_is_refused(cap):
-    cap.write_batch()
-    cap.write_inputs(firstgen={"observed_at": int(time.time()) + 3600})
-    assert cap.run()["reasons"] == {"input_malformed": 1}
-    assert cap.pins() == []
-
-
-# --- dy7.9.21: the supplier's and the tool's output in the real producer, and the cycle --------------------------------
-
-
 @pytest.mark.django_db
 @pytest.mark.parametrize(
     "where", ["mailbox_local", "mailbox_email", "forwarder_local", "forwarder_email"]
@@ -2512,23 +2213,6 @@ def test_dy7921_the_supplier_and_the_real_producer_hold_a_company_address_by_eit
     finally:
         fake.close()
     assert mailhost.PROOF_FILE == identity.PROVIDER_FILE
-
-
-@pytest.mark.django_db
-@pytest.mark.parametrize("held_by", ["intake", "revision"])
-def test_dy7921_the_real_producer_accepts_the_list_and_holds_a_matching_applicant(
-    cap, monkeypatch, capsys, held_by
-):
-    mine, other = cap.address.upper(), "somebody.else@example.test"
-    first, later = (mine, mine) if held_by == "intake" else (other, mine)
-    data = dump([case(1)], [intake(1, first)], [revision(1, 1, later)])
-    code, out, _ = run_list(monkeypatch, capsys, data, expected=1)
-    assert code == 0
-    cap.write_batch()
-    cap.write_inputs()
-    cap.put_list(out.encode())
-    assert cap.run()["captured"] == 1
-    assert "firstgen_prior_claim" in conflicts_of(cap)
 
 
 @pytest.mark.parametrize("fails", [False, True])

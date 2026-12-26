@@ -42,6 +42,7 @@ from workflow import onboarding_agreements_capture as agreements
 from workflow import onboarding_capture as capture
 from workflow import onboarding_correspondence_capture as correspondence
 from workflow import onboarding_identity_capture as identity
+from workflow import onboarding_history_capture as history
 from workflow import onboarding_sources as sources
 
 logger = logging.getLogger(__name__)
@@ -51,6 +52,8 @@ LOCK_TIMEOUT_MS = 2000
 # One deriver per dataset. A later producer registers its own deriver, its own role key and its own kind here.
 DERIVERS = {
     "identity": identity.DERIVER,
+    "flask_history": history.FlaskHistory(),
+    "membership": history.Membership(),
     "correspondence": correspondence.DERIVER,
     "agreements": agreements.DERIVER,
 }

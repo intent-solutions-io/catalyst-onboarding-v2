@@ -1148,6 +1148,12 @@ Before any applicant-facing communication or automated onboarding action, reconc
 
 Enforce this rule when dispatching, including verification, welcome and credentials, issuing or distributing an agreement and creating or activating a mailbox. A genuinely new applicant can receive the verified initial credential delivery once for the same newly created mailbox. Previously satisfied obligations stay satisfied across providers, queue retries, identity changes, migrations, restoration and staff actions. Every remediation, migration, recovery and deployment test uses synthetic recipients. This directive is owner-approved for implementation. Operational verification of the serving revision and deployment authority are separate.
 
+**Supplement of December 26, 2026.** The owner accepted the completed import as the history of the retired writer.
+The imported cases and their records now belong to this system. Being listed in the old system alone does not create
+a second claim to the same address. Check the reconciled import and retirement receipt once, and verify the stored
+inventory against that evidence. No separate archive address list is needed. For a signer without a case, use the
+signing service and the mail host. A missing or disputed record still holds the affected step.
+
 **Supplement of December 23, 2026: two forms from one person (`catalyst-v2-bbl.24`).** The owner decided for one case that two forms
 count as one application. The system can now record such a decision. A person who may read the submissions confirms it on the case's
 staff item, with a reason. The record names exactly the forms it covers, so a later form holds the case again. It is refused when

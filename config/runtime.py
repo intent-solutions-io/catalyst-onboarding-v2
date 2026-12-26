@@ -19,7 +19,13 @@ worker command) must call declare_process: an undeclared process is "management"
 # (workflow.onboarding_capture), likewise its own SELECT-only login, distinct from the source role and from each other;
 # a kind is bound to the role of the same name.
 CAPTURE_KINDS = frozenset(
-    {"capture_identity", "capture_correspondence", "capture_agreements"}
+    {
+        "capture_identity",
+        "capture_correspondence",
+        "capture_agreements",
+        "capture_flask_history",
+        "capture_membership",
+    }
 )
 ENFORCED_KINDS = frozenset({"web", "worker", "source"}) | CAPTURE_KINDS
 # `reconcile` (9kg.49, RD-1): the owner-run post-restore step, declared in code by its command; it may read the

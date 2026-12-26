@@ -90,6 +90,8 @@ ROLES = (
     "capture_identity",
     "capture_correspondence",
     "capture_agreements",
+    "capture_flask_history",
+    "capture_membership",
 )
 CONTRACT = (
     "app_not_owner_member", "app_not_retention_member", "app_no_schema_create", "retention_reads_review_facts",
@@ -510,6 +512,8 @@ fi
             "capture_identity": {"readable_tables": 3, "writable_tables": 0, "schema_create": False},
             "capture_correspondence": {"readable_tables": 17, "writable_tables": 0, "schema_create": False},
             "capture_agreements": {"readable_tables": 11, "writable_tables": 0, "schema_create": False},
+            "capture_flask_history": {"readable_tables": 4, "writable_tables": 0, "schema_create": False},
+            "capture_membership": {"readable_tables": 6, "writable_tables": 0, "schema_create": False},
             "member_of": {}, "current_user_is_app": True,
         })  # fmt: skip
         # The same readback before the first migration (the old schema): every role exists, and the grants that only the
@@ -521,6 +525,8 @@ fi
             "capture_identity": {"readable_tables": 0, "writable_tables": 0, "schema_create": False},
             "capture_correspondence": {"readable_tables": 0, "writable_tables": 0, "schema_create": False},
             "capture_agreements": {"readable_tables": 0, "writable_tables": 0, "schema_create": False},
+            "capture_flask_history": {"readable_tables": 0, "writable_tables": 0, "schema_create": False},
+            "capture_membership": {"readable_tables": 0, "writable_tables": 0, "schema_create": False},
             "member_of": {}, "current_user_is_app": True,
         })  # fmt: skip
         self.write_json("readback-custody.json", {

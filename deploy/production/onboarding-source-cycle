@@ -32,7 +32,7 @@ wait "$identity_supplier" || { echo "onboarding-source-cycle: the identity suppl
 # A producer failure does not stop the other units: a refusal leaves no pin, so its publisher holds the obligation,
 # the assembler still runs, and the cycle as a whole still reports failure.
 pids=""
-for producer in identity correspondence agreements
+for producer in identity correspondence agreements flask_history membership
 do
     systemctl start "catalyst-onboarding-capture@${producer}.service" &
     pids="$pids ${producer}:$!"

@@ -4,9 +4,7 @@ A documentation module (`scripts/ci_lane.py`): a pull request that changes only 
 every test of steps 8b, 8c and 9 that reads the runbook belongs here and none in the other modules.
 """
 
-import hashlib
 import json
-import os
 import re
 import subprocess
 import sys
@@ -14,7 +12,6 @@ from io import StringIO
 
 import pytest
 
-from tests import test_firstgen_list as archive
 from tests.support import ROOT
 from tests.test_agreements_capture import UNITS, cap, instance_of  # noqa: F401  (fixture)
 from tests.test_agreements_custody_proof import (  # noqa: F401  (fixtures)
@@ -100,7 +97,11 @@ def step_8b():
 
 def step_8c():
     text = runbook_text()
-    return text[text.index("### Step 8c:") : text.index("### Step 9:")]
+    return text[
+        text.index("### Step 8c:") : text.index(
+            "### History and membership prerequisites"
+        )
+    ]
 
 
 def shell_blocks(text):
@@ -413,11 +414,7 @@ def test_dy7920_the_readme_and_the_runbook_state_the_custody_proof_its_limits_an
 def files_of_the_way_back():
     """The list of the first block of step 8b: what the way back removes and puts back."""
     body = re.search(r"^FILES=\(\n(.*?)^\)$", step_8b(), re.S | re.M)[1]
-    firstgen = re.search(r"^FIRSTGEN=(\S+)$", step_8b(), re.M)[1]
-    return {
-        "/" + line.strip().strip('"').replace("${FIRSTGEN#/}", firstgen[1:])
-        for line in body.splitlines()
-    }
+    return {"/" + line.strip().strip('"') for line in body.splitlines()}
 
 
 def test_dy7921_step_8c_is_given_as_commands_in_order_that_read_the_first_block_of_step_8b():
@@ -433,8 +430,6 @@ def test_dy7921_step_8c_is_given_as_commands_in_order_that_read_the_first_block_
         'cat > "$STAGE/identity.json"',
         'cat > "$STAGE/identity-capture.json"',
         "grep -n FILL-IN",
-        "the list is not the one that identity-capture.json names",
-        '"$list" "$FIRSTGEN"',
         "/etc/catalyst/onboarding-supply/identity.json\n",
         "/etc/catalyst/onboarding-source/identity-capture.json\n",
         "systemctl daemon-reload",
@@ -472,12 +467,10 @@ def test_dy7921_the_way_back_of_step_8b_knows_every_file_that_step_8c_installs()
         )
     assert len(installed) == 5
     assert installed <= known
-    assert identity_config()["firstgen_file"] in known
     back = shell_blocks(step_8b()[step_8b().index("**Way back.**") :])[0]
     for left in (
         '"$IDENTITY/inputs/provider_proof.json"',
         f'"$IDENTITY/inputs/{mailhost.STATE_FILE}"',
-        '"$STAGE/firstgen_addresses"',
         "for s in custody agreements identity; do",
     ):
         assert left in back, left
@@ -490,7 +483,7 @@ def test_dy7921_every_command_block_of_step_8c_is_shell_the_host_can_read():
         for block in blocks
         for body in re.findall(r"<<'STEP'\n(.*?)^STEP$", block, re.S | re.M)
     ]
-    assert len(blocks) == 8 and len(inner) == 6
+    assert len(blocks) == 7 and len(inner) == 5
     for block in blocks + inner:
         filled = re.sub(r"<(open the archive|cases|receipt)>", "filled-in", block)
         read = subprocess.run(
@@ -505,12 +498,7 @@ def configurations():
             re.sub(
                 r"\$\(id -u [a-z-]+\)|(?<=: )FILL-IN(?=,)",
                 "7",
-                body.replace(
-                    "$IDENTITY", "/srv/catalyst/onboarding-capture/identity"
-                ).replace(
-                    "$FIRSTGEN",
-                    re.search(r"^FIRSTGEN=(\S+)$", step_8b(), re.M)[1],
-                ),
+                body.replace("$IDENTITY", "/srv/catalyst/onboarding-capture/identity"),
             )
         )
         for name, body in re.findall(
@@ -538,82 +526,13 @@ def test_dy7921_the_runbooks_two_configuration_files_have_the_keys_the_programs_
     assert credential[2].rsplit("/", 1)[1] in step_8c()
     assert f"BindPaths={found['identity']['inputs']}\n" in unit
     producer = found["identity-capture"]
+    assert (
+        not {"firstgen_file", "firstgen_sha256", "retirement_receipt"} & producer.keys()
+    )
     assert producer["inputs"] == found["identity"]["inputs"]
-    producer["firstgen_sha256"] = producer["retirement_receipt"] = "a" * 64
     identity.DERIVER.check_config(producer)  # the producer's own check accepts it
     assert producer["dataset"] == identity.DERIVER.dataset
     assert producer["batch_directory"]
-
-
-@pytest.fixture
-def list_block(tmp_path):
-    """The block that makes the first system's list, as printed, with stand-ins for the archive and `pg_restore`. Like the real
-    one, the stand-in for `pg_restore` stops reading when it has the tables, before the end of the archive."""
-    (block,) = [b for b in shell_blocks(step_8c()) if "<open the archive>" in b]
-    (tmp_path / "bin").mkdir()
-    (tmp_path / "work").mkdir()
-
-    def run(data, cases=2, end="exit 0"):
-        (tmp_path / "archive").write_bytes(data + bytes(1_000_000))
-        for name, line in (
-            ("open-archive", f"cat {tmp_path}/archive || exit $?\n{end}"),
-            ("pg_restore", f"exec head -c {len(data)}"),
-            ("python3.14", f'exec {sys.executable} "$@"'),
-        ):
-            program = tmp_path / "bin" / name
-            program.write_text(f"#!/bin/sh\n{line}\n")
-            program.chmod(0o755)
-        filled = (
-            block.replace("<open the archive>", "open-archive")
-            .replace("<cases>", str(cases))
-            .replace("<receipt>", archive.RECEIPT)
-        )
-        done = subprocess.run(
-            ["bash"],
-            input=filled,
-            text=True,
-            capture_output=True,
-            cwd=tmp_path / "work",
-            env={
-                "PATH": f"{tmp_path}/bin:{os.environ['PATH']}",
-                "PYTHONPATH": str(ROOT),
-            },
-        )
-        return done, tmp_path / "work" / "firstgen_addresses"
-
-    return run
-
-
-def test_dy7921_the_block_for_the_first_systems_list_writes_it_and_prints_its_sha256(
-    list_block,
-):
-    done, made = list_block(archive.two_cases())
-    assert done.returncode == 0, done.stderr
-    digest = hashlib.sha256(made.read_bytes()).hexdigest()
-    assert done.stdout == f"{digest}  firstgen_addresses\n"
-    assert json.loads(made.read_text())["count"] == 3
-    assert made.stat().st_mode & 0o777 == 0o600
-    # The tool's own line says how many cases and revisions it read, as the text after the block says.
-    said = json.loads(done.stderr.strip().splitlines()[-1])
-    assert (said["result"], said["cases"], said["revisions"]) == ("written", 2, 2)
-    assert "@" not in made.read_text() + done.stdout + done.stderr
-
-
-@pytest.mark.parametrize(
-    ("data", "cases", "end"),
-    [
-        pytest.param(None, 3, "exit 0", id="another-number-of-cases"),
-        pytest.param(b"", 2, "exit 0", id="nothing-from-the-archive"),
-        pytest.param(None, 2, "exit 1", id="an-archive-that-is-damaged-at-its-end"),
-    ],
-)
-def test_dy7921_the_block_for_the_first_systems_list_leaves_no_file_when_anything_fails(
-    list_block, data, cases, end
-):
-    done, made = list_block(archive.two_cases() if data is None else data, cases, end)
-    assert done.returncode == 1 and not made.exists()
-    assert done.stdout == ""
-    assert done.stderr.strip().endswith("STOPPED: no list was made")
 
 
 @pytest.mark.parametrize(
@@ -624,19 +543,12 @@ def test_dy7921_the_block_for_the_first_systems_list_leaves_no_file_when_anythin
         "The owner accepts this second holder before anything is installed",
         "both copies are replaced in the same go",
         "isn't limited to the mail host's addresses yet",
-        "The digests have no key",
-        "They are made before the list is put on the host",
-        "keeps only a hash that can't be compared",
         # order and origin
-        "after items 1 to 8 of step 8b and before item 9 there",
-        "never on the production host",
-        "never one computed on this host",
         "the key goes to the host they name",
         # the checks
         "`view_too_wide`",
         "`auth_failed`",
         "`mailhost_supplier_backoff.json`",
-        "`firstgen_prior_claim`",
         "about nine tenths",
         # the way back
         "its first block names these files too",
@@ -696,7 +608,7 @@ def test_dy7923_a_file_of_an_earlier_release_is_named_before_the_first_cycle(tmp
     for name, place in installed.items():
         place.parent.mkdir(parents=True, exist_ok=True)
         place.write_bytes((release / name).read_bytes())
-    assert len(installed) == 5 + 16 + 4 + 1  # units, drop-ins, launchers, report
+    assert len(installed) == 5 + 18 + 4 + 1  # units, drop-ins, launchers, report
     for theirs, ours in (
         ("/opt/catalyst/onboarding-source/deploy/production", release),
         ("/etc/systemd/system", units),

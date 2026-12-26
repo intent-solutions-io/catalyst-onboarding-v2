@@ -677,6 +677,8 @@ def test_dy7913_the_new_kind_may_read_the_sent_folder_and_never_send(monkeypatch
             ("source", False, False),
             ("capture_correspondence", False, False),
             ("capture_agreements", False, False),
+            ("capture_flask_history", False, False),
+            ("capture_membership", False, False),
             ("management", False, False),
         ):
             monkeypatch.setitem(runtime._declared, "kind", kind)

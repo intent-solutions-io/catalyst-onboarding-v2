@@ -716,7 +716,17 @@ def observe(source, request, batch, config, stage=None):
         require(
             pin["observed_at"] <= now < pin["expires_at"] <= pin["observed_at"] + 900
         )
+        if source == "membership" and pin["dataset"] == "membership-projection-2":
+            require(
+                hex_digest(config["provider_tenant_sha256"])
+                and pin["tenant"] == config["provider_tenant_sha256"]
+            )
         if source == "flask_history":
+            if pin["dataset"] == "completed-import-1":
+                require(
+                    hex_digest(config["inventory_sha256"])
+                    and pin["inventory_sha256"] == config["inventory_sha256"]
+                )
             require(
                 hex_digest(config["retirement_receipt"])
                 and pin["retirement_receipt"] == config["retirement_receipt"]

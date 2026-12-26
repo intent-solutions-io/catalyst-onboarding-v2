@@ -5,7 +5,7 @@ Apply the [material evidence requirements](009-DR-STND-developer-workflow-and-qu
 | Field | Value |
 |---|---|
 | Document | `141-OD-CHNG-commissioning-the-seven-onboarding-history-sources` |
-| Version | 0.7.0 (2026-12-26): somebody who is held on purpose is told apart from a fault (bead `dy7.9.23`): a publisher's run ends with an error only for a fault, step 9 lists every reason with what it means and what somebody does, and the acceptance test of the set-up is "no fault, and every hold explained". Three files were corrected after a trial under systemd 255: the unit of the whole cycle names every unit it starts, or the health report would call each source stale after a good run; the health report waits for the end of a run under way, or it would call a running source stale; and the `django_history` unit can reach its own directory. Step 4 says how a host with earlier units gets the new ones and that two enrollment files name the application's profile, and step 9 compares every installed file with the release before the first cycle. 0.6.0 (2026-12-25): step 8c sets up the identity source: its producer, the supplier of the mail host's list `catalyst-supply-identity` and the pinned list of the first system's addresses (bead `dy7.9.21`); every supplier takes its key as systemd 255 hands it over (bead `dy7.21.8`). 0.5.0 (2026-12-25): step 8b covers the independent custody proof for the agreements producer (bead `dy7.9.20`) as numbered commands with their checks, gates and way back: the custody supplier `catalyst-supply-custody` with an empty mount view, migration `0018`, the grouped read of the agreement service (envelope listing version 2), one shared group for the suppliers' configuration directory, and the producers' configuration files given to the capture groups that exist. 0.4.1 (2026-12-21): review fixes to the agreements producer (bead `dy7.9.6`): `custody_unproven` holds every completed instrument of a gated type, imported first-generation history of every table holds, commissioning gates for the token scope, tenant coverage and list shape, `envelope_listing.json` named as personal data. 0.4.0 (2026-12-21): step 8a covers the agreements capture producer and its envelope-listing supplier (bead `dy7.9.6`, slice 1; custody is `dy7.9.20`): migration `0016`, the owner-only prerequisites. 0.3.1 (2026-12-20): review fixes to the supplier (bead `dy7.9.13`): complete-or-refused listing, the login rate, its own configuration directory, the unit's rollback and prerequisites. 0.3.0 (2026-12-20): step 8a covers the correspondence source's Sent-folder supplier (bead `dy7.9.13`): its identity, unit, configuration and credential, and the one item only the owner can supply. 0.2.1 (2026-12-20): the correspondence producer derives the NDA signing link (bead `dy7.9.12`): migration `0014`, the `signing_base_url` configuration key, and the signing link is no longer recorded as an expected `not_derivable`. 0.2.0 (2026-12-20): step 8a covers the identity and correspondence capture producers (migrations `0012`, `0013`). 0.1.1 (2026-12-10): custodian identities renamed `catalyst-cust-<ext>` (the host limits user names to 32 characters and `catalyst-custodian-correspondence` is 33); the CPython 3.14.10 install for step 4 |
+| Version | 0.8.0 (2026-12-26): the import replaces the archive list. 0.7.0 (2026-12-26): somebody who is held on purpose is told apart from a fault (bead `dy7.9.23`): a publisher's run ends with an error only for a fault, step 9 lists every reason with what it means and what somebody does, and the acceptance test of the set-up is "no fault, and every hold explained". Three files were corrected after a trial under systemd 255: the unit of the whole cycle names every unit it starts, or the health report would call each source stale after a good run; the health report waits for the end of a run under way, or it would call a running source stale; and the `django_history` unit can reach its own directory. Step 4 says how a host with earlier units gets the new ones and that two enrollment files name the application's profile, and step 9 compares every installed file with the release before the first cycle. 0.6.0 (2026-12-25): step 8c sets up the identity source: its producer, the supplier of the mail host's list `catalyst-supply-identity` and the pinned list of the first system's addresses (bead `dy7.9.21`); every supplier takes its key as systemd 255 hands it over (bead `dy7.21.8`). 0.5.0 (2026-12-25): step 8b covers the independent custody proof for the agreements producer (bead `dy7.9.20`) as numbered commands with their checks, gates and way back: the custody supplier `catalyst-supply-custody` with an empty mount view, migration `0018`, the grouped read of the agreement service (envelope listing version 2), one shared group for the suppliers' configuration directory, and the producers' configuration files given to the capture groups that exist. 0.4.1 (2026-12-21): review fixes to the agreements producer (bead `dy7.9.6`): `custody_unproven` holds every completed instrument of a gated type, imported first-generation history of every table holds, commissioning gates for the token scope, tenant coverage and list shape, `envelope_listing.json` named as personal data. 0.4.0 (2026-12-21): step 8a covers the agreements capture producer and its envelope-listing supplier (bead `dy7.9.6`, slice 1; custody is `dy7.9.20`): migration `0016`, the owner-only prerequisites. 0.3.1 (2026-12-20): review fixes to the supplier (bead `dy7.9.13`): complete-or-refused listing, the login rate, its own configuration directory, the unit's rollback and prerequisites. 0.3.0 (2026-12-20): step 8a covers the correspondence source's Sent-folder supplier (bead `dy7.9.13`): its identity, unit, configuration and credential, and the one item only the owner can supply. 0.2.1 (2026-12-20): the correspondence producer derives the NDA signing link (bead `dy7.9.12`): migration `0014`, the `signing_base_url` configuration key, and the signing link is no longer recorded as an expected `not_derivable`. 0.2.0 (2026-12-20): step 8a covers the identity and correspondence capture producers (migrations `0012`, `0013`). 0.1.1 (2026-12-10): custodian identities renamed `catalyst-cust-<ext>` (the host limits user names to 32 characters and `catalyst-custodian-correspondence` is 33); the CPython 3.14.10 install for step 4 |
 | Status | **PROPOSED.** Ten host steps, in order, each with commands, verification and rollback. Writing this request authorizes nothing. Each step runs only under the recorded host authority for the release (`039` section 9); none sends a message, an agreement or a credential, and no step enables an automatic effect. |
 | Owner | Jeremy Longshore |
 | Beads | `dy7.21` (the per-role unit definitions and this request); related: `dy7.9.2` (the django_history source role), `dy7.10.1` (bounded source waits), `dy7.10.2` (the scheduled cycle), `dy7.11.8` (staff clearance through the worker) |
@@ -220,30 +220,29 @@ Expected, per role: the effective user and groups are the unit's; a write into a
 For the identity and correspondence sources, step 8's hand-placed pin and capture are replaced by producers in the
 repository: `manage.py catalyst_onboarding_capture identity` and `... correspondence`, started together by
 `onboarding-source-cycle` after discover and before the publishers. The commands for the identity source are in
-step 8c. The agreements source has its producer too (the last part of this step, and step 8b). The other three external sources (first-generation history, membership, mailbox) still follow step 8
+step 8c. The agreements source has its producer too (the last part of this step, and step 8b). The mailbox source still follows step 8
 until their producers exist. Only items 1 to 6 below are
 needed for the release; commissioning the producers is a separate host change with its own authorization. The cycle script
-starts all three producers and all four suppliers, so a missing unit makes every cycle report failure: it is installed last of
-all, by the last item of step 8b, once everything here, there and in step 8c has run by hand.
+starts all five producers and all four suppliers, so a missing unit makes every cycle report failure: it is installed last of
+all, once everything here, in steps 8b and 8c and in the history and membership checks below has run by hand.
 
-**Before the release that carries migrations `0012`, `0013` and `0014`** (host and secret changes, each needing the owner's
+**Before the release that carries migrations `0018` and `0019`** (host and secret changes, each needing the owner's
 go):
 
-1. Read-only: the serving pointer and the six existing roles, catalog facts only, as in step 2. Load the target
+1. Read-only: the serving pointer and the nine existing roles, catalog facts only, as in step 2. Load the target
    image on the host; item 4 and the guard both need it present.
-2. Create the secret files `capture_identity_password` and `capture_correspondence_password` beside
-   `source_password`, same owner and mode, two different values. Never print them.
-3. Add both secret mappings to the host's reviewed compose definition (one re-render from the release commit) and
+2. Check the existing identity, correspondence and agreements passwords. Create `capture_flask_history_password`
+   and `capture_membership_password` beside `source_password`, same owner and mode, two different values. Never print them.
+3. Add the two new secret mappings to the host's reviewed compose definition (one re-render from the release commit) and
    record the new `compose_sha256` for the rollout evidence. Only the provisioning service mounts them.
 4. Run role provisioning with the **target** image (the serving image does not know the two new roles). Expect
-   `8 roles ready`.
-5. Read-only, for each of `catalyst_capture_identity` and `catalyst_capture_correspondence`: can log in, has no other
+   `11 roles ready`.
+5. Read-only, for each of `catalyst_capture_flask_history` and `catalyst_capture_membership`: can log in, has no other
    attribute, inherits nothing, is a member of nothing, defaults to read-only transactions, holds no table privilege
    yet, and is a different login from the other.
 6. Read-only, with the target image: `catalyst_release readback roles` shows both roles; the applied and known
-   migrations differ by exactly `workflow.0012_capture_identity_role_grants`,
-   `workflow.0013_capture_correspondence_role_grants` and
-   `workflow.0014_capture_correspondence_signing_link_grants` (check against the migrations between the serving commit and the
+   migrations include `workflow.0018_capture_agreements_custody_grants` and
+   `workflow.0019_history_membership_grants` (check against the migrations between the serving commit and the
    release commit; if others exist, list them too).
 
 The guard's preflight refuses `database_role_missing` before the fence if item 4 was skipped. Nothing is stopped, but
@@ -274,9 +273,7 @@ says what step 8c does):
   Without the group the producer cannot read them; without the directory the unit does not start. A producer reads
   its `inputs` and cannot write it.
 - **Identity inputs.** `provider_proof.json` (at most 180 seconds old) in `inputs`, written in every cycle by the identity
-  supplier, and `firstgen_addresses.json`, made once from the archive of the first system. The list isn't in `inputs`: it is
-  root's, lies beside the configuration, has no age limit and counts only with the SHA-256 that the producer's configuration
-  names. Step 8c sets up both.
+  supplier. Step 8c sets it up. Historical addresses come from the completed import.
 - **Correspondence input.** `sent_listing.json` (at most 180 seconds old): every mail in the service mailbox's Sent
   folder, as digests, including mail without a usable Message-ID. It lists the To recipients only (a Cc or Bcc
   recipient is not listed), and a file larger than 8 MiB is refused, not truncated. It needs read-only access to that
@@ -410,7 +407,7 @@ Message-ID digests may stay unkeyed (owner decisions); and the credential the co
 **Rollback.** Reinstall the previous cycle script first, then remove the drop-ins, the supplier's included, and the unit templates
 and launchers only when the agreements producer and its suppliers do not use them either; restore each publisher's previous
 configuration, and set both roles `NOLOGIN` (do not drop them). Removing only one producer also needs a cycle script without it;
-the repository keeps only the script that starts all three. `0012` and `0013` are not
+the repository keeps only the script that starts all five. `0012` and `0013` are not
 forward-only, so a code revert to an image without them is allowed; it leaves both roles and their grants in place,
 unused once the units are gone.
 
@@ -449,7 +446,7 @@ Only the owner can supply items 2 and 3 and the values of item 4 (nothing below 
    **Commissioning gate:** before enabling, canary the token's scope with a real write, never with that POST, and record the
    result. A network rule that allows only GET would stop every pass.
 3. **The role login** `capture_agreements_password` (a different value from every other login), provisioned with the other roles
-   (`9 roles ready`), and its copy at `/etc/catalyst/onboarding-source/secrets/capture_agreements_password` for the unit.
+   (`11 roles ready`), and its copy at `/etc/catalyst/onboarding-source/secrets/capture_agreements_password` for the unit.
 4. **The producer's configuration** `/etc/catalyst/onboarding-source/agreements-capture.json` (`root:catalyst-capture-agreements`,
    `0640`; the publisher of the same source, a member of that group, can read it: it holds no secret) with `capture_uid`, `inputs_uid`,
    `custody_inputs_uid`, `publisher_uid`, `pins`, `captures`, `inputs`, `custody_inputs`, `batch_directory`, `dataset`
@@ -577,7 +574,6 @@ UNITS=/etc/systemd/system
 LIBEXEC=/usr/local/libexec/catalyst
 AGREEMENTS=/srv/catalyst/onboarding-capture/agreements
 IDENTITY=/srv/catalyst/onboarding-capture/identity
-FIRSTGEN=/etc/catalyst/onboarding-source/firstgen_addresses.json
 [ "${#RELEASE}" -eq 40 ]
 [ "${TOOLS#/}" != "$TOOLS" ]   # an absolute path
 [ -f "$TOOLS/app-health-report.sh" ] || [ -e "$STAGE/before.tar" ]   # a way back that stopped may have removed it already
@@ -591,6 +587,8 @@ FILES=(
   etc/systemd/system/catalyst-onboarding-capture@agreements.service.d
   etc/systemd/system/catalyst-onboarding-supply@identity.service.d
   etc/systemd/system/catalyst-onboarding-capture@identity.service.d
+  etc/systemd/system/catalyst-onboarding-capture@flask_history.service.d
+  etc/systemd/system/catalyst-onboarding-capture@membership.service.d
   usr/local/libexec/catalyst/onboarding-supply-role
   usr/local/libexec/catalyst/onboarding-capture-role
   usr/local/libexec/catalyst/onboarding-source-cycle
@@ -601,7 +599,6 @@ FILES=(
   etc/catalyst/onboarding-supply/identity.json
   etc/catalyst/onboarding-source/identity.json
   etc/catalyst/onboarding-source/identity-capture.json
-  "${FIRSTGEN#/}"
   "${TOOLS#/}/app-health-report.sh"
 )
 # Prints the onboarding units that are running now.
@@ -609,8 +606,7 @@ running() { systemctl list-units --all --no-legend --plain --state=activating,ac
 HEAD
 ```
 
-**1.** Stop the cycle, wait until nothing of it runs (at most 135 seconds) and save what is there. The archive holds configuration,
-the first system's list when one was installed (digests of addresses, `firstgen_addresses.json`) and no secret. The former release
+**1.** Stop the cycle, wait until nothing of it runs (at most 135 seconds) and save what is there. The archive holds configuration and no secret. The former release
 that step 8a kept is removed here, so that item 4 keeps the one it finds: finish the checks of step 8a first.
 
 ```sh
@@ -960,7 +956,7 @@ fi
 rm -rf "$SRC.new"
 rm -f "$AGREEMENTS/custody_inputs/custody_listing.json" "$AGREEMENTS/inputs/envelope_listing.json" \
   "$AGREEMENTS/inputs/agreements_supplier_backoff.json" "$IDENTITY/inputs/provider_proof.json" \
-  "$IDENTITY/inputs/mailhost_supplier_backoff.json" "$STAGE/firstgen_addresses"
+  "$IDENTITY/inputs/mailhost_supplier_backoff.json"
 for s in custody agreements identity; do
   if [ -e "$UNITS/catalyst-onboarding-supply@$s.service.d/supply-role.conf" ]; then continue; fi   # it was there before
   case "$s" in
@@ -992,15 +988,14 @@ STEP
 
 Pins and captures age out. Reverting migration 0018 revokes exactly its nine column grants.
 
-### Step 8c: the identity source's producer and its two inputs (added 2026-12-25, bead `catalyst-v2-dy7.9.21`)
+### Step 8c: the identity source's producer and its mail host input (added 2026-12-25, bead `catalyst-v2-dy7.9.21`)
 
 **What.** The identity source answers one question: does the address of an application belong to this person alone, or has
-somebody else a claim to it? Its producer compares the application's own records with two inputs that it can't write:
+somebody else a claim to it? Its producer compares the application's own records with one listing that it can't write:
 
 | Input | What it holds | Who writes it |
 |---|---|---|
 | `provider_proof.json` | A digest of every company mailbox and forwarder. At most 180 seconds old | `workflow.onboarding_mailhost_supplier`, run in every cycle as `catalyst-onboarding-supply@identity.service` by the user `catalyst-supply-identity` |
-| `firstgen_addresses.json` | A digest of every address in the cases of the first system. No age limit: that system has ended | A person, once, from the archive, with `workflow.onboarding_firstgen_list`. The producer takes only the file whose SHA-256 its configuration names |
 
 This step installs the whole identity source except its publisher. Carry it out after items 1 to 8 of step 8b and before item 9
 there, with the same first block. Every command below is a host change that needs its own authorization.
@@ -1013,10 +1008,6 @@ there, with the same first block. Every command below is a host change that need
   same go: a forgotten copy ends `auth_failed`, and the identity source then holds everything.
 - The unit's network isn't limited to the mail host's addresses yet.
 - The digests have no key: whoever can read a file and guess an address can confirm it. The files' owners and modes protect them.
-  Keyed digests, how long the first system's list is kept, and what happens to a person's line in it after an erasure are the
-  owner's decisions (bead `dy7.21.1`). They are made before the list is put on the host.
-- The list holds the addresses of cases. Of a signer without a case the archive keeps only a hash that can't be compared, so such a
-  person isn't in it.
 
 **Before commissioning (read-only).** Steps 1 to 7 are recorded, step 8 for `discover` and the identity publisher, the login
 `catalyst_capture_identity` of step 8a and items 1 to 8 of step 8b. `supply_identity_password` is the second copy of the mail
@@ -1028,30 +1019,6 @@ for f in discover.json identity.json secrets/secret_key secrets/source_password 
   [ -f "/etc/catalyst/onboarding-source/$f" ] || echo "missing: $f"
 done
 ```
-
-**The first system's list.** On the machine that can open the archive, never on the production host, and in an exported copy of the
-release, not in a git checkout (Python 3.14; nothing is installed). `<cases>` is the number of cases and `<receipt>` the digest from the retirement receipt, the same
-value as `retirement_receipt` in `flask_history.json`. `<open the archive>` is the command of the private operations record that
-writes the archive to standard output.
-
-```sh
-bash <<'STEP'
-set -euo pipefail; umask 077
-trap 'rm -f firstgen_addresses; echo "STOPPED: no list was made" >&2; exit 1' EXIT
-<open the archive> |
-  { pg_restore --data-only -t onboarding_case -t intake_request -t intake_revision -f - && cat > /dev/null; } |
-  python3.14 -m workflow.onboarding_firstgen_list --expected-cases <cases> --retirement-receipt <receipt> > firstgen_addresses
-trap - EXIT
-sha256sum firstgen_addresses
-STEP
-```
-
-`pg_restore` stops reading once it has the three tables. `cat` reads the rest, so the program before it can finish, and an archive that
-is damaged at its end gives no list.
-
-The tool's own line says how many cases and revisions it read. When it refuses, there is no list: write the line down, and have
-the tool corrected and reviewed before another run. Write down the SHA-256, copy the file to `/root/onboarding-setup/firstgen_addresses` on
-the host, and delete it here.
 
 **Install, in this order.** As `root`, in blocks like those of step 8b.
 
@@ -1096,7 +1063,6 @@ STEP
   them is refused.
 - `min_mailboxes` and `min_forwarders` stay at 1 for the first run, see item 5. The domain needs at least one forwarder, because an
   empty answer is always refused.
-- `firstgen_sha256` is the value from the machine with the archive, never one computed on this host.
 
 ```sh
 bash <<'STEP'
@@ -1129,10 +1095,7 @@ if [ ! -e "$STAGE/identity-capture.json" ]; then cat > "$STAGE/identity-capture.
   "captures": "$IDENTITY/captures",
   "inputs": "$IDENTITY/inputs",
   "batch_directory": "/var/lib/catalyst/onboarding-history/batch",
-  "dataset": "identity-projection-1",
-  "retirement_receipt": "FILL-IN",
-  "firstgen_file": "$FIRSTGEN",
-  "firstgen_sha256": "FILL-IN"
+  "dataset": "identity-projection-1"
 }
 EOF
 fi
@@ -1140,24 +1103,21 @@ finished
 STEP
 ```
 
-With every value filled in, check and install them. The list goes in only when its SHA-256 is the one in the configuration. It is
-moved, in one step, so no copy of it stays behind.
+With every value filled in, check and install them.
 
 ```sh
 bash <<'STEP'
 set -e; . /root/onboarding-setup/head.sh
 if grep -n FILL-IN "$STAGE"/identity{,-capture}.json; then exit 1; fi
 for f in "$STAGE"/identity{,-capture}.json; do "$PYTHON" -I -m json.tool "$f" >/dev/null; done
-list="$STAGE/firstgen_addresses"
-[ -e "$list" ] || list="$FIRSTGEN"   # an earlier run of this block installed it already
-sum=$(sha256sum < "$list")
-grep -Eq "\"firstgen_sha256\": *\"${sum%% *}\"" "$STAGE/identity-capture.json" ||
-  { echo "the list is not the one that identity-capture.json names"; exit 1; }
-if [ "$list" != "$FIRSTGEN" ]; then
-  chown root:catalyst-capture-identity "$list"
-  chmod 0640 "$list"
-  mv "$list" "$FIRSTGEN"
-fi
+"$PYTHON" -I - "$STAGE/identity-capture.json" <<'PYTHON'
+import json, pathlib, sys
+path = pathlib.Path(sys.argv[1])
+conf = json.loads(path.read_text())
+for key in ("firstgen_file", "firstgen_sha256", "retirement_receipt"):
+    conf.pop(key, None)
+path.write_text(json.dumps(conf, indent=2) + "\n")
+PYTHON
 install -o root -g catalyst-supply-identity -m 0640 "$STAGE/identity.json" /etc/catalyst/onboarding-supply/identity.json
 install -o root -g catalyst-capture-identity -m 0640 "$STAGE/identity-capture.json" \
   /etc/catalyst/onboarding-source/identity-capture.json
@@ -1205,8 +1165,7 @@ reason, above the closing lines of the system. The units' own lines say:
 - The producer: `requested` above 0. With 0 no case was due and nothing was checked, so run the block again when one is. Its
   `reasons` name no `input_missing`, `input_stale`, `input_untrusted` or `input_malformed`.
 - The publisher: `faults` is 0. Somebody whose address is known already shows as `held_by_conflicts`, `held_by_aliases` or
-  `held_by_revocations`. That is meant to be so, and everybody who came over from the first system is among them (their capture says
-  `firstgen_prior_claim`). `grep -ho '"counts":{[^}]*}' /srv/catalyst/onboarding-capture/identity/pins/*.json` shows for each due
+  `held_by_revocations`. Historical claims are checked separately. `grep -ho '"counts":{[^}]*}' /srv/catalyst/onboarding-capture/identity/pins/*.json` shows for each due
   case, without naming it, how many of each its capture holds. Step 9 says what the other reasons mean.
 
 **5.** The floors. The mail host gives no total, so a list that was cut short shows only by them. Compare the two numbers of the
@@ -1219,7 +1178,7 @@ supplier's line with those in the mail host's own panel. Then set `min_mailboxes
 systemctl show catalyst-onboarding-supply@identity.service -p User -p Group -p SupplementaryGroups \
   -p CapabilityBoundingSet -p AmbientCapabilities -p ReadWritePaths -p BindPaths -p BindReadOnlyPaths
 stat -c '%U:%G %a %h %n' /etc/catalyst/onboarding-supply/identity.json /etc/catalyst/onboarding-source/identity-capture.json \
-  /etc/catalyst/onboarding-source/firstgen_addresses.json /srv/catalyst/onboarding-capture/identity/inputs \
+  /srv/catalyst/onboarding-capture/identity/inputs \
   /srv/catalyst/onboarding-capture/identity/inputs/provider_proof.json
 id catalyst-supply-identity
 ```
@@ -1227,10 +1186,39 @@ id catalyst-supply-identity
 Expect the drop-in's own values: that user, no capability, and `inputs` as the one writable path. The files have the owners and
 modes given above and one link each, and the user is in its own group and the two of item 1.
 
-**Way back.** The way back of step 8b takes this step along: its first block names these files too. It also removes the
-installed list, so the list has to be made or copied again for a later set-up. The second copy of the mail host's key stays, because
+**Way back.** The way back of step 8b takes this step along: its first block names these files too.  The second copy of the mail host's key stays, because
 it was there before this step. When the source isn't set up again soon, remove it as well:
 `shred -u /etc/catalyst/onboarding-source/secrets/supply_identity_password`.
+
+### History and membership prerequisites
+
+Before migration `workflow.0019_history_membership_grants`, provision the two separate read-only logins
+`catalyst_capture_flask_history` and `catalyst_capture_membership` with the same role procedure as step 8a, using
+`capture_flask_history_password` and `capture_membership_password`. Verify their four and six readable tables
+respectively, no writes, and no inherited privileges. Install the two password copies under
+`/etc/catalyst/onboarding-source/secrets/` as root-owned files with mode 0600. Install the capture drop-ins and the common enrollment file
+as in step 8c. Add the membership custodian to `catalyst-capture-agreements` and `catalyst-capture-identity`
+for read access to the two suppliers' input directories. Its unit exposes just those inputs, its own pins and captures, and the batch. Check the effective
+mounts and permissions before running either unit.
+
+Use the same producer settings as in step 8c for each source, with its own identities and directories.
+For `flask_history-capture.json`, omit `inputs` and `inputs_uid`. Use dataset `completed-import-1`.
+With the retired writer's receipt and the final reconciliation in hand, have the custodian verify the source,
+cutoff, table totals, case links and unattached records. Run `workflow.onboarding_history_capture.inventory()`
+in the read-only Django environment and take only the first element, the digest. Record that digest as
+`inventory_sha256` with `retirement_receipt` and `retired_at` in both configurations. A later import or a
+different inventory requires a new review. The digest alone proves neither the cutoff nor the completeness of
+the original transfer.
+
+For `membership-capture.json`, use dataset `membership-projection-2`. Set `inputs` and `inputs_uid` to the
+agreements supplier's directory and UID, and `mailhost_inputs` and `mailhost_uid` to the identity supplier's
+directory and UID. Match `provider_tenant_sha256` to the agreements listing in both configurations. Verify
+the supplier's coverage of historical signers. Community access alone supplies no ownership evidence.
+
+With the hold in place, run each capture unit after discovery and its suppliers. Copy the emitted query digest
+to the matching publisher configuration. Check that a known member is held, a new person has empty history
+and membership streams, and missing inputs or a changed inventory leave no valid pin. Keep the timer stopped
+on any fault. Revert the units, credentials and permissions with the rest of the set-up if the trial fails.
 
 ### Step 9: the first all-seven cycle under hold, a sandboxed synthetic positive and the trials
 
@@ -1251,7 +1239,7 @@ Then create the retained evidence directory (`root:root 0700`, outside the histo
 ```sh
 ev=/var/lib/catalyst/onboarding-history-evidence/step9-$(date -u +%Y%m%dT%H%M%SZ); install -d -o root -g root -m 0700 "$ev"
 systemctl start catalyst-onboarding-source-cycle.service
-for u in capture@identity capture@correspondence capture@agreements supply@correspondence supply@agreements supply@custody supply@identity \
+for u in capture@flask_history capture@membership capture@identity capture@correspondence capture@agreements supply@correspondence supply@agreements supply@custody supply@identity \
          source@discover source@flask_history source@django_history \
          source@identity source@membership source@mailbox source@agreements source@correspondence source@assemble; do
   systemctl show "catalyst-onboarding-$u.service" -p Result -p ExecMainStatus
@@ -1272,7 +1260,7 @@ The reasons are two closed sets (`EXPECTED` and `FAULTS` in `workflow/onboarding
 | `held_by_case` | The application's own records say that the case is not at this step now: since the discovery it moved on, was changed, paused or taken over by staff. At the agreements source: the agreement is not at this step | Nothing; the next cycle asks again if the step is still due. When it holds everybody: compare the database and the profile that the enrollment files of `discover` and `django_history` name with those of the running application (step 4) |
 | `held_by_source` (assembler) | A source held this request | Nothing here; that source's own line has the reason |
 | `held_by_cases`, `held_by_unattached`, `held_by_intakes`, `held_by_releases`, `held_by_mailboxes`, `held_by_agreements`, `held_by_correspondence` (flask_history) | The first system knows this person | Bob reconciles the case with that history before anything is sent |
-| `held_by_conflicts`, `held_by_aliases`, `held_by_revocations` (identity) | Somebody else, a company mailbox or the first system has a claim to the address, the person has or had another one, or the confirmation is not proven | Bob clears up in the case whose address it is |
+| `held_by_conflicts`, `held_by_aliases`, `held_by_revocations` (identity) | Somebody else or a company mailbox has a claim to the address, the person has or had another one, or the confirmation is not proven | Bob clears up in the case whose address it is |
 | `held_by_current` (identity) | The person confirmed the address since the discovery | Nothing; the next cycle asks again |
 | `held_by_roster`, `held_by_adoptions`, `held_by_community`, `held_by_exceptions` (membership) | A member already, or somebody whose membership is unclear | Nothing is sent to a member again. An unclear one is Bob's |
 | `held_by_accounts`, `held_by_reservations`, `held_by_creation`, `held_by_verification`, `held_by_aliases`, `held_by_prior_credentials` (mailbox) | The mailbox at the mail host is not as this step needs it: it exists already, it was handed over before, or a record of its creation is missing | Bob compares the case with the mail host. A password goes out once and is never repeated from here |

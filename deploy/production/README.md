@@ -613,7 +613,8 @@ and use group-read access only for approved readers. Use dedicated service crede
 | `discover.json` | `batch_directory` and integer `limit` from 1 to 128. Namespace-root writer of the batch file only. Runs as the SELECT-only `catalyst_source` role with `CATALYST_PROCESS_ROLE=source` (dy7.10.2), the same login as django_history; install `catalyst-onboarding-source@discover.service.d/source-role.conf`. It reads exactly the columns the source role is granted and writes no database row. |
 | `django_history.json` | `batch_directory`, its own `source_directory`, `revocation` set to `bounded`. Runs as the SELECT-only `catalyst_source` role with `CATALYST_PROCESS_ROLE=source` (dy7.9.2); install `catalyst-onboarding-source@django_history.service.d/source-role.conf`. Of the history tree it sees the batch and its own directory only. No provider, mail, webhook, assessment or Twenty credential. |
 | Each remaining source | Same three settings plus integer `capture_uid`, `pins`, `captures`, `dataset` and `query_sha256`. Independent custodian produces the protected projection and pin from the authoritative source. The publisher reads both and can write only its own source directory. |
-| `flask_history.json` | Also pin `retirement_receipt` and integer UTC `retired_at` for the reconciled archived writer. |
+| `flask_history.json` | Pin `retirement_receipt`, integer UTC `retired_at` and `inventory_sha256` for the completed import. |
+| `membership.json` | Pin `provider_tenant_sha256` for the signing account and the membership producer’s query. |
 | `agreements.json` | Also supply `required_versions` with approved `nda` and `user_agreement` template-tuple digests. |
 | `assemble.json` | `batch_directory`, common `source_directory`, `publication_directory` and `publisher_uids`. Register the seven independent issuer UIDs. The assembler supplies UID 0 in both consumer namespaces. |
 
@@ -642,24 +643,20 @@ and before the publishers) runs `manage.py catalyst_onboarding_capture identity`
 `catalyst-cust-identity` and as the SELECT-only `catalyst_capture_identity` login, a different principal from
 `catalyst_source` (provisioned from `capture_identity_password`; workflow migration 0012 grants it exactly the columns its
 projection reads and fails if the role is missing). It writes only
-`/srv/catalyst/onboarding-capture/identity/{pins,captures}`. It reads two documents, and neither is its own (dy7.9.21). `provider_proof.json` in
+`/srv/catalyst/onboarding-capture/identity/{pins,captures}`. It reads the mail host listing. `provider_proof.json` in
 `/srv/catalyst/onboarding-capture/identity/inputs` is the mail host's complete list of company mailboxes and forwarders, written
-in every cycle by the identity supplier (below) and at most 180 seconds old. `firstgen_addresses.json` in
-`/etc/catalyst/onboarding-source` (`root:catalyst-capture-identity`, 0640) lists every address in the cases of the first system,
-made once from its archive with `workflow.onboarding_firstgen_list`. That system has ended, so the list has no age limit; instead the
-producer takes only the file whose SHA-256 its configuration names. Both hold digests and no address. The contract, the `canary`
-each document must carry (the digest of one fixed synthetic address, which proves that the tool normalizes addresses as the
+in every cycle by the identity supplier (below) and at most 180 seconds old. It holds digests. The `canary`
+the listing must carry (the digest of one fixed synthetic address, which proves that the tool normalizes addresses as the
 producer does; it does not prove each record) and the freshness rules are the module docstring of
 `workflow/onboarding_identity_capture.py`. The supplier is a third identity, `catalyst-supply-identity` (`inputs_uid`), different
 from the producer and from the publisher: it owns the `inputs` directory (0750, group `catalyst-capture-identity`, so the producer
 reads and cannot write it) and its file in it (0640, one link). The producer never owns its inputs and the supplier can never write a
-pin or a capture. Without both documents the producer refuses, withdraws every pin it can and exits non-zero (a failure before the
+pin or a capture. Without the listing the producer refuses, withdraws every pin it can and exits non-zero (a failure before the
 configuration is read cannot withdraw anything: those pins end by their own life, at most 180 seconds). Its configuration is
 `/etc/catalyst/onboarding-source/identity-capture.json` (`root:catalyst-capture-identity`, 0640; the publisher of that source, a member
 of that group, can read it: it holds no secret): `capture_uid`, `inputs_uid`, `publisher_uid` (three different uids; `publisher_uid` is
 checked for distinctness only), `pins`, `captures`, `inputs`, `batch_directory`, `dataset` (`identity-projection-1`),
-`retirement_receipt`, `firstgen_file` and `firstgen_sha256`, and optionally `provider_max_age_seconds` (an integer that can only
-shorten the default). The unit's own timeout is 20 seconds, so the cycle's 135 seconds hold with the seven publishers, and the
+optionally `provider_max_age_seconds` (an integer that can only shorten the default). The unit's own timeout is 20 seconds, so the cycle's 135 seconds hold with the seven publishers, and the
 producer bounds its own pass at 14 seconds. The producer prints the `query_sha256` it pins; the identity publisher's own
 `identity.json` must carry that same value.
 

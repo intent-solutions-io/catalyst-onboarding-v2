@@ -152,26 +152,25 @@ def require_fresh(observed_at, now, max_age):
 
 def _check_config(deriver, config):
     sources.require(isinstance(config, dict))
-    uid, supplier, publisher = (
-        config["capture_uid"],
-        config["inputs_uid"],
-        config["publisher_uid"],
-    )
+    uid, publisher = config["capture_uid"], config["publisher_uid"]
+    principals = [uid, publisher]
+    paths = ["pins", "captures"]
+    if deriver.source != "flask_history":
+        principals.append(config["inputs_uid"])
+        paths.append("inputs")
     # The publisher refuses an authority equal to its own uid; the producer is the opposite: it IS the capture uid.
-    sources.require(all(type(u) is int and u > 0 for u in (uid, supplier, publisher)))
+    sources.require(all(type(u) is int and u > 0 for u in principals))
     sources.require(uid == os.geteuid())
-    # Three identities, three roles: the supplier of the inputs is neither the producer nor the publisher.
-    sources.require(len({uid, supplier, publisher}) == 3)
+    # The importer uses the database alone. Suppliers, where present, must be distinct.
+    sources.require(len(set(principals)) == len(principals))
     sources.require(config["dataset"] == deriver.dataset)
     sources.require(sources.hex_digest(deriver.query_sha256))
-    for key in ("pins", "captures", "inputs", "batch_directory"):
+    for key in (*paths, "batch_directory"):
         sources.require(config.get(key) not in (None, ""))
     # A distinct directory for each role, compared as they resolve: a capture and a pin never share one, and an input
     # is never writable here.
-    paths = [
-        os.path.realpath(os.fspath(config[k])) for k in ("pins", "captures", "inputs")
-    ]
-    sources.require(len(set(paths)) == 3)
+    paths = [os.path.realpath(os.fspath(config[k])) for k in paths]
+    sources.require(len(set(paths)) == len(paths))
     check = getattr(deriver, "check_config", None)
     if check is not None:
         check(config)
