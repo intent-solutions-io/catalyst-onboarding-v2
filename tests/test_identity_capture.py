@@ -485,13 +485,16 @@ def test_dy793_every_claim_is_captured_and_the_publisher_holds_it(cap, name):
     assert pin["counts"][stream] == len(document["streams"][stream]) >= 1
     # The publisher's own qualification holds it, whatever the effect.
     for effect in (sources.VERIFY, sources.QUESTION):
-        with pytest.raises(ValueError):
+        with pytest.raises(sources.Held, match="^held_by_"):
             sources.qualify("identity", {**cap.request, "effect": effect}, document)
     # And through the real publisher and assembler: held, and no receipt for the obligation.
     results = publish(cap)
     assert results["identity"]["held"] == 1
-    assert results["identity"]["reasons"] == {"held_capture_invalid": 1}
-    assert results["assemble"]["reasons"] == {"held_no_source_file": 1}
+    # dy7.9.23: the reason is the first stream that shows something, and a person who is known already is no fault.
+    shown = [s for s in sources.ORDER["identity"] if document["streams"][s]]
+    assert results["identity"]["reasons"] == {f"held_by_{shown[0]}": 1}
+    assert results["assemble"]["reasons"] == {"held_by_source": 1}
+    assert results["identity"]["faults"] == results["assemble"]["faults"] == 0
     assert guard.read_receipt(cap.request["scope"]) is None
 
 
@@ -1737,7 +1740,7 @@ def test_dy793_the_case_digest_is_the_one_a_custodian_computes_from_the_typed_ad
     assert "firstgen_prior_claim" in {
         r["kind"] for r in document["streams"]["conflicts"]
     }
-    with pytest.raises(ValueError):
+    with pytest.raises(sources.Held, match="^held_by_conflicts$"):
         sources.qualify("identity", request, document)
 
 
@@ -1802,7 +1805,7 @@ def test_dy793_an_idn_address_in_any_form_matches_the_archive_and_is_held(
     assert "firstgen_prior_claim" in {
         r["kind"] for r in document["streams"]["conflicts"]
     }
-    with pytest.raises(ValueError):
+    with pytest.raises(sources.Held, match="^held_by_conflicts$"):
         sources.qualify("identity", request, document)
 
 
@@ -1943,7 +1946,7 @@ def test_dy793_another_cases_change_to_my_address_holds_my_case_in_every_state(
     assert "competing_change" in conflicts_of(cap)
     _, document = cap.captured()
     for effect in (sources.VERIFY, sources.QUESTION):
-        with pytest.raises(ValueError):
+        with pytest.raises(sources.Held, match="^held_by_"):
             sources.qualify("identity", {**cap.request, "effect": effect}, document)
 
 
@@ -1972,7 +1975,7 @@ def test_dy793_a_cases_own_change_in_any_state_holds_that_case(
     assert cap.run()["captured"] == 1
     _, document = cap.captured()
     assert kind in {r["kind"] for r in document["streams"][stream]}
-    with pytest.raises(ValueError):
+    with pytest.raises(sources.Held, match="^held_by_"):
         sources.qualify("identity", cap.request, document)
 
 

@@ -9,7 +9,8 @@ stay the complete suite. Usage, from the repository root:
     python3 scripts/select_tests.py --table
 
 It prints pytest arguments: the selected test files, or `tests` (the whole suite) when the change cannot be mapped.
-The reason goes to standard error. Standard library only, so it runs on the host as well as in the test image.
+The reason goes to standard error. Standard library only, so it runs on the host as well as in the test image. The code it
+reads is Python 3.14's, so an older `python3` hands over to `python3.14`.
 
 The map is derived from the code at run time, so it cannot drift from it. Each test module's first-party imports are
 read with `ast` (module level and inside functions), followed through the test modules and helpers it imports (the
@@ -28,6 +29,7 @@ called by name, a template), which is why a selected run is reported and never g
 
 import ast
 import functools
+import os
 import sys
 from pathlib import Path
 
@@ -35,11 +37,23 @@ ROOT = Path(__file__).resolve().parent.parent
 TESTS = ROOT / "tests"
 # The application packages a change can be mapped from. `config` is not one: its settings, URLs and guards load in
 # every test, so a change there runs the whole suite.
-PACKAGES = ("accounts", "agreements", "applications", "assessments", "correspondence", "crm", "erasure", "firstgen",
-            "provisioning", "workflow")
+PACKAGES = (
+    "accounts",
+    "agreements",
+    "applications",
+    "assessments",
+    "correspondence",
+    "crm",
+    "erasure",
+    "firstgen",
+    "provisioning",
+    "workflow",
+)
 # Test-tree files every test depends on, or that run as child processes rather than being imported: changing one runs
 # the whole suite.
-FULL_RUN = frozenset({"tests/__init__.py", "tests/conftest.py", "tests/settings_sqlite.py"})
+FULL_RUN = frozenset(
+    {"tests/__init__.py", "tests/conftest.py", "tests/settings_sqlite.py"}
+)
 FULL = ["tests"]
 
 
@@ -50,18 +64,28 @@ def test_modules():
 def _first_party_imports(path):
     """The first-party names a file imports: ("pkg", name) for application packages, ("tests", module) for test files."""
     found = set()
-    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), filename=str(path))):
+    for node in ast.walk(
+        ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    ):
         if isinstance(node, ast.Import):
             names = [alias.name for alias in node.names]
         elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
             # `from tests import support` names the module tests.support.
-            names = [f"{node.module}.{alias.name}" if node.module in ("tests", *PACKAGES) else node.module
-                     for alias in node.names]
+            names = [
+                f"{node.module}.{alias.name}"
+                if node.module in ("tests", *PACKAGES)
+                else node.module
+                for alias in node.names
+            ]
         else:
             continue
         for name in names:
             parts = name.split(".")
-            if parts[0] == "tests" and len(parts) > 1 and (TESTS / f"{parts[1]}.py").is_file():
+            if (
+                parts[0] == "tests"
+                and len(parts) > 1
+                and (TESTS / f"{parts[1]}.py").is_file()
+            ):
                 found.add(("tests", parts[1]))
             elif parts[0] in PACKAGES or parts[0] == "config":
                 found.add(("pkg", parts[0]))
@@ -73,8 +97,10 @@ def import_graph():
     graph = {}
     for path in sorted(TESTS.glob("*.py")):
         imports = _first_party_imports(path)
-        graph[path.stem] = ({name for kind, name in imports if kind == "tests" and name != path.stem},
-                            {name for kind, name in imports if kind == "pkg"})
+        graph[path.stem] = (
+            {name for kind, name in imports if kind == "tests" and name != path.stem},
+            {name for kind, name in imports if kind == "pkg"},
+        )
     return graph
 
 
@@ -100,7 +126,10 @@ def _rows():
     """The map as it stands: each package and each test-tree file, with the test modules a change to it selects."""
     reached = reach(import_graph())
     tests = test_modules()
-    rows = {f"{package}/": sorted(m for m in tests if package in reached[m][1]) for package in PACKAGES}
+    rows = {
+        f"{package}/": sorted(m for m in tests if package in reached[m][1])
+        for package in PACKAGES
+    }
     for stem in sorted(reached):
         key = f"tests/{stem}.py"
         if key in FULL_RUN:
@@ -135,8 +164,13 @@ def select(paths):
         chosen.update(row)
     total = len(test_modules())
     if len(chosen) * 2 > total:
-        return FULL, f"{len(chosen)} of {total} test modules selected, more than half: the whole suite"
-    return [f"tests/{m}.py" for m in sorted(chosen)], f"{len(chosen)} of {total} test modules selected"
+        return (
+            FULL,
+            f"{len(chosen)} of {total} test modules selected, more than half: the whole suite",
+        )
+    return [
+        f"tests/{m}.py" for m in sorted(chosen)
+    ], f"{len(chosen)} of {total} test modules selected"
 
 
 def main(argv):
@@ -155,4 +189,9 @@ def main(argv):
 
 
 if __name__ == "__main__":
+    if sys.version_info < (3, 14):
+        try:
+            os.execvp("python3.14", ["python3.14", *sys.argv])
+        except FileNotFoundError:
+            sys.exit("select_tests: this needs Python 3.14: uv python install 3.14.10")
     sys.exit(main(sys.argv[1:]))

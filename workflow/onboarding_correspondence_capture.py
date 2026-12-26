@@ -40,8 +40,10 @@ reads and compares, and a difference is refused (`binding_mismatch`, no pin), ne
 - `envelope`: the digest of the envelope id of the agreement instance the request's `input` names, read only if that
   instance is the case's own (an instance of another case, or none, is `not_derivable`).
 - `participants`: the digest of the instance's recipient rows in signing order with the very fields the request's binding
-  digests (`who`, `role`, `signing_order`, `required`, `email`, `name`). The applicant slot must be the case's own address
-  (`identity_mismatch` otherwise): a link is never attested for a signer who is not the case.
+  digests (`who`, `role`, `signing_order`, `required`, `email`, `name`). The applicant slot must be the case's own
+  address: a link is never attested for a signer who is not the case. Another address the case itself holds (one it asked to
+  change to) is a `suppression` row `{kind: "other_address", state: "signer"}`; anybody else's is refused
+  (`identity_mismatch`).
 - `wording`: the stored digest of the newest approved-or-retired version of the `agreement_link_nda` notice, which must be
   approved and not synthetic (`wording_unapproved`: a draft, a missing, a retired or a placeholder wording is refused).
 - `signing_origin`: not read from application settings. The producer's own configuration carries `signing_base_url` (the
@@ -57,16 +59,18 @@ reads and compares, and a difference is refused (`binding_mismatch`, no pin), ne
   reminder) a `provider` binding only in the owner's V2-records mode, where no receipt is asked for; otherwise it and a
   reissue carry none and are refused (`binding_mismatch`); and a link already sent to the case, on whatever instance (a
   replaced one included), is a prior link and holds.
-Only an NDA's link is derived: any other agreement kind is `not_derivable`, so no User Agreement link is attested here and
-the NDA is always the first signing link a case is sent. A signing link, a credential or a welcome already sent to the case
-or to one of its addresses is an earlier equivalent send (`PASSED` below, the same set a clarification question holds on), so
-the capture reports it and the guard holds; the link is never resent from here.
+Only an NDA's link is derived: for any other agreement kind a `suppression` row `{kind: "link_not_covered", state:
+<kind>}` says so, so no User Agreement link is attested here and the NDA is always the first signing link a case is sent. A
+signing link, a credential or a welcome already sent to the case or to one of its addresses is an earlier equivalent send
+(`PASSED` below, the same set a clarification question holds on), so the capture reports it and the guard holds; the link is
+never resent from here.
 
 Streams (every row is digests, codes and counts, plus the case and the input, which are opaque public UUIDs; no address, no
 message id, no text):
 - `frozen`: the approved message `input` names, only while it is active, bound to the case's own address, and (a question)
   with every linked question approved and open, (a staff reply) human-approved with its draft, (a welcome) the system's.
-  Otherwise empty, which `qualify` refuses.
+  Otherwise empty, which `qualify` refuses. A message frozen for another address the case holds adds a `suppression` row
+  (`other_address`, state `message`); one frozen for anybody else's address is refused (`identity_mismatch`).
 - `outbound`: each equivalent attempt `{case, kind, message, status, own}`, plus a credential record for every delivery
   the case's own events record (`provisioning_welcome_password_sent`, `provisioning_setup_invited`), never collapsed, so a
   second delivery is a second record. A delivery that cannot be tied to its setup is a record with an empty `setup`.
@@ -92,7 +96,9 @@ message id, no text):
   own, a reply to its approved message, or from one of its addresses; received, awaiting processing or an exception;
   excluding only our own copies and automatic mail, the rule of `onboarding_nda.protected` and
   `onboarding_continuation._held`), or a question with a reply pending or partly answered. An erased subject is refused
-  (`subject_erased`) as the identity producer refuses it, never attested.
+  (`subject_erased`) as the identity producer refuses it, never attested. It also carries what stops one person for good and
+  is no fault (dy7.9.23, rules 7): a link this source does not attest, and mail to another address of the same person. Those
+  were refusals before, and a refusal means that something is broken (`workflow.onboarding_capture`).
 
 Credential history is classified by `provisioning.credential_history`, the one pure function over plain rows that
 `delivery_history_problem` runs too, so the two cannot drift: a series is unresolved when it ever held a token, was cancelled
@@ -379,7 +385,7 @@ OPEN_WITHDRAWAL = (
     OPEN_WITHDRAWAL_STATES  # one set with the send handler (correspondence.common)
 )
 # Bumped whenever a rule below changes what a capture says, so a pin from before the change is never accepted after it.
-RULES = 6
+RULES = 7
 QUERY_SHA256 = receipts.digest(
     {
         "dataset": DATASET,
@@ -588,7 +594,9 @@ class CorrespondenceDeriver:
             except ValueError, AttributeError:
                 pass  # a reply's sender is stored as a key, so an address with no key matches none; its digest still searches
 
-        frozen, message = self._frozen(app, key, request, state, identities)
+        frozen, message, stops = self._frozen(
+            app, key, keys, request, state, identities
+        )
         attempts = self._attempts(app["id"], typed, keys, digests, frozen=message)
         # A Sent entry is accounted for by a (message, recipient) pair, never by the message alone: the same mail copied to
         # another of the person's addresses is a send nothing recorded.
@@ -666,12 +674,26 @@ class CorrespondenceDeriver:
                 ),
                 "suppression": _ordered(
                     self._suppression(case, app, keys, effect, request)
+                    + [{"case": case, "kind": k, "state": s} for k, s in stops]
                 ),
             },
         )
 
-    def _signing_link(self, app, key, request, state, identities):
-        """The one frozen record of an NDA's first signing link, derived from the agreement and notice records.
+    @staticmethod
+    def _own_address(address, key, keys):
+        """Whether this is the case's one intake address, and not another address the case holds. Anybody else's address
+        is no obligation of this case: refused, never recorded as the person's state."""
+        try:
+            to = email_key(address)
+        except ValueError:
+            to = None
+        if to not in keys:
+            raise Refusal("identity_mismatch")
+        return to == key
+
+    def _signing_link(self, app, key, keys, request, state, identities):
+        """The one frozen record of an NDA's first signing link, derived from the agreement and notice records, and what
+        stops this person's link for good, as `(kind, state)` for `suppression`; never both.
 
         Each bound value is read here and compared with the request's binding: a difference refuses, it never clears.
         Nothing in the record is copied from the request but the case and the input that name what was asked."""
@@ -684,12 +706,10 @@ class CorrespondenceDeriver:
             .values("id", "envelope_id", "agreement_type__key")
             .first()
         )
-        if (
-            instance is None
-            or instance["agreement_type__key"] != NDA_KIND
-            or not instance["envelope_id"]
-        ):
+        if instance is None or not instance["envelope_id"]:
             raise Refusal("not_derivable")
+        if instance["agreement_type__key"] != NDA_KIND:
+            return [], [("link_not_covered", instance["agreement_type__key"])]
         rows = list(
             AgreementRecipient.objects.filter(instance_id=instance["id"])
             .order_by("signing_order")
@@ -698,13 +718,8 @@ class CorrespondenceDeriver:
         applicants = [row for row in rows if row["who"] == "applicant"]
         if not applicants:
             raise Refusal("not_derivable")
-        for row in applicants:
-            try:
-                to_the_case = email_key(row["email"]) == key
-            except ValueError:
-                to_the_case = False
-            if not to_the_case:
-                raise Refusal("identity_mismatch")
+        if not all([self._own_address(row["email"], key, keys) for row in applicants]):
+            return [], [("other_address", "signer")]
         version = (
             MessageTemplateVersion.objects.filter(
                 template__key=SIGNING_NOTICE + NDA_KIND,
@@ -758,20 +773,24 @@ class CorrespondenceDeriver:
                 "signing_origin": own["signing_origin"],
                 "series": 0,
             }
-        ]
+        ], []
 
-    def _frozen(self, app, key, request, state, identities):
-        """`(frozen records, the approved message the input names or None)` for an effect that binds one."""
+    def _frozen(self, app, key, keys, request, state, identities):
+        """`(frozen records, the approved message the input names or None, what stops the person for good)` for an effect
+        that binds one."""
         if request["effect"] == SIGNING_LINK:
-            return self._signing_link(app, key, request, state, identities), None
+            frozen, stops = self._signing_link(
+                app, key, keys, request, state, identities
+            )
+            return frozen, None, stops
         spec = FROZEN_KIND.get(request["effect"])
         if spec is None:
-            return [], None
+            return [], None, []
         kind, label = spec
         try:
             send_ref = uuid.UUID(str(request["input"]))
         except ValueError:
-            return [], None
+            return [], None, []
         message = (
             ApprovedMessage.objects.filter(application_id=app["id"], send_ref=send_ref)
             .values(
@@ -786,16 +805,12 @@ class CorrespondenceDeriver:
             .first()
         )
         if message is None:
-            return [], None
+            return [], None, []
         if message["kind"] != kind:
-            return [], message
-        try:
-            to_the_case = email_key(message["recipient"]) == key
-        except ValueError:
-            to_the_case = False
-        if not to_the_case:
-            # A message frozen for another address is not this case's obligation, and is not attested as one.
-            raise Refusal("identity_mismatch")
+            return [], message, []
+        if not self._own_address(message["recipient"], key, keys):
+            # Frozen for the address the person changed to: not attested, and recorded as the reason.
+            return [], message, [("other_address", "message")]
         live = message["disposition"] == ApprovedMessage.Disposition.ACTIVE
         if kind == "staff_message":
             live = live and (
@@ -826,15 +841,14 @@ class CorrespondenceDeriver:
                     and number == 1
                 )
         if not live:
-            return [], message
-        return [
-            {
-                "case": request["case"],
-                "input": request["input"],
-                "content": message["content_sha256"],
-                "kind": label,
-            }
-        ], message
+            return [], message, []
+        frozen = {
+            "case": request["case"],
+            "input": request["input"],
+            "content": message["content_sha256"],
+            "kind": label,
+        }
+        return [frozen], message, []
 
     def _attempts(self, app_id, typed, keys, digests, *, frozen):
         """Every attempt to the case or to any of its addresses, from any application, placed by purpose.

@@ -34,7 +34,7 @@ from firstgen.agreements import unadopted
 from workflow.models import AutomationPause, PendingAction
 from workflow.onboarding_guard import earlier_journey, unreconciled_repeat
 from workflow.onboarding_receipts import digest
-from workflow.onboarding_sources import NDA_STEPS, awaiting_release
+from workflow.onboarding_sources import NDA_STEPS, Held, awaiting_release
 
 
 def current_template(kind):
@@ -353,6 +353,27 @@ def envelope_expectation(instance, effect, action_id):
     return instance.template_version.provider_template_number, participants
 
 
+def enrolled(effect):
+    """The part of a provider step's binding that comes from this process's settings and not from the case."""
+    writer = settings.CATALYST_AGREEMENT_WRITER_SHA256
+    values = {
+        "distribution": settings.CATALYST_AGREEMENT_DISTRIBUTION,
+        "tenant": settings.CATALYST_AGREEMENT_TENANT_SHA256,
+        "writer": digest(writer) if re.fullmatch("[0-9a-f]{64}", writer) else "",
+        "company_recipient": digest(
+            [
+                settings.CATALYST_AGREEMENT_COMPANY_EMAIL,
+                settings.CATALYST_AGREEMENT_COMPANY_NAME,
+            ]
+        ),
+    }
+    if effect == "send_signing_link":
+        values["signing_origin"] = digest(
+            settings.CATALYST_AGREEMENT_SIGNING_BASE_URL.rstrip("/")
+        )
+    return values
+
+
 def provider_binding(app, effect, ref, action_id):
     """Publications bind immutable participant slots and actual native agreement state; no signing URLs."""
     instance = app.agreements.select_related("agreement_type", "template_version").get(
@@ -410,26 +431,13 @@ def provider_binding(app, effect, ref, action_id):
         "issue": instance.issue_status,
         "signing": instance.signing_status,
         "custody": instance.custody_status,
-        "distribution": settings.CATALYST_AGREEMENT_DISTRIBUTION,
-        "tenant": settings.CATALYST_AGREEMENT_TENANT_SHA256,
-        "writer": digest(settings.CATALYST_AGREEMENT_WRITER_SHA256)
-        if re.fullmatch("[0-9a-f]{64}", settings.CATALYST_AGREEMENT_WRITER_SHA256)
-        else "",
         "current_template": current_template(kind),
         "blocked": protected(app) or conflicting_observations.exists(),
-        "company_recipient": digest(
-            [
-                settings.CATALYST_AGREEMENT_COMPANY_EMAIL,
-                settings.CATALYST_AGREEMENT_COMPANY_NAME,
-            ]
-        ),
         "cancelled": bool(instance.cancel_requested_at or instance.replaced_at),
+        **enrolled(effect),
     }
     if effect == "send_signing_link":
         binding["wording"] = notices.status(notice)
-        binding["signing_origin"] = digest(
-            settings.CATALYST_AGREEMENT_SIGNING_BASE_URL.rstrip("/")
-        )
     if kind != "nda":
         from workflow.onboarding_continuation import history
 
@@ -466,6 +474,11 @@ def provider_evidence(action, app):
         version, evidence, origin = agreement_admission(app, instance)
     effect = action.kind
     binding = provider_binding(app, effect, action.input_ref, action.pk)
+    if binding is not None and not all(
+        re.fullmatch(r"[0-9a-f]{64}", binding[key]) for key in ("tenant", "writer")
+    ):
+        # dy7.9.23: without these settings every case's step would look like one that is not at its turn.
+        raise Held("held_bad_config")
     states = {
         "create_agreement": "create_pending",
         "distribute_agreement": "distribute_pending",
@@ -481,8 +494,6 @@ def provider_evidence(action, app):
         or action.idempotency_key
         != f"{effect}:{instance.public_id}:{instance.external_key if create else 0}"
         or instance.template_version_id != version.pk
-        or not re.fullmatch(r"[0-9a-f]{64}", binding["tenant"])
-        or not re.fullmatch(r"[0-9a-f]{64}", binding["writer"])
         or binding["legacy_route"]
         or binding["sent_signing_notice"]
         or binding["blocked"]
@@ -515,6 +526,8 @@ def provider_evidence(action, app):
         expected = (
             app.email if order == 1 else settings.CATALYST_AGREEMENT_COMPANY_EMAIL
         )
+        if order == 2 and not expected:
+            raise Held("held_bad_config")
         if (
             recipient.signing_order != order
             or not recipient.required

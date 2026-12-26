@@ -31,7 +31,7 @@ from correspondence.models import (
     OutboundMessage,
 )
 from correspondence.outbound import SEND_STAFF
-from provisioning import core
+from provisioning import auto_release, core
 from provisioning.credentials import recipient_problem
 from provisioning.models import CredentialSetup
 from workflow import (
@@ -43,7 +43,7 @@ from workflow import (
 from workflow import onboarding_continuation as continuation
 from workflow import onboarding_journey as journey
 from workflow.models import AutomationPause, PendingAction
-from workflow.onboarding_nda import nda_evidence, provider_evidence
+from workflow.onboarding_nda import enrolled, nda_evidence, provider_evidence
 from workflow.onboarding_question import question_evidence
 from .catalyst_observe_first_verification import _observe
 
@@ -330,6 +330,10 @@ def discover(config):
 
 
 def native(request):
+    """The application's own history of one request, or a refusal.
+
+    dy7.9.23: a rule or a missing record that says the case is not at this step is an expected hold (`held_by_case`). A
+    database error, a denied grant, a record that exists twice, a broken row or a missing setting is a fault."""
     try:
         with transaction.atomic():
             if request["effect"] == sources.VERIFY:
@@ -340,6 +344,15 @@ def native(request):
                     request == _request(PendingAction.objects.get(pk=request["action"]))
                 )
                 return manifest
+            if request["effect"] in sources.NDA_STEPS:
+                # Discovery and this observer are enrolled separately. Other settings here hold everybody at this step.
+                sources.require(
+                    enrolled(request["effect"]).items() <= request["provider"].items(),
+                    "held_bad_config",
+                )
+            if request["effect"] == sources.RELEASE:
+                # The application queued this release by itself. Without that mode here every one of them would wait.
+                sources.require(auto_release.automatic(), "held_bad_config")
             now = _snapshot()
             action = _due(now).get(pk=request["action"])
             sources.require(request == _request(action))
@@ -452,22 +465,39 @@ def native(request):
                 "expires_at": observed + 180,
                 **detail,
             }
+    except sources.Held:
+        raise
     except (*REFUSALS, KeyError, AttributeError, TypeError) as exc:
         # The refusal stays generic; the log names only its class, never the case (dy7.9.2), so a missing source
-        # grant is told apart from a genuinely unqualified obligation.
-        logger.info("native history refused: %s", refusal_code(exc))
+        # grant is told apart from a genuinely unqualified obligation. A fault is a warning, because the unit's log shows
+        # nothing below one and whoever repairs it needs the class.
+        expected = isinstance(exc, (ObjectDoesNotExist, ValueError)) and not any(
+            isinstance(cause, DatabaseError) for cause in _causes(exc)
+        )
+        logger.log(
+            logging.INFO if expected else logging.WARNING,
+            "native history refused: %s",
+            refusal_code(exc),
+        )
+        if expected:
+            raise sources.Held("held_by_case") from None
         raise ValueError("native history refused") from None
+
+
+def _causes(exc):
+    """The exception, then each one it was raised from or while handling, once."""
+    seen = []
+    while exc is not None and not any(exc is one for one in seen):
+        seen.append(exc)
+        exc = exc.__cause__ or exc.__context__
+    return seen
 
 
 def refusal_code(exc):
     """A fixed diagnostic code for a refusal: `insufficient_privilege` when the database denied the source role a
     read, otherwise the exception's class name. Never a value, a query or a person."""
-    current, seen = exc, set()
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
-        if getattr(current, "sqlstate", None) == "42501":
-            return "insufficient_privilege"
-        current = current.__cause__ or current.__context__
+    if any(getattr(cause, "sqlstate", None) == "42501" for cause in _causes(exc)):
+        return "insufficient_privilege"
     return type(exc).__name__
 
 
@@ -518,5 +548,5 @@ class Command(BaseCommand):
             logger.warning("source role %s refused: %s", role, refusal_code(exc))
             raise CommandError("source configuration or batch unavailable") from None
         self.stdout.write(json.dumps(result, sort_keys=True))
-        if result.get("held"):
-            raise CommandError("one or more scopes remain held")
+        if result.get("faults"):
+            raise CommandError("one or more scopes are held by a fault")

@@ -174,7 +174,7 @@ def _read_observations(
     with open_directory(
         directory, uid=os.geteuid() if publisher_uids is not None else None
     ) as root:
-        observations = {}
+        observations, absent = {}, None
         for source in sorted(SOURCES):
             uid = publisher_uids[source] if publisher_uids is not None else None
             with open_directory(source, parent=root, uid=uid) as source_dir:
@@ -184,10 +184,14 @@ def _read_observations(
                     lock = os.dup(source_dir)
                     locks.callback(os.close, lock)
                     fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
-                fact = json.loads(
-                    _read_file(source_dir, scope + ".json", 2048, uid),
-                    object_pairs_hook=_unique_fields,
-                )
+                try:
+                    exported = _read_file(source_dir, scope + ".json", 2048, uid)
+                except FileNotFoundError as exc:
+                    # dy7.9.23: a source that holds the request has no file for it. The others are read all the same, so
+                    # that one nobody can rely on is reported before a source that only held.
+                    absent = exc if absent is None else absent
+                    continue
+                fact = json.loads(exported, object_pairs_hook=_unique_fields)
                 if uid is not None:
                     ref = fact.get("receipt_sha256") if isinstance(fact, dict) else None
                     if not isinstance(ref, str) or not re.fullmatch(
@@ -213,6 +217,8 @@ def _read_observations(
                     ):
                         raise ValueError("source receipt contradicts the observation")
                 observations[source] = fact
+        if absent is not None:
+            raise absent
         return observations
 
 

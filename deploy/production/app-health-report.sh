@@ -42,66 +42,77 @@ case "${CATALYST_MONITOR_ONBOARDING_SOURCES:-0}" in
   1)
     timer=catalyst-onboarding-source-cycle.timer
     if ! systemctl is-active --quiet "$timer"; then extra+=(onboarding.timer_stopped); fi
-    for role in discover flask_history django_history identity membership mailbox agreements correspondence assemble; do
-      unit="catalyst-onboarding-source@${role}.service"
+    # dy7.9.23: while a unit runs, systemd shows neither the end nor the result of its last run: a healthy source would look out
+    # of date and a broken one healthy. So wait for the end of a run under way (at most 135 seconds, the next starts 30 later),
+    # and read once more when a run began during the reading.
+    cycle=(systemctl show catalyst-onboarding-source-cycle.service --property "ActiveState,InactiveExitTimestampMonotonic")
+    known=("${extra[@]}")
+    waits=70
+    for _ in 1 2; do
+      extra=("${known[@]}")
+      while run=$("${cycle[@]}") || exit 2; [[ $run == *ActiveState=activating* ]] && (( waits-- > 0 )); do sleep 2; done
+      for role in discover flask_history django_history identity membership mailbox agreements correspondence assemble; do
+        unit="catalyst-onboarding-source@${role}.service"
+        loaded=$(systemctl show "$unit" --property LoadState --value) || exit 2
+        result=$(systemctl show "$unit" --property Result --value) || exit 2
+        ended=$(systemctl show "$unit" --property ExecMainExitTimestampMonotonic --value) || exit 2
+        uptime=$(cut -d. -f1 /proc/uptime) || exit 2
+        if [[ $loaded != loaded || $result != success || ! $ended =~ ^[0-9]+$ ]]; then
+          extra+=("onboarding.${role}_failed")
+        elif (( ended == 0 || uptime - ended / 1000000 > 180 )); then
+          extra+=("onboarding.${role}_stale")
+        fi
+      done
+      # The correspondence supplier (dy7.9.13) runs in every cycle; a refusal, a cool-down or a missing unit is as visible as
+      # a failed source role, and so is a listing nothing has refreshed in 180 seconds.
+      unit=catalyst-onboarding-supply@correspondence.service
       loaded=$(systemctl show "$unit" --property LoadState --value) || exit 2
       result=$(systemctl show "$unit" --property Result --value) || exit 2
       ended=$(systemctl show "$unit" --property ExecMainExitTimestampMonotonic --value) || exit 2
       uptime=$(cut -d. -f1 /proc/uptime) || exit 2
       if [[ $loaded != loaded || $result != success || ! $ended =~ ^[0-9]+$ ]]; then
-        extra+=("onboarding.${role}_failed")
+        extra+=(onboarding.supply_correspondence_failed)
       elif (( ended == 0 || uptime - ended / 1000000 > 180 )); then
-        extra+=("onboarding.${role}_stale")
+        extra+=(onboarding.supply_correspondence_stale)
       fi
+      # The agreements supplier (dy7.9.6) is monitored the same way: a refusal, a cool-down or a missing unit, and a listing
+      # nothing has refreshed in 180 seconds.
+      unit=catalyst-onboarding-supply@agreements.service
+      loaded=$(systemctl show "$unit" --property LoadState --value) || exit 2
+      result=$(systemctl show "$unit" --property Result --value) || exit 2
+      ended=$(systemctl show "$unit" --property ExecMainExitTimestampMonotonic --value) || exit 2
+      uptime=$(cut -d. -f1 /proc/uptime) || exit 2
+      if [[ $loaded != loaded || $result != success || ! $ended =~ ^[0-9]+$ ]]; then
+        extra+=(onboarding.supply_agreements_failed)
+      elif (( ended == 0 || uptime - ended / 1000000 > 180 )); then
+        extra+=(onboarding.supply_agreements_stale)
+      fi
+      # The custody supplier (dy7.9.20) is monitored the same way: a refusal or a missing unit, and a listing nothing has
+      # refreshed in 180 seconds.
+      unit=catalyst-onboarding-supply@custody.service
+      loaded=$(systemctl show "$unit" --property LoadState --value) || exit 2
+      result=$(systemctl show "$unit" --property Result --value) || exit 2
+      ended=$(systemctl show "$unit" --property ExecMainExitTimestampMonotonic --value) || exit 2
+      uptime=$(cut -d. -f1 /proc/uptime) || exit 2
+      if [[ $loaded != loaded || $result != success || ! $ended =~ ^[0-9]+$ ]]; then
+        extra+=(onboarding.supply_custody_failed)
+      elif (( ended == 0 || uptime - ended / 1000000 > 180 )); then
+        extra+=(onboarding.supply_custody_stale)
+      fi
+      # The identity supplier (dy7.9.21) is monitored the same way: a refusal, a cool-down or a missing unit, and a mail-host
+      # listing nothing has refreshed in 180 seconds.
+      unit=catalyst-onboarding-supply@identity.service
+      loaded=$(systemctl show "$unit" --property LoadState --value) || exit 2
+      result=$(systemctl show "$unit" --property Result --value) || exit 2
+      ended=$(systemctl show "$unit" --property ExecMainExitTimestampMonotonic --value) || exit 2
+      uptime=$(cut -d. -f1 /proc/uptime) || exit 2
+      if [[ $loaded != loaded || $result != success || ! $ended =~ ^[0-9]+$ ]]; then
+        extra+=(onboarding.supply_identity_failed)
+      elif (( ended == 0 || uptime - ended / 1000000 > 180 )); then
+        extra+=(onboarding.supply_identity_stale)
+      fi
+      [[ $("${cycle[@]}") != "$run" ]] || break
     done
-    # The correspondence supplier (dy7.9.13) runs in every cycle; a refusal, a cool-down or a missing unit is as visible as
-    # a failed source role, and so is a listing nothing has refreshed in 180 seconds.
-    unit=catalyst-onboarding-supply@correspondence.service
-    loaded=$(systemctl show "$unit" --property LoadState --value) || exit 2
-    result=$(systemctl show "$unit" --property Result --value) || exit 2
-    ended=$(systemctl show "$unit" --property ExecMainExitTimestampMonotonic --value) || exit 2
-    uptime=$(cut -d. -f1 /proc/uptime) || exit 2
-    if [[ $loaded != loaded || $result != success || ! $ended =~ ^[0-9]+$ ]]; then
-      extra+=(onboarding.supply_correspondence_failed)
-    elif (( ended == 0 || uptime - ended / 1000000 > 180 )); then
-      extra+=(onboarding.supply_correspondence_stale)
-    fi
-    # The agreements supplier (dy7.9.6) is monitored the same way: a refusal, a cool-down or a missing unit, and a listing
-    # nothing has refreshed in 180 seconds.
-    unit=catalyst-onboarding-supply@agreements.service
-    loaded=$(systemctl show "$unit" --property LoadState --value) || exit 2
-    result=$(systemctl show "$unit" --property Result --value) || exit 2
-    ended=$(systemctl show "$unit" --property ExecMainExitTimestampMonotonic --value) || exit 2
-    uptime=$(cut -d. -f1 /proc/uptime) || exit 2
-    if [[ $loaded != loaded || $result != success || ! $ended =~ ^[0-9]+$ ]]; then
-      extra+=(onboarding.supply_agreements_failed)
-    elif (( ended == 0 || uptime - ended / 1000000 > 180 )); then
-      extra+=(onboarding.supply_agreements_stale)
-    fi
-    # The custody supplier (dy7.9.20) is monitored the same way: a refusal or a missing unit, and a listing nothing has
-    # refreshed in 180 seconds.
-    unit=catalyst-onboarding-supply@custody.service
-    loaded=$(systemctl show "$unit" --property LoadState --value) || exit 2
-    result=$(systemctl show "$unit" --property Result --value) || exit 2
-    ended=$(systemctl show "$unit" --property ExecMainExitTimestampMonotonic --value) || exit 2
-    uptime=$(cut -d. -f1 /proc/uptime) || exit 2
-    if [[ $loaded != loaded || $result != success || ! $ended =~ ^[0-9]+$ ]]; then
-      extra+=(onboarding.supply_custody_failed)
-    elif (( ended == 0 || uptime - ended / 1000000 > 180 )); then
-      extra+=(onboarding.supply_custody_stale)
-    fi
-    # The identity supplier (dy7.9.21) is monitored the same way: a refusal, a cool-down or a missing unit, and a mail-host
-    # listing nothing has refreshed in 180 seconds.
-    unit=catalyst-onboarding-supply@identity.service
-    loaded=$(systemctl show "$unit" --property LoadState --value) || exit 2
-    result=$(systemctl show "$unit" --property Result --value) || exit 2
-    ended=$(systemctl show "$unit" --property ExecMainExitTimestampMonotonic --value) || exit 2
-    uptime=$(cut -d. -f1 /proc/uptime) || exit 2
-    if [[ $loaded != loaded || $result != success || ! $ended =~ ^[0-9]+$ ]]; then
-      extra+=(onboarding.supply_identity_failed)
-    elif (( ended == 0 || uptime - ended / 1000000 > 180 )); then
-      extra+=(onboarding.supply_identity_stale)
-    fi
     ;;
   *) exit 2 ;;
 esac

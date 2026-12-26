@@ -5,7 +5,7 @@ Apply the [material evidence requirements](009-DR-STND-developer-workflow-and-qu
 | Field | Value |
 |---|---|
 | Document | `141-OD-CHNG-commissioning-the-seven-onboarding-history-sources` |
-| Version | 0.6.0 (2026-12-25): step 8c sets up the identity source: its producer, the supplier of the mail host's list `catalyst-supply-identity` and the pinned list of the first system's addresses (bead `dy7.9.21`); every supplier takes its key as systemd 255 hands it over (bead `dy7.21.8`). 0.5.0 (2026-12-25): step 8b covers the independent custody proof for the agreements producer (bead `dy7.9.20`) as numbered commands with their checks, gates and way back: the custody supplier `catalyst-supply-custody` with an empty mount view, migration `0018`, the grouped read of the agreement service (envelope listing version 2), one shared group for the suppliers' configuration directory, and the producers' configuration files given to the capture groups that exist. 0.4.1 (2026-12-21): review fixes to the agreements producer (bead `dy7.9.6`): `custody_unproven` holds every completed instrument of a gated type, imported first-generation history of every table holds, commissioning gates for the token scope, tenant coverage and list shape, `envelope_listing.json` named as personal data. 0.4.0 (2026-12-21): step 8a covers the agreements capture producer and its envelope-listing supplier (bead `dy7.9.6`, slice 1; custody is `dy7.9.20`): migration `0016`, the owner-only prerequisites. 0.3.1 (2026-12-20): review fixes to the supplier (bead `dy7.9.13`): complete-or-refused listing, the login rate, its own configuration directory, the unit's rollback and prerequisites. 0.3.0 (2026-12-20): step 8a covers the correspondence source's Sent-folder supplier (bead `dy7.9.13`): its identity, unit, configuration and credential, and the one item only the owner can supply. 0.2.1 (2026-12-20): the correspondence producer derives the NDA signing link (bead `dy7.9.12`): migration `0014`, the `signing_base_url` configuration key, and the signing link is no longer recorded as an expected `not_derivable`. 0.2.0 (2026-12-20): step 8a covers the identity and correspondence capture producers (migrations `0012`, `0013`). 0.1.1 (2026-12-10): custodian identities renamed `catalyst-cust-<ext>` (the host limits user names to 32 characters and `catalyst-custodian-correspondence` is 33); the CPython 3.14.10 install for step 4 |
+| Version | 0.7.0 (2026-12-26): somebody who is held on purpose is told apart from a fault (bead `dy7.9.23`): a publisher's run ends with an error only for a fault, step 9 lists every reason with what it means and what somebody does, and the acceptance test of the set-up is "no fault, and every hold explained". Three files were corrected after a trial under systemd 255: the unit of the whole cycle names every unit it starts, or the health report would call each source stale after a good run; the health report waits for the end of a run under way, or it would call a running source stale; and the `django_history` unit can reach its own directory. Step 4 says how a host with earlier units gets the new ones and that two enrollment files name the application's profile, and step 9 compares every installed file with the release before the first cycle. 0.6.0 (2026-12-25): step 8c sets up the identity source: its producer, the supplier of the mail host's list `catalyst-supply-identity` and the pinned list of the first system's addresses (bead `dy7.9.21`); every supplier takes its key as systemd 255 hands it over (bead `dy7.21.8`). 0.5.0 (2026-12-25): step 8b covers the independent custody proof for the agreements producer (bead `dy7.9.20`) as numbered commands with their checks, gates and way back: the custody supplier `catalyst-supply-custody` with an empty mount view, migration `0018`, the grouped read of the agreement service (envelope listing version 2), one shared group for the suppliers' configuration directory, and the producers' configuration files given to the capture groups that exist. 0.4.1 (2026-12-21): review fixes to the agreements producer (bead `dy7.9.6`): `custody_unproven` holds every completed instrument of a gated type, imported first-generation history of every table holds, commissioning gates for the token scope, tenant coverage and list shape, `envelope_listing.json` named as personal data. 0.4.0 (2026-12-21): step 8a covers the agreements capture producer and its envelope-listing supplier (bead `dy7.9.6`, slice 1; custody is `dy7.9.20`): migration `0016`, the owner-only prerequisites. 0.3.1 (2026-12-20): review fixes to the supplier (bead `dy7.9.13`): complete-or-refused listing, the login rate, its own configuration directory, the unit's rollback and prerequisites. 0.3.0 (2026-12-20): step 8a covers the correspondence source's Sent-folder supplier (bead `dy7.9.13`): its identity, unit, configuration and credential, and the one item only the owner can supply. 0.2.1 (2026-12-20): the correspondence producer derives the NDA signing link (bead `dy7.9.12`): migration `0014`, the `signing_base_url` configuration key, and the signing link is no longer recorded as an expected `not_derivable`. 0.2.0 (2026-12-20): step 8a covers the identity and correspondence capture producers (migrations `0012`, `0013`). 0.1.1 (2026-12-10): custodian identities renamed `catalyst-cust-<ext>` (the host limits user names to 32 characters and `catalyst-custodian-correspondence` is 33); the CPython 3.14.10 install for step 4 |
 | Status | **PROPOSED.** Ten host steps, in order, each with commands, verification and rollback. Writing this request authorizes nothing. Each step runs only under the recorded host authority for the release (`039` section 9); none sends a message, an agreement or a credential, and no step enables an automatic effect. |
 | Owner | Jeremy Longshore |
 | Beads | `dy7.21` (the per-role unit definitions and this request); related: `dy7.9.2` (the django_history source role), `dy7.10.1` (bounded source waits), `dy7.10.2` (the scheduled cycle), `dy7.11.8` (staff clearance through the worker) |
@@ -120,9 +120,20 @@ Expect: login true, every other attribute false, `rolinherit` false, zero member
 - `deploy/production/onboarding-source-role` and `onboarding-source-cycle` to `/usr/local/libexec/catalyst/`, `root:root 0755`;
 - `catalyst-onboarding-source@.service`, `catalyst-onboarding-source-cycle.service` and `.timer` to `/etc/systemd/system/`;
 - the nine drop-ins, each to `/etc/systemd/system/catalyst-onboarding-source@<role>.service.d/source-role.conf`;
-- the enrollment drop-in (`enrollment.conf` in the same directory) that supplies the database host, name and common settings for `discover` and `django_history`, and `User=root` for `discover`; it must not add a write path, since the repository drop-ins already grant each role's one.
+- the enrollment drop-in (`enrollment.conf` in the same directory) that supplies the database host, name and common settings for `discover` and `django_history`, and `User=root` for `discover`; it must not add a write path, since the repository drop-ins already grant each role's one. For both roles it also names the profile of the running application, `CATALYST_PARITY_CONFIG` and `CATALYST_PARITY_SHA256`: the same file and the same digest, readable for the user of `django_history`, and not below `/home`, which these units do not see. The agreement settings and the release mode come from this file alone. Without it every signing step and every mailbox release is held (`held_bad_config`). When a later release changes the profile, both files get the new one in the same release: an outdated profile is not noticed in every case.
 
 Then `systemctl daemon-reload`. **Do not run `systemctl enable` or `systemctl start` on the timer.**
+
+**On a host that has these units from an earlier release,** install them again before step 7: first replace the checkout (step 8a, "Checkout"), then run this block. Two of them changed with version 0.7.0, the unit of the whole cycle and the drop-in of `django_history`. The block leaves the enrollment drop-ins as they are: both have to name the profile (above), and the last check below shows it. The new units fit an earlier checkout too.
+
+```sh
+cd /opt/catalyst/onboarding-source/deploy/production
+for f in catalyst-onboarding-source@.service catalyst-onboarding-source-cycle.service catalyst-onboarding-source-cycle.timer \
+         catalyst-onboarding-source@*.service.d/source-role.conf; do
+  install -D -o root -g root -m 0644 "$f" "/etc/systemd/system/$f"
+done
+systemctl daemon-reload
+```
 
 **Verify.**
 
@@ -135,15 +146,20 @@ for r in discover django_history flask_history identity membership mailbox agree
     -p ReadWritePaths -p BindPaths -p BindReadOnlyPaths -p NoNewPrivileges -p ProtectSystem
 done
 systemd-analyze security --no-pager "catalyst-onboarding-source@identity.service"   # record the exposure level per role
+for r in discover django_history; do                             # twice the same two lines: the profile of the running application
+  systemctl show "catalyst-onboarding-source@$r.service" -p Environment --value | tr ' ' '\n' | grep '^CATALYST_PARITY_'
+done
 ```
 
-Expect for `discover`: `ReadWritePaths` equal to the batch directory and no other; for `django_history`: `ReadWritePaths` equal to its own source directory and no other (the template's `ProtectSystem=strict` otherwise makes both read-only, and each must write exactly that one place). Expect for each of the six external roles: `User=catalyst-source-<role>`, `PrivateNetwork=yes`, an empty capability bounding set, exactly one writable path equal to its own directory, read-only paths equal to its own `pins`, its own `captures` and the batch, `NoNewPrivileges=yes`, `ProtectSystem=strict`. For `assemble`: `User=root`, `PrivateNetwork=yes`, only `CAP_DAC_READ_SEARCH`, one writable path (the publication directory). The installed files' digests equal the repository's. `systemctl list-unit-files 'catalyst-onboarding-source*'` shows nothing `enabled`.
+Expect for `discover`: `ReadWritePaths` equal to the batch directory and no other; for `django_history`: `ReadWritePaths` equal to its own source directory and no other (the template's `ProtectSystem=strict` otherwise makes both read-only, and each must write exactly that one place). `django_history` also has `BindPaths` equal to its own source directory and `BindReadOnlyPaths` equal to the batch: its user cannot pass through the source root, which is `root:root 0750`. Expect for each of the six external roles: `User=catalyst-source-<role>`, `PrivateNetwork=yes`, an empty capability bounding set, exactly one writable path equal to its own directory, read-only paths equal to its own `pins`, its own `captures` and the batch, `NoNewPrivileges=yes`, `ProtectSystem=strict`. For `assemble`: `User=root`, `PrivateNetwork=yes`, only `CAP_DAC_READ_SEARCH`, one writable path (the publication directory). The installed files' digests equal the repository's. `systemctl list-unit-files 'catalyst-onboarding-source*'` shows nothing `enabled`.
 
 **Rollback.** Remove the installed unit and drop-in files and the two executables; `systemctl daemon-reload`. The timer was never enabled.
 
 ### Step 5: monitoring through the existing health alert route, plus a dead-man
 
-**Do.** Use the existing application-health report (`deploy/production/app-health-report.sh`) and its estate timer; add no timer, queue or alert channel. The report already emits, from `CATALYST_MONITOR_ONBOARDING_SOURCES=1`: `onboarding.timer_stopped`, and per role `onboarding.<role>_failed` (unit not loaded, result not `success`) and `onboarding.<role>_stale` (no run ended within 180 seconds). The stale code is the cycle's dead-man: a cycle that silently stops raises it within the report's own interval. The estate's existing dead-man on the report timer itself covers the reporter.
+**Do.** Use the existing application-health report (`deploy/production/app-health-report.sh`) and its estate timer; add no timer, queue or alert channel. The report already emits, from `CATALYST_MONITOR_ONBOARDING_SOURCES=1`: `onboarding.timer_stopped`, and per role `onboarding.<role>_failed` (unit not loaded, result not `success`; a publisher's run ends with an error for a fault only, never for people who are held on purpose, see step 9) and `onboarding.<role>_stale` (no run ended within 180 seconds). The stale code is the cycle's dead-man: a cycle that silently stops raises it within the report's own interval. The estate's existing dead-man on the report timer itself covers the reporter.
+
+The report asks systemd when each unit last ended, and systemd forgets a unit that ended well as soon as no other unit names it. `catalyst-onboarding-source-cycle.service` therefore names every unit it starts in `After=`, and its timer keeps it. Never drop one of those lines: that source would be called stale after every good run. While the timer is off (until step 10) systemd forgets good runs again, so in step 9 the unit's own line is the proof that it ran. While a unit runs, systemd shows neither the end nor the result of its last run, so the report waits for the end of a run under way, and reads once more when one began during the reading. It waits at most 140 seconds in all.
 
 Leave `CATALYST_MONITOR_ONBOARDING_SOURCES` at `0` until step 10. With `1` and the timer deliberately disabled, the report would raise `onboarding.timer_stopped` as a false alarm during steps 6 to 9.
 
@@ -195,7 +211,7 @@ Expected, per role: the effective user and groups are the unit's; a write into a
 
 **Verify.** Per source: the custodian can write only `pins` and `captures` (not the publisher directory); the publisher user can read both and write neither (`sudo -u catalyst-source-<ext> test -r ...; test ! -w ...`); another source's publisher cannot even list them; the files' modes, owners and link counts match; the configuration parses and holds exactly the documented keys. Record, per source, the approving custodian's role and the date, never a name or a path.
 
-**A missing or unreadable configuration is a hard error, not a hold.** `python -m workflow.onboarding_sources` exits with status 2 (`source configuration or discovery batch unavailable`) when its configuration or the batch cannot be read, and the unit ends not-`success`; a hold exits with status 1 and a counted reason. Treat status 2, a unit that will not start, or `onboarding.<role>_failed` as a commissioning fault to fix, never as an expected hold.
+**How a publisher's run ends.** Status 0: nobody was held, or everybody who was is held on purpose; the unit's line counts them by reason. Status 1: a fault held at least one request, also when other people in the same run are held on purpose; `faults` in the line says how many. Status 2 (`source configuration or discovery batch unavailable`): the configuration or the batch cannot be read, and there is no line. `django_history` runs as a management command, so it ends with status 1 for both kinds of error and its last line says which. Step 9 lists every reason. Status 1, status 2, a unit that will not start and `onboarding.<role>_failed` are faults to repair, never expected holds.
 
 **Rollback.** Remove the files the custodian placed and the six configuration files. The publishers then fail hard on the missing configuration (status 2) and publish nothing, which is the safe state.
 
@@ -252,7 +268,7 @@ says what step 8c does):
 - **Checkout.** Replace the pinned `/opt/catalyst/onboarding-source` with the release commit's files and update the environment
   (the first block of step 8b and its item 4 have the commands; remove an older `onboarding-source.before` first, unless
   `/root/onboarding-setup/before.tar` exists: then the way back of step 8b needs it). The units run `manage.py` from there;
-  without the command every run fails.
+  without the command every run fails. Then run the block of step 4 again, because a release can change those units too.
 - **Directories.** `pins` and `captures` as in section 2. `inputs` per source is owned by its supplier, group
   `catalyst-capture-<source>`, `0750`; each input file is owned by the supplier with that same group, `0640`, one link.
   Without the group the producer cannot read them; without the directory the unit does not start. A producer reads
@@ -293,7 +309,7 @@ says what step 8c does):
 - **Verify.** For each unit, the native-role proof step 7 runs for the publishers: it starts under its own identity
   with its sandbox directives (some that the `django_history` unit lacks) and reaches the database and nothing else.
   With no inputs a producer exits non-zero, writes no pin and withdraws any it finds; its publisher reports
-  `held_no_pin`. With synthetic inputs under the hold, one request per source round-trips to a receipt. Run one cycle
+  `held_no_pin` and ends with an error. With synthetic inputs under the hold, one request per source round-trips to a receipt. Run one cycle
   by hand and record its elapsed time against 135 seconds. In step 9, add the producers' journal lines to the evidence.
 
 **The Sent-listing supplier (added 2026-12-20, bead `dy7.9.13`).** `workflow.onboarding_sent_supplier`, run as
@@ -405,11 +421,13 @@ agreements source has the same two parts: `manage.py catalyst_onboarding_capture
 (`catalyst-onboarding-supply@agreements.service`, run as `catalyst-supply-agreements`). The producer derives instruments,
 envelopes and signatures from the application's intent rows and the supplier's `envelope_listing.json`, takes provider state from
 the listing alone, and holds each completed instrument of a type whose gate is `signing_and_custody` (production's setting for
-both kinds) as `custody_unproven`, independently of the application's own custody column, unless the stored document is proven
-independently (step 8b, bead `dy7.9.20`). Its `exceptions` stream holds on duplicate, foreign,
-conflicting, declined, expired, cancelled, replaced, historical (including an imported first-generation record of the person in
-any of `agreement`, `legacy_agreement_import`, `ua_details_capture` or `signing_history`, and a record of no case that the
-listing cannot place by its envelope), wrong-template, `custody_unproven` and unknown-outcome evidence. The same commissioning rules as above apply, with **four** different UIDs (`capture_uid`, `inputs_uid`, `custody_inputs_uid` and
+both kinds), independently of the application's own custody column, unless the stored document is proven
+independently (step 8b, bead `dy7.9.20`): `custody_unproven` when nothing is stored for it, `custody_mismatch` when what is stored
+does not prove it. Its `exceptions` stream holds on duplicate, foreign,
+conflicting, declined, expired, cancelled, replaced, historical (an imported first-generation record of the person in
+any of `agreement`, `legacy_agreement_import`, `ua_details_capture` or `signing_history`), wrong-template,
+`custody_unproven` and unknown-outcome evidence. Two more exceptions are nobody's own state, so the publisher reports them as
+faults (step 9): `custody_mismatch`, and `unplaceable`, a record of no case that the listing cannot place by its envelope. The same commissioning rules as above apply, with **four** different UIDs (`capture_uid`, `inputs_uid`, `custody_inputs_uid` and
 `publisher_uid`), and the migration is `workflow.0016_capture_agreements_role_grants`. **The users, groups, directories, units,
 launchers and configuration files of this source are installed, started and checked in step 8b, not here:** the producer refuses
 any configuration without `custody_inputs` and `custody_inputs_uid`, and its unit does not start without the custody supplier's
@@ -455,15 +473,16 @@ any copy under the corporate retention and privacy rules (no copy into evidence,
   `ua_details_capture` records; all 27 ids have the same id format as native v2 envelopes; none is bound to a legacy token and
   none is a v2 instance. If **any** of them cannot be placed by the listing, every subject is held: that is a **hold-all, not
   a pass**, and the pass's JSON line says so as `"counts": {"unplaceable_unattached_records": N}` (a code and an integer, no
-  identifier); enabling the source with N above zero publishes nothing for anyone. The canary is a live provider read, made
+  identifier), and the publisher holds everybody with the fault `held_unplaceable_history`; enabling the source with N above
+  zero publishes nothing for anyone. The canary is a live provider read, made
   only under the commissioning authorization for this step, and its result (the count, never an id) is recorded. Also record a
   known first-generation envelope and a known v2 envelope, both chosen by the owner, appearing in the listing (by digest). The
   hold-all is cleared by covering the account, never by weakening the producer.
 - **Address-coverage limit (recorded, not fixed here).** A record of no case keeps no personal column, so it is placed only by
   its envelope's recipients in the listing. A person whose first-generation envelope used a different address from the one
   they apply with is placed as another person's, and their history is not seen by this producer.
-- **The gate column is migration-only trust.** The producer reads `agreements_agreementtype.gate` and holds
-  `custody_unproven` for any value other than `signing`. Only the migration owner can change that column (the application
+- **The gate column is migration-only trust.** The producer reads `agreements_agreementtype.gate` and asks for the custody
+  proof for any value other than `signing`. Only the migration owner can change that column (the application
   role cannot update it), so the hold rests on that trust; there is no independent check that the value is the owner's.
 - **List shape:** verify the real `GET /envelope` list shape (page keys, status and recipient vocabulary, the count) and the real
   `POST /envelope/get-many` answer (step 8b, gate (a)) against the installed agreement-service version. The supplier refuses a page it does not recognise, so a shape it was not written for shows
@@ -802,9 +821,10 @@ units' own lines say:
 
 - Both suppliers: `written`. `view_too_wide` means the sandbox does not hold and nothing was measured.
 - The producer: `requested` above 0. With 0 no case was due and nothing was checked, so run the block again when one is. Its `reasons`
-  name no `input_missing`, `input_stale`, `input_untrusted` or `input_malformed`. A `custody_unproven` in its `counts` is the number of
-  completed agreements of this pass that are still unproven.
-- The publisher: its `reasons` name no `held_pin_invalid` and no `held_bad_config`.
+  name no `input_missing`, `input_stale`, `input_untrusted` or `input_malformed`. In its `counts`, `custody_unproven` is the number of
+  completed agreements of this pass with nothing stored, and `custody_mismatch` the number whose stored files do not prove them.
+- The publisher: `faults` is 0. Its `reasons` then name only people who are held on purpose. Step 9 says what each reason means and,
+  for a fault, what to repair.
 
 **9.** The cycle script, then the health report last, then the timer if it was running. The cycle starts the producers and suppliers of
 all three sources, so do this only when those of steps 8a and 8c are installed and checked too. Until then keep the installed cycle
@@ -902,14 +922,15 @@ systemctl start catalyst-onboarding-supply@custody.service \
 - **(d) End to end.** `tests/test_agreements_custody_proof.py` passes on the release commit. In it a synthetic completed agreement with a
   stored document clears the advance; with its file taken away it is held, and it clears on the next pass once the file is back. Do
   not try this on the host, and never on the live volume. On the host, read only: when the case of a completed agreement is due, the
-  producer counts no `custody_unproven` for it.
+  producer counts no `custody_unproven` and no `custody_mismatch` for it.
 
 **After a restore.** A restore can bring back database rows older than the files, or files older than the rows. Disable the cycle
 timer and keep the hold until a fresh custody listing has been written from the restored volume and the envelope listing is
 fresh; the producer refuses a custody listing older than 180 seconds and a pin never outlives it, but the order is the
 operator's to keep. One sealed file that the group or others may read refuses the whole measurement (`unreadable_file`), and
 then every completed agreement is held: `find <storage> -maxdepth 1 -name '*.pdf' -perm /077` must print nothing. Run gate (c)
-again. Files alone prove nothing: rows lost in a restore leave the agreement held.
+again. Files alone prove nothing: rows lost in a restore leave the agreement held as `custody_unproven`, like one that was never
+stored. That is an expected reason, so no alarm names it: compare the `records` of gate (c) with the number from before the restore.
 
 **Way back.** One block, which reads the values the first block of the installation wrote. It works after a finished set-up and
 after one that stopped half-way. It stops the cycle, removes every file of this step and puts back the ones that were there, then the
@@ -1176,16 +1197,17 @@ reason, above the closing lines of the system. The units' own lines say:
 - The supplier: `written`, with the number of mailboxes and forwarders and its `elapsed_ms` (its limit is 6 seconds). Each run first
   checks its own view of the host and ends `view_too_wide` when it can see a path it must not see. `not_configured` is a wrong
   configuration file or key file. After `auth_failed` it doesn't try the key again for five minutes, and longer after each further
-  refusal: correct the key and remove `mailhost_supplier_backoff.json` from its directory. `protocol_error` can be a passing fault of
-  the mail host, so run the block once more. If it stays, or with `unreadable_entry` or `listing_incomplete`, the mail host's answer
-  no longer has the form that was read there on December 25, 2026: stop, and have the program corrected and reviewed.
+  refusal: correct the key and remove `mailhost_supplier_backoff.json` from its directory. `protocol_error` can be a fault of
+  the mail host that passes, so run the block once more. If it stays, open the mail host's own panel. When that fails too, the mail
+  host is down: wait until it works, then run the block again. When the panel works, or with `unreadable_entry` or
+  `listing_incomplete`, the mail host's answer no longer has the form that was read there on December 25, 2026: stop, and have the
+  program corrected and reviewed.
 - The producer: `requested` above 0. With 0 no case was due and nothing was checked, so run the block again when one is. Its
   `reasons` name no `input_missing`, `input_stale`, `input_untrusted` or `input_malformed`.
-- The publisher: its `reasons` name no `held_pin_invalid` and no `held_bad_config`. A case with a claim to look at shows as
-  `held_capture_invalid`. That is meant to be so, and everybody who came over from the first system is among them (the capture says
+- The publisher: `faults` is 0. Somebody whose address is known already shows as `held_by_conflicts`, `held_by_aliases` or
+  `held_by_revocations`. That is meant to be so, and everybody who came over from the first system is among them (their capture says
   `firstgen_prior_claim`). `grep -ho '"counts":{[^}]*}' /srv/catalyst/onboarding-capture/identity/pins/*.json` shows for each due
-  case how many `aliases`, `conflicts` and `revocations` its capture names. When all three are 0, no claim explains the hold: the
-  case's own confirmation isn't proven, or the capture is broken. Then stop and take it to the custodian.
+  case, without naming it, how many of each its capture holds. Step 9 says what the other reasons mean.
 
 **5.** The floors. The mail host gives no total, so a list that was cut short shows only by them. Compare the two numbers of the
 supplier's line with those in the mail host's own panel. Then set `min_mailboxes` and `min_forwarders` in
@@ -1212,7 +1234,19 @@ it was there before this step. When the source isn't set up again soon, remove i
 
 ### Step 9: the first all-seven cycle under hold, a sandboxed synthetic positive and the trials
 
-**Do (a: the live cycle, evidence kept).** With the hold in place and the timer still disabled, create the retained evidence directory (`root:root 0700`, outside the history tree) and run one cycle by hand. Every unit prints one JSON line (`role`, `generation`, `requested`, `held`, `reasons`, and `swept` for assemble); keep each line in the evidence directory with a SHA-256 of the file.
+**Do (a: the live cycle, evidence kept).** With the hold in place and the timer still disabled, first compare every installed unit, every launcher and the health report with the release. This prints nothing. Install again whatever it names (steps 4, 8a, 8b and 8c have the commands), because a file from an earlier release can hold everybody or hide a fault:
+
+```sh
+TOOLS=<directory of the installed app-health-report.sh>   # as in step 8b
+cd /opt/catalyst/onboarding-source/deploy/production
+for f in catalyst-onboarding-*.service catalyst-onboarding-*.timer catalyst-onboarding-*.service.d/*.conf; do
+  cmp "$f" "/etc/systemd/system/$f"
+done
+for f in onboarding-*-role onboarding-source-cycle; do cmp "$f" "/usr/local/libexec/catalyst/$f"; done
+cmp app-health-report.sh "$TOOLS/app-health-report.sh"
+```
+
+Then create the retained evidence directory (`root:root 0700`, outside the history tree) and run one cycle by hand. Every publisher and the assembler print one JSON line (`role`, `generation`, `requested`, `held`, `faults`, `reasons`, and `swept` for assemble); keep each line in the evidence directory with a SHA-256 of the file.
 
 ```sh
 ev=/var/lib/catalyst/onboarding-history-evidence/step9-$(date -u +%Y%m%dT%H%M%SZ); install -d -o root -g root -m 0700 "$ev"
@@ -1225,27 +1259,55 @@ for u in capture@identity capture@correspondence capture@agreements supply@corre
 done | tee "$ev/live-cycle.txt"; sha256sum "$ev/live-cycle.txt" | tee "$ev/live-cycle.sha256"
 ```
 
-**Verify (a).** `held` equal to `requested` is **not** a success, and neither is `Result=success` alone: a cycle that publishes nothing can look the same. For each role read `reasons` and compare it with the reasons recorded **in advance** for that role in step 8 (which custodian has supplied which pins). Record in advance, for the correspondence source, which `send_signing_link` refusals are expected: with the producer configured (`signing_base_url`) an NDA's first signing link is derived from the agreement and notice records and qualifies only while its wording is approved and not synthetic and no earlier link, credential or welcome exists; any other agreement kind is refused `not_derivable`, and a missing key is refused `signing_origin_unconfigured`, each held, never cleared. Only these are acceptable, and only for the roles and obligations named in advance:
+**Verify (a): no fault, and every hold explained.** Members, people from the first system and everybody with an earlier claim stay held, for good and on purpose, so "nobody is held" is not the test. "Every unit ended well" is not enough either: a cycle that publishes nothing for anybody can look the same.
 
-| Reason | Means | Acceptable |
+1. **No fault.** Every publisher and the assembler ends with `Result=success`, and `faults` is 0 in its line. A source nobody collects for yet shows `held_no_pin`, which is a fault: write down which source it is and repeat (a) once it is set up. Step 10 waits until `faults` is 0 everywhere.
+2. **Every hold explained.** For each role, compare each count in `reasons` with the cases that are due, and write down in the private record whose they are and why: somebody from the first system, a member, somebody with an earlier letter or agreement. The unit's line never says who. For the sources with a producer, `grep -ho '"counts":{[^}]*}' /srv/catalyst/onboarding-capture/<source>/pins/*.json` shows how many records each due case has under each heading.
+3. **Nobody is held who should pass.** A reason that covers everybody who is due, or somebody whose records in the application do not explain it, is not explained, even when the table calls it expected: a wrong setting can look like that. Find the cause before going on.
+
+The reasons are two closed sets (`EXPECTED` and `FAULTS` in `workflow/onboarding_sources.py`), and a reason outside them cannot occur. Either way there is no receipt and the person's step waits. **Expected: the evidence is whole, and something in it stops this step for this person.** The unit ends well and nothing has to be done on the host. When a step has waited for six hours, the application holds it and opens an item in the person's case, and Bob, who handles the cases (`039` section 4), settles the person's question there. While the owner's V2-records mode runs (until March 31, 2027), the steps it covers do not wait for a receipt.
+
+| Expected reason | Whom it holds | What somebody does |
 |---|---|---|
-| `held_no_pin` | the custodian has supplied no pin for that obligation yet | yes, for a source whose custodian has not yet started |
-| `held_native_refused` | the Django-history observer refused an obligation it does not cover (not a first contact, not due, not unattempted) | yes, for the obligation kinds it does not observe |
-| `held_no_source_file` | the assembler found a source with no receipt for the obligation, the consequence of the two above | yes, only when a source above held that same obligation |
-| `held_pin_invalid`, `held_no_capture`, `held_capture_invalid` | a pin or capture is incomplete, expired, mismatched or refused | only for a fixture the step-7 refusals made on purpose, and `held_capture_invalid` of the identity source for a case whose capture names a claim (step 8c, item 4); otherwise stop and take it to the custodian |
-| `held_unreadable_root` | a source directory, or its ownership or mode, is unreadable or untrusted | **never.** A commissioning fault (section 2): fix the directory, do not continue |
-| `held_bad_config`, `held_unwritable`, `held_invalid_observations` | a configuration key is wrong, a directory cannot be written, or the seven receipts disagree | **never.** Stop |
+| `held_by_case` | The application's own records say that the case is not at this step now: since the discovery it moved on, was changed, paused or taken over by staff. At the agreements source: the agreement is not at this step | Nothing; the next cycle asks again if the step is still due. When it holds everybody: compare the database and the profile that the enrollment files of `discover` and `django_history` name with those of the running application (step 4) |
+| `held_by_source` (assembler) | A source held this request | Nothing here; that source's own line has the reason |
+| `held_by_cases`, `held_by_unattached`, `held_by_intakes`, `held_by_releases`, `held_by_mailboxes`, `held_by_agreements`, `held_by_correspondence` (flask_history) | The first system knows this person | Bob reconciles the case with that history before anything is sent |
+| `held_by_conflicts`, `held_by_aliases`, `held_by_revocations` (identity) | Somebody else, a company mailbox or the first system has a claim to the address, the person has or had another one, or the confirmation is not proven | Bob clears up in the case whose address it is |
+| `held_by_current` (identity) | The person confirmed the address since the discovery | Nothing; the next cycle asks again |
+| `held_by_roster`, `held_by_adoptions`, `held_by_community`, `held_by_exceptions` (membership) | A member already, or somebody whose membership is unclear | Nothing is sent to a member again. An unclear one is Bob's |
+| `held_by_accounts`, `held_by_reservations`, `held_by_creation`, `held_by_verification`, `held_by_aliases`, `held_by_prior_credentials` (mailbox) | The mailbox at the mail host is not as this step needs it: it exists already, it was handed over before, or a record of its creation is missing | Bob compares the case with the mail host. A password goes out once and is never repeated from here |
+| `held_by_exceptions`, `held_by_instruments`, `held_by_envelopes`, `held_by_signatures`, `held_by_custody` (agreements) | An earlier, foreign, declined, expired, cancelled or replaced agreement, one with an unknown outcome, or a completed one with nothing stored (`custody_unproven`) | Bob settles the agreement in the case. Nothing is signed or issued a second time from here |
+| `held_by_suppression`, `held_by_uncertain`, `held_by_outbound`, `held_by_smtp`, `held_by_sent`, `held_by_filing`, `held_by_frozen` (correspondence) | The same letter went out before, nobody knows whether one did, the person wrote and waits for an answer, or this letter is not (or no longer) approved for this address | Bob reads the correspondence and answers or closes it. Nothing is repeated from here |
 
-Any reason outside the recorded expectation, a reason count that differs from the recorded one, or an unreadable root stops the step. The publication directory holds no positive for a live obligation while the hold stands.
+The correspondence source attests an NDA's first signing link: only while its wording is approved and not synthetic, and no earlier link, credential or welcome exists. It does not attest the link of another agreement yet; the capture says `link_not_covered` and the reason is `held_by_suppression`. The V2-records mode covers that link. Before the mode ends, this source has to attest it, or everybody's User Agreement would wait here (bead `dy7.9.17`).
+
+**A fault: the evidence is missing, broken, out of date or does not fit the configuration, or it shows something that is nobody's own state.** The unit ends with status 1, the health report names it, and whoever operates the host repairs it (the agent on duty, not the person who is waiting). Never go on with a fault, and never relax a rule to make it go away.
+
+| Fault | Means | What somebody does |
+|---|---|---|
+| `held_no_pin` | The collector gave nothing for this request, or nobody collects for this source yet | Read the collector's own line (`capture@<source>`): its `reasons` name the cause, often its supplier. Repair that |
+| `held_pin_invalid` | The collector's answer is out of date, or it is for another request, dataset or query | After a new version of the collector, put its `query_sha256` into the publisher's configuration (correspondence: step 8a, "Configuration"; agreements: step 8b, item 8; identity: step 8c, item 4). Otherwise the collector did not run in this cycle, or another key of the two files differs: `dataset`; for agreements the tenant and the writer fence; for flask_history the retirement |
+| `held_no_capture` | The capture that the pin names is not there | Start the collector again. If it comes back, find out who else removes files there |
+| `held_capture_invalid` | The capture is broken, does not match its pin or ran out during the run | Start the cycle again. If it comes back, stop and take it to the custodian of this source |
+| `held_bad_config` | A setting does not fit, which holds everybody at this step. Any source: `capture_uid` or `revocation`. Agreements: `required_versions` or `provider_tenant_sha256` | Agreements: compare both keys in the publisher's and the collector's file with each other and with the approved versions, and `CATALYST_AGREEMENT_DISTRIBUTION` for `discover` has to be `service`; when all of that fits, the envelope was made from another template. `django_history`: a setting of the signing steps or of the mailbox release is missing, or `discover` has another one. The enrollment files of both have to name the profile of the running application (step 4). A mailbox release needs `CATALYST_RELEASE_MODE` `automatic` in it. If the application was switched to `owner` on purpose, leave it so. A release that is still queued then ends by itself: the application closes it at its next try. One that was already held after waiting too long stays and counts as this fault. A release by hand meets the same history check, and this source gives its evidence only in the automatic mode. So from April 1, 2027 nobody can get a mailbox in mode `owner`: tell the owner, who decides about the mode |
+| `held_native_refused` (django_history) | The application's database did not answer, denied a read or holds a record twice | The unit's log names the kind of error after `native history refused`. `insufficient_privilege`: a grant of step 2 or step 6 is missing |
+| `held_unreadable_root` | A directory of the source, its owner or its mode is not as section 2 says, or (assembler) a publisher still held its directory | Repair the directory. If only the assembler shows it once, start the cycle again |
+| `held_unwritable` | The source cannot write its own directory | Check the free space and the directory's owner |
+| `held_no_source_file` (assembler) | A source's directory is missing, or the evidence that its observation names | Restore the directory; find out who else removes files there |
+| `held_invalid_observations` (assembler) | The observations do not belong together: one is from an earlier cycle, out of date or unreadable, or `publisher-uids.json` does not name seven different UIDs | Usually a source's own run failed: repair that first. Otherwise compare the map with step 1 |
+| `held_custody_mismatch` (agreements) | What is stored for a completed agreement does not prove it: a file is missing or altered, or the records contradict each other | Treat it as a signed agreement that may be lost. Start the cycle once more, because a file that was being stored during the run looks the same for one cycle. If it stays, change nothing in the store, run gate (c) of step 8b and bring the file back from the backup. The person is never asked to sign again because of it |
+| `held_unplaceable_history` (agreements) | An agreement record of the first system belongs to no case, and the signing service's list does not hold its envelope. It holds everybody | The gate "Legacy coverage" of step 8a: the account behind the list has to cover these envelopes. Never delete the record |
+
+A fault, or a hold nobody can explain, stops the step. The publication directory holds no positive for a live obligation while the hold stands.
 
 **Do (b: a sandboxed synthetic positive through the real units, hold still on).** Prove that the six external units and the assembler can publish one positive under their real sandboxes. Use one synthetic scope that no real obligation can match (a digest of an invented synthetic case with `example.test` identities, and an effect from `workflow.onboarding_sources.EFFECTS`):
 
 1. Record the live batch: copy `batch.json` into `$ev` with its SHA-256, so it can be restored byte for byte. The cycle service is **not** used in this part, because discover would replace the synthetic batch.
 2. As root, write a one-request synthetic `batch.json` with the pinned interpreter and `workflow.onboarding_receipts.replace_json` (generation a fresh 64-hex value, three minutes' validity, the synthetic request). The file is `root:root 0640`, one link.
-3. Each of the six custodians, as their own `catalyst-cust-<ext>` identity, places a synthetic pin and capture for that scope (the streams are those `_streams` in `tests/test_onboarding_sources.py` builds for the effect; the pin and capture are marked synthetic in the private record). The Django-history receipt for that scope is a **fixture** written by its own user with the same `receipts.publication` and `sources.store` helpers: the live Django-history unit refuses a synthetic action (`held_native_refused`), which is its correct behaviour and was exercised in (a).
+3. Each of the six custodians, as their own `catalyst-cust-<ext>` identity, places a synthetic pin and capture for that scope (the streams are those `_streams` in `tests/test_onboarding_sources.py` builds for the effect; the pin and capture are marked synthetic in the private record). The Django-history receipt for that scope is a **fixture** written by its own user with the same `receipts.publication` and `sources.store` helpers: the live Django-history unit holds a synthetic action, which no record of the application names (`held_by_case`); that is its correct behaviour.
 4. Start the six external units, then assemble, one at a time: `systemctl start catalyst-onboarding-source@<role>.service`, then `catalyst-onboarding-source@assemble.service`; save each unit's JSON line to `$ev`.
 
-**Verify (b).** Each external unit prints `held` 0 and an empty `reasons`; assemble prints `requested` 1, `held` 0, empty `reasons`. The scope's file in the publication directory is `root:root 0640` and holds the seven findings. Copy it, with its SHA-256, into `$ev`; it ages out by itself (at most three minutes) and the hold fences every runtime lookup meanwhile, so the live runtime does not read it. Then withdraw one source on purpose: the custodian removes one pin, the unit is started again (`held` 1, `reasons` exactly `held_no_pin`), assemble is started (`held` 1, `reasons` exactly `held_no_source_file`) and the published file for the scope is gone. Restore the recorded live `batch.json` byte for byte and compare its SHA-256 with the recorded one; a synthetic batch left in place would make the next discovery refuse for want of its cursor.
+**Verify (b).** Each external unit prints `held` 0, `faults` 0 and an empty `reasons`; assemble prints `requested` 1, `held` 0, `faults` 0 and an empty `reasons`. The scope's file in the publication directory is `root:root 0640` and holds the seven findings. Copy it, with its SHA-256, into `$ev`; it ages out by itself (at most three minutes) and the hold fences every runtime lookup meanwhile, so the live runtime does not read it. Then withdraw one source on purpose: the custodian removes one pin, the unit is started again and ends with an error (`held` 1, `faults` 1, `reasons` exactly `held_no_pin`), assemble is started and ends well (`held` 1, `faults` 0, `reasons` exactly `held_by_source`) and the published file for the scope is gone. Restore the recorded live `batch.json` byte for byte and compare its SHA-256 with the recorded one; a synthetic batch left in place would make the next discovery refuse for want of its cursor.
 
 **Do (c: the trials).** In a scratch estate whose layout, owners and modes copy section 2 (the overlay's `CATALYST_ONBOARDING_PUBLICATION_DIR` pointed at a scratch directory in a one-off container; **never the live mount**), run the `035` section 18 trials for one synthetic obligation: a complete current bundle permits it in web and in worker; then, in separate trials, **removing a source**, **letting an observation expire** and **changing the input** each withhold clearance; the service roles cannot publish, substitute or extend an observation. Repeat after configuration rendering, after recreating the services and after a restore. A correctly shaped fixture exercises the software only; it is not authoritative coverage. Keep each trial's counts and codes in `$ev`.
 
@@ -1260,19 +1322,19 @@ Any reason outside the recorded expectation, a reason count that differs from th
 ```sh
 # set CATALYST_MONITOR_ONBOARDING_SOURCES=1 in the stack's environment for the health report
 systemctl enable --now catalyst-onboarding-source-cycle.timer     # the hold still stands: nothing is read yet
-# wait for two complete cycles; read each role's reasons as in step 9 (a), expected reasons only
+# wait for two complete cycles; read each role's line as in step 9 (a): no fault, and every hold explained
 # prove the dead-man (below) now, while the hold stands, so a stopped timer withholds nothing from an applicant
 rm /var/lib/catalyst/onboarding-history/publication/IMMEDIATE_HOLD   # authorized reconciliation only
 ```
 
-The timer is enabled while the hold stands, so the first receipts are fresh and checked before any runtime lookup can read one; the hold is lifted only after two cycles show only expected reasons.
+The timer is enabled while the hold stands, so the first receipts are fresh and checked before any runtime lookup can read one; the hold is lifted only after two cycles without a fault in which every hold is explained.
 
-**Verify.** `systemctl list-timers catalyst-onboarding-source-cycle.timer` shows the next run. After two cycles: every role `Result=success`, or a counted hold whose `reasons` are only the expected ones of step 9 (a) (`held` equal to `requested` is not a success by itself), the health report is clean, a cycle's receipt reaches web and worker, and a synthetic obligation is permitted on both. **Prove the dead-man once, before the hold is lifted:** stop the timer for longer than the stale window, confirm the report raises `onboarding.timer_stopped` and the `*_stale` codes through the existing route, restart it and confirm they clear. Rows that were held while the hold stood keep their existing hold and resolve through the held-effect tracking (`dy7.11`); the removal of the hold does not release them.
+**Verify.** `systemctl list-timers catalyst-onboarding-source-cycle.timer` shows the next run. After two cycles: no fault, and every hold explained, as in step 9 (a) (every role `Result=success` with `faults` 0; people who are held on purpose stay counted in `held` and are no fault); the health report is clean, a cycle's receipt reaches web and worker, and a synthetic obligation is permitted on both. **Prove the dead-man once, before the hold is lifted:** stop the timer for longer than the stale window, confirm the report raises `onboarding.timer_stopped` and the `*_stale` codes through the existing route, restart it and confirm they clear. Rows that were held while the hold stood keep their existing hold and resolve through the held-effect tracking (`dy7.11`); the removal of the hold does not release them.
 
 **Rollback.** Restore the hold **first**, then stop the cycle: recreate `IMMEDIATE_HOLD` and confirm both runtime readers refuse (a refused lookup holds an action; it never completes or fails one), and only then `systemctl disable --now catalyst-onboarding-source-cycle.timer`. Set the monitoring variable back to `0` only after the timer is off. Between the two there is never a moment in which receipts may be read and nothing refreshes them. Receipts already assembled expire on their own, within fifteen minutes, and are refused meanwhile.
 
 ## 4. What this request does not do
 
 - It does not start or enable the cycle before step 10, send any message, create any agreement or credential, or change an activation setting.
-- It does not give `discover` or `django_history` a private mount view. Their drop-ins (`dy7.9.2`, `dy7.10.2`) gain only the one `ReadWritePaths` each writes under the template's `ProtectSystem=strict` (discover: the batch directory; django_history: its own source directory); they still reach the database and see the rest of the filesystem read-only.
-- It does not prove the sandbox on a host. The unit definitions are verified by static tests only (`tests/test_source_cycle.py`); steps 4, 7 and 9 are where `systemd` applies them. A directive a given `systemd` version rejects, or a call the system-call filter denies on the locked Python build, shows up there, and is fixed in the drop-in through review, never by widening it ad hoc.
+- It does not give `discover` a private mount view, and `django_history` gets one of the history tree only (the batch and its own directory, `dy7.9.23`). Each writes the one `ReadWritePaths` of its drop-in under the template's `ProtectSystem=strict` (discover: the batch directory; django_history: its own source directory); they still reach the database and see the rest of the filesystem read-only.
+- It does not prove the sandbox on a host. The unit definitions are verified by static tests (`tests/test_source_cycle.py`), and the source, assembler and cycle units ran once under systemd 255 in a throwaway container, with stand-ins for the programs that need the database ([report 183](000-aars/183-AA-AACR-the-alarm-tells-known-people-from-a-fault.md)); steps 4, 7 and 9 are where the host's `systemd` applies them. A directive a given `systemd` version rejects, or a call the system-call filter denies on the locked Python build, shows up there, and is fixed in the drop-in through review, never by widening it ad hoc.

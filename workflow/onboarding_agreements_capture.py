@@ -54,17 +54,20 @@ What `onboarding_sources.qualify` requires, and so what is derived, by effect:
 The exceptions stream is the universal hold: any row in it makes `qualify` refuse. Each row is `{case, reason, instance}`
 with `reason` one of `REASONS`: `duplicate_envelope`, `status_conflict`, `unknown_outcome`, `declined`, `expired`,
 `cancelled`, `replaced`, `recipient_mismatch`, `foreign_envelope`, `historical`, `ended_stage`, `wrong_template`,
-`custody_unproven`. An envelope
-the case's instance names that the listing does not hold is `historical` (it may belong to another account, which includes the
+`custody_unproven`, `custody_mismatch`, `unplaceable`. The last two are no person's own state, so the publisher reports
+them as faults and not as an expected hold (dy7.9.23, `onboarding_sources.FAULT_EXCEPTIONS`). An envelope the case's
+instance names that the listing does not hold is `historical` (it may belong to another account, which includes the
 adopted first-generation envelopes); so is any member-on-file record or imported first-generation agreement record for the
 person's addresses, in any of the first-generation tables the importer keeps agreement history in (`HISTORY_TABLES`). A
 first-generation record of no case keeps no personal column, so it can be placed only by its envelope: it is the person's
-when the listing shows that envelope with one of the person's addresses, and it holds the person when it cannot be placed (an
-envelope the listing does not hold), so a listing that does not cover the first-generation account holds every person while
-such a row exists. `custody_unproven` is an instrument the listing shows completed whose type's gate is not signing alone
-(`signing_and_custody`, the production setting for both kinds) and whose stored document is not proven (below); the
-application's own custody column never decides it. An envelope in the listing for one of the person's addresses that none of the case's instances names is
-`foreign_envelope`. Nothing is resolved here: the producer captures a conflict truthfully and the publisher holds it.
+when the listing shows that envelope with one of the person's addresses. One that cannot be placed (an envelope the
+listing does not hold) is `unplaceable` and holds every person while such a row exists, as when the listing does not cover
+the first-generation account. `custody_unproven` is an instrument the listing shows completed whose type's gate is not
+signing alone (`signing_and_custody`, the production setting for both kinds) and that has no stored document yet, or never
+will (imported, adopted); `custody_mismatch` is one whose stored documents do not prove it (below): a file lost or changed,
+or records that contradict each other. The application's own custody column never decides either. An envelope in the
+listing for one of the person's addresses that none of the case's instances names is `foreign_envelope`. Nothing is
+resolved here: the producer captures a conflict truthfully and the publisher holds it.
 
 Custody proof (dy7.9.20). A completed instrument of a gated type gets a custody row `{case, kind, instance, version,
 envelope, state: "document_verified"}` (the credential form adds `issued_at` and `completed_at`) only when ALL hold, none
@@ -210,6 +213,8 @@ REASONS = (
     "ended_stage",
     "wrong_template",
     "custody_unproven",
+    "custody_mismatch",
+    "unplaceable",
 )
 # The first-generation tables whose rows are agreement history: a row of any of them for the person is an agreement this
 # producer cannot see the document of (the importer keeps `agreement`, `legacy_agreement_import`, `ua_details_capture` and
@@ -240,7 +245,7 @@ UNCERTAIN_ISSUE = ("create_uncertain", "distribute_uncertain")
 CANCELLED_ISSUE = ("cancel_pending", "cancel_uncertain", "cancelled")
 UNCERTAIN_ATTEMPTS = ("sending", "unknown")
 # Bumped whenever a rule below changes what a capture says, so a pin from before the change is never accepted after it.
-RULES = 3
+RULES = 4
 QUERY_SHA256 = receipts.digest(
     {
         "dataset": DATASET,
@@ -614,9 +619,8 @@ class AgreementsDeriver:
         state["fence_until"] = config["single_writer_until"]
         state["until"] = min(state["until"], config["single_writer_until"])
         state["required"] = dict(config["required_versions"])
-        state["unproven"] = (
-            set()
-        )  # completed instances this pass left `custody_unproven`
+        # the completed instances this pass left without a custody row, by the reason
+        state["unproven"] = {"custody_unproven": set(), "custody_mismatch": set()}
         try:
             state["custody"] = _custody_listing(config, now)
         except Refusal as exc:
@@ -636,10 +640,10 @@ class AgreementsDeriver:
     def report(state):
         """Counts for the pass's output, each a code and an integer, never an identifier: how many imported first-generation
         agreement records of no case the listing cannot place (while it is above zero every subject is held, a hold-all), and
-        how many completed agreements of this pass's cases stayed `custody_unproven`."""
+        how many completed agreements of this pass's cases stayed `custody_unproven` or `custody_mismatch`."""
         counts = {
             "unplaceable_unattached_records": state.get("unplaceable"),
-            "custody_unproven": len(state.get("unproven", ())),
+            **{why: len(ids) for why, ids in state.get("unproven", {}).items()},
         }
         return {name: count for name, count in counts.items() if count}
 
@@ -725,9 +729,9 @@ class AgreementsDeriver:
             or ImportedRecord.objects.filter(
                 v1_table__in=HISTORY_TABLES, application__email_key__in=keys
             ).exists()
-            or self._unattached_history(state, digests)
         ):
             extra["historical"] = ""
+        extra |= dict.fromkeys(self._unattached_history(state, digests), "")
         own = [id(entry) for f in facts for entry in f["found"]]
         for address in sorted(digests):
             if any(id(e) not in own for e in state["by_address"].get(address, ())):
@@ -754,8 +758,10 @@ class AgreementsDeriver:
                         until, listed_until
                     )  # a pin never outlives the custody listing it rests on
                 if not f["custody"]:
-                    f["reasons"].add("custody_unproven")
-                    state["unproven"].add(instance["id"])
+                    nothing_stored = listed_until is None
+                    why = "custody_unproven" if nothing_stored else "custody_mismatch"
+                    f["reasons"].add(why)
+                    state["unproven"][why].add(instance["id"])
             applicants = {
                 recipient_digest(r["email"])
                 for r in instance["recipients"]
@@ -803,7 +809,9 @@ class AgreementsDeriver:
         lists on the completed envelope (no missing, extra or unknown item); each has a custody record; and the file each
         record names is in the custody supplier's listing with the same digest and size. `until` is when the custody listing
         this read rests on ends (None when it was not consulted: an instance with no stored document is never proven, and
-        then no listing is needed to say so). A custody listing that is refused refuses the request only when it is needed."""
+        then no listing is needed to say so). The caller tells by it whether nothing is stored (`custody_unproven`) or what
+        is stored proves nothing (`custody_mismatch`). A custody listing that is refused refuses the request only when it is
+        needed."""
         entry = f["entry"]
         documents = list(
             StoredDocument.objects.filter(instance_id=instance["id"]).values(
@@ -856,15 +864,18 @@ class AgreementsDeriver:
 
     @staticmethod
     def _unattached_history(state, digests):
-        """Whether a first-generation agreement record of no case may be this person's. The importer keeps no personal column
-        of such a row, so it can be placed only by its envelope: a `ua_details_capture` row whose envelope the listing holds
-        is the person's when one of the person's addresses is a recipient of it, and another's when none is. Any other row,
-        or an envelope the listing does not hold, cannot be placed, so it holds (a missing record never proves absence)."""
+        """The reasons first-generation agreement records of no case give to hold this person. The importer keeps no
+        personal column of such a row, so it can be placed only by its envelope: a `ua_details_capture` row whose envelope
+        the listing holds is the person's when one of the person's addresses is a recipient of it (`historical`), and
+        another's when none is. Any other row, or an envelope the listing does not hold, cannot be placed, so it holds
+        everybody (`unplaceable`: a missing record never proves absence)."""
         unplaced = ImportedRecord.objects.filter(
             application__isnull=True, v1_table__in=HISTORY_TABLES
         )
+        reasons = set()
         if unplaced.exclude(v1_table=PLACEABLE).exists():
-            return True  # a record of another table has no envelope this producer can place
+            # a record of another table has no envelope this producer can place
+            reasons.add("unplaceable")
         envelopes = list(
             unplaced.filter(v1_table=PLACEABLE).values_list("v1_id", flat=True)[
                 : MAX_UNATTACHED + 1
@@ -879,12 +890,12 @@ class AgreementsDeriver:
                 else None
             )
             if not listed:
-                return True
-            if any(
+                reasons.add("unplaceable")
+            elif any(
                 r["address"] in digests for entry in listed for r in entry["recipients"]
             ):
-                return True
-        return False
+                reasons.add("historical")
+        return reasons
 
     @staticmethod
     def _instances(app_id):

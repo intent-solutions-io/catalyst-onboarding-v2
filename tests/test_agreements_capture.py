@@ -73,7 +73,7 @@ ALL_COLUMNS = {**GRANTED_COLUMNS, **CUSTODY_COLUMNS}
 UNITS = ROOT / "deploy" / "production"
 # A frozen value: the producer's own query identity. It changes only when what the projection reads, or a rule that
 # changes what a capture says, changes, and then this line is the review that says so.
-QUERY_SHA256_FROZEN = "294b61658ce86255a87b417299dbe6f156f8de82b5e5a836a84e41e38d67be4e"
+QUERY_SHA256_FROZEN = "e9720f19d7cf44d057551591eb00111f06fbac8d85c429433220a4bb6ade67c1"
 TENANT = receipts.digest("synthetic agreement account")
 FENCE = receipts.digest("synthetic writer fence")
 OTHER = receipts.digest("another account")
@@ -475,10 +475,19 @@ def derive_ask(cap, asked, entries=None):
 
 
 def held_ask(cap, asked, entries=None):
-    """The capture is made and pinned (truthfully) and `qualify` refuses it: the publisher holds."""
+    """The capture is made and pinned (truthfully) and `qualify` refuses it: the publisher holds. dy7.9.23: for an expected
+    reason, unless what stops it is no person's own state: a reason in `sources.FAULT_EXCEPTIONS`, or an approved version
+    or an account this producer is not configured for."""
     pin, document = derive_ask(cap, asked, entries)
-    with pytest.raises(ValueError):
+    with pytest.raises(sources.Held) as refused:
         qualify(cap, asked, document, pin)
+    named = {row["reason"] for row in document["streams"]["exceptions"]}
+    elsewhere = asked.get("provider", {}).get("tenant", TENANT) != TENANT
+    fault = bool(named & set(sources.FAULT_EXCEPTIONS)) or (
+        refused.value.code == "held_bad_config"
+        and (elsewhere or "wrong_template" in named)
+    )
+    assert refused.value.code in (sources.FAULTS if fault else sources.EXPECTED)
     return document["streams"]
 
 
@@ -1665,8 +1674,8 @@ def test_dy796_an_imported_first_generation_record_in_any_agreement_history_tabl
     [
         ("another_persons_listed_envelope", []),
         ("this_persons_listed_envelope", ["foreign_envelope", "historical"]),
-        ("an_envelope_the_listing_does_not_hold", ["historical"]),
-        ("an_unattached_row_of_another_table", ["historical"]),
+        ("an_envelope_the_listing_does_not_hold", ["unplaceable"]),
+        ("an_unattached_row_of_another_table", ["unplaceable"]),
     ],
 )
 def test_dy796_an_imported_record_of_no_case_is_placed_by_its_envelope_in_the_listing_or_holds(
@@ -1696,6 +1705,26 @@ def test_dy796_an_imported_record_of_no_case_is_placed_by_its_envelope_in_the_li
         assert not any(clear_ask(cap, asked, entries).values())
 
 
+def test_dy7923_a_record_nobody_can_place_is_a_fault_also_next_to_one_that_is_this_persons(
+    committed,
+):
+    """The person's own first-generation record is an expected hold and stays one for good. A record the listing cannot
+    place holds everybody, so the publisher says that instead, for this person too."""
+    cap = committed
+    mine = {**other_entry(cap.address), "envelope": receipts.digest("envelope-mine")}
+    imported(cap, "ua_details_capture", v1_id="envelope-mine", attached=False)
+    asked = ask(cap, sources.NDA, template=cap.required["nda"])
+    held_for(cap, asked, [mine], ["foreign_envelope", "historical"])
+    results = publish(cap)
+    assert results["agreements"]["reasons"] == {"held_by_exceptions": 1}
+    assert results["agreements"]["faults"] == 0
+    imported(cap, "ua_details_capture", v1_id="envelope-lost", attached=False)
+    held_for(cap, asked, [mine], ["foreign_envelope", "historical", "unplaceable"])
+    results = publish(cap)
+    assert results["agreements"]["reasons"] == {"held_unplaceable_history": 1}
+    assert results["agreements"]["faults"] == 1
+
+
 def test_dy796_the_pass_output_counts_the_unplaceable_unattached_records_and_no_identifier(
     committed,
 ):
@@ -1719,7 +1748,7 @@ def test_dy796_the_pass_output_counts_the_unplaceable_unattached_records_and_no_
     result = cap.run()
     assert result["counts"] == {"unplaceable_unattached_records": 2}
     assert result["captured"] == 1  # the capture is made and held, not refused
-    assert reasons(cap.captured()[1]["streams"]) == ["historical"]
+    assert reasons(cap.captured()[1]["streams"]) == ["unplaceable"]
     dump = json.dumps(result)
     assert not any(
         v in dump for v in ("env-", "history-1", cap.address, cap.request["case"])
@@ -1910,7 +1939,11 @@ def test_dy796_every_reason_a_hold_names_is_the_closed_list_the_design_names():
         "ended_stage",
         "wrong_template",
         "custody_unproven",
+        "custody_mismatch",
+        "unplaceable",
     }
+    # dy7.9.23: the two that say nothing about the person are the publisher's faults, by the same names.
+    assert set(sources.FAULT_EXCEPTIONS) == {"custody_mismatch", "unplaceable"}
     assert set(agr.STATUSES) | {"UNKNOWN"} >= {"DRAFT", "PENDING", "COMPLETED"}
 
 

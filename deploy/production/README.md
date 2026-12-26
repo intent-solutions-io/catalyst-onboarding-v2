@@ -17,6 +17,10 @@ configuration. Validate that rendered configuration before recreating services.
 The overlay requires the separate custody directories and per-process secret files
 named in the YAML. An absent profile retains the base configuration; a wrong digest,
 unknown setting or invalid provider target refuses startup.
+Once the onboarding sources are set up ([request 141](../../000-docs/141-OD-CHNG-commissioning-the-seven-onboarding-history-sources.md),
+step 4), two of their units name the same file and digest. Change them in the release that changes the profile.
+The sources give the evidence for a mailbox release only in the release mode `automatic`, so once the
+V2-records mode has ended (March 31, 2027), nobody can get a mailbox in the mode `owner`.
 
 ## Public evidence sources
 
@@ -607,7 +611,7 @@ and use group-read access only for approved readers. Use dedicated service crede
 | Role file | Required settings and access |
 |---|---|
 | `discover.json` | `batch_directory` and integer `limit` from 1 to 128. Namespace-root writer of the batch file only. Runs as the SELECT-only `catalyst_source` role with `CATALYST_PROCESS_ROLE=source` (dy7.10.2), the same login as django_history; install `catalyst-onboarding-source@discover.service.d/source-role.conf`. It reads exactly the columns the source role is granted and writes no database row. |
-| `django_history.json` | `batch_directory`, its own `source_directory`, `revocation` set to `bounded`. Runs as the SELECT-only `catalyst_source` role with `CATALYST_PROCESS_ROLE=source` (dy7.9.2); install `catalyst-onboarding-source@django_history.service.d/source-role.conf`. No provider, mail, webhook, assessment or Twenty credential. |
+| `django_history.json` | `batch_directory`, its own `source_directory`, `revocation` set to `bounded`. Runs as the SELECT-only `catalyst_source` role with `CATALYST_PROCESS_ROLE=source` (dy7.9.2); install `catalyst-onboarding-source@django_history.service.d/source-role.conf`. Of the history tree it sees the batch and its own directory only. No provider, mail, webhook, assessment or Twenty credential. |
 | Each remaining source | Same three settings plus integer `capture_uid`, `pins`, `captures`, `dataset` and `query_sha256`. Independent custodian produces the protected projection and pin from the authoritative source. The publisher reads both and can write only its own source directory. |
 | `flask_history.json` | Also pin `retirement_receipt` and integer UTC `retired_at` for the reconciled archived writer. |
 | `agreements.json` | Also supply `required_versions` with approved `nda` and `user_agreement` template-tuple digests. |
@@ -707,9 +711,9 @@ producer refuses and the correspondence publisher holds every obligation. Its co
 (`correspondence-projection-1`), `signing_base_url` and optionally `sent_max_age_seconds` (an integer that can only
 shorten the default). `signing_base_url` is the origin the agreement service signs at (https, a host and nothing else),
 the same value as `CATALYST_AGREEMENT_SIGNING_BASE_URL`; the producer digests it itself and never reads the application's
-settings. The first NDA signing link is derived from the agreement and notice records (a link of any other agreement kind
-is refused); without `signing_base_url` that link is refused (`signing_origin_unconfigured`) and so held, and every other
-obligation is unaffected.
+settings. The first NDA signing link is derived from the agreement and notice records. A link of any other agreement kind
+is not attested here yet: the capture says `link_not_covered` and the case is held on purpose. Without `signing_base_url` the
+NDA's link is refused (`signing_origin_unconfigured`), which is a fault, and every other obligation is unaffected.
 
 The correspondence source's supplier is in the repository too (dy7.9.13): `workflow.onboarding_sent_supplier`, run as
 `catalyst-onboarding-supply@correspondence.service` (the template `catalyst-onboarding-supply@.service`, the drop-in
@@ -770,9 +774,10 @@ Agreement, "no signing-only override") gets a custody row only when (1) the appl
 instance, its case and its envelope, (2) the set of those documents' items is exactly the set of items the provider lists on the
 completed envelope (the envelope listing's `items` digests: no missing, extra or unknown item), (3) every document has a custody
 record and (4) the sealed file that record names is in `custody_listing.json` with the record's ciphertext digest and size. The
-application's own `custody_status` and `signing_status` never decide it. Anything less is the `exceptions` row
-`custody_unproven` and the case stays held, including an imported or adopted instrument with no stored document and an
-application that says `stored_verified` with nothing behind it. What this proves and what it does not: the sealed object is
+application's own `custody_status` and `signing_status` never decide it. Anything less is an `exceptions` row and the case
+stays held: `custody_unproven` with no stored document (an imported or adopted instrument, or an application that says
+`stored_verified` with nothing behind it), `custody_mismatch` when what is stored does not prove it, which is a fault.
+What this proves and what it does not: the sealed object is
 unchanged since it was sealed and is bound to an insert-only row of its case, instance, envelope and item; it does not prove the
 plaintext equals the provider's PDF (that digest was checked once, when the document was stored), and an application able to
 write both the database and the volume could fabricate a matching pair. A pin rests on the custody listing as well as the
@@ -782,10 +787,11 @@ hold the cycle (disable its timer) until a fresh custody listing has been writte
 `exceptions` stream is the universal hold (duplicate or foreign envelopes, a status that disagrees with the provider, an
 unknown outcome, a declined, expired, cancelled or replaced agreement, a recipient mismatch, historical records it cannot see
 (a member-on-file record, or an imported first-generation record of the person in any of `agreement`,
-`legacy_agreement_import`, `ua_details_capture` or `signing_history`, and a record of no case that the listing cannot place
-by its envelope), an ended stage, a wrong template and `custody_unproven`). The pass's JSON line carries
-`"counts": {"unplaceable_unattached_records": N}` while any imported record of no case cannot be placed (a code and an integer,
-no identifier): while N is above zero every subject is held, a hold-all that an operator reads as a counted reason.
+`legacy_agreement_import`, `ua_details_capture` or `signing_history`), an ended stage, a wrong template, `custody_unproven`,
+`custody_mismatch`, and `unplaceable`: a record of no case that the listing cannot place by its envelope). The pass's JSON line
+carries `"counts": {"unplaceable_unattached_records": N}` while any imported record of no case cannot be placed (a code and an
+integer, no identifier): while N is above zero every subject is held, and the publisher reports that as the fault
+`held_unplaceable_history`.
 It reads one supplier document in `/srv/catalyst/onboarding-capture/agreements/inputs`: `envelope_listing.json`, the agreement
 service's complete envelope listing as digests (version 2 carries each envelope's `items` as digests; at most 8 MiB, newer than 180
 seconds, with the address canary and the account's `tenant`), and one in `/srv/catalyst/onboarding-capture/agreements/custody_inputs`:
@@ -846,7 +852,7 @@ that reads and cannot write is not known for the installed version): the code, n
 Commissioning gate, before the supplier or the producer is enabled: canary the token's scope (record what a write attempt is
 refused with, on a synthetic envelope only, or record that the service cannot restrict it), and confirm a known first-generation
 envelope and a known v2 envelope both appear in the listing the supplier wrote (tenant coverage: an account that does not
-cover the legacy envelopes makes every person with a record of no case hold, which is correct and not a fault of the supplier).
+cover the legacy envelopes holds everybody, as `held_unplaceable_history`; the account has to be put right, not the supplier).
 Canary with a real write, never with the grouped read's POST. Also verify the real `GET /envelope` list shape and the real `POST /envelope/get-many` answer against the installed agreement-service version before enabling: the supplier
 refuses a page it does not recognise, so a shape the code was not written for shows as a refused listing, never as an empty one.
 Scale: the supplier's whole read must finish within 6 seconds (`deadline_exceeded`) and the document within 8 MiB; an account
@@ -891,9 +897,20 @@ pin additionally supplies `retirement_receipt`, `through_retirement` and `unatta
 These adapters qualify independently acquired captures. Production enrollment still needs
 each custodian's authoritative extraction, coverage, access and scheduled refresh. Monitor
 output capacity, available inodes and retained evidence under the approved retention schedule. Keep
-unavailable sources held. Inspect role, generation, requested count, held count and the
+unavailable sources held. Inspect role, generation, requested count, held count, `faults`, `reasons` and the
 service exit status through the existing monitoring route; verify the cycle timer and data
-freshness independently. A failed source still permits a subsequent assembly attempt to
+freshness independently. The cycle's unit names every unit it starts in `After=`. That is what makes systemd
+remember when each one last ended, which the health report asks; it starts nothing. The report waits for the end of a
+run under way, and reads once more when one began during the reading, because systemd shows neither the end nor the result
+of a unit's last run while it runs.
+
+A publisher's run ends with an error for a fault only: evidence that is missing, broken or out of date, a configuration
+that does not fit, or a record that is nobody's own state. The health report then names the source. Members, people from the
+first system and everybody with an earlier letter or agreement are held on purpose, many of them for good. They are counted
+in `held` and, by reason, in `reasons`, and the run ends well, so that the alarm stays free for faults (dy7.9.23). Neither a
+fault nor a hold publishes anything. Document 141, step 9, lists every reason with what it means and what somebody does.
+
+A failed source still permits a subsequent assembly attempt to
 withdraw the old decision. Every assembly run first deletes expired receipts and orphaned
 `.observation-*` temporary files from the publication directory under its lock, even when the
 batch cannot be loaded after a crash. A row whose receipt expired waits through the ledger's

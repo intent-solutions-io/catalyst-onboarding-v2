@@ -25,6 +25,10 @@ What the kit guarantees, whatever the deriver:
   the pass starts withdraw anything (an unreadable configuration, a role or start-up guard refusal before the
   configuration is read): those pins end by their own life, at most 180 seconds. Nothing is ever resolved here: a
   deriver that finds a conflict captures it truthfully and the publisher (`qualify`) holds it.
+- A refusal is a fault, never a person's state (dy7.9.23): the deriver could not read, could not trust or could not
+  match what it needs. What stops one person's step for good (a member already, a message to another of their
+  addresses, a step this source does not attest) is a record in the capture, so the publisher can say why and its run
+  ends well. A missing pin therefore always means that something is broken, and the health report names the source.
 - The pass is bounded in-process (`PASS_DEADLINE`, a monotonic clock): once it has run that long every remaining request
   is refused (`pass_deadline`) and its pin withdrawn, so the unit's own kill is never the limit.
 - The supplier of the inputs is another identity from the producer (`inputs_uid`): it can mislead a deriver but cannot

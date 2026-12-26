@@ -1235,7 +1235,7 @@ def test_continuation_receipt_clears_only_the_cases_own_history(
         dispatch()
     with pytest.raises(ValueError, match="case_held"):
         continuation._case(app)
-    with pytest.raises(ValueError, match="native history refused"):
+    with pytest.raises(ValueError, match="held_by_case"):
         cycle.native(r)
     chosen, _ = _publish(estate, discovery, select=ours)
     assert chosen == []
@@ -1406,6 +1406,120 @@ def _nda_case(otp, monkeypatch, settings):
     approve(otp)
     activate_nda()
     return app, PendingAction.objects.get(kind="issue_nda", subject_id=app.public_ref)
+
+
+def test_dy7923_settings_that_differ_or_are_missing_are_a_fault_and_never_the_cases_state(
+    otp, monkeypatch, settings
+):
+    """Discovery and the history source are enrolled separately. A setting of the provider steps that is another one here,
+    or missing in both, holds everybody at that step, so it is `held_bad_config`. What the case's own records say is
+    `held_by_case`, as before."""
+    from tests.test_agreements import admitted, activate as activate_nda
+    from workflow import ledger, onboarding_nda
+    from workflow import onboarding_sources as sources
+    from workflow.management.commands import catalyst_onboarding_cycle as cycle
+
+    def change(name, value):
+        setattr(settings, f"CATALYST_AGREEMENT_{name}", value)
+
+    tenant = "1" * 64
+    ours = {
+        "DISTRIBUTION": "service",
+        "TENANT_SHA256": tenant,
+        "WRITER_SHA256": onboarding_nda.writer_tag(tenant),
+        "COMPANY_EMAIL": COMPANY,
+        "COMPANY_NAME": "Synthetic Company",
+        "SIGNING_BASE_URL": "https://signing.example.test",
+    }
+    for name, value in ours.items():
+        change(name, value)
+    app = admitted(otp, monkeypatch)
+    company_templates(otp)
+    activate_nda()
+
+    def ran(kind):
+        action = PendingAction.objects.get(kind=kind, subject_id=app.public_ref)
+        assert ledger.run_one({kind: ledger.handlers()[kind]})
+        return action
+
+    def reason(request):
+        with pytest.raises(sources.Held) as held:
+            cycle.native(request)
+        return held.value.code
+
+    ran("issue_nda")
+    for effect in ("create_agreement", "distribute_agreement"):
+        action = PendingAction.objects.get(kind=effect, subject_id=app.public_ref)
+        request = cycle._request(action)
+        assert cycle.native(request)["provider"] == request["provider"]
+        for name, others in {
+            "DISTRIBUTION": ("other",),
+            "TENANT_SHA256": ("2" * 64, ""),
+            "WRITER_SHA256": ("2" * 64, ""),
+            "COMPANY_EMAIL": ("another.company@example.test", ""),
+            "COMPANY_NAME": ("Another Company",),
+        }.items():
+            for other in others:
+                change(name, other)
+                assert reason(request) == "held_bad_config", (effect, name, other)
+                change(name, ours[name])
+        for name in ("TENANT_SHA256", "WRITER_SHA256", "COMPANY_EMAIL"):
+            change(name, "")  # missing for discovery and for the history source alike
+            assert reason(cycle._request(action)) == "held_bad_config", name
+            change(name, ours[name])
+        assert cycle.native(request)["provider"] == request["provider"]
+        ran(effect)
+        assert reason(request) == "held_by_case"  # the step is done
+    link = PendingAction.objects.get(
+        kind="send_signing_link", subject_id=app.public_ref
+    )
+    request = cycle._request(link)
+    change("SIGNING_BASE_URL", "https://elsewhere.example.test")
+    assert reason(request) == "held_bad_config"
+
+
+def test_dy7923_a_history_source_without_the_release_mode_is_a_fault_and_never_the_cases_state(
+    otp, monkeypatch, settings
+):
+    """The application queues a mailbox release by itself only in the automatic mode. A history source that was enrolled
+    without that mode would hold every release, as if none of the cases were at this step."""
+    from tests.test_countersign_release import schedule
+    from tests.test_provisioning import complete, release
+    from workflow import ledger
+    from workflow import onboarding_guard as guard
+    from workflow import onboarding_sources as sources
+    from workflow.management.commands import catalyst_onboarding_cycle as cycle
+
+    app = complete(otp, monkeypatch)
+    settings.CATALYST_RELEASE_MODE = "automatic"
+    assert schedule()["auto_release_queued"] == 1
+    action = PendingAction.objects.get(kind="auto_release", subject_id=app.public_ref)
+    request = cycle._request(action)
+    assert request["effect"] == sources.RELEASE
+    assert cycle.native(request)["finding"]
+
+    def reason():
+        with pytest.raises(sources.Held) as held:
+            cycle.native(request)
+        return held.value.code
+
+    settings.CATALYST_RELEASE_MODE = "owner"  # what the code says when nobody sets it
+    assert reason() == "held_bad_config"
+    run_worker()  # Switched back on purpose: the application closes the queued release by itself, so the fault ends.
+    action.refresh_from_db()
+    assert (action.status, action.last_error) == ("done", "release_mode_owner")
+    settings.CATALYST_RELEASE_MODE = "automatic"
+    assert reason() == "held_by_case"  # the step is done
+    # One that was held after waiting too long stays and keeps the fault. A release by hand meets the same history
+    # check (a synthetic address would skip it), and in this mode nobody publishes the receipt that it asks for.
+    settings.CATALYST_RELEASE_MODE = "owner"
+    PendingAction.objects.filter(pk=action.pk).update(
+        status="held", last_error=ledger.SOURCE_WAIT_EXCEEDED
+    )
+    run_worker()
+    assert reason() == "held_bad_config"
+    monkeypatch.setattr(guard, "_isolated_recipient", lambda aliases: False)
+    assert release() == {"dry_run": False, "released": 0, guard.HISTORY: 1}
 
 
 def test_bbl12_bobs_wait_item_never_blocks_the_first_nda_receipt_or_its_release(
@@ -1760,7 +1874,8 @@ class _Journey:
         return manifest
 
     def refused(self, request=None):
-        with pytest.raises(ValueError):
+        # dy7.9.23: whatever the case's own records say against its step is an expected hold, never a fault.
+        with pytest.raises(ValueError, match="^held_by_case$"):
             self.cycle.native(request or self.request)
 
     def refused_while(self, do, undo):
