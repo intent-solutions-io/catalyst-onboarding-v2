@@ -27,7 +27,7 @@ environment the host must be listed and the login must hash to the pin. The mail
 client applies hold here unchanged: implicit TLS with a verifying context (`ca_file` replaces the trust store for a synthetic server only, never disables verification), the
 host judged by `config.guards.mail_host_allowed` for the declared kind (`supply_correspondence`, which may read the Sent
 folder and send nothing) and the connected peer checked before the login. The password is read from `password_file`
-(a systemd credential, a regular file of the supplier's own with no group or other access).
+(a systemd credential; which file is accepted is `workflow.onboarding_sources.read_credential`'s rule).
 
 What it does. EXAMINE the Sent folder (read-only selection, keeping the EXISTS count), UID SEARCH all, UID FETCH of the
 internal date and of the Message-ID and To header fields with BODY.PEEK in batches of 500, then UID SEARCH all again. It does
@@ -112,6 +112,7 @@ from .onboarding_digests import (
     address_digest,
     message_digest,
 )
+from .onboarding_sources import read_credential
 
 logger = logging.getLogger(__name__)
 
@@ -121,7 +122,6 @@ SENT_FILE = (
 )
 IO_TIMEOUT = 5  # seconds for one network wait; the unit's own timeout is 12 and the whole read is bounded below
 PASS_DEADLINE = 6  # seconds, monotonic, for the whole read: with one more network wait (IO_TIMEOUT) inside the unit's 12
-CREDENTIAL_LIMIT = 4096
 # The login rate (dy7.9.13, acting CTO decision): after a refused login the supplier does not try again until a cool-down
 # has passed, starting at AUTH_BASE seconds and doubling for each further refused login up to AUTH_CAP, so a wrong or
 # rotated credential is not tried every cycle against the provider (whose own limits are not known). A failure to reach
@@ -252,28 +252,6 @@ def settings_values(conf, password):
 def apply_settings(values):
     """Configure Django for this process from `settings_values`: no settings module, no apps, no database."""
     settings.configure(**values)
-
-
-def read_credential(path):
-    """The mailbox password: one line of a regular file of the supplier's own that no other user can read."""
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    try:
-        meta = os.fstat(fd)
-        sources.require(
-            stat.S_ISREG(meta.st_mode)
-            and meta.st_uid == os.geteuid()
-            and not meta.st_mode & 0o077
-            and meta.st_nlink == 1
-            and 0 < meta.st_size <= CREDENTIAL_LIMIT
-        )
-        raw = os.read(fd, CREDENTIAL_LIMIT + 1)
-    finally:
-        os.close(fd)
-    text = raw.decode("utf-8")
-    if text.endswith("\n"):
-        text = text[:-1]
-    sources.require(bool(text) and not any(c in text for c in "\r\n\x00"))
-    return text
 
 
 # --- the listing ---------------------------------------------------------------------------------------------------

@@ -37,8 +37,17 @@ ENFORCED_KINDS = frozenset({"web", "worker", "source"}) | CAPTURE_KINDS
 # (workflow.onboarding_custody_supplier). It measures the sealed agreement files read-only (the unit grants it read access to the
 # custody directory and nothing else), holds no database login and no key, opens no database connection and has no network,
 # so there is no role to enforce.
+# `supply_identity` (dy7.9.21): the supplier of the identity source's mail-host listing
+# (workflow.onboarding_mailhost_supplier). It holds a mail-host API key and no database login, opens no database connection
+# and only reads the mail host, by two literal GETs (the mailbox list and the forwarder list of one domain), so there is no
+# role to enforce. It is not one of the mail kinds: it never signs in to a mailbox.
 SUPPLY_KINDS = frozenset(
-    {"supply_correspondence", "supply_agreements", "supply_custody"}
+    {
+        "supply_correspondence",
+        "supply_agreements",
+        "supply_custody",
+        "supply_identity",
+    }
 )
 KINDS = ENFORCED_KINDS | SUPPLY_KINDS | {"management", "reconcile"}
 

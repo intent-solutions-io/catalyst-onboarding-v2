@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Before the system writes to somebody for the first time, two lists from outside the application can show whether the address already belongs to somebody: one from the mail host, asked anew every minute, and one from the first system. The programs that collect such evidence now accept their key the way the server hands it over. It is not released yet, and nothing of it is set up on the server. ([182](000-docs/000-aars/182-AA-AACR-two-lists-that-show-who-is-already-known.md))
+
 - One report closes the engineering session of December 23 to 25: where every applicant and every phase of the plan stands, what is merged and not live, ten open decisions, what the session cost and why, and exactly which piece comes next. The owner's practices for sessions, reviews, tests, scope and reporting are in the workflow contract. ([181](000-docs/000-aars/181-AA-AACR-session-closeout-efficiency-and-milestone-2-handoff.md))
 
 - If the connection to the model provider is refused or breaks off while an application is assessed or a reply is read, the system tries again for up to a day before it asks a person. Until now it gave up after two tries. It is not released yet. ([180](000-docs/000-aars/180-AA-AACR-a-broken-model-connection-is-retried.md))

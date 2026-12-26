@@ -1,8 +1,11 @@
 """Isolated publisher/discovery checks using exclusively synthetic subjects."""
 
 import hashlib
+import importlib
 import json
 import os
+import stat
+import struct
 import time
 
 import pytest
@@ -1010,3 +1013,104 @@ def test_dy7112_discovery_logs_and_counts_each_refusal_by_code_without_personal_
     # With nothing refused the result says so.
     PendingAction.objects.filter(kind=sources.RECEIPT).update(status="cancelled")
     assert cycle.discover(cfg)["refused"] == {}
+
+
+# --- a supplier's key ------------------------------------------------------------------------------------------------
+
+
+# Read from a key that systemd 255.4 handed to a service running as user 65534, on December 25, 2026.
+HANDED_TO_65534 = "0200000001000400ffffffff02000400feff000004000000ffffffff10000400ffffffff20000000ffffffff"
+
+
+def test_dy7_21_8_the_expected_access_list_is_the_one_the_service_manager_writes():
+    assert sources.handed_over(65534).hex() == HANDED_TO_65534
+
+
+@pytest.fixture
+def handed(tmp_path, monkeypatch):
+    """A key as systemd hands it over. The mode and the access list are real; that root owns it is told to the reader."""
+    path = tmp_path / "key"
+
+    def make(acl=None, mode=0o440, owner=(0, 0), text=b"synthetic-key\n"):
+        path.unlink(missing_ok=True)
+        path.write_bytes(text)
+        path.chmod(mode)
+        os.setxattr(
+            path,
+            sources.ACCESS_LIST,
+            sources.handed_over(os.geteuid()) if acl is None else acl,
+        )
+        real = os.stat(path)
+        shown = list(real)
+        shown[4:6] = owner
+        monkeypatch.setattr(sources.os, "fstat", lambda fd: os.stat_result(shown))
+        return str(path)
+
+    return make
+
+
+def entries(*rows):
+    return struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *row) for row in rows)
+
+
+def test_dy7_21_8_a_key_is_read_as_the_service_manager_hands_it_over(handed):
+    path = handed()
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o440
+    assert sources.read_credential(path) == "synthetic-key"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "another user",
+        "a second user",
+        "a group",
+        "the owning group",
+        "everybody",
+        "may write",
+        "no list",
+        "another owner",
+        "another owning group",
+    ],
+)
+def test_dy7_21_8_a_key_that_somebody_else_could_read_is_refused(handed, case):
+    me, nobody = os.geteuid(), 0xFFFFFFFF
+    owner, group, mask, other = (
+        (1, 4, nobody),
+        (4, 0, nobody),
+        (16, 4, nobody),
+        (32, 0, nobody),
+    )
+    mine = (2, 4, me)
+    lists = {
+        "another user": entries(owner, (2, 4, me + 1), group, mask, other),
+        "a second user": entries(owner, mine, (2, 4, me + 1), group, mask, other),
+        "a group": entries(owner, mine, group, (8, 4, me + 1), mask, other),
+        "the owning group": entries(owner, mine, (4, 4, nobody), mask, other),
+        "everybody": entries(owner, mine, group, mask, (32, 4, nobody)),
+        "may write": entries(owner, (2, 6, me), group, (16, 6, nobody), other),
+    }
+    owners = {"another owner": (me + 1, 0), "another owning group": (0, me + 1)}
+    path = handed(lists.get(case), owner=owners.get(case, (0, 0)))
+    if case == "no list":
+        os.removexattr(path, sources.ACCESS_LIST)
+        os.chmod(path, 0o440)
+    with pytest.raises(ValueError):
+        sources.read_credential(path)
+
+
+@pytest.mark.parametrize("supplier", ["agreements", "sent", "mailhost"])
+def test_dy7_21_8_every_supplier_with_a_key_reads_it_that_way(handed, supplier):
+    module = importlib.import_module(f"workflow.onboarding_{supplier}_supplier")
+    assert module.read_credential(handed()) == "synthetic-key"
+
+
+def test_dy7_21_8_a_key_of_the_users_own_must_be_closed_to_everybody_else(tmp_path):
+    path = tmp_path / "key"
+    path.write_bytes(b"synthetic-key\n")
+    path.chmod(0o600)
+    assert sources.read_credential(str(path)) == "synthetic-key"
+    path.chmod(0o400)
+    os.setxattr(path, sources.ACCESS_LIST, sources.handed_over(os.geteuid() + 1))
+    with pytest.raises(ValueError):  # its list lets somebody else read it
+        sources.read_credential(str(path))

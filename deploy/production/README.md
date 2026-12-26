@@ -638,21 +638,50 @@ and before the publishers) runs `manage.py catalyst_onboarding_capture identity`
 `catalyst-cust-identity` and as the SELECT-only `catalyst_capture_identity` login, a different principal from
 `catalyst_source` (provisioned from `capture_identity_password`; workflow migration 0012 grants it exactly the columns its
 projection reads and fails if the role is missing). It writes only
-`/srv/catalyst/onboarding-capture/identity/{pins,captures}`. It requires two custodian documents in
-`/srv/catalyst/onboarding-capture/identity/inputs` (`firstgen_addresses.json`, the archive's complete address listing, and
-`provider_proof.json`, the provider's complete mailbox and forwarder listing; the contract, the `canary` each document
-must carry (the digest of one fixed synthetic address, which proves the supplier's tool normalizes addresses as the
-producer does; it does not prove each record) and the freshness rules are the module docstring of `workflow/onboarding_identity_capture.py`). The supplier of
-those documents is a third identity, `catalyst-supply-identity` (`inputs_uid`), different from the producer and from
-the publisher: it owns the `inputs` directory (0750, group `catalyst-capture-identity`, so the producer reads and cannot
-write it) and each file in it (0640, one link). The producer never owns its inputs and the supplier can never write a pin
-or a capture. Without both documents, fresh, the producer refuses, withdraws every pin it can and exits non-zero (a failure before the configuration is read cannot withdraw anything: those pins end by their own life, at most 180 seconds). Its
-configuration is `/etc/catalyst/onboarding-source/identity-capture.json` (`root:catalyst-capture-identity`, 0640; the publisher of that source, a member of that group, can read it: it holds no secret):
-`capture_uid`, `inputs_uid`, `publisher_uid` (three different uids; `publisher_uid` is checked for distinctness only), `pins`, `captures`, `inputs`, `batch_directory`,
-`dataset` (`identity-projection-1`) and `retirement_receipt`, and optionally `firstgen_max_age_seconds` and
-`provider_max_age_seconds` (integers that can only shorten the defaults). The unit's own timeout is 20 seconds, so the
-cycle's 135 seconds hold with the seven publishers, and the producer bounds its own pass at 14 seconds. The producer
-prints the `query_sha256` it pins; the identity publisher's own `identity.json` must carry that same value.
+`/srv/catalyst/onboarding-capture/identity/{pins,captures}`. It reads two documents, and neither is its own (dy7.9.21). `provider_proof.json` in
+`/srv/catalyst/onboarding-capture/identity/inputs` is the mail host's complete list of company mailboxes and forwarders, written
+in every cycle by the identity supplier (below) and at most 180 seconds old. `firstgen_addresses.json` in
+`/etc/catalyst/onboarding-source` (`root:catalyst-capture-identity`, 0640) lists every address in the cases of the first system,
+made once from its archive with `workflow.onboarding_firstgen_list`. That system has ended, so the list has no age limit; instead the
+producer takes only the file whose SHA-256 its configuration names. Both hold digests and no address. The contract, the `canary`
+each document must carry (the digest of one fixed synthetic address, which proves that the tool normalizes addresses as the
+producer does; it does not prove each record) and the freshness rules are the module docstring of
+`workflow/onboarding_identity_capture.py`. The supplier is a third identity, `catalyst-supply-identity` (`inputs_uid`), different
+from the producer and from the publisher: it owns the `inputs` directory (0750, group `catalyst-capture-identity`, so the producer
+reads and cannot write it) and its file in it (0640, one link). The producer never owns its inputs and the supplier can never write a
+pin or a capture. Without both documents the producer refuses, withdraws every pin it can and exits non-zero (a failure before the
+configuration is read cannot withdraw anything: those pins end by their own life, at most 180 seconds). Its configuration is
+`/etc/catalyst/onboarding-source/identity-capture.json` (`root:catalyst-capture-identity`, 0640; the publisher of that source, a member
+of that group, can read it: it holds no secret): `capture_uid`, `inputs_uid`, `publisher_uid` (three different uids; `publisher_uid` is
+checked for distinctness only), `pins`, `captures`, `inputs`, `batch_directory`, `dataset` (`identity-projection-1`),
+`retirement_receipt`, `firstgen_file` and `firstgen_sha256`, and optionally `provider_max_age_seconds` (an integer that can only
+shorten the default). The unit's own timeout is 20 seconds, so the cycle's 135 seconds hold with the seven publishers, and the
+producer bounds its own pass at 14 seconds. The producer prints the `query_sha256` it pins; the identity publisher's own
+`identity.json` must carry that same value.
+
+The identity supplier (dy7.9.21) is `workflow.onboarding_mailhost_supplier`, run as
+`catalyst-onboarding-supply@identity.service` (the template `catalyst-onboarding-supply@.service`, the drop-in
+`catalyst-onboarding-supply@identity.service.d/supply-role.conf` and the launcher `onboarding-supply-role identity`) as its own user
+`catalyst-supply-identity`. It asks the mail host for one domain's mailboxes and forwarders, two reads and nothing else, and writes
+`provider_proof.json` atomically (0640, one link) in the producer's `inputs`, the one place it can write. It opens no database and
+imports no model. Its one secret is a second copy of the application's mail-host key,
+`/etc/catalyst/onboarding-source/secrets/supply_identity_password` (`root`, 0600), loaded by the unit as the credential
+`mail_host_key`. **That key can also create and delete mailboxes: no key that only reads exists there, so only the supplier's own code
+keeps it to these two reads.** The unit limits what it can see and write on the host, not what it sends. When the key is replaced, both
+copies are replaced in the same go. The unit's mount
+view is empty by default and holds only what it needs, without the publishers' configuration and so without the first system's
+list. The supplier refuses (`view_too_wide`) when one of the custody supplier's `HIDDEN_PATHS` exists for it. Its network isn't
+limited to the mail host's addresses yet (an open host item). Its configuration is `/etc/catalyst/onboarding-supply/identity.json`
+(`root:catalyst-supply-identity`, 0640, in the shared directory) with `environment`, `api_url`, `server`, `account`, `key_file`,
+`domain`, `inputs`, `known_mailboxes`, `min_mailboxes` and `min_forwarders`, and optionally `allowed_hosts`. The mail host gives no
+total, so a list that was cut short shows only by the two floors and the known names: a cut above the floors that keeps those names
+passes. A refused or partial read writes nothing, the old file ages out in 180 seconds and the producer then holds. After a refused
+key it waits 5 minutes, doubling to 1 hour, and a fixed minute after a network fault or a rate limit (`auth_backoff`,
+`network_backoff`, a state file in its own directory). `onboarding-source-cycle` starts it beside discovery and the other suppliers
+(the budget is unchanged) and names it when it fails; there is no timer of its own. `app-health-report.sh` reports
+`onboarding.supply_identity_failed` or `_stale` when source monitoring is on. The commissioning steps and the way back are docs 141
+step 8c.
+
 The correspondence source has its own capture producer too (dy7.9.7), built on the same kit.
 `catalyst-onboarding-capture@correspondence.service` (the same template plus
 `catalyst-onboarding-capture@correspondence.service.d/capture-role.conf`, started by `onboarding-source-cycle` together
@@ -695,7 +724,7 @@ write. It digests with `workflow.onboarding_digests`, the same functions the pro
 on any mailbox failure, a document over 8 MiB (never truncated), a read that does not finish in 6 seconds or a mail whose date
 it cannot read. It opens no database connection, imports no model and reads none of the application's `CATALYST_*` settings
 or secrets: its configuration is `/etc/catalyst/onboarding-supply/correspondence.json` (`root:catalyst-supply-correspondence`,
-0640, in the directory the three suppliers share, `root:catalyst-onboarding-supply` 0750, so it is not in the publishers'
+0640, in the directory the four suppliers share, `root:catalyst-onboarding-supply` 0750, so it is not in the publishers'
 configuration group; each supplier's drop-in names its own group and the shared one) with `environment`, `host`, `user`, `password_file`, `folder` (the Sent folder's name) and `inputs`, and optionally
 `imap_port`, `allowed_hosts`, `user_sha256`, `denied_user_sha256`, `takeover`, `ca_file` and `test_host`, which mean what the
 application's `CATALYST_ENV`, `CATALYST_MAIL_ALLOWED_HOSTS`, `CATALYST_MAIL_USER_SHA256`, `CATALYST_MAIL_DENIED_USER_SHA256`,

@@ -25,8 +25,8 @@ configuration file given as the one argument (a `root`-owned file, as the publis
 no redirect followed, the response size and the whole exchange bounded; in the production environment the host must be listed
 and the address must be a public one (`config.parity.endpoint_problems`). `tenant_sha256` is the digest of the agreement
 account the owner enrolled (the application's `CATALYST_AGREEMENT_TENANT_SHA256`), and `template_refs` are the approved
-templates' references in that account. `token_file` holds the token: one line of a regular file of the supplier's own with no
-group or other access (a systemd credential).
+templates' references in that account. `token_file` holds the token in one line (a systemd credential; which file is accepted
+is `workflow.onboarding_sources.read_credential`'s rule).
 
 Three exchanges, all reads. It reaches the agreement service through `EnvelopeReader`, a view of the client with three
 operations, each a literal pair of method and path: `GET /envelope` (a page of the list of documents), `GET
@@ -124,6 +124,7 @@ from .onboarding_digests import (
     provider_template_digest,
     recipient_digest,
 )
+from .onboarding_sources import read_credential
 
 logger = logging.getLogger(__name__)
 
@@ -131,7 +132,6 @@ KIND = "supply_agreements"  # the process kind declared to config.runtime
 LISTING_FILE = "envelope_listing.json"  # the producer's own name for it (a test holds the two equal)
 IO_TIMEOUT = 5  # seconds for one exchange; the unit's own timeout is 12 and the whole read is bounded below
 PASS_DEADLINE = 6  # seconds, monotonic, for the whole read: with one more exchange (IO_TIMEOUT) inside the unit's 12
-CREDENTIAL_LIMIT = 4096
 PAGE_SIZE = 100
 PAGE_SIZE_LIMIT = 100
 LISTING_VERSION = 2  # 2 (dy7.9.20): each entry also carries `items`; the producer refuses any other version
@@ -282,28 +282,6 @@ def settings_values(conf, token):
 def apply_settings(values):
     """Configure Django for this process from `settings_values`: no settings module, no apps, no database."""
     settings.configure(**values)
-
-
-def read_credential(path):
-    """The provider token: one line of a regular file of the supplier's own that no other user can read."""
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    try:
-        meta = os.fstat(fd)
-        sources.require(
-            stat.S_ISREG(meta.st_mode)
-            and meta.st_uid == os.geteuid()
-            and not meta.st_mode & 0o077
-            and meta.st_nlink == 1
-            and 0 < meta.st_size <= CREDENTIAL_LIMIT
-        )
-        raw = os.read(fd, CREDENTIAL_LIMIT + 1)
-    finally:
-        os.close(fd)
-    text = raw.decode("utf-8")
-    if text.endswith("\n"):
-        text = text[:-1]
-    sources.require(bool(text) and not any(c in text for c in "\r\n\x00"))
-    return text
 
 
 # --- the service, read-only ------------------------------------------------------------------------------------------

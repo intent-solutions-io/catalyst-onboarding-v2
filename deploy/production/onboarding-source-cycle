@@ -17,10 +17,15 @@ agreements_supplier=$!
 # seconds for any request that needs it, so a completed agreement stays held while the others carry on.
 systemctl start catalyst-onboarding-supply@custody.service &
 custody_supplier=$!
+# dy7.9.21: the identity source's mail-host supplier runs in the same slot (its own pass is bounded at 6 seconds), so the
+# identity producer reads a listing of this cycle; it refuses one older than 180 seconds and its publisher then holds.
+systemctl start catalyst-onboarding-supply@identity.service &
+identity_supplier=$!
 systemctl start catalyst-onboarding-source@discover.service
 wait "$supplier" || { echo "onboarding-source-cycle: the correspondence supplier failed" >&2; status=1; }
 wait "$agreements_supplier" || { echo "onboarding-source-cycle: the agreements supplier failed" >&2; status=1; }
 wait "$custody_supplier" || { echo "onboarding-source-cycle: the custody supplier failed" >&2; status=1; }
+wait "$identity_supplier" || { echo "onboarding-source-cycle: the identity supplier failed" >&2; status=1; }
 # dy7.9.3, dy7.9.7, dy7.9.6: the identity, correspondence and agreements sources' own producers write their capture and pin for this batch
 # before any publisher reads them. They run concurrently, so the cycle's budget counts the slower one once:
 # 12 s discovery + 20 s producers + 7 x 12 s publishers + 12 s assembler = 128 s of the 135 s.

@@ -10,6 +10,7 @@ captured truthfully and held; nothing here ever clears one.
 """
 
 import ast
+import hashlib
 import importlib
 import json
 import os
@@ -32,8 +33,19 @@ from config import guards, runtime
 from correspondence.models import AddressChange
 from tests.support import ROOT, manage_as_owner
 from tests.test_db_roles import connect  # noqa: F401  (fixture)
+from tests.test_firstgen_list import case, dump, intake, revision
+from tests.test_firstgen_list import run as run_list
 from tests.test_intake import post
+from tests.test_mailhost_supplier import (
+    KEY as HOST_KEY,
+    FakeHost,
+    box,
+    connector,
+    forward,
+    material,  # noqa: F401  (fixture)
+)
 from tests.test_onboarding_sources import _streams, publisher_estate  # noqa: F401
+from tests.test_sent_supplier import run_cycle
 from tests.test_source_role import (
     GRANTED as SOURCE_GRANTED,
     GRANTS as SOURCE_GRANTS,
@@ -45,6 +57,7 @@ from tests.test_source_role import (
 from workflow import onboarding_capture as kit
 from workflow import onboarding_guard as guard
 from workflow import onboarding_identity_capture as identity
+from workflow import onboarding_mailhost_supplier as mailhost
 from workflow import onboarding_receipts as receipts
 from workflow import onboarding_sources as sources
 from workflow.management.commands import catalyst_onboarding_capture as command
@@ -59,7 +72,7 @@ DANGLING = 2_000_000_000  # an id no row has: foreign keys are deferred, and the
 UNITS = ROOT / "deploy" / "production"
 # A frozen value: the producer's own query identity. It changes only when what the projection reads, or a rule that
 # changes what a capture says, changes, and then this line is the review that says so.
-QUERY_SHA256_FROZEN = "e0a48271e6d9c93a8f84cce7031684ab400cc155237d435a923ba9e1f46d2581"
+QUERY_SHA256_FROZEN = "9813c1d87c0d595877fb0c9adbc4c779857aef0c2b7e259fe632281799872b6e"
 # The canary every custodian document carries: the digest of one fixed synthetic address, normalized as the producer
 # compares addresses (fullwidth capital, case, a sharp s and an IDN domain). Frozen here and in the module docstring.
 CANARY_ADDRESS_FROZEN = "Ｃanary.Ünï+ß@Exämple.TEST"
@@ -70,6 +83,7 @@ CANARY_DIGEST_FROZEN = (
 
 
 DROP = object()  # a field a test leaves out of a document
+FIRSTGEN_FILE = "firstgen_addresses.json"
 
 
 def key_digest(address):
@@ -90,7 +104,13 @@ def build(estate, tmp_path, client):
     assert post(client).status_code == 302
     app = Application.objects.get()
     request = cycle._request(PendingAction.objects.get(kind=sources.VERIFY))
+    # dy7.9.21: the first-generation list is root's file in root's directory (the estate operator here), outside `inputs`,
+    # and the producer's configuration names its place and the SHA-256 of its bytes.
+    pinned = estate.private(tmp_path / "firstgen-list", estate.owner)
+    listing = pinned / FIRSTGEN_FILE
     config = {
+        "firstgen_file": str(listing),
+        "firstgen_sha256": "0" * 64,
         "capture_uid": uid,
         "inputs_uid": supplier,
         "publisher_uid": estate.uids["identity"],
@@ -113,6 +133,11 @@ def build(estate, tmp_path, client):
         inputs=inputs,
         cfg=cfg,
     )
+
+    def put_list(data):
+        """The list's bytes in its place, and the configuration's pin renewed to them."""
+        estate.put(pinned, FIRSTGEN_FILE, data, estate.owner)
+        config["firstgen_sha256"] = hashlib.sha256(data).hexdigest()
 
     def write_batch(*requests, issued=None, expires=None):
         now = int(time.time())
@@ -167,7 +192,7 @@ def build(estate, tmp_path, client):
                 "forwarders": len(proof["forwarders"]),
             },
         )
-        estate.put(inputs, identity.FIRSTGEN_FILE, estate.encode(first), supplier)
+        put_list(estate.encode(first))
         estate.put(inputs, identity.PROVIDER_FILE, estate.encode(proof), supplier)
 
     def run(**kwargs):
@@ -199,6 +224,7 @@ def build(estate, tmp_path, client):
 
     cap.write_batch, cap.write_inputs, cap.run = write_batch, write_inputs, run
     cap.run_with = run_with
+    cap.put_list, cap.listing = put_list, listing
     cap.pins, cap.captured = pins, captured_streams
     return cap
 
@@ -584,12 +610,6 @@ def drop(name):
     return lambda cap: (cap.inputs / name).unlink()
 
 
-def stale_firstgen(cap):
-    cap.write_inputs(
-        firstgen={"observed_at": int(time.time()) - identity.FIRSTGEN_MAX_AGE - 5}
-    )
-
-
 def stale_provider(cap):
     cap.write_inputs(
         provider={"observed_at": int(time.time()) - identity.PROVIDER_MAX_AGE - 5}
@@ -600,15 +620,22 @@ def put_raw(name, data):
     return lambda cap: cap.estate.put(cap.inputs, name, data, cap.supplier)
 
 
+def put_raw_list(data):
+    return lambda cap: cap.put_list(data)
+
+
 INPUT_FAULTS = {
-    "firstgen_missing": (drop(identity.FIRSTGEN_FILE), "input_missing"),
-    "firstgen_stale": (stale_firstgen, "input_stale"),
+    "firstgen_missing": (lambda cap: cap.listing.unlink(), "input_missing"),
+    "firstgen_empty": (
+        lambda cap: cap.write_inputs(firstgen={"records": []}),
+        "input_malformed",
+    ),
     "firstgen_not_json": (
-        put_raw(identity.FIRSTGEN_FILE, b"{not json"),
+        put_raw_list(b"{not json"),
         "input_malformed",
     ),
     "firstgen_duplicate_field": (
-        put_raw(identity.FIRSTGEN_FILE, b'{"version":1,"version":1}'),
+        put_raw_list(b'{"version":1,"version":1}'),
         "input_malformed",
     ),
     "firstgen_incomplete": (
@@ -745,8 +772,7 @@ def test_dy793_an_inputs_directory_the_producer_owns_is_refused(cap):
     cap.write_batch()
     cap.write_inputs()
     cap.estate.mark(cap.inputs, cap.uid)
-    for name in (identity.FIRSTGEN_FILE, identity.PROVIDER_FILE):
-        cap.estate.mark(cap.inputs / name, cap.uid)
+    cap.estate.mark(cap.inputs / identity.PROVIDER_FILE, cap.uid)
     assert cap.run()["reasons"] == {"input_untrusted": 1}
     assert cap.pins() == []
 
@@ -1575,12 +1601,6 @@ def test_dy793_directories_are_compared_as_they_resolve(cap, tmp_path):
 @pytest.mark.parametrize(
     "override",
     [
-        {"firstgen_max_age_seconds": 0},
-        {"firstgen_max_age_seconds": -5},
-        {"firstgen_max_age_seconds": True},
-        {"firstgen_max_age_seconds": 3600.0},
-        {"firstgen_max_age_seconds": "3600"},
-        {"firstgen_max_age_seconds": identity.FIRSTGEN_MAX_AGE + 1},
         {"provider_max_age_seconds": 0},
         {"provider_max_age_seconds": False},
         {"provider_max_age_seconds": 60.5},
@@ -1602,17 +1622,11 @@ def test_dy793_configuration_can_only_tighten_the_freshness_bounds(cap, override
 @pytest.mark.django_db
 def test_dy793_a_tightened_bound_is_honoured(cap):
     cap.write_batch()
-    cap.write_inputs()  # the provider proof is 10 s old, the archive listing 30 s old
-    assert (
-        cap.run_with(provider_max_age_seconds=60, firstgen_max_age_seconds=3600)[
-            "captured"
-        ]
-        == 1
-    )
+    cap.write_inputs()  # the provider proof is 10 s old
+    assert cap.run_with(provider_max_age_seconds=60)["captured"] == 1
     pin, _ = cap.captured()
     assert pin["expires_at"] <= pin["observed_at"] + 60
     assert cap.run_with(provider_max_age_seconds=5)["reasons"] == {"input_stale": 1}
-    assert cap.run_with(firstgen_max_age_seconds=5)["reasons"] == {"input_stale": 1}
     assert cap.pins() == []
 
 
@@ -1963,8 +1977,8 @@ def test_dy793_a_cases_own_change_in_any_state_holds_that_case(
 
 
 def test_dy793_the_query_identity_changed_with_the_rule_it_changed():
-    assert identity.RULES == 3
-    for earlier in (1, 2):
+    assert identity.RULES == 4
+    for earlier in (1, 2, 3):
         assert (
             receipts.digest(
                 {"dataset": identity.DATASET, "reads": identity.READS, "rules": earlier}
@@ -2350,3 +2364,182 @@ def test_dy793_the_cycle_says_a_producer_failure_does_not_stop_the_others_and_is
     script = (UNITS / "onboarding-source-cycle").read_text()
     assert "A producer failure does not stop the other units" in script
     assert "still reports failure" in script
+
+
+# --- dy7.9.21: the pinned first-generation list --------------------------------------------------------------------------
+
+
+@pytest.mark.django_db
+def test_dy7921_a_pinned_list_is_accepted_however_old_it_is(cap):
+    cap.write_batch()
+    cap.write_inputs(firstgen={"observed_at": 1})
+    assert cap.run()["captured"] == 1
+
+
+@pytest.mark.django_db
+def test_dy7921_one_changed_byte_of_the_list_is_untrusted_and_leaves_no_pin(cap):
+    cap.write_batch()
+    cap.write_inputs()
+    assert cap.run()["captured"] == 1
+    data = cap.listing.read_bytes()
+    # The first is still the same document, only the bytes differ. The second cannot be parsed at all: it is refused for its
+    # bytes, before anything reads them as a document.
+    for changed in (data + b" ", b"{not json"):
+        cap.estate.put(cap.listing.parent, cap.listing.name, changed, cap.estate.owner)
+        result = cap.run()
+        assert result["reasons"] == {"input_untrusted": 1}
+        assert cap.pins() == []
+
+
+@pytest.mark.django_db
+def test_dy7921_a_list_that_is_not_roots_private_file_outside_the_inputs_is_refused(
+    cap,
+):
+    cap.write_batch()
+    cap.write_inputs()
+    data = cap.listing.read_bytes()
+    # In the supplier's inputs directory: the right bytes and pin, and still not root's directory.
+    cap.estate.put(cap.inputs, FIRSTGEN_FILE, data, cap.estate.owner)
+    elsewhere = str(cap.inputs / FIRSTGEN_FILE)
+    assert cap.run_with(firstgen_file=elsewhere)["reasons"] == {"input_untrusted": 1}
+    for other in (cap.supplier, cap.uid):
+        cap.estate.put(cap.listing.parent, FIRSTGEN_FILE, data, other)
+        assert cap.run()["reasons"] == {"input_untrusted": 1}
+    for mode in (0o660, 0o644):
+        cap.put_list(data)
+        cap.listing.chmod(mode)
+        assert cap.run()["reasons"] == {"input_untrusted": 1}
+    cap.put_list(data)
+    cap.listing.parent.chmod(0o755)
+    assert cap.run()["reasons"] == {"input_untrusted": 1}
+    cap.listing.parent.chmod(0o750)
+    assert cap.run()["captured"] == 1
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "setting,value",
+    [
+        ("firstgen_file", DROP),
+        ("firstgen_file", "relative/firstgen_addresses.json"),
+        ("firstgen_file", 7),
+        ("firstgen_sha256", DROP),
+        ("firstgen_sha256", ""),
+        ("firstgen_sha256", "A" * 64),
+        ("firstgen_sha256", "a" * 63),
+    ],
+)
+def test_dy7921_a_missing_or_malformed_pin_setting_is_a_configuration_fault(
+    cap, setting, value
+):
+    cap.write_batch()
+    cap.write_inputs()
+    leave_pins(cap)
+    changed = {k: v for k, v in {**cap.config, setting: value}.items() if v is not DROP}
+    cap.config.clear()
+    cap.config.update(changed)
+    with pytest.raises(ValueError):
+        cap.run()
+    assert cap.pins() == []
+
+
+@pytest.mark.django_db
+def test_dy7921_a_list_dated_in_the_future_is_refused(cap):
+    cap.write_batch()
+    cap.write_inputs(firstgen={"observed_at": int(time.time()) + 3600})
+    assert cap.run()["reasons"] == {"input_malformed": 1}
+    assert cap.pins() == []
+
+
+# --- dy7.9.21: the supplier's and the tool's output in the real producer, and the cycle --------------------------------
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "where", ["mailbox_local", "mailbox_email", "forwarder_local", "forwarder_email"]
+)
+def test_dy7921_the_supplier_and_the_real_producer_hold_a_company_address_by_either_form(
+    cap, material, monkeypatch, tmp_path, where
+):
+    local, _, domain = cap.address.partition("@")
+    fake = FakeHost(material.good)
+    try:
+        other = "unrelated@other.example.test"
+        if where == "mailbox_local":
+            fake.boxes.append(box(local, other))
+        elif where == "mailbox_email":
+            fake.boxes.append(box("elsewhere", cap.address))
+        elif where == "forwarder_local":
+            fake.forwards.append(forward(local, other))
+        else:
+            fake.forwards.append(forward("elsewhere", cap.address))
+        cap.write_batch()
+        cap.write_inputs()
+        conf = {
+            "environment": "test",
+            "api_url": f"https://127.0.0.1:{fake.server.server_port}",
+            "server": "server.example.test",
+            "account": "synthetic-account",
+            "domain": domain,
+            "inputs": str(cap.inputs),
+            "known_mailboxes": ["service"],
+            "min_mailboxes": 2,
+            "min_forwarders": 1,
+        }
+        boxes, forwards = (
+            f"/domains/{domain}/email-accounts",
+            f"/domains/{domain}/forwarders",
+        )
+        for path, rows in ((boxes, fake.boxes), (forwards, fake.forwards)):
+            fake.override[path] = (
+                200,
+                {},
+                json.dumps({"success": True, "data": rows}).encode(),
+            )
+        cap.estate.reader[0] = cap.supplier
+        try:
+            mailhost.run(conf, HOST_KEY, connector(material.ca))
+        finally:
+            cap.estate.reader[0] = cap.estate.owner
+        assert cap.run()["captured"] == 1
+        kind = (
+            "provider_mailbox" if where.startswith("mailbox") else "provider_forwarder"
+        )
+        assert kind in conflicts_of(cap)
+    finally:
+        fake.close()
+    assert mailhost.PROOF_FILE == identity.PROVIDER_FILE
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("held_by", ["intake", "revision"])
+def test_dy7921_the_real_producer_accepts_the_list_and_holds_a_matching_applicant(
+    cap, monkeypatch, capsys, held_by
+):
+    mine, other = cap.address.upper(), "somebody.else@example.test"
+    first, later = (mine, mine) if held_by == "intake" else (other, mine)
+    data = dump([case(1)], [intake(1, first)], [revision(1, 1, later)])
+    code, out, _ = run_list(monkeypatch, capsys, data, expected=1)
+    assert code == 0
+    cap.write_batch()
+    cap.write_inputs()
+    cap.put_list(out.encode())
+    assert cap.run()["captured"] == 1
+    assert "firstgen_prior_claim" in conflicts_of(cap)
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_dy7921_the_cycle_waits_for_the_supplier_before_the_producers(tmp_path, fails):
+    unit = "catalyst-onboarding-supply@identity.service"
+    done, calls = run_cycle(tmp_path, failing=unit if fails else None)
+    first_producer = min(
+        i
+        for i, line in enumerate(calls)
+        if line.startswith("begin catalyst-onboarding-capture@")
+    )
+    discover = "catalyst-onboarding-source@discover.service"
+    assert calls.index(f"begin {unit}") < calls.index(f"end {discover}")
+    assert calls.index(f"end {unit}") < first_producer
+    assert calls[-1] == "end catalyst-onboarding-source@assemble.service"
+    assert done.returncode == int(fails)
+    assert ("the identity supplier failed" in done.stderr) is fails

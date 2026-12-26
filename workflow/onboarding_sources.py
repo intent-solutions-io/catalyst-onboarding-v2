@@ -11,6 +11,8 @@ import hashlib
 import json
 import os
 import re
+import stat
+import struct
 import time
 from pathlib import Path
 
@@ -843,6 +845,63 @@ def load_batch(config):
 def read_config(path):
     # Bootstrap assets and their ancestors must be owned by the estate operator.
     return _json(read_protected(path.parent, path.name, 16384, receipts.RUNTIME_OWNER))
+
+
+# --- a supplier's key ------------------------------------------------------------------------------------------------
+
+
+CREDENTIAL_LIMIT = 4096
+ACCESS_LIST = "system.posix_acl_access"
+
+
+def handed_over(user):
+    """The access list, as the kernel stores it, that systemd 255 leaves on a key it hands to the service user `user`
+    (`LoadCredential=`): the owner root and this user may read, and the owning group and everybody else may not."""
+    nobody = 0xFFFFFFFF
+    entries = (
+        (0x01, 4, nobody),  # the owner
+        (0x02, 4, user),
+        (0x04, 0, nobody),  # the owning group
+        (0x10, 4, nobody),  # the mask, which `stat` shows as the group's mode
+        (0x20, 0, nobody),  # everybody else
+    )
+    return struct.pack("<I", 2) + b"".join(struct.pack("<HHI", *e) for e in entries)
+
+
+def _access_list(fd):
+    try:
+        return os.getxattr(fd, ACCESS_LIST)
+    except OSError:  # none, or a file system without them
+        return b""
+
+
+def read_credential(path):
+    """One line of a key file that no other user can read, root aside.
+
+    Either the file is this user's own and closed to everybody else, or it is as the service manager hands it over: root's,
+    mode 0440, with exactly the access list that names this user alone. Any other file is refused (dy7.21.8)."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        meta = os.fstat(fd)
+        user, mode = os.geteuid(), stat.S_IMODE(meta.st_mode)
+        own = meta.st_uid == user and not mode & 0o077
+        given = (meta.st_uid, meta.st_gid, mode) == (0, 0, 0o440) and (
+            _access_list(fd) == handed_over(user)
+        )
+        require(
+            stat.S_ISREG(meta.st_mode)
+            and (own or given)
+            and meta.st_nlink == 1
+            and 0 < meta.st_size <= CREDENTIAL_LIMIT
+        )
+        raw = os.read(fd, CREDENTIAL_LIMIT + 1)
+    finally:
+        os.close(fd)
+    text = raw.decode("utf-8")
+    if text.endswith("\n"):
+        text = text[:-1]
+    require(bool(text) and not any(c in text for c in "\r\n\x00"))
+    return text
 
 
 def run_role(role, config, native=None):
