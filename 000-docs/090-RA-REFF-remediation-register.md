@@ -88,6 +88,8 @@ Allowed status values are Not started, Authorized, In progress, Blocked, Awaitin
 
 ## Operational recovery integration
 
+[Report 183](000-aars/183-AA-AACR-the-alarm-tells-known-people-from-a-fault.md) records how the runs of the seven onboarding sources and the health report tell a person who is held on purpose from a fault (catalyst-v2-dy7.9.23), and corrects three files that a trial with real services showed to be wrong: the unit that runs every minute, the health report, and the unit of the source that reads our own records. It is the third piece of Milestone 2 after the recovery. No applicant advances with it. It is not released, and none of the sources is set up on the server.
+
 [Report 182](000-aars/182-AA-AACR-two-lists-that-show-who-is-already-known.md) records the two lists that show who already has a claim to an address, one from the mail host and one from the first system (catalyst-v2-dy7.9.21), and the corrected check of the key file for all three suppliers (catalyst-v2-dy7.21.8). It is the second piece of Milestone 2 after the recovery. No applicant advances with it. It is not released, and its programs are not set up on the server.
 
 [Report 181](000-aars/181-AA-AACR-session-closeout-efficiency-and-milestone-2-handoff.md) closes the engineering session of December 23 to 25, 2026 (catalyst-v2-0es.1): the applicants, the position against the blueprint, the open decisions, an engineering retrospective and the next three initiatives. Documents only. No applicant advances with it.

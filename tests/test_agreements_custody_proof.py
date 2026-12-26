@@ -542,16 +542,24 @@ def test_dy7920_case05_to_08_missing_incomplete_or_wrong_custody_is_held_with_no
     cap, vault, fault
 ):
     """Cases 5, 6, 7 and 8: missing or incomplete custody, a document that is not this agreement's, associations of another
-    case, instance, envelope or application, and a missing, extra, unknown or foreign item each end `custody_unproven`: no
-    custody row, a hold at `qualify`, and the same hold at the publisher and the assembler."""
+    case, instance, envelope or application, and a missing, extra, unknown or foreign item each end without a custody row, in
+    a hold at `qualify` and the same hold at the publisher and the assembler. dy7.9.23: with nothing stored for the agreement
+    it is `custody_unproven`, which an imported agreement stays for good and is no fault; what is stored and proves nothing is
+    `custody_mismatch`, which nobody expects, so the publisher's run ends with an error."""
     nda, items = FAULTS[fault](cap, vault)
     asked = advance(cap)
     assert (
         asked["history"][0]["custody"] == "document_verified"
     )  # the claim is not the proof
-    held_by(cap, asked, [done(nda, items=items)], ["custody_unproven"])
+    nothing_stored = fault == "documents recorded for another instance"
+    because = "custody_unproven" if nothing_stored else "custody_mismatch"
+    held_by(cap, asked, [done(nda, items=items)], [because])
     results = publish(cap)
     assert results["agreements"]["held"] == 1 and results["assemble"]["held"] == 1
+    # That case has a User Agreement already, so it is not at this step either, and the case's own state is said first.
+    code = "held_by_case" if nothing_stored else "held_custody_mismatch"
+    assert results["agreements"]["reasons"] == {code: 1}
+    assert results["agreements"]["faults"] == (0 if nothing_stored else 1)
 
 
 @pytest.mark.django_db
@@ -563,7 +571,7 @@ def test_dy7920_items_the_supplier_could_not_give_whole_hold_only_their_own_agre
     nda, ua, entries = both(cap, vault)
     entries[1] = {**entries[1], "items": None}
     asked = ask(cap, sources.RELEASE, **continuation(cap))
-    streams = held_for(cap, asked, entries, because=["custody_unproven"])
+    streams = held_for(cap, asked, entries, because=["custody_mismatch"])
     proven(streams, "nda")
     assert [r["instance"] for r in streams["exceptions"]] == [str(ua.public_id)]
 
@@ -604,7 +612,7 @@ def test_dy7920_case06_a_sealed_file_of_another_document_does_not_prove_this_one
         cap,
         advance(cap),
         [done(nda, items=item_digests(ITEM))],
-        ["custody_unproven"],
+        ["custody_mismatch"],
     )
     with pytest.raises(IntegrityError), transaction.atomic():
         CustodyEnvelope.objects.create(
@@ -628,9 +636,8 @@ def test_dy7920_case07_an_entry_of_another_template_is_held_even_though_its_docu
     wrong = {**entry, "template": digests.provider_template_digest(999)}
     streams = held_ask(cap, advance(cap), [wrong])
     assert "wrong_template" in reasons(streams)
-    assert "custody_unproven" not in reasons(
-        streams
-    )  # the proof stands; the hold is the template's
+    # the proof stands; the hold is the template's
+    assert not {"custody_unproven", "custody_mismatch"} & set(reasons(streams))
 
 
 @pytest.mark.django_db
@@ -661,12 +668,12 @@ def test_dy7920_case08_documents_recorded_by_the_application_for_a_different_ite
     seal(cap, nda, (ITEM, ITEM_TWO))
     measure(cap, vault)
     asked = advance(cap)
-    held_by(cap, asked, [done(nda, items=item_digests(ITEM))], ["custody_unproven"])
+    held_by(cap, asked, [done(nda, items=item_digests(ITEM))], ["custody_mismatch"])
     held_by(
         cap,
         asked,
         [done(nda, items=item_digests(ITEM, ITEM_TWO, "envelope_item_3"))],
-        ["custody_unproven"],
+        ["custody_mismatch"],
     )
     streams = clear_ask(cap, asked, [done(nda, items=item_digests(ITEM, ITEM_TWO))])
     assert len(streams["custody"]) == 1
@@ -928,7 +935,7 @@ def test_dy7920_case11_a_missing_sealed_file_holds_and_the_restored_file_clears_
     clear_ask(cap, asked, [entry])
     path.unlink()
     measure(cap, vault)
-    held_by(cap, asked, [entry], ["custody_unproven"])
+    held_by(cap, asked, [entry], ["custody_mismatch"])
     assert cap.pins() != []  # a truthful capture the publisher holds; no positive pin
     path.write_bytes(original)
     path.chmod(0o600)  # as a restore brings it back; a file others may read is refused
@@ -1184,7 +1191,7 @@ def test_dy7920_case17_a_file_deleted_after_a_pin_holds_on_the_next_pass_and_a_p
     assert cap.run()["captured"] == 1  # a truthful capture ...
     pin, document = cap.captured(asked["scope"])
     assert document["streams"]["custody"] == []  # ... that no longer carries the row
-    assert reasons(document["streams"]) == ["custody_unproven"]
+    assert reasons(document["streams"]) == ["custody_mismatch"]
     with pytest.raises(ValueError):
         qualify(cap, asked, document, pin)
 
@@ -1634,7 +1641,7 @@ def test_dy7920_the_real_suppliers_and_producer_qualify_the_user_agreements_step
         if fault:
             with pytest.raises(ValueError):
                 qualify(cap, asked, document, pin)
-            assert reasons(document["streams"]) == ["custody_unproven"]
+            assert reasons(document["streams"]) == ["custody_mismatch"]
             assert document["streams"]["custody"] == []
         else:
             qualify(cap, asked, document, pin)
@@ -1709,9 +1716,21 @@ def test_dy7920_the_pass_line_counts_the_completed_agreements_left_unproven_as_a
     (vault / listed_file(cap, vault)).unlink()
     measure(cap, vault)
     result = cap.run()
-    assert result["counts"] == {"custody_unproven": 1}
+    assert result["counts"] == {"custody_mismatch": 1}
     text = json.dumps(result)
     assert str(nda.public_id) not in text and cap.address not in text
+
+
+@pytest.mark.django_db
+def test_dy7923_the_pass_line_counts_an_agreement_with_nothing_stored_apart_from_one_that_does_not_match(
+    cap, vault
+):
+    """The operator reads this line before any publisher runs, so it names both: nothing stored is how an imported agreement
+    stays, a stored document that proves nothing is a fault."""
+    nda = unproven_nda(cap)
+    cap.write_batch(advance(cap))
+    cap.write_listing([done(nda, items=item_digests(ITEM))])
+    assert cap.run()["counts"] == {"custody_unproven": 1}
 
 
 def listed_file(cap, vault):

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The health report of the seven sources that say who is already known tells somebody who is held on purpose from a fault. Members and people from the first system no longer look like a broken source, and a real fault is named even when it happens beside them. A trial with real services found three more faults that would have raised false alarms or held everybody, and all three are corrected. It is not released yet, and none of the sources is set up on the server. ([183](000-docs/000-aars/183-AA-AACR-the-alarm-tells-known-people-from-a-fault.md))
+
 - Before the system writes to somebody for the first time, two lists from outside the application can show whether the address already belongs to somebody: one from the mail host, asked anew every minute, and one from the first system. The programs that collect such evidence now accept their key the way the server hands it over. It is not released yet, and nothing of it is set up on the server. ([182](000-docs/000-aars/182-AA-AACR-two-lists-that-show-who-is-already-known.md))
 
 - One report closes the engineering session of December 23 to 25: where every applicant and every phase of the plan stands, what is merged and not live, ten open decisions, what the session cost and why, and exactly which piece comes next. The owner's practices for sessions, reviews, tests, scope and reporting are in the workflow contract. ([181](000-docs/000-aars/181-AA-AACR-session-closeout-efficiency-and-milestone-2-handoff.md))

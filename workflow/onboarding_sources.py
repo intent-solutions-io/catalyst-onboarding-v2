@@ -70,8 +70,9 @@ ENVELOPE_STATUS = {
     "completed": "COMPLETED",
 }
 HISTORY_FIELDS = {"kind", "instance", "version", "envelope", "status", "custody"}
-STREAMS = {
-    "flask_history": {
+# What each source shows. A person whose step several streams stop is counted under the first of them (dy7.9.23).
+ORDER = {
+    "flask_history": (
         "cases",
         "unattached",
         "intakes",
@@ -79,28 +80,59 @@ STREAMS = {
         "mailboxes",
         "agreements",
         "correspondence",
-    },
-    "identity": {"current", "aliases", "conflicts", "revocations"},
-    "membership": {"roster", "adoptions", "community", "exceptions"},
-    "mailbox": {
+    ),
+    "identity": ("conflicts", "aliases", "revocations", "current"),
+    "membership": ("roster", "adoptions", "community", "exceptions"),
+    "mailbox": (
         "accounts",
-        "aliases",
         "reservations",
         "creation",
         "verification",
+        "aliases",
         "prior_credentials",
-    },
-    "agreements": {"instruments", "envelopes", "signatures", "custody", "exceptions"},
-    "correspondence": {
-        "frozen",
+    ),
+    "agreements": ("exceptions", "instruments", "envelopes", "signatures", "custody"),
+    "correspondence": (
+        "suppression",
+        "uncertain",
         "outbound",
         "smtp",
         "sent",
         "filing",
-        "uncertain",
-        "suppression",
-    },
+        "frozen",
+    ),
 }
+STREAMS = {source: set(streams) for source, streams in ORDER.items()}
+# dy7.9.23: why a request is held, in two closed sets. Expected: the evidence is whole, and a record in it, or the
+# application's own record, stops this step for this person. A run with only such holds ends well. Any other reason is a
+# fault: the run ends with an error and the health report names the source. Neither publishes anything.
+EXPECTED = frozenset(
+    {
+        "held_by_case",  # the application's own records: the case is not at this step
+        "held_by_source",  # the assembler's: a source held the request, and that source's own run says why
+        *(f"held_by_{stream}" for streams in ORDER.values() for stream in streams),
+    }
+)
+# Two reasons in the agreements' exceptions are no person's own state, so they never pass for an expected hold.
+FAULT_EXCEPTIONS = {
+    "custody_mismatch": "held_custody_mismatch",
+    "unplaceable": "held_unplaceable_history",
+}
+FAULTS = frozenset(
+    {
+        "held_unreadable_root",
+        "held_bad_config",
+        "held_no_pin",
+        "held_pin_invalid",
+        "held_no_capture",
+        "held_capture_invalid",
+        "held_native_refused",
+        "held_unwritable",
+        "held_no_source_file",
+        "held_invalid_observations",
+        *FAULT_EXCEPTIONS.values(),
+    }
+)
 
 
 # dy7.11.2: every effect the onboarding guard can be asked about is in exactly one of three
@@ -226,27 +258,76 @@ def category(effect):
     return found[0] if len(found) == 1 else None
 
 
-def require(condition):
+class Held(ValueError):
+    """A request held for one of the closed reasons. The code is the whole message: no value, no path, no person."""
+
+    def __init__(self, code):
+        if code not in EXPECTED and code not in FAULTS:
+            raise ValueError("unknown hold reason")
+        super().__init__(code)
+        self.code = code
+
+
+def require(condition, code=None):
+    """Refuse unless `condition` holds: for the reason named, or as evidence that cannot be relied on."""
     if not condition:
-        raise ValueError("unqualified source evidence")
+        raise Held(code) if code else ValueError("unqualified source evidence")
 
 
 def hex_digest(value):
     return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value) is not None
 
 
-def _single(rows, expected):
-    """Exactly one record, equal in value AND type: False or 0.0 never match 0."""
-    return len(rows) == 1 and receipts.digest(rows[0]) == receipts.digest(expected)
+def _streams(source, captured):
+    """The capture's streams, whole: every stream of the source, each a list of records."""
+    rows = captured["streams"]
+    require(isinstance(rows, dict) and set(rows) == STREAMS[source])
+    for records in rows.values():
+        require(isinstance(records, list) and all(isinstance(r, dict) for r in records))
+    return rows
 
 
-def _same(rows, expected):
-    """Exactly these records, in any order: a missing, extra or altered record refuses."""
-    require(len(rows) == len(expected) and all(isinstance(r, dict) for r in rows))
+def _exactly(rows, stream, expected=()):
+    """Exactly these records in the stream, in any order, equal in value AND type (False or 0.0 never match 0). A
+    missing, extra or altered record is why the person is held."""
     require(
-        sorted(receipts.digest(r) for r in rows)
-        == sorted(receipts.digest(e) for e in expected)
+        sorted(receipts.digest(r) for r in rows[stream])
+        == sorted(receipts.digest(e) for e in expected),
+        f"held_by_{stream}",
     )
+
+
+def _approved(required_versions, kind, version):
+    """The approved version the application names is the one this source was configured with. A difference holds
+    everybody at this step, so it is the configuration's fault and nobody's own state."""
+    require(
+        isinstance(required_versions, dict)
+        and hex_digest(version)
+        and required_versions.get(kind) == version,
+        "held_bad_config",
+    )
+
+
+def _credential(request):
+    credential = request["credential"]
+    require(
+        isinstance(credential, dict)
+        and set(credential) == {"setup", "series"}
+        and isinstance(credential["setup"], str)
+        and type(credential["series"]) is int
+    )
+    return credential
+
+
+def _message(request, kind):
+    """The one frozen message the request names."""
+    require(hex_digest(request["content"]))
+    return {
+        "case": request["case"],
+        "input": request["input"],
+        "content": request["content"],
+        "kind": kind,
+    }
 
 
 def _own_history(case, history, *, countersign=None):
@@ -277,7 +358,7 @@ def _own_history(case, history, *, countersign=None):
         if status == "completed":
             expected["signatures"].append({**base, "state": "all_required_verified"})
         elif countersign is not None and item["instance"] == countersign:
-            require(status == "issued")
+            require(status == "issued", "held_by_case")
             expected["signatures"].append(
                 {**base, "state": "applicant_verified_company_outstanding"}
             )
@@ -302,284 +383,88 @@ def qualify(
     observed_at=None,
     provider_tenant=None,
 ):
-    """Each stream covers all matches for this exact subject/aliases or obligation."""
+    """Each stream covers all matches for this exact subject/aliases or obligation.
+
+    dy7.9.23: first the evidence, the request and the configuration are checked, and what is wrong with them is a
+    fault. Then the application's own state of the case, and then every stream, in `ORDER`, which must hold exactly the
+    records this step rests on (none, unless a branch below names them). The first that does not is why this person is
+    held."""
     effect = request["effect"]
     require(effect in EFFECTS and source in STREAMS)
     if effect in CONTINUATION:
         # Holds are bound into the scope; a held case is never attested.
         require(request.get("held") is False)
-    rows = captured["streams"]
-    require(isinstance(rows, dict) and set(rows) == STREAMS[source])
-    require(all(isinstance(items, list) for items in rows.values()))
-    if source == "flask_history":
-        # The archive custodian covers the entire retired writer interval, including
-        # unattached rows. Any match requires case-specific historical reconciliation.
-        require(not any(rows.values()))
-    elif source == "identity":
+    rows = _streams(source, captured)
+    case = request["case"]
+    # The archive custodian covers the entire retired writer interval, including unattached rows: any match requires
+    # case-specific historical reconciliation. Correspondence streams are searched under ALL identities for this exact
+    # purpose and also for earlier welcome/credential/verification equivalents. An SMTP acceptance plus a failed Sent
+    # filing must never authorize replay.
+    records = {}
+    if source == "agreements":
+        for row in rows["exceptions"]:
+            if row.get("reason") in FAULT_EXCEPTIONS:
+                raise Held(FAULT_EXCEPTIONS[row["reason"]])
+    if source == "identity":
         # The verification precedes the challenge. The receipt may go out before or after the
         # challenge is answered, so its request names the stage it was discovered at; a request
         # that does not is read as the earlier one. Every later journey effect follows the answer.
         first = effect == VERIFY or (
             effect == RECEIPT and request.get("stage") != "contact_verified"
         )
-        state = "pending_first_challenge" if first else "confirmed_recipient"
-        require(
-            _single(
-                rows["current"],
-                {
-                    "case": request["case"],
-                    "identities": request["identities"],
-                    "state": state,
-                    "input": request["input"],
-                },
-            )
-        )
-        require(not any(rows[s] for s in ("aliases", "conflicts", "revocations")))
-    elif source == "membership":
+        records["current"] = [
+            {
+                "case": case,
+                "identities": request["identities"],
+                "state": "pending_first_challenge" if first else "confirmed_recipient",
+                "input": request["input"],
+            }
+        ]
+    elif source == "membership" and effect == WELCOME:
         # Community access alone cannot prove ownership or absence of membership. After
         # this case's own activation, the only acceptable record is that activation.
         own = {
-            "case": request["case"],
+            "case": case,
             "identities": request["identities"],
             "state": "activated_by_case",
         }
-        for stream, items in rows.items():
-            if effect == WELCOME and stream in ("roster", "community") and items:
-                require(_single(items, own))
-            else:
-                require(not items)
-    elif source == "mailbox" and effect in CREDENTIALS:
-        mailbox = request["mailbox"]
-        require(hex_digest(mailbox))
-        binding = {
-            "case": request["case"],
-            "request": request["provisioning"],
-            "mailbox": mailbox,
-        }
-        require(_single(rows["accounts"], {**binding, "state": "owned"}))
-        require(_single(rows["reservations"], {**binding, "state": "reserved"}))
+        records = {stream: [own] for stream in ("roster", "community") if rows[stream]}
+    elif source == "mailbox" and (
+        effect in CREDENTIALS or effect in MAILBOX_CONTINUATION
+    ):
         require(
-            _single(
-                rows["creation"], {**binding, "state": "created_after_verified_absence"}
-            )
+            hex_digest(request["mailbox"]) and isinstance(request["provisioning"], str)
         )
-        require(
-            _single(
-                rows["verification"], {**binding, "state": "provider_read_verified"}
-            )
-        )
-        require(not rows["aliases"] and not rows["prior_credentials"])
-    elif source == "mailbox" and effect in MAILBOX_CONTINUATION:
-        mailbox = request["mailbox"]
-        require(hex_digest(mailbox) and isinstance(request["provisioning"], str))
         binding = {
-            "case": request["case"],
+            "case": case,
             "request": request["provisioning"],
-            "mailbox": mailbox,
+            "mailbox": request["mailbox"],
         }
-        require(_single(rows["reservations"], {**binding, "state": "reserved"}))
-        require(not rows["aliases"])
-        if effect == CREATE:
-            # Reserved for this case and request; never created, read or credentialed.
-            require(
-                not any(
-                    rows[s]
-                    for s in (
-                        "accounts",
-                        "creation",
-                        "verification",
-                        "prior_credentials",
-                    )
-                )
-            )
-        else:
-            credential = request["credential"]
-            require(
-                isinstance(credential, dict)
-                and set(credential) == {"setup", "series"}
-                and isinstance(credential["setup"], str)
-                and type(credential["series"]) is int
-            )
-            require(_single(rows["accounts"], {**binding, "state": "owned"}))
-            require(
-                _single(
-                    rows["creation"],
-                    {**binding, "state": "created_after_verified_absence"},
-                )
-            )
-            require(
-                _single(
-                    rows["verification"], {**binding, "state": "provider_read_verified"}
-                )
-            )
+        records["reservations"] = [{**binding, "state": "reserved"}]
+        if effect != CREATE:
+            # Before its creation a mailbox is only reserved: never created, read or credentialed.
+            records["accounts"] = [{**binding, "state": "owned"}]
+            records["creation"] = [
+                {**binding, "state": "created_after_verified_absence"}
+            ]
+            records["verification"] = [{**binding, "state": "provider_read_verified"}]
+        if effect in (ACTIVATE, WELCOME):
             # The one credential this case's own setup already delivered, nothing else.
-            require(
-                _single(
-                    rows["prior_credentials"],
-                    {**binding, **credential, "state": "delivered"},
-                )
-            )
+            records["prior_credentials"] = [
+                {**binding, **_credential(request), "state": "delivered"}
+            ]
     elif source == "correspondence" and effect in (ACTIVATE, WELCOME):
-        credential = request["credential"]
-        require(
-            isinstance(credential, dict)
-            and set(credential) == {"setup", "series"}
-            and isinstance(credential["setup"], str)
-            and type(credential["series"]) is int
-        )
-        delivered = {"case": request["case"], **credential, "kind": "credential"}
-        require(_single(rows["outbound"], delivered))
+        delivered = {"case": case, **_credential(request), "kind": "credential"}
+        records["outbound"] = [delivered]
         for stream in ("smtp", "sent", "filing"):
-            require(not rows[stream] or _single(rows[stream], delivered))
-        require(not rows["uncertain"] and not rows["suppression"])
+            records[stream] = [delivered] if rows[stream] else []
         if effect == WELCOME:
-            require(hex_digest(request["content"]))
-            require(
-                _single(
-                    rows["frozen"],
-                    {
-                        "case": request["case"],
-                        "input": request["input"],
-                        "content": request["content"],
-                        "kind": "welcome",
-                    },
-                )
-            )
-        else:
-            require(not rows["frozen"])
-    elif source == "agreements" and effect in CONTINUATION:
-        history = request["history"]
-        countersign = request["input"] if effect == COUNTERSIGN else None
-        expected = _own_history(request["case"], history, countersign=countersign)
-        for stream, records in expected.items():
-            _same(rows[stream], records)
-        require(history and not rows["exceptions"])
-        kinds = {item["kind"] for item in history}
-        if effect == ADVANCE:
-            # The next agreement is issued at its current approved version, as the NDA.
-            require(
-                _completed(history)
-                and request["input"] not in kinds
-                and hex_digest(request["template"])
-                and isinstance(required_versions, dict)
-                and required_versions.get(request["input"]) == request["template"]
-            )
-        elif effect == COUNTERSIGN:
-            require(
-                _completed(i for i in history if i["instance"] != countersign)
-                and any(i["instance"] == countersign for i in history)
-            )
-        else:
-            # Every required instrument of this case is complete. Whether first
-            # credentials also need current template versions is decided elsewhere.
-            require(
-                _completed(history)
-                and isinstance(required_versions, dict)
-                and kinds == set(required_versions)
-            )
+            records["frozen"] = [_message(request, "welcome")]
     elif source == "correspondence" and effect == QUESTION:
-        require(hex_digest(request["content"]))
-        require(
-            _single(
-                rows["frozen"],
-                {
-                    "case": request["case"],
-                    "input": request["input"],
-                    "content": request["content"],
-                    "kind": "question",
-                },
-            )
-        )
-        require(not any(rows[s] for s in STREAMS[source] - {"frozen"}))
+        records["frozen"] = [_message(request, "question")]
     elif source == "correspondence" and effect == SERVICE_REPLY:
         # The one frozen, human-approved reply; nothing else for this purpose or subject.
-        require(hex_digest(request["content"]))
-        require(
-            _single(
-                rows["frozen"],
-                {
-                    "case": request["case"],
-                    "input": request["input"],
-                    "content": request["content"],
-                    "kind": "staff_message",
-                },
-            )
-        )
-        require(not any(rows[s] for s in STREAMS[source] - {"frozen"}))
-    elif source == "agreements" and effect in NDA_STEPS:
-        native = request["provider"]
-        # The first NDA carries no kind or history. A later agreement names its own
-        # kind and the case's own, already completed, earlier instruments.
-        kind = native.get("kind", "nda")
-        history = native.get("history", [])
-        require(
-            ("kind" in native) == (kind != "nda")
-            and ("history" in native) == (kind != "nda")
-        )
-        own = _own_history(request["case"], history)
-        require(
-            _completed(history)
-            and kind not in {item["kind"] for item in history}
-            and (kind == "nda" or history)
-        )
-        require(
-            isinstance(required_versions, dict)
-            and required_versions.get(kind) == native["template"]
-        )
-        require(
-            all(
-                hex_digest(native[key])
-                for key in ("template", "participants", "external", "document")
-            )
-        )
-        require(
-            hex_digest(provider_tenant)
-            and native["tenant"] == provider_tenant
-            and captured["tenant"] == provider_tenant
-            and native["current_template"] == native["template"]
-            and native["blocked"] is False
-        )
-        require(
-            native["distribution"] == "service"
-            and native["cancelled"] is False
-            and native["signing"] == "not_started"
-            and native["custody"] == "not_due"
-        )
-        instrument = {
-            "kind": kind,
-            "case": request["case"],
-            "instance": request["input"],
-            "version": native["template"],
-            "provider_pdf_sha256": native["document"],
-            "participants": native["participants"],
-            "external": native["external"],
-        }
-        _same(rows["instruments"], [instrument, *own["instruments"]])
-        for key in ("signatures", "custody"):
-            _same(rows[key], own[key])
-        require(not rows["exceptions"])
-        if effect == "create_agreement":
-            require(native["issue"] == "create_pending" and native["envelope"] == "")
-            _same(rows["envelopes"], own["envelopes"])
-        else:
-            draft = effect == "distribute_agreement"
-            require(
-                hex_digest(native["envelope"])
-                and native["issue"] == ("distribute_pending" if draft else "issued")
-            )
-            _same(
-                rows["envelopes"],
-                [
-                    {
-                        **instrument,
-                        "envelope": native["envelope"],
-                        "status": "DRAFT" if draft else "PENDING",
-                        "distribution": "NONE",
-                        "all_slots_unsigned": True,
-                    },
-                    *own["envelopes"],
-                ],
-            )
+        records["frozen"] = [_message(request, "staff_message")]
     elif source == "correspondence" and effect == "send_signing_link":
         native = request["provider"]
         wording = native["wording"]
@@ -590,78 +475,161 @@ def qualify(
             and hex_digest(wording.get("sha256"))
             and hex_digest(native.get("signing_origin"))
         )
+        records["frozen"] = [
+            {
+                "case": case,
+                "input": request["input"],
+                "envelope": native["envelope"],
+                "identities": request["identities"],
+                "participants": native["participants"],
+                "wording": wording["sha256"],
+                "signing_origin": native["signing_origin"],
+                "series": 0,
+            }
+        ]
+    elif source == "agreements" and effect in CONTINUATION:
+        history = request["history"]
+        countersign = request["input"] if effect == COUNTERSIGN else None
+        records = _own_history(case, history, countersign=countersign)
+        kinds = {item["kind"] for item in history}
+        if effect == ADVANCE:
+            # The next agreement is issued at its current approved version, as the NDA.
+            _approved(required_versions, request["input"], request["template"])
+            ready = _completed(history) and request["input"] not in kinds
+        elif effect == COUNTERSIGN:
+            ready = _completed(
+                i for i in history if i["instance"] != countersign
+            ) and any(i["instance"] == countersign for i in history)
+        else:
+            # Every required instrument of this case is complete. Whether first
+            # credentials also need current template versions is decided elsewhere.
+            require(
+                isinstance(required_versions, dict) and kinds <= set(required_versions),
+                "held_bad_config",
+            )
+            ready = _completed(history) and kinds == set(required_versions)
+        require(history and ready, "held_by_case")
+    elif source == "agreements" and effect in NDA_STEPS:
+        native = request["provider"]
+        # The first NDA carries no kind or history. A later agreement names its own
+        # kind and the case's own, already completed, earlier instruments.
+        kind = native.get("kind", "nda")
+        history = native.get("history", [])
         require(
-            _single(
-                rows["frozen"],
-                {
-                    "case": request["case"],
-                    "input": request["input"],
-                    "envelope": native["envelope"],
-                    "identities": request["identities"],
-                    "participants": native["participants"],
-                    "wording": wording["sha256"],
-                    "signing_origin": native["signing_origin"],
-                    "series": 0,
-                },
+            ("kind" in native) == (kind != "nda")
+            and ("history" in native) == (kind != "nda")
+        )
+        records = _own_history(case, history)
+        require(
+            all(
+                hex_digest(native[key])
+                for key in ("template", "participants", "external", "document")
             )
         )
-        require(not any(rows[key] for key in STREAMS[source] - {"frozen"}))
-    elif source == "agreements" and effect == NDA:
-        require(isinstance(required_versions, dict) and hex_digest(request["template"]))
         require(
-            required_versions.get("nda") == request["template"]
-            and not any(rows.values())
+            hex_digest(provider_tenant)
+            and native["tenant"] == provider_tenant
+            and captured["tenant"] == provider_tenant
+            and native["distribution"] == "service",
+            "held_bad_config",
         )
+        _approved(required_versions, kind, native["current_template"])
+        draft = effect == "distribute_agreement"
+        create = effect == "create_agreement"
+        require(
+            # An agreement made from an older version of its text is never continued.
+            native["template"] == native["current_template"]
+            and native["blocked"] is False
+            and native["cancelled"] is False
+            and native["signing"] == "not_started"
+            and native["custody"] == "not_due"
+            and native["issue"]
+            == (
+                "create_pending"
+                if create
+                else "distribute_pending"
+                if draft
+                else "issued"
+            )
+            and (native["envelope"] == "" if create else hex_digest(native["envelope"]))
+            and _completed(history)
+            and kind not in {item["kind"] for item in history}
+            and (kind == "nda" or history),
+            "held_by_case",
+        )
+        # This step's version is the approved one here, so a collector that calls it wrong is configured with another.
+        require(
+            all(row.get("reason") != "wrong_template" for row in rows["exceptions"]),
+            "held_bad_config",
+        )
+        instrument = {
+            "kind": kind,
+            "case": case,
+            "instance": request["input"],
+            "version": native["template"],
+            "provider_pdf_sha256": native["document"],
+            "participants": native["participants"],
+            "external": native["external"],
+        }
+        records["instruments"].append(instrument)
+        if not create:
+            records["envelopes"].append(
+                {
+                    **instrument,
+                    "envelope": native["envelope"],
+                    "status": "DRAFT" if draft else "PENDING",
+                    "distribution": "NONE",
+                    "all_slots_unsigned": True,
+                }
+            )
+    elif source == "agreements" and effect == NDA:
+        _approved(required_versions, "nda", request["template"])
     elif source == "agreements" and effect in CREDENTIALS:
         require(
             isinstance(required_versions, dict)
-            and set(required_versions) == {"nda", "user_agreement"}
+            and set(required_versions) == {"nda", "user_agreement"},
+            "held_bad_config",
         )
-        by_kind = {}
-        require(not rows["exceptions"] and len(rows["instruments"]) == 2)
         for instrument in rows["instruments"]:
             require(
-                isinstance(instrument, dict)
-                and set(instrument)
+                set(instrument)
                 == {"kind", "version", "envelope", "case", "issued_at", "completed_at"}
-            )
-            kind = instrument["kind"]
-            require(kind in ("nda", "user_agreement") and kind not in by_kind)
-            require(
-                instrument["case"] == request["case"]
+                and instrument["case"] == case
                 and hex_digest(instrument["version"])
                 and hex_digest(instrument["envelope"])
             )
-            require(instrument["version"] == required_versions[kind])
             require(
                 type(instrument["issued_at"]) is int
                 and type(instrument["completed_at"]) is int
-            )
-            require(
-                type(observed_at) is int
+                and type(observed_at) is int
                 and 0
                 < instrument["issued_at"]
                 <= instrument["completed_at"]
                 <= observed_at
             )
-            by_kind[kind] = instrument
-        require(by_kind["nda"]["envelope"] != by_kind["user_agreement"]["envelope"])
+        _exactly(rows, "exceptions")
+        by_kind = {i["kind"]: i for i in rows["instruments"]}
         require(
-            by_kind["nda"]["completed_at"] <= by_kind["user_agreement"]["issued_at"]
+            len(rows["instruments"]) == 2 and set(by_kind) == set(required_versions),
+            "held_by_instruments",
         )
+        for kind, instrument in by_kind.items():
+            # An older version is one of the custodian's own exceptions, so here the two configurations disagree.
+            _approved(required_versions, kind, instrument["version"])
+        nda, user_agreement = by_kind["nda"], by_kind["user_agreement"]
+        require(nda["envelope"] != user_agreement["envelope"])
+        require(
+            nda["completed_at"] <= user_agreement["issued_at"], "held_by_instruments"
+        )
+        records["instruments"] = rows["instruments"]
         for stream, state in (
             ("envelopes", "completed"),
             ("signatures", "all_required_verified"),
             ("custody", "document_verified"),
         ):
-            require(len(rows[stream]) == 2)
-            for instrument in by_kind.values():
-                require({**instrument, "state": state} in rows[stream])
-    else:
-        # Correspondence streams are searched under ALL identities for this exact
-        # purpose and also for earlier welcome/credential/verification equivalents.
-        # An SMTP acceptance plus a failed Sent filing must never authorize replay.
-        require(not any(rows.values()))
+            records[stream] = [{**i, "state": state} for i in by_kind.values()]
+    for stream in ORDER[source]:
+        _exactly(rows, stream, records.get(stream, ()))
 
 
 def _json(raw):
@@ -685,12 +653,15 @@ def store(directory, manifest):
     )
 
 
-def hold_code(exc, stage):
+def hold_code(exc, stage, scope=None):
     """dy7.21: a fixed reason for one held request, from where it stopped and in what way.
 
     The code is one of a closed set of names, never a value, a path, a scope or a person, so a cycle that publishes
-    nothing says why (an unreadable source directory is not a missing pin) without leaking anything.
+    nothing says why (an unreadable source directory is not a missing pin) without leaking anything. A `Held` names its
+    own reason; whatever else stopped a request is a fault (dy7.9.23).
     """
+    if isinstance(exc, Held):
+        return exc.code
     missing = isinstance(exc, FileNotFoundError)
     if stage == "root":
         return "held_unreadable_root"
@@ -704,9 +675,11 @@ def hold_code(exc, stage):
         return "held_native_refused"
     if stage == "store":
         return "held_unwritable"
-    # The assembler reads seven source directories inside one call.
+    # The assembler reads seven source directories inside one call. One that is there and trusted but holds no file for
+    # this scope belongs to a source that held the request; its own run says why (dy7.9.23).
     if missing:
-        return "held_no_source_file"
+        absent = exc.filename == f"{scope}.json"
+        return "held_by_source" if absent else "held_no_source_file"
     if isinstance(exc, OSError) or str(exc) == "untrusted publication permissions":
         return "held_unreadable_root"
     return "held_invalid_observations"
@@ -783,6 +756,18 @@ def observe(source, request, batch, config, stage=None):
             and capture["source"] == source
             and capture["dataset"] == pin["dataset"]
         )
+        # dy7.9.23: the evidence is whole and in date before a record in it is judged, so that a broken capture is never
+        # taken for a person who is held on purpose.
+        streams = _streams(source, capture)
+        require(
+            isinstance(pin["counts"], dict)
+            and all(type(v) is int and v >= 0 for v in pin["counts"].values())
+        )
+        require(
+            pin["counts"] == {name: len(records) for name, records in streams.items()}
+        )
+        expires = min(pin["expires_at"], batch["expires_at"])
+        require(now < expires)
         qualify(
             source,
             request,
@@ -791,16 +776,6 @@ def observe(source, request, batch, config, stage=None):
             observed_at=pin["observed_at"],
             provider_tenant=config.get("provider_tenant_sha256"),
         )
-        require(
-            isinstance(pin["counts"], dict)
-            and all(type(v) is int and v >= 0 for v in pin["counts"].values())
-        )
-        require(
-            pin["counts"]
-            == {name: len(records) for name, records in capture["streams"].items()}
-        )
-        expires = min(pin["expires_at"], batch["expires_at"])
-        require(now < expires)
         stage["at"] = "store"
         store(
             directory,
@@ -910,7 +885,7 @@ def run_role(role, config, native=None):
         # temporary file is cleaned up by the very next run rather than waiting for one that can load a batch.
         swept = receipts.sweep(config["publication_directory"], time.time())
     batch = load_batch(config)
-    held = 0
+    held = faults = 0
     reasons = {}
     for request in batch["requests"]:
         stage = {"at": "assemble" if role == "assemble" else "root"}
@@ -929,8 +904,9 @@ def run_role(role, config, native=None):
                 with receipts.publication(
                     config["source_directory"], request["scope"]
                 ) as fd:
-                    stage["at"] = "native"
+                    stage["at"] = "config"
                     require(config["revocation"] == "bounded")
+                    stage["at"] = "native"
                     manifest = native(request)
                     manifest["cycle"] = batch["generation"]
                     manifest["expires_at"] = min(
@@ -943,16 +919,18 @@ def run_role(role, config, native=None):
                 observe(role, request, batch, config, stage)
         except (ValueError, OSError, KeyError, TypeError, RecursionError) as exc:
             held += 1
-            code = hold_code(exc, stage["at"])
+            code = hold_code(exc, stage["at"], request["scope"])
+            faults += code not in EXPECTED
             reasons[code] = reasons.get(code, 0) + 1
     result = {
         "role": role,
         "generation": batch["generation"],
         "requested": len(batch["requests"]),
         "held": held,
-        # dy7.21: why, by closed code and count only. `held` equal to `requested` is not a success: a cycle that
-        # published nothing must show the expected reasons (a custodian that has not yet supplied a pin), never an
-        # unreadable source directory or a bad configuration.
+        # dy7.9.23: the held requests whose reason is not an expected one. Only they end the run with an error: somebody
+        # who is known already stays held for good, and an alarm that is always on would hide a real fault.
+        "faults": faults,
+        # dy7.21: why, by closed code and count only.
         "reasons": dict(sorted(reasons.items())),
     }
     if role == "assemble":
@@ -972,7 +950,7 @@ def main():
     except ValueError, KeyError, TypeError, OSError, RecursionError:
         parser.exit(2, "source configuration or discovery batch unavailable\n")
     print(json.dumps(result, sort_keys=True))
-    if result["held"]:
+    if result["faults"]:
         parser.exit(1)
 
 

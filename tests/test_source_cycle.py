@@ -817,14 +817,15 @@ def test_dy7102_the_discover_drop_in_defines_the_source_login_and_only_that():
 
 
 def test_dy7102_discover_and_django_history_run_as_the_same_least_privileged_login():
-    # Same login, credentials and sandbox; only the one directory each writes differs (dy7.21).
-    other = {
-        role: [
-            line for line in _settings(role) if not line.startswith("ReadWritePaths=")
-        ]
+    # Same login, credentials and sandbox. Only the one directory each writes differs (dy7.21), and django_history, which
+    # is not root, reaches its own through a view (dy7.9.23).
+    view = ("TemporaryFileSystem=", "BindReadOnlyPaths=", "BindPaths=")
+    discover, history = (
+        [line for line in _settings(role) if not line.startswith("ReadWritePaths=")]
         for role in ("discover", "django_history")
-    }
-    assert other["discover"] == other["django_history"]
+    )
+    assert discover == [line for line in history if not line.startswith(view)]
+    assert len(history) == len(discover) + len(view)
     readme = (UNITS / "README.md").read_text()
     assert "catalyst-onboarding-source@discover.service.d/source-role.conf" in readme
     row = next(
@@ -989,9 +990,15 @@ def _problems(role, pairs):
     binds = _words(pairs, "BindPaths")
     if _words(pairs, "ReadWritePaths") != [own]:
         problems.append("write")
-    # A database role has no mount view of its own to bind into; every other role writes through its bind.
-    if (binds != [own]) if role not in DATABASE_ROLES else _values(pairs, "BindPaths"):
+    # Discover is root and writes the batch directory as it is; every other role writes through its bind.
+    if (binds != [own]) if role != "discover" else _values(pairs, "BindPaths"):
         problems.append("write")
+    if role == "django_history":
+        # dy7.9.23: its user cannot pass through the source root (root:root 0750), so without this view it holds everybody.
+        if _words(pairs, "TemporaryFileSystem") != [f"{HISTORY_ROOT}:ro"]:
+            problems.append("hide")
+        if _words(pairs, "BindReadOnlyPaths") != [BATCH]:
+            problems.append("read")
     if role in DATABASE_ROLES:
         # Defined earlier (dy7.9.2, dy7.10.2): they connect as the source login and write one directory.
         return problems
@@ -1103,8 +1110,8 @@ def test_dy721_no_drop_in_grants_write_outside_its_own_publication_path():
         pairs = _entries(_drop_in_path(role))
         own = _own_write(role)
         assert _words(pairs, "ReadWritePaths") == [own], role
-        if role in DATABASE_ROLES:
-            # The template's ProtectSystem=strict leaves no other write; the two database roles grant their one path.
+        if role == "discover":
+            # The template's ProtectSystem=strict leaves no other write, and root needs no view of its own to reach the batch.
             assert not _values(pairs, "BindPaths"), role
         else:
             assert _words(pairs, "BindPaths") == [own], role
@@ -1246,6 +1253,56 @@ def test_dy721_the_checks_can_fire_on_a_drop_in_that_exceeds_its_role():
             "write"
         ]
         assert _problems(db_role, [*db, ("ReadWritePaths", PUBLICATION)]) == ["write"]
+    history = _entries(_drop_in_path("django_history"))
+    for key, problem in (
+        ("BindPaths", "write"),
+        ("TemporaryFileSystem", "hide"),
+        ("BindReadOnlyPaths", "read"),
+    ):
+        assert _problems("django_history", [p for p in history if p[0] != key]) == [
+            problem
+        ]
+
+
+def test_dy7923_the_service_manager_remembers_every_run_the_health_report_asks_about():
+    """systemd forgets a unit that ended well unless another unit names it, and the report calls a source without a last run
+    stale. So the unit of the whole run names each unit it starts; the timer names that one."""
+    cycle_unit = _entries(UNITS / "catalyst-onboarding-source-cycle.service")
+    named = {word for word in _words(cycle_unit, "After") if "onboarding" in word}
+    script = (UNITS / "onboarding-source-cycle").read_text()
+    script = "\n".join(
+        line for line in script.splitlines() if not line.lstrip().startswith("#")
+    )
+    started = set(
+        re.findall(r"systemctl start (catalyst-onboarding-[a-z@_]+)\.service", script)
+    )
+    for name, words, body in re.findall(
+        r"for (\w+) in ([^\n]+)\ndo\n(.*?)\ndone", script, re.S
+    ):
+        for unit in re.findall(
+            r'systemctl start "(catalyst-onboarding-[a-z]+@)\$\{(\w+)\}\.service"', body
+        ):
+            assert unit[1] == name
+            started |= {unit[0] + word for word in words.split()}
+    assert len(started) == 16 and named == {f"{unit}.service" for unit in started}
+    assert ("Unit", "catalyst-onboarding-source-cycle.service") in _entries(
+        UNITS / "catalyst-onboarding-source-cycle.timer"
+    )
+    # Every unit the report asks about is among them, and nothing here would start a unit or tie one to another's failure.
+    report = (UNITS / "app-health-report.sh").read_text()
+    roles = re.search(r"for role in ([a-z_ ]+); do", report)[1].split()
+    asked = {f"catalyst-onboarding-source@{role}.service" for role in roles}
+    asked |= set(
+        re.findall(r"unit=(catalyst-onboarding-supply@[a-z]+\.service)", report)
+    )
+    assert len(asked) == 13 and asked < named
+    assert not {key for key, _ in cycle_unit} & {
+        "Wants",
+        "Requires",
+        "BindsTo",
+        "PartOf",
+        "Upholds",
+    }
 
 
 def test_dy721_a_cycle_that_publishes_nothing_says_why_by_code_and_count(estate):

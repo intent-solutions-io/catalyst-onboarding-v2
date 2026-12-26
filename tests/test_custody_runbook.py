@@ -1,7 +1,7 @@
-"""dy7.9.20 and dy7.9.21: runbook 141 against the programs it sets up.
+"""dy7.9.20, dy7.9.21 and dy7.9.23: runbook 141 against the programs it sets up.
 
 A documentation module (`scripts/ci_lane.py`): a pull request that changes only Markdown runs these tests and not the suite, so
-every test of steps 8b and 8c that reads the runbook belongs here and none in the other modules.
+every test of steps 8b, 8c and 9 that reads the runbook belongs here and none in the other modules.
 """
 
 import hashlib
@@ -32,6 +32,7 @@ from workflow import onboarding_agreements_supplier as envelopes
 from workflow import onboarding_custody_supplier as supplier
 from workflow import onboarding_identity_capture as identity
 from workflow import onboarding_mailhost_supplier as mailhost
+from workflow import onboarding_sources as sources
 
 
 def test_dy7920_the_texts_name_the_three_exchanges_and_none_says_get_only():
@@ -644,3 +645,87 @@ def test_dy7921_the_block_for_the_first_systems_list_leaves_no_file_when_anythin
 )
 def test_dy7921_the_runbook_states_what_step_8c_needs_and_its_limits(phrase):
     assert phrase in " ".join(step_8c().split()), phrase
+
+
+# --- step 9, why somebody is held (dy7.9.23) -------------------------------------------------------------------------
+
+
+def table(text, head):
+    """The rows of the one table whose first column has this head: its three cells each."""
+    rows = text[text.index(f"| {head} |") :].split("\n\n")[0].splitlines()[2:]
+    return [[cell.strip() for cell in row.strip("| ").split(" | ")] for row in rows]
+
+
+def reasons(cell):
+    return set(re.findall("`(held_[a-z_]+)`", cell))
+
+
+def test_dy7923_step_9_says_of_every_reason_what_it_means_and_what_somebody_does():
+    """Whatever a unit's line can name stands in one of the two tables, and an expected reason beside its own source."""
+    text = runbook_text()
+    step = text[text.index("### Step 9:") : text.index("### Step 10")]
+    expected, faults = table(step, "Expected reason"), table(step, "Fault")
+    for row in (*expected, *faults):
+        assert len(row) == 3 and all(row), row
+    assert set().union(*(reasons(row[0]) for row in expected)) == sources.EXPECTED
+    assert set().union(*(reasons(row[0]) for row in faults)) == sources.FAULTS
+    for source, streams in sources.ORDER.items():
+        named = [reasons(row[0]) for row in expected if f"({source})" in row[0]]
+        assert set().union(*named) == {f"held_by_{stream}" for stream in streams}
+
+
+def test_dy7923_a_file_of_an_earlier_release_is_named_before_the_first_cycle(tmp_path):
+    """The host can have older units than the release it runs (step 4 came first), and nothing else would say so."""
+    text = runbook_text()
+    step = text[text.index("### Step 9:") : text.index("### Step 10")]
+    compare, cycle = re.findall(r"^```sh\n(.*?)^```$", step, re.S | re.M)[:2]
+    assert "systemctl start catalyst-onboarding-source-cycle.service" in cycle
+    release, units, launchers, tools = (
+        ROOT / "deploy/production",
+        tmp_path / "u",
+        tmp_path / "l",
+        tmp_path / "t",
+    )
+    installed = {}
+    for path in sorted(release.glob("*onboarding-*")):
+        for file in path.iterdir() if path.is_dir() else [path]:
+            if file.suffix in (".service", ".timer", ".conf", ""):
+                name = str(file.relative_to(release))
+                installed[name] = (launchers if file.suffix == "" else units) / name
+    installed["app-health-report.sh"] = tools / "app-health-report.sh"
+    for name, place in installed.items():
+        place.parent.mkdir(parents=True, exist_ok=True)
+        place.write_bytes((release / name).read_bytes())
+    assert len(installed) == 5 + 16 + 4 + 1  # units, drop-ins, launchers, report
+    for theirs, ours in (
+        ("/opt/catalyst/onboarding-source/deploy/production", release),
+        ("/etc/systemd/system", units),
+        ("/usr/local/libexec/catalyst", launchers),
+        ("<directory of the installed app-health-report.sh>", tools),
+    ):
+        assert theirs in compare
+        compare = compare.replace(theirs, str(ours))
+
+    def named():
+        run = subprocess.run(["bash", "-c", compare], capture_output=True, text=True)
+        lines = (run.stdout + run.stderr).splitlines()
+        return {
+            name for name in installed for line in lines if f"/{name}" in line
+        }, len(lines)
+
+    assert named() == (set(), 0)
+    for name, place in installed.items():
+        was = place.read_bytes()
+        place.write_bytes(was.replace(b"o", b"0", 1))
+        assert named() == ({name}, 1)
+        place.unlink()
+        assert named() == ({name}, 1)
+        place.write_bytes(was)
+
+
+def test_dy7923_the_set_up_is_accepted_without_a_fault_and_with_every_hold_explained():
+    """Not when "every run succeeds": people who are known already stay held, and a run that holds everybody ends well."""
+    text = runbook_text()
+    nine, ten = text.index("### Step 9:"), text.index("### Step 10")
+    assert "**Verify (a): no fault, and every hold explained.**" in text[nine:ten]
+    assert "no fault, and every hold explained, as in step 9 (a)" in text[ten:]

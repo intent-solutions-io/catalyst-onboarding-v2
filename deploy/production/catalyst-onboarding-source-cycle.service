@@ -1,6 +1,18 @@
 [Unit]
 Description=Refresh protected Catalyst onboarding obligations
 After=network-online.target
+# dy7.9.23: every unit this run starts. systemd forgets a unit that ended well as soon as no other unit names it, and the
+# health report would then call that source stale after each good run. The timer keeps this unit loaded, and these lines
+# keep the others. They only order and start nothing. This run waits for one of them only when somebody started it by hand
+# just before, and no longer than that unit's own time limit.
+After=catalyst-onboarding-supply@correspondence.service catalyst-onboarding-supply@agreements.service
+After=catalyst-onboarding-supply@custody.service catalyst-onboarding-supply@identity.service
+After=catalyst-onboarding-capture@identity.service catalyst-onboarding-capture@correspondence.service
+After=catalyst-onboarding-capture@agreements.service catalyst-onboarding-source@discover.service
+After=catalyst-onboarding-source@flask_history.service catalyst-onboarding-source@django_history.service
+After=catalyst-onboarding-source@identity.service catalyst-onboarding-source@membership.service
+After=catalyst-onboarding-source@mailbox.service catalyst-onboarding-source@agreements.service
+After=catalyst-onboarding-source@correspondence.service catalyst-onboarding-source@assemble.service
 
 [Service]
 Type=oneshot

@@ -103,7 +103,7 @@ UNITS = ROOT / "deploy" / "production"
 # A frozen value: the producer's own query identity. It changes only when what the projection reads, or a rule that
 # changes what a capture says (including the table of what each effect holds on), changes, and then this line is the
 # review that says so.
-QUERY_SHA256_FROZEN = "16eedc3761779e30e1ecce401bc1341fa36e4595ba0a02ebe869ffd63ee848bc"
+QUERY_SHA256_FROZEN = "0aa7511100d51ee8fa9c24ca242b56c5c4383d9c6a41b986243a41cce1e7ba0d"
 # The message canary every supplier document carries: the digest of the key of one fixed Message-ID.
 CANARY_MESSAGE_ID_FROZEN = "  <Canary.Msg+1.Id@Example.TEST>  "
 CANARY_MESSAGE_KEY_FROZEN = "Canary.Msg+1.Id@Example.TEST"
@@ -535,11 +535,13 @@ def ask(cap, effect, **extra):
 
 
 def held(cap, effect="send_verification", **extra):
-    """The capture is made and pinned (truthfully) and `qualify` refuses it: the publisher holds."""
+    """The capture is made and pinned (truthfully) and `qualify` refuses it: the publisher holds, always for an expected
+    reason (dy7.9.23): this producer refuses what it cannot read, and records what stops the person."""
     streams, asked = cap.derive(effect, **extra)
     document = cap.captured()[1]
-    with pytest.raises(ValueError):
+    with pytest.raises(sources.Held) as refused:
         sources.qualify("correspondence", asked, document)
+    assert refused.value.code in sources.EXPECTED
     return streams
 
 
@@ -951,12 +953,17 @@ def test_dy7912_only_an_ndas_link_is_derived_and_a_user_agreement_never_clears(c
         signing_status="signing_complete_verified"
     )
     later = agreement(cap, "user_agreement")
-    # The same case and the same binding shape for the User Agreement: no evidence from this producer, ever.
-    refused_link(
-        cap,
-        ask(cap, "send_signing_link", **link_extra(later, kind="user_agreement")),
-        "not_derivable",
-    )
+    # The same case and the same binding shape for the User Agreement: no evidence from this producer, ever. The capture
+    # says that this source does not cover the step, so the publisher holds it for that reason and not as a fault.
+    streams = held(cap, "send_signing_link", **link_extra(later, kind="user_agreement"))
+    assert streams["frozen"] == []
+    assert streams["suppression"] == [
+        {
+            "case": cap.request["case"],
+            "kind": "link_not_covered",
+            "state": "user_agreement",
+        }
+    ]
     # An NDA's link (series 0) is held once any link was sent: the User Agreement's is never the first link of a case.
     sent(cap, "send_signing_link", message_id="<link-2@example.test>")
     assert held(cap, "send_signing_link", **link_extra(nda))["outbound"]
@@ -996,6 +1003,39 @@ def test_dy7912_an_applicant_slot_that_is_not_the_cases_address_is_refused(cap):
         ask(cap, "send_signing_link", **link_extra(instance)),
         "identity_mismatch",
     )
+
+
+@pytest.mark.django_db
+def test_dy7923_what_is_for_another_address_of_the_same_person_is_a_record_and_no_refusal(
+    cap,
+):
+    """An address the case asked to change to is the person's own, and not the one this step is attested for. Nothing is
+    frozen for it, and the capture says why, so the hold is expected. A stranger's address is refused (the test above for a
+    link, and `test_dy797_a_message_frozen_for_another_address_is_refused_not_attested`)."""
+    elsewhere = "new.address@example.test"
+    AddressChange.objects.create(
+        application=cap.app,
+        held_message_id=DANGLING,
+        verified_request_id=DANGLING,
+        new_address_challenge_id=DANGLING,
+        new_address="New.Address@Example.test",
+        state="pending",
+        expires_at=_now(),
+    )
+    link_wording()
+    link = link_extra(agreement(cap, applicant=elsewhere))
+    message = approved(cap, "question", recipient=elsewhere)
+    question_for(cap, message)
+    question = {"input": str(message.send_ref), "content": message.content_sha256}
+    for effect, extra, state in (
+        ("send_signing_link", link, "signer"),
+        (sources.QUESTION, question, "message"),
+    ):
+        streams = held(cap, effect, **extra)
+        assert streams["frozen"] == []
+        assert streams["suppression"] == [
+            {"case": cap.request["case"], "kind": "other_address", "state": state}
+        ]
 
 
 @pytest.mark.django_db
@@ -1616,7 +1656,7 @@ def test_dy7915_a_refusal_next_to_an_unknown_attempt_holds_on_the_unknown_one(ca
 
 @pytest.mark.django_db
 def test_dy7915_the_rules_and_the_query_identity_moved_with_the_refusal_rule():
-    assert corr.RULES == 6
+    assert corr.RULES == 7  # 6 for the refusal rule, 7 for dy7.9.23
     assert (
         "protocol_phase_reached" in corr.READS["correspondence_outboundmessage"]
     )  # granted by workflow 0015
