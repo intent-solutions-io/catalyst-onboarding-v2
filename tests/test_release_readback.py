@@ -921,6 +921,8 @@ def test_dy7161_roles_reports_the_effective_matrix_including_the_source_role(set
         "capture_identity",
         "capture_correspondence",
         "capture_agreements",
+        "capture_flask_history",
+        "capture_membership",
     }
     for key in readback.READ_ONLY_ROLE_KEYS:
         assert data[key]["readable_tables"] > 0, key
@@ -930,6 +932,8 @@ def test_dy7161_roles_reports_the_effective_matrix_including_the_source_role(set
     # role reads more of them.
     assert data["capture_identity"]["readable_tables"] == 3
     assert data["capture_correspondence"]["readable_tables"] == 17
+    assert data["capture_flask_history"]["readable_tables"] == 4
+    assert data["capture_membership"]["readable_tables"] == 6
     assert data["capture_agreements"]["readable_tables"] == 11  # workflow 0016, 0018
     assert (
         data["source"]["readable_tables"] > data["capture_identity"]["readable_tables"]

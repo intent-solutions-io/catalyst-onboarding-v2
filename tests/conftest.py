@@ -601,6 +601,8 @@ def protection_state(conn):
                 roles["capture_identity"],
                 roles["capture_correspondence"],
                 roles["capture_agreements"],
+                roles["capture_flask_history"],
+                roles["capture_membership"],
             ]
         ],
     ).fetchall()

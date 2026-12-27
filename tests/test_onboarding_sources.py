@@ -1114,3 +1114,311 @@ def test_dy7_21_8_a_key_of_the_users_own_must_be_closed_to_everybody_else(tmp_pa
     os.setxattr(path, sources.ACCESS_LIST, sources.handed_over(os.geteuid() + 1))
     with pytest.raises(ValueError):  # its list lets somebody else read it
         sources.read_credential(str(path))
+
+
+@pytest.fixture
+def imported(privileged_reset, settings):
+    from applications.models import Application
+    from psycopg.types.json import Jsonb
+    from firstgen.models import ImportRun
+    from firstgen.source import COUNTED, TABLES
+
+    app = Application.objects.create(
+        email="old@example.test",
+        email_key="old@example.test",
+        display_name="Example",
+        stage="submitted",
+    )
+    Application.objects.create(
+        email="new@example.test",
+        email_key="new@example.test",
+        display_name="New",
+        stage="submitted",
+    )
+    tables = {
+        name: dict(read=0, mapped=0, already_imported=0, skipped={}, unaccounted=0)
+        for name in (*TABLES, *COUNTED)
+    }
+    for name in COUNTED:
+        tables[name]["skipped"] = {"operational_not_imported": 0}
+    for name in ("onboarding_case", "intake_request", "agreement"):
+        tables[name].update(read=1, mapped=1)
+    report = {
+        "tables": tables,
+        "failures": 0,
+        "personal_rows_dropped_without_reason": 0,
+        "jobs": {
+            "open_or_failed_for_cases": {},
+            "queued_in_v2": 0,
+            "by_kind_status": {},
+        },
+        "created": {"firstgen.ImportedRecord": 4, "firstgen.ImportedCase": 1},
+    }
+    owner = privileged_reset.connect("owner", autocommit=True)
+    ref = owner.execute(
+        "INSERT INTO firstgen_importrun (public_id, actor_ref, source_ref, report) VALUES (gen_random_uuid(), 'owner', %s, %s) RETURNING public_id",
+        [TENANT, Jsonb(report)],
+    ).fetchone()[0]
+    owner.execute(
+        """INSERT INTO firstgen_importedcase
+           (application_id, run_ref, reference, v1_case_id, v1_created_at, v1_state_changed_at,
+            v1_state, v1_resume_state, v1_cohort, mapped_stage, crm_person_id, crm_note_id, findings)
+           VALUES (%s, %s, 'CAT-1', 'old', now(), now(), 'submitted', '', '', 'submitted', '', '', '[]')""",
+        [app.pk, ref],
+    )
+    owner.execute(
+        """INSERT INTO firstgen_importedrecord
+           (application_id, run_ref, v1_table, v1_id, kind, data, message_id, target)
+           VALUES (%s, %s, 'intake_request', 'intake', 'intake', '{}', '', '')""",
+        [app.pk, ref],
+    )
+    for table, key in (
+        ("agreement", "signed"),
+        ("signing_history", "signed:" + TENANT),
+        ("mailbox_history", "old:" + TENANT),
+    ):
+        owner.execute(
+            """INSERT INTO firstgen_importedrecord
+            (application_id, run_ref, v1_table, v1_id, kind, data, message_id, target)
+            VALUES (%s, %s, %s, %s, %s, '{}', '', '')""",
+            [app.pk, ref, table, key, table],
+        )
+    from tests.test_source_role import as_source
+    from workflow.management.commands.catalyst_onboarding_capture import declare_capture
+
+    with as_source(
+        settings, role_key="capture_flask_history", process_role="capture_flask_history"
+    ):
+        declare_capture("flask_history")
+        yield (
+            app,
+            ImportRun.objects.values(
+                "public_id", "recorded_at", "report", "source_ref"
+            ).get(public_id=ref),
+        )
+
+
+def history_request(app):
+    return {
+        **_request(sources.VERIFY),
+        "case": str(app.public_ref),
+        "identities": receipts.digest([app.email_key]),
+    }
+
+
+def test_dy791_import_is_bound_to_the_retirement_and_actual_rows(imported):
+    from applications.models import Application
+    from workflow import onboarding_history_capture as history
+
+    app, _ = imported
+    deriver = history.FlaskHistory()
+    config = {
+        "retirement_receipt": TENANT,
+        "retired_at": 100,
+        "inventory_sha256": history.inventory()[0],
+    }
+    state = deriver.prepare(config, 101)
+    request = history_request(app)
+    derived = deriver.derive(state, request, 101)
+    assert derived["pin_extra"]["through_retirement"] == 100
+    assert len(derived["streams"]["agreements"]) == 2
+    assert len(derived["streams"]["mailboxes"]) == 1
+    with pytest.raises(sources.Held, match="held_by_cases"):
+        sources.qualify(deriver.source, request, derived)
+    fresh = Application.objects.only("public_ref", "email_key").get(
+        email_key="new@example.test"
+    )
+    request = history_request(fresh)
+    sources.qualify(deriver.source, request, deriver.derive(state, request, 101))
+    for changed in (
+        {"retired_at": 102},
+        {"inventory_sha256": receipts.digest("other")},
+    ):
+        with pytest.raises(history.Refusal):
+            deriver.prepare({**config, **changed}, 101)
+
+
+@pytest.mark.parametrize(
+    "fault", ["missing", "partial", "unknown", "unaccounted", "orphan", "count"]
+)
+def test_dy791_incomplete_history_refuses_every_subject(
+    imported, fault, monkeypatch, privileged_reset
+):
+    from firstgen.models import ImportRun
+    from workflow import onboarding_history_capture as history
+
+    _, run = imported
+    report = run["report"]
+    if fault == "missing":
+        report["tables"].pop("agreement")
+    elif fault == "partial":
+        report["failures"] = 1
+    elif fault == "unknown":
+        report["tables"]["unknown"] = {}
+    elif fault == "unaccounted":
+        report["tables"]["case_release"]["unaccounted"] = 1
+    elif fault == "count":
+        report["tables"]["intake_request"]["read"] = 2
+    else:
+        privileged_reset.connect("owner", autocommit=True).execute(
+            """INSERT INTO firstgen_importedrecord (run_ref, v1_table, v1_id, kind, data, message_id, target)
+               VALUES (%s, 'agreement', 'foreign', 'agreement', '{}', '', '')""",
+            [run["public_id"]],
+        )
+    monkeypatch.setattr(
+        ImportRun.objects,
+        "order_by",
+        lambda *args: type(
+            "Runs",
+            (),
+            {
+                "values_list": lambda self, *args: [
+                    (run["public_id"], run["source_ref"], run["recorded_at"], report)
+                ]
+            },
+        )(),
+    )
+    with pytest.raises(ValueError):
+        history.inventory()
+
+
+@pytest.mark.parametrize(
+    "status,stream",
+    [("COMPLETED", "roster"), ("UNKNOWN", "exceptions"), ("PENDING", None)],
+)
+def test_dy794_membership_distinguishes_prior_signatures_and_uncertainty(
+    db, status, stream
+):
+    from applications.models import Application
+    from tests.test_agreements_capture import other_entry
+    from workflow import onboarding_history_capture as history
+
+    app = Application.objects.create(
+        email="new@example.test",
+        email_key="new@example.test",
+        display_name="New",
+        stage="submitted",
+    )
+    entry = other_entry(app.email_key, status=status)
+    if status == "COMPLETED":
+        entry["completed_at"] = int(time.time())
+        entry["recipients"][0]["signing"] = "SIGNED"
+    state = {
+        "tenant": TENANT,
+        "until": 200,
+        "boxes": set(),
+        "forwards": set(),
+        "by_envelope": {entry["envelope"]: [entry]},
+        "by_address": {receipts.digest(app.email_key): [entry]},
+    }
+    request = history_request(app)
+    producer = history.Membership()
+    result = producer.derive(state, request, 100)
+    claims = producer.for_address(state, app.email_key.upper())[
+        receipts.digest(app.email_key)
+    ]
+    assert {"state": "known_case"} in claims["exceptions"]
+    if stream:
+        assert claims[stream]
+        with pytest.raises(sources.Held, match="held_by_" + stream):
+            sources.qualify("membership", request, result)
+    else:
+        sources.qualify("membership", request, result)
+    state["boxes"].add(receipts.digest(app.email_key))
+    with pytest.raises(sources.Held, match="held_by_roster"):
+        sources.qualify(
+            "membership", request, history.Membership().derive(state, request, 100)
+        )
+
+
+def test_dy794_historical_records_do_not_authorize_member_service(imported, settings):
+    from workflow import onboarding_history_capture as history
+
+    app, _ = imported
+    state = {
+        "tenant": TENANT,
+        "until": 200,
+        "boxes": set(),
+        "forwards": set(),
+        "by_envelope": {},
+        "by_address": {},
+    }
+    request = history_request(app)
+    request["effect"] = sources.MEMBER_SERVICE_REPLY
+    from tests.test_source_role import as_source
+    from workflow.management.commands.catalyst_onboarding_capture import declare_capture
+
+    with as_source(
+        settings, role_key="capture_membership", process_role="capture_membership"
+    ):
+        declare_capture("membership")
+        result = history.Membership().derive(state, request, 100)
+    with pytest.raises(ValueError):
+        sources.qualify("membership", request, result)
+
+
+def test_dy791_failed_recheck_withdraws_the_previous_pin(imported, publisher_estate):
+    from workflow import onboarding_capture as capture
+    from workflow import onboarding_history_capture as history
+
+    app, _ = imported
+    estate = publisher_estate
+    deriver = history.FlaskHistory()
+    config = estate.configs[deriver.source]
+    config.update(
+        dataset=deriver.dataset,
+        publisher_uid=estate.uids[deriver.source],
+        inventory_sha256=history.inventory()[0],
+        query_sha256=deriver.query_sha256,
+    )
+    now = int(time.time())
+    request = history_request(app)
+    batch = {
+        "generation": TENANT,
+        "issued_at": now,
+        "expires_at": now + 180,
+        "requests": [request],
+    }
+    estate.put(estate.queue, "batch.json", estate.encode(batch), estate.owner)
+    estate.reader[0] = config["capture_uid"]
+    assert capture.run(deriver, config, now=now)["captured"] == 1
+    pin = config["pins"] / (request["scope"] + ".json")
+    assert pin.exists()
+    assert capture.run(
+        deriver, {**config, "inventory_sha256": receipts.digest("wrong")}, now=now
+    )["reasons"] == {"input_untrusted": 1}
+    assert not pin.exists()
+
+
+def test_dy794_activation_is_specific_to_the_case_and_welcome(db):
+    from applications.models import Application
+    from workflow import onboarding_history_capture as history
+
+    app = Application.objects.create(
+        email="known@example.test",
+        email_key="known@example.test",
+        display_name="Known",
+        stage="active",
+    )
+    state = {
+        "tenant": TENANT,
+        "until": 200,
+        "boxes": set(),
+        "forwards": set(),
+        "by_envelope": {},
+        "by_address": {},
+    }
+    request = history_request(app)
+    result = history.Membership().derive(state, request, 100)
+    with pytest.raises(sources.Held, match="held_by_roster"):
+        sources.qualify("membership", request, result)
+    sources.qualify(
+        "membership", {**request, "effect": sources.WELCOME, "held": False}, result
+    )
+    state["forwards"].add(receipts.digest(app.email_key))
+    with pytest.raises(sources.Held, match="held_by_exceptions"):
+        sources.qualify(
+            "membership",
+            {**request, "effect": sources.WELCOME, "held": False},
+            history.Membership().derive(state, request, 100),
+        )

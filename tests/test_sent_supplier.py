@@ -677,6 +677,8 @@ def test_dy7913_the_new_kind_may_read_the_sent_folder_and_never_send(monkeypatch
             ("source", False, False),
             ("capture_correspondence", False, False),
             ("capture_agreements", False, False),
+            ("capture_flask_history", False, False),
+            ("capture_membership", False, False),
             ("management", False, False),
         ):
             monkeypatch.setitem(runtime._declared, "kind", kind)
@@ -1450,7 +1452,16 @@ def test_dy7913_the_cycle_refreshes_the_listing_beside_discovery_and_before_any_
         for i, line in enumerate(calls)
         if line.startswith("begin catalyst-onboarding-capture@")
     ]
-    assert len(captures) == 3
+    assert sorted(calls[i] for i in captures) == [
+        f"begin catalyst-onboarding-capture@{name}.service"
+        for name in (
+            "agreements",
+            "correspondence",
+            "flask_history",
+            "identity",
+            "membership",
+        )
+    ]
     # Started together (each began before the other ended), and both finished before the first producer began.
     assert calls.index(f"begin {SUPPLY}") < calls.index(f"end {DISCOVER}")
     assert calls.index(f"begin {DISCOVER}") < calls.index(f"end {SUPPLY}")

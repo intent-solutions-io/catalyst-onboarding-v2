@@ -1284,7 +1284,7 @@ def test_dy7923_the_service_manager_remembers_every_run_the_health_report_asks_a
         ):
             assert unit[1] == name
             started |= {unit[0] + word for word in words.split()}
-    assert len(started) == 16 and named == {f"{unit}.service" for unit in started}
+    assert len(started) == 18 and named == {f"{unit}.service" for unit in started}
     assert ("Unit", "catalyst-onboarding-source-cycle.service") in _entries(
         UNITS / "catalyst-onboarding-source-cycle.timer"
     )

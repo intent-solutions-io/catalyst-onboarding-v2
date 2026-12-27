@@ -2147,7 +2147,14 @@ def test_dy796_provisioning_reads_back_the_capture_role_like_the_other_read_only
     spec.loader.exec_module(provision)
     assert provision.DEFAULT_NAMES["capture_agreements"] == ROLES["capture_agreements"]
     assert (
-        {"source", "capture_identity", "capture_correspondence", "capture_agreements"}
+        {
+            "source",
+            "capture_identity",
+            "capture_correspondence",
+            "capture_agreements",
+            "capture_flask_history",
+            "capture_membership",
+        }
         == set(provision.NOINHERIT)
         == set(provision.READ_ONLY)
     )
@@ -2357,7 +2364,10 @@ def test_dy796_the_role_is_declared_wherever_the_other_capture_roles_are():
     assert "database_capture_agreements_role_missing_before_the_fence" in rehearsal
     assert "capture_agreements_role_has_no_grants" in rehearsal
     check = (UNITS / "check-rollout").read_text()
-    assert '"capture_agreements": "capture_role_grants_differ"' in check
+    assert (
+        '"capture_agreements": "capture_role_grants_differ", "capture_flask_history": "capture_role_grants_differ", "capture_membership": "capture_role_grants_differ"'
+        in check
+    )
 
 
 # --- the real command, as the real login -----------------------------------------------------------------------

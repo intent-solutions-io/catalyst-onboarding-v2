@@ -207,6 +207,12 @@ CATALYST_DB_ROLES = {
     "capture_agreements": env(
         "CATALYST_DB_CAPTURE_AGREEMENTS_ROLE", "catalyst_capture_agreements"
     ),  # dy7.9.6: SELECT only, what the agreements source's independent producer reads
+    "capture_flask_history": env(
+        "CATALYST_DB_CAPTURE_FLASK_HISTORY_ROLE", "catalyst_capture_flask_history"
+    ),  # dy7.9.1: completed import inventory
+    "capture_membership": env(
+        "CATALYST_DB_CAPTURE_MEMBERSHIP_ROLE", "catalyst_capture_membership"
+    ),  # dy7.9.4: membership and adoption evidence
 }
 # Role names reach SQL as identifiers in migrations: accept only plain lowercase identifiers.
 for _key, _role in CATALYST_DB_ROLES.items():
@@ -216,7 +222,7 @@ for _key, _role in CATALYST_DB_ROLES.items():
         )
 if len(set(CATALYST_DB_ROLES.values())) != len(CATALYST_DB_ROLES):
     raise ImproperlyConfigured(
-        "the owner, application, retention, backup, fetcher, source, capture_identity, capture_correspondence and capture_agreements roles must be different roles"
+        "the owner, application, retention, backup, fetcher, source, capture_identity, capture_correspondence, capture_agreements, capture_flask_history and capture_membership roles must be different roles"
     )
 # The kind of process for the catalyst.E002 diagnostic. Runtime enforcement does not read it: entry points
 # declare their kind in code (config.runtime), so a stale value cannot exempt the web process.
@@ -286,6 +292,8 @@ CATALYST_VERIFICATION_KEY = secret(
         "capture_identity",
         "capture_correspondence",
         "capture_agreements",
+        "capture_flask_history",
+        "capture_membership",
     )
     else None,
 )

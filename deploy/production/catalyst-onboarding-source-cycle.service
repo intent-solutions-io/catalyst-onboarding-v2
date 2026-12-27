@@ -9,6 +9,7 @@ After=catalyst-onboarding-supply@correspondence.service catalyst-onboarding-supp
 After=catalyst-onboarding-supply@custody.service catalyst-onboarding-supply@identity.service
 After=catalyst-onboarding-capture@identity.service catalyst-onboarding-capture@correspondence.service
 After=catalyst-onboarding-capture@agreements.service catalyst-onboarding-source@discover.service
+After=catalyst-onboarding-capture@flask_history.service catalyst-onboarding-capture@membership.service
 After=catalyst-onboarding-source@flask_history.service catalyst-onboarding-source@django_history.service
 After=catalyst-onboarding-source@identity.service catalyst-onboarding-source@membership.service
 After=catalyst-onboarding-source@mailbox.service catalyst-onboarding-source@agreements.service
