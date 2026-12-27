@@ -63,7 +63,9 @@ count. The corrected tests use the first failing stream and retain both migratio
 access to imported JSON, invalid historical digests, conflicting delivery payloads and duplicate
 verification events. Two restricted views and exact event checks address those findings. The
 first retest correctly denied the application login access to the views. The test harness now
-uses the dedicated login for every mailbox read. The session resumed after two premature stops. The final implementation pass began at 03:27 UTC.
+uses the dedicated login for every mailbox read. The raw database cursor returned event JSON
+as text, which held a valid delivery. The producer now decodes it before comparing the payload.
+The session resumed after two premature stops. The final implementation pass began at 03:27 UTC.
 The PR records elapsed time through review and hosted verification.
 
 ## PR handoff

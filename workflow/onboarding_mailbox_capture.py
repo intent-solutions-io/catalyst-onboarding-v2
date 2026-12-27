@@ -86,10 +86,13 @@ class Mailbox:
         reservations = AddressReservation.objects.filter(application_id=pk)
         with connection.cursor() as cursor:
             cursor.execute(
-                "SELECT kind, data, actor_ref FROM public.catalyst_mailbox_events WHERE application_id = %s",
+                "SELECT kind, data::text, actor_ref FROM public.catalyst_mailbox_events WHERE application_id = %s",
                 [pk],
             )
-            events = cursor.fetchall()
+            events = [
+                (kind, sources._json(data), actor)
+                for kind, data, actor in cursor.fetchall()
+            ]
             cursor.execute(
                 "SELECT application_id, digest, local_part, domain, valid FROM public.catalyst_mailbox_history"
             )
