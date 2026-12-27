@@ -614,6 +614,7 @@ and use group-read access only for approved readers. Use dedicated service crede
 | `django_history.json` | `batch_directory`, its own `source_directory`, `revocation` set to `bounded`. Runs as the SELECT-only `catalyst_source` role with `CATALYST_PROCESS_ROLE=source` (dy7.9.2); install `catalyst-onboarding-source@django_history.service.d/source-role.conf`. Of the history tree it sees the batch and its own directory only. No provider, mail, webhook, assessment or Twenty credential. |
 | Each remaining source | Same three settings plus integer `capture_uid`, `pins`, `captures`, `dataset` and `query_sha256`. Independent custodian produces the protected projection and pin from the authoritative source. The publisher reads both and can write only its own source directory. |
 | `flask_history.json` | Pin `retirement_receipt`, integer UTC `retired_at` and `inventory_sha256` for the completed import. |
+| `mailbox.json` | Pin `domain_sha256` for the company domain and the mailbox producer’s query. See document 141 for the shared inputs and the separate login. |
 | `membership.json` | Pin `provider_tenant_sha256` for the signing account and the membership producer’s query. |
 | `agreements.json` | Also supply `required_versions` with approved `nda` and `user_agreement` template-tuple digests. |
 | `assemble.json` | `batch_directory`, common `source_directory`, `publication_directory` and `publisher_uids`. Register the seven independent issuer UIDs. The assembler supplies UID 0 in both consumer namespaces. |
@@ -750,8 +751,8 @@ The one item the owner must supply is a read-only credential for the service mai
 The agreements source has its own capture producer too (dy7.9.6, slice 1), built on the same kit.
 `catalyst-onboarding-capture@agreements.service` (the same template plus
 `catalyst-onboarding-capture@agreements.service.d/capture-role.conf`, started by `onboarding-source-cycle` together with the
-four other producers, so the five share one 20-second slot: 12 + 20 + 7 x 12 + 12 = 128 of the
-cycle's 135 seconds; one after the other they would take 208) runs `manage.py catalyst_onboarding_capture agreements` as
+five other producers, so the six share one 20-second slot: 12 + 20 + 7 x 12 + 12 = 128 of the
+cycle's 135 seconds; one after the other they would take 228) runs `manage.py catalyst_onboarding_capture agreements` as
 `catalyst-cust-agreements` and as the SELECT-only `catalyst_capture_agreements` login (provisioned from
 `capture_agreements_password`; workflow migration 0016 grants it exactly the columns its projection reads and fails if the
 role is missing). Those columns DO include personal data, read for digesting and matching only and never emitted, logged

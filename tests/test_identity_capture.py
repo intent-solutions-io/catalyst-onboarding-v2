@@ -1157,6 +1157,7 @@ def test_dy793_provisioning_reads_back_the_capture_role_like_the_source_role(
             "capture_agreements",
             "capture_flask_history",
             "capture_membership",
+            "capture_mailbox",
         }
         == set(provision.NOINHERIT)
         == set(provision.READ_ONLY)
@@ -1170,6 +1171,7 @@ def test_dy793_provisioning_reads_back_the_capture_role_like_the_source_role(
         ROLES["capture_agreements"],
         ROLES["capture_flask_history"],
         ROLES["capture_membership"],
+        ROLES["capture_mailbox"],
     )
     with psycopg.connect(
         host=connection.settings_dict["HOST"],
@@ -2122,7 +2124,7 @@ def _timeout(name):
 def test_dy793_the_producers_timeouts_fit_inside_the_cycles_own():
     """Discovery, the producers (concurrent: the slowest counts once), one publisher per source and the assembler each get
     their own start timeout, and all of them together must fit the cycle's: 12 + 20 + 7 x 12 + 12 = 128 of 135 seconds.
-    Run one after the other, five producers would not fit (208), which is why the cycle starts them together."""
+    Run one after the other, six producers would not fit (228), which is why the cycle starts them together."""
     producer = _timeout("catalyst-onboarding-capture@.service")
     unit = _timeout("catalyst-onboarding-source@.service")
     cycle_total = _timeout("catalyst-onboarding-source-cycle.service")

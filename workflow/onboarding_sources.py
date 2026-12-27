@@ -716,6 +716,11 @@ def observe(source, request, batch, config, stage=None):
         require(
             pin["observed_at"] <= now < pin["expires_at"] <= pin["observed_at"] + 900
         )
+        if source == "mailbox" and pin["dataset"] == "mailbox-projection-1":
+            require(
+                hex_digest(config["domain_sha256"])
+                and pin["domain"] == config["domain_sha256"]
+            )
         if source == "membership" and pin["dataset"] == "membership-projection-2":
             require(
                 hex_digest(config["provider_tenant_sha256"])

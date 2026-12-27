@@ -10,6 +10,8 @@ case "$1" in
         exec /opt/catalyst/onboarding-python/bin/python /opt/catalyst/onboarding-source/manage.py catalyst_onboarding_capture agreements --config "/etc/catalyst/onboarding-source/agreements-capture.json" ;;
     flask_history)
         exec /opt/catalyst/onboarding-python/bin/python /opt/catalyst/onboarding-source/manage.py catalyst_onboarding_capture flask_history --config "/etc/catalyst/onboarding-source/flask_history-capture.json" ;;
+    mailbox)
+        exec /opt/catalyst/onboarding-python/bin/python /opt/catalyst/onboarding-source/manage.py catalyst_onboarding_capture mailbox --config "/etc/catalyst/onboarding-source/mailbox-capture.json" ;;
     membership)
         exec /opt/catalyst/onboarding-python/bin/python /opt/catalyst/onboarding-source/manage.py catalyst_onboarding_capture membership --config "/etc/catalyst/onboarding-source/membership-capture.json" ;;
     *) exit 2 ;;

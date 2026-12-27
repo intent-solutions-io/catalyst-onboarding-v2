@@ -3807,6 +3807,7 @@ def test_dy797_provisioning_reads_back_the_capture_role_like_the_other_read_only
             "capture_agreements",
             "capture_flask_history",
             "capture_membership",
+            "capture_mailbox",
         }
         == set(provision.NOINHERIT)
         == set(provision.READ_ONLY)
@@ -4365,7 +4366,7 @@ def test_dy797_two_producers_fit_the_cycles_own_timeout_only_because_they_run_to
     producer = _timeout("catalyst-onboarding-capture@.service")
     unit = _timeout("catalyst-onboarding-source@.service")
     cycle_total = _timeout("catalyst-onboarding-source-cycle.service")
-    producers = 5
+    producers = 6
     # Concurrent: the slower producer counts once, 12 + 20 + 7 x 12 + 12 = 128 of 135 seconds.
     # One publisher for each name in the script's own `for role in` list (the six capture-backed sources and django_history).
     publishers = len(
@@ -4378,11 +4379,11 @@ def test_dy797_two_producers_fit_the_cycles_own_timeout_only_because_they_run_to
     assert publishers == len(sources.STREAMS) + 1
     assert unit + producer + publishers * unit + unit <= cycle_total
     assert unit + producer + publishers * unit + unit == 128
-    # One after the other they would take 208 seconds and not fit: the arithmetic the script's loop exists for.
-    assert unit + producers * producer + publishers * unit + unit == 208
+    # One after the other they would take 228 seconds and not fit: the arithmetic the script's loop exists for.
+    assert unit + producers * producer + publishers * unit + unit == 228
     assert unit + producers * producer + publishers * unit + unit > cycle_total
     template = (UNITS / "catalyst-onboarding-capture@.service").read_text()
-    assert "concurrently" in template and "208" in template
+    assert "concurrently" in template and "228" in template
 
 
 def run_cycle(tmp_path, failing):
@@ -4478,6 +4479,7 @@ def test_dy797_every_denial_list_in_the_guards_refuses_every_capture_role():
             "capture_agreements",
             "capture_flask_history",
             "capture_membership",
+            "capture_mailbox",
         }
     )
     for denied in (

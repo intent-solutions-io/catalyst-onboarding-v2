@@ -2154,6 +2154,7 @@ def test_dy796_provisioning_reads_back_the_capture_role_like_the_other_read_only
             "capture_agreements",
             "capture_flask_history",
             "capture_membership",
+            "capture_mailbox",
         }
         == set(provision.NOINHERIT)
         == set(provision.READ_ONLY)
@@ -2365,7 +2366,7 @@ def test_dy796_the_role_is_declared_wherever_the_other_capture_roles_are():
     assert "capture_agreements_role_has_no_grants" in rehearsal
     check = (UNITS / "check-rollout").read_text()
     assert (
-        '"capture_agreements": "capture_role_grants_differ", "capture_flask_history": "capture_role_grants_differ", "capture_membership": "capture_role_grants_differ"'
+        '"capture_agreements": "capture_role_grants_differ", "capture_flask_history": "capture_role_grants_differ", "capture_membership": "capture_role_grants_differ", "capture_mailbox": "capture_role_grants_differ"'
         in check
     )
 

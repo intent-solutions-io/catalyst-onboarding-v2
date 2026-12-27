@@ -1422,3 +1422,81 @@ def test_dy794_activation_is_specific_to_the_case_and_welcome(db):
             {**request, "effect": sources.WELCOME, "held": False},
             history.Membership().derive(state, request, 100),
         )
+
+
+def test_dy795_missing_or_inconsistent_listing_is_a_fault(tmp_path):
+    from workflow import onboarding_mailhost_supplier as supplier
+    from workflow.onboarding_capture import Refusal
+    from workflow.onboarding_mailbox_capture import Mailbox
+
+    directory = tmp_path / "inputs"
+    directory.mkdir(mode=0o700)
+    config = {
+        "inputs": str(directory),
+        "inputs_uid": os.geteuid(),
+        "domain_sha256": receipts.digest("example.test"),
+    }
+    producer = Mailbox()
+    with pytest.raises(Refusal, match="input_missing"):
+        producer.prepare(config, 100)
+    proof = supplier.build_document([], [], 100)
+    extra = supplier.mailbox_document("example.test", [], [], proof)
+    with receipts.open_directory(directory) as fd:
+        receipts.replace_json(fd, supplier.PROOF_FILE, proof)
+        receipts.replace_json(fd, supplier.MAILBOX_FILE, extra)
+        assert producer.prepare(config, 100)["until"] == 280
+        with pytest.raises(Refusal, match="input_stale"):
+            producer.prepare(config, 281)
+        for change in (
+            {"listing": "x"},
+            {"suspended": [receipts.digest("unknown")]},
+            {"domain": receipts.digest("other.test")},
+            {"destinations": [False]},
+        ):
+            receipts.replace_json(fd, supplier.MAILBOX_FILE, {**extra, **change})
+            with pytest.raises(Refusal, match="input_malformed"):
+                producer.prepare(config, 100)
+
+
+def test_dy795_delivery_payload_must_match_the_verified_setup_mode():
+    from provisioning.models import CredentialSetup
+    from workflow.onboarding_mailbox_capture import Mailbox
+    from provisioning import credential_history
+
+    binding = {"request": "synthetic-request"}
+    app = {"email_key": "test@example.test"}
+    setup = {
+        "series": 0,
+        "state": "completed",
+        "completed_at": True,
+        "recipient": app["email_key"],
+        "public_id": "synthetic-setup",
+        "mode": CredentialSetup.Mode.ONE_TIME_PASSWORD,
+        "revealed_at": None,
+    }
+    request = {"effect": sources.ACTIVATE}
+    sent = {**binding, "series": 0}
+    for mode, delivery, expected in (
+        (CredentialSetup.Mode.ONE_TIME_PASSWORD, sent, True),
+        (CredentialSetup.Mode.ONE_TIME_PASSWORD, {**sent, "armed": False}, False),
+        (CredentialSetup.Mode.ONE_TIME_LINK, {**sent, "armed": True}, False),
+        (
+            CredentialSetup.Mode.ONE_TIME_LINK,
+            {**sent, "delivery": "link", "armed": True},
+            True,
+        ),
+    ):
+        events = [(credential_history.SENT, delivery)]
+        link = mode == CredentialSetup.Mode.ONE_TIME_LINK
+        if link:
+            events.append(("provisioning_password_revealed", sent))
+        streams = {"prior_credentials": []}
+        Mailbox._credentials(
+            request,
+            app,
+            [{**setup, "mode": mode, "revealed_at": link}],
+            events,
+            binding,
+            streams,
+        )
+        assert bool(streams["prior_credentials"]) is expected

@@ -43,6 +43,7 @@ from workflow import onboarding_capture as capture
 from workflow import onboarding_correspondence_capture as correspondence
 from workflow import onboarding_identity_capture as identity
 from workflow import onboarding_history_capture as history
+from workflow import onboarding_mailbox_capture as mailbox
 from workflow import onboarding_sources as sources
 
 logger = logging.getLogger(__name__)
@@ -54,6 +55,7 @@ DERIVERS = {
     "identity": identity.DERIVER,
     "flask_history": history.FlaskHistory(),
     "membership": history.Membership(),
+    "mailbox": mailbox.Mailbox(),
     "correspondence": correspondence.DERIVER,
     "agreements": agreements.DERIVER,
 }

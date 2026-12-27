@@ -63,6 +63,7 @@ services:
       CATALYST_DB_CAPTURE_AGREEMENTS_PASSWORD: synthetic-capture-agreements-only
       CATALYST_DB_CAPTURE_FLASK_HISTORY_PASSWORD: synthetic-capture-flask-history-only
       CATALYST_DB_CAPTURE_MEMBERSHIP_PASSWORD: synthetic-capture-membership-only
+      CATALYST_DB_CAPTURE_MAILBOX_PASSWORD: synthetic-capture-mailbox-only
       CATALYST_RUN_COMMIT: "${CATALYST_RUN_COMMIT:-unrecorded}"  # 9kg.64: stamped by scripts/test.sh from git
     command: >-
       sh -c "python -m venv /tmp/venv

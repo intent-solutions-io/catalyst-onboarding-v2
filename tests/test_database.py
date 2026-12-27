@@ -258,6 +258,7 @@ APPROVED_MIGRATIONS = {
     ),  # 9kg.128: erases a letter that came after an erasure, by a recorded decision
     ("workflow", "0017_address_retention_source_grant"),
     ("workflow", "0019_history_membership_grants"),
+    ("workflow", "0020_mailbox_grants"),
     (
         "workflow",
         "0018_capture_agreements_custody_grants",

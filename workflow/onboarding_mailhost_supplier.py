@@ -89,6 +89,7 @@ KIND = "supply_identity"  # the process kind declared to config.runtime
 PROOF_FILE = (
     "provider_proof.json"  # the producer's own name for it (a test holds the two equal)
 )
+MAILBOX_FILE = "mailbox_proof.json"
 IO_TIMEOUT = 5  # seconds for one socket operation
 PASS_DEADLINE = (
     6  # seconds, monotonic, for the whole read: with IO_TIMEOUT inside the unit's 12
@@ -384,14 +385,42 @@ def build_document(mailboxes, forwarders, observed_at):
     }
 
 
-def write_document(directory, document):
+def mailbox_document(domain, listed, forwards, proof):
+    """Bind the richer projection to the exact identity listing from these two reads."""
+    suspended, disputed, destinations = set(), set(), set()
+    unusual = 0
+    for entry in listed:
+        local = address_digest(f"{entry['username']}@{domain}")
+        address = address_digest(entry["email"])
+        if local != address:
+            disputed.update((local, address))
+        if entry.get("suspended") is not False:
+            suspended.update((local, address))
+    for entry in forwards:
+        for target in entry["destinations"]:
+            try:
+                destinations.add(address_digest(target))
+            except ValueError:
+                unusual += 1
+    return {
+        "version": 1,
+        "domain": receipts.digest(domain.lower()),
+        "listing": receipts.digest(proof),
+        "suspended": sorted(suspended),
+        "disputed": sorted(disputed),
+        "destinations": sorted(destinations),
+        "unusual": unusual,
+    }
+
+
+def write_document(directory, document, name=PROOF_FILE):
     """The listing as the producer reads it, atomically: refused, never truncated, when it is over the producer's limit."""
     size = len(json.dumps(document, separators=(",", ":"), sort_keys=True).encode())
     if size > INPUT_LIMIT:
         raise Refused("listing_too_large")
     try:
         with receipts.open_directory(directory, uid=os.geteuid()) as fd:
-            receipts.replace_json(fd, PROOF_FILE, document)
+            receipts.replace_json(fd, name, document)
     except OSError, ValueError:
         raise Refused("output_unwritable") from None
     return size
@@ -422,6 +451,8 @@ def supply(conf, key, connect=None):
         raise Refused("known_mailbox_missing")
     document = build_document(box_digests, forward_digests, observed_at)
     size = write_document(conf["inputs"], document)
+    extra = mailbox_document(conf["domain"], listed, forwards, document)
+    write_document(conf["inputs"], extra, MAILBOX_FILE)
     return {"mailboxes": len(listed), "forwarders": len(forwards), "bytes": size}
 
 

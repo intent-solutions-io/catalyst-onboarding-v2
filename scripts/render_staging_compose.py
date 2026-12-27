@@ -72,6 +72,7 @@ SECRET_FILES = (
     "capture_agreements_password",  # dy7.9.6: likewise, the agreements capture producer
     "capture_flask_history_password",  # dy7.9.6: likewise, the agreements capture producer
     "capture_membership_password",  # dy7.9.6: likewise, the agreements capture producer
+    "capture_mailbox_password",
 )
 PRODUCTION_SECRET_FILES = (
     *SECRET_FILES,
@@ -305,6 +306,7 @@ def definition(env: str = "staging") -> dict:
                 "capture_agreements_password",
                 "capture_flask_history_password",
                 "capture_membership_password",
+                "capture_mailbox_password",
             )
         ],
         depends={"db": {"condition": "service_healthy"}},

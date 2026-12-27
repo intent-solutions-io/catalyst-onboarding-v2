@@ -123,6 +123,10 @@
         {
           "source": "capture_membership_password",
           "target": "capture_membership_password"
+        },
+        {
+          "source": "capture_mailbox_password",
+          "target": "capture_mailbox_password"
         }
       ],
       "command": [
@@ -1021,6 +1025,9 @@
     },
     "capture_membership_password": {
       "file": "${CATALYST_PRODUCTION_SECRETS:?}/capture_membership_password"
+    },
+    "capture_mailbox_password": {
+      "file": "${CATALYST_PRODUCTION_SECRETS:?}/capture_mailbox_password"
     },
     "mail_password": {
       "file": "${CATALYST_PRODUCTION_SECRETS:?}/mail_password"

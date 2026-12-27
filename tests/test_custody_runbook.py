@@ -608,7 +608,7 @@ def test_dy7923_a_file_of_an_earlier_release_is_named_before_the_first_cycle(tmp
     for name, place in installed.items():
         place.parent.mkdir(parents=True, exist_ok=True)
         place.write_bytes((release / name).read_bytes())
-    assert len(installed) == 5 + 18 + 4 + 1  # units, drop-ins, launchers, report
+    assert len(installed) == 5 + 19 + 4 + 1  # units, drop-ins, launchers, report
     for theirs, ours in (
         ("/opt/catalyst/onboarding-source/deploy/production", release),
         ("/etc/systemd/system", units),

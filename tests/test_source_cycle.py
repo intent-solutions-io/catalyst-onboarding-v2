@@ -32,7 +32,7 @@ from config import runtime
 from tests.support import ROOT
 from tests.test_intake import post
 from tests.test_onboarding_sources import _streams, publisher_estate  # noqa: F401
-from tests.test_source_role import ROLES, as_source
+from tests.test_source_role import ROLES, as_mailbox, as_source
 from tests.test_verification_wording import approve_real
 from workflow import ledger
 from workflow import onboarding_guard as guard
@@ -164,7 +164,13 @@ def expired_receipt(scope, effect=sources.VERIFY, age=STALE_AGE, **override):
 # --- the whole cycle, once ----------------------------------------------------------------------------------------
 
 
-def test_dy7102_one_cycle_resumes_the_original_row_and_dispatches_exactly_once(estate):
+def test_dy7102_one_cycle_resumes_the_original_row_and_dispatches_exactly_once(
+    estate, tmp_path
+):
+    from workflow import onboarding_capture as capture
+    from workflow import onboarding_mailhost_supplier as supplier
+    from workflow.onboarding_mailbox_capture import Mailbox
+
     action = estate.action
     scope = scope_of(action)
     key = action.idempotency_key
@@ -183,7 +189,49 @@ def test_dy7102_one_cycle_resumes_the_original_row_and_dispatches_exactly_once(e
     assert discover(estate)["requested"] == 1
     (request,) = batch_requests(estate)
     assert request["action"] == action.pk and request["scope"] == scope
-    assert publish(estate, request)["held"] == 0
+    p = estate.publisher
+    now = int(time.time())
+    for role in sources.STREAMS:
+        if role != "mailbox":
+            p.capture(role, request, _streams(role, request), now)
+    producer = Mailbox()
+    config = p.configs["mailbox"]
+    inputs_uid = config["capture_uid"] + 100
+    inputs = p.private(tmp_path / "mailbox-input", inputs_uid)
+    config.update(
+        dataset=producer.dataset,
+        query_sha256=producer.query_sha256,
+        domain_sha256=receipts.digest("company.test"),
+        inputs=inputs,
+        inputs_uid=inputs_uid,
+        publisher_uid=p.uids["mailbox"],
+    )
+    proof = supplier.build_document([], [], now)
+    extra = supplier.mailbox_document("company.test", [], [], proof)
+    p.put(inputs, supplier.PROOF_FILE, p.encode(proof), inputs_uid)
+    p.put(inputs, supplier.MAILBOX_FILE, p.encode(extra), inputs_uid)
+    p.reader[0] = config["capture_uid"]
+    with as_mailbox(estate.settings):
+        assert capture.run(producer, config, now=now)["captured"] == 1
+        pin = config["pins"] / (scope + ".json")
+        assert pin.exists()
+        p.put(
+            inputs,
+            supplier.MAILBOX_FILE,
+            p.encode({**extra, "listing": "wrong"}),
+            inputs_uid,
+        )
+        assert capture.run(producer, config, now=now)["reasons"] == {
+            "input_malformed": 1
+        }
+        assert not pin.exists()
+        p.put(inputs, supplier.MAILBOX_FILE, p.encode(extra), inputs_uid)
+        assert capture.run(producer, config, now=now)["captured"] == 1
+    for role, uid in p.uids.items():
+        p.reader[0] = uid
+        assert sources.run_role(role, p.configs[role], cycle.native)["held"] == 0, role
+    p.reader[0] = p.owner
+    assert sources.run_role("assemble", p.assembler)["held"] == 0
     assert receipts.verified(
         json.loads(receipt_path(estate, scope).read_bytes()),
         scope,
@@ -1284,7 +1332,7 @@ def test_dy7923_the_service_manager_remembers_every_run_the_health_report_asks_a
         ):
             assert unit[1] == name
             started |= {unit[0] + word for word in words.split()}
-    assert len(started) == 18 and named == {f"{unit}.service" for unit in started}
+    assert len(started) == 19 and named == {f"{unit}.service" for unit in started}
     assert ("Unit", "catalyst-onboarding-source-cycle.service") in _entries(
         UNITS / "catalyst-onboarding-source-cycle.timer"
     )

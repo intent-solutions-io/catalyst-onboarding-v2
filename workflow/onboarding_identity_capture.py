@@ -140,7 +140,10 @@ def _hex_list(value, *, unique=True):
 
 
 def _provider(config, now):
-    doc = read_input(config, PROVIDER_FILE)
+    return validate_listing(read_input(config, PROVIDER_FILE), config, now)
+
+
+def validate_listing(doc, config, now):
     try:
         sources.require(
             isinstance(doc, dict)

@@ -78,6 +78,7 @@ READ_ONLY_ROLES = (
     ROLES["capture_agreements"],
     ROLES["capture_flask_history"],
     ROLES["capture_membership"],
+    ROLES["capture_mailbox"],
 )  # the roles provisioning makes NOINHERIT and read-only
 # Secrets the source observer never needs: it reads the database and writes its own manifest, nothing else.
 LISTS = {
@@ -1198,13 +1199,13 @@ def test_dy7112_the_source_role_reads_when_an_accepted_send_was_recorded(source_
             cursor.execute("RESET ROLE")
 
 
-def _source_readable(conn):
+def _source_readable(conn, role="source"):
     rows = conn.execute(
         "SELECT c.relname, a.attname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace"
         " JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped"
         " WHERE n.nspname = 'public' AND c.relkind IN ('r', 'v', 'm', 'p')"
         " AND has_column_privilege(%s, c.oid, a.attnum, 'SELECT')",
-        [ROLES["source"]],
+        [ROLES[role]],
     ).fetchall()
     return {(table, column) for table, column in rows}
 
@@ -1256,3 +1257,200 @@ def test_dy7112_migration_0010_refuses_when_the_source_role_is_missing(settings)
         ATTEMPT_GRANTS.forward(
             None, Editor
         )  # 0015 grants two roles, and refuses when either is missing
+
+
+@contextlib.contextmanager
+def as_mailbox(settings):
+    from workflow.management.commands.catalyst_onboarding_capture import declare_capture
+
+    with as_source(
+        settings, role_key="capture_mailbox", process_role="capture_mailbox"
+    ):
+        declare_capture("mailbox")
+        yield
+
+
+@pytest.fixture
+def mailbox_case(otp, settings, monkeypatch):
+    from tests.test_parity_mxroute import password_template
+    from tests.test_provisioning import approved
+    from workflow import ledger
+
+    settings.CATALYST_PROVISIONING_CREDENTIAL_MODE = "one_time_password"
+    password_template(otp)
+    app, row = approved(otp, monkeypatch)
+    from workflow.onboarding_digests import address_digest
+    from workflow.onboarding_mailbox_capture import Mailbox
+    from workflow.onboarding_continuation import _mailbox
+
+    producer = Mailbox()
+    action = PendingAction.objects.get(kind=sources.CREATE, subject_id=app.public_ref)
+    create = cycle._request(action)
+    assert create["mailbox"] == address_digest(row.reservation.address)
+    assert create["mailbox"] == _mailbox(row)["mailbox"]
+    state = {
+        "domain": receipts.digest(row.reservation.domain.lower()),
+        "until": 200,
+        "boxes": set(),
+        "aliases": set(),
+        "blocked": set(),
+    }
+    with as_mailbox(settings):
+        sources.qualify("mailbox", create, producer.derive(state, create, 100))
+        with pytest.raises(sources.Held, match="held_by_accounts"):
+            sources.qualify(
+                "mailbox",
+                create,
+                producer.derive({**state, "boxes": {create["mailbox"]}}, create, 100),
+            )
+    registry = {
+        key: value
+        for key, value in ledger.handlers().items()
+        if key not in sources.CREDENTIALS
+    }
+    for _ in range(30):
+        if not ledger.run_one(registry):
+            break
+    action = PendingAction.objects.get(
+        kind__in=sources.CREDENTIALS, subject_id=app.public_ref
+    )
+    request = cycle._request(action)
+    state["boxes"] = {request["mailbox"]}
+    return producer, state, request, row
+
+
+def test_dy795_the_capture_role_proves_the_first_credential(mailbox_case, settings):
+    from django.db import DatabaseError, transaction
+
+    producer, state, request, row = mailbox_case
+    with as_mailbox(settings):
+        result = producer.derive(state, request, 100)
+        sources.qualify("mailbox", request, result)
+        assert result["lives_until"] == 200
+        for sql in (
+            "SELECT data FROM firstgen_importedrecord",
+            "SELECT data FROM applications_applicationevent",
+            "SELECT token_sha256 FROM provisioning_credentialsetup",
+            "SELECT reveal_ciphertext FROM provisioning_credentialsetup",
+            "UPDATE provisioning_provisioningrequest SET status = 'active'",
+        ):
+            with (
+                pytest.raises(DatabaseError),
+                transaction.atomic(),
+                connection.cursor() as cursor,
+            ):
+                cursor.execute(sql)
+
+
+def test_dy795_disputed_mailbox_is_a_hold(mailbox_case, settings):
+    producer, state, request, row = mailbox_case
+    address = request["mailbox"]
+    with as_mailbox(settings):
+        for changes, query, reason in (
+            ({"boxes": set()}, {}, "held_by_accounts"),
+            ({"aliases": {address}}, {}, "held_by_aliases"),
+            ({"blocked": {address}}, {}, "held_by_accounts"),
+            ({"domain": receipts.digest("foreign.test")}, {}, "held_by_accounts"),
+            ({}, {"mailbox": receipts.digest("different")}, "held_by_accounts"),
+            ({}, {"input": receipts.digest("different")}, "held_by_prior_credentials"),
+        ):
+            candidate = request | query
+            with pytest.raises(sources.Held, match=reason):
+                sources.qualify(
+                    "mailbox",
+                    candidate,
+                    producer.derive(state | changes, candidate, 100),
+                )
+    row.application.events.create(
+        kind="provisioning_verified",
+        actor_type="system",
+        actor_ref="pending_action:99999",
+        data={"request": request["provisioning"], "by": "api"},
+    )
+    with as_mailbox(settings):
+        with pytest.raises(sources.Held, match="held_by_verification"):
+            sources.qualify("mailbox", request, producer.derive(state, request, 100))
+
+
+def test_dy795_historical_and_foreign_claims_hold_only_the_matching_address(
+    mailbox_case, privileged_reset, settings
+):
+    from firstgen import mailbox_history
+
+    producer, state, request, row = mailbox_case
+    reservation = row.reservation
+    history = {
+        "accounts": [
+            {
+                "address_sha256": mailbox_history.address_digest(
+                    reservation.local_part, reservation.domain
+                )
+            }
+        ]
+    }
+    with privileged_reset.connect("owner", autocommit=True) as owner:
+        owner.execute(
+            "INSERT INTO firstgen_importedrecord (v1_table,v1_id,kind,run_ref,data,target,message_id) "
+            "VALUES ('mailbox_history','historical','mailbox_history',gen_random_uuid(),%s,'','')",
+            (json.dumps(history),),
+        )
+    with as_mailbox(settings), pytest.raises(sources.Held, match="held_by_accounts"):
+        sources.qualify("mailbox", request, producer.derive(state, request, 100))
+    from workflow.onboarding_capture import Refusal
+
+    with privileged_reset.connect("owner", autocommit=True) as owner:
+        owner.execute(
+            "INSERT INTO firstgen_importedrecord (v1_table,v1_id,kind,run_ref,data,target,message_id) "
+            "VALUES ('mailbox_history','malformed','mailbox_history',gen_random_uuid(),%s,'','')",
+            (json.dumps({"accounts": [{"address_sha256": None}]}),),
+        )
+    with as_mailbox(settings), pytest.raises(Refusal, match="input_malformed"):
+        producer.derive(state, request, 100)
+
+
+def test_dy795_first_delivery_binds_only_the_actual_activation(mailbox_case, settings):
+    from workflow import ledger
+
+    producer, state, request, row = mailbox_case
+    registry = {
+        key: value
+        for key, value in ledger.handlers().items()
+        if key != sources.ACTIVATE
+    }
+    for _ in range(30):
+        if not ledger.run_one(registry):
+            break
+    action = PendingAction.objects.get(
+        kind=sources.ACTIVATE, subject_id=row.application.public_ref
+    )
+    activation = cycle._request(action)
+    with as_mailbox(settings):
+        result = producer.derive(state, activation, 100)
+        sources.qualify("mailbox", activation, result)
+        with pytest.raises(sources.Held, match="held_by_prior_credentials"):
+            sources.qualify(
+                "mailbox",
+                activation | {"credential": {"setup": request["input"], "series": 1}},
+                result,
+            )
+        with pytest.raises(sources.Held):
+            sources.qualify("mailbox", request, producer.derive(state, request, 100))
+
+
+def test_dy795_mailbox_grants_reverse_and_reapply_without_touching_other_roles(connect):
+    owner = connect("owner", autocommit=True)
+    migration = importlib.import_module("workflow.migrations.0020_mailbox_grants")
+    columns = {
+        (table, column)
+        for table, fields in migration.COLUMNS.items()
+        for column in fields
+    }
+    original = _source_readable(owner)
+    assert _source_readable(owner, "capture_mailbox") == columns
+    try:
+        manage_as_owner("migrate", "workflow", "0019", "--verbosity", "0")
+        assert not _source_readable(owner, "capture_mailbox")
+        assert _source_readable(owner) == original
+    finally:
+        manage_as_owner("migrate", "--verbosity", "0")
+    assert _source_readable(owner, "capture_mailbox") == columns
