@@ -141,10 +141,10 @@ def test_the_command_prints_pytest_arguments_and_its_reason_apart():
             timeout=30,
         )
 
-    small = run("accounts/models.py")
+    small = run("crm/projection.py")
     assert small.returncode == 0
     assert small.stdout.split() == [
-        f"tests/{m}.py" for m in select_tests.table()["accounts/"]
+        f"tests/{m}.py" for m in select_tests.table()["crm/"]
     ]
     assert small.stderr.startswith("select_tests: ")
     assert run("Dockerfile").stdout.split() == ["tests"]

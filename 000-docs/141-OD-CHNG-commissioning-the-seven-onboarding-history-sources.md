@@ -823,7 +823,7 @@ units' own lines say:
   for a fault, what to repair.
 
 **9.** The cycle script, then the health report last, then the timer if it was running. The cycle starts the producers and suppliers of
-all three sources, so do this only when those of steps 8a and 8c are installed and checked too. Until then keep the installed cycle
+all five producers, so do this only when steps 8a and 8c and the history and membership checks are complete. Until then keep the installed cycle
 script and health report, and start this step's units by hand.
 
 ```sh

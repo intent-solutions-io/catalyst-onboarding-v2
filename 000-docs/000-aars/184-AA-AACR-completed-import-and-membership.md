@@ -51,7 +51,14 @@ derived revisions. Credit consumption in plan units was unavailable.
 One lead, one model assistant and one independent review assignment. The first regression run exposed
 stale archive expectations. The test fixture initially attempted to write as the application and later read
 an ungranted primary key. The corrected fixture uses the owner for inserts and the capture roles for reads.
-The reviewer caught conflicting synthetic migration numbers in the deployment drill. Its expand and failure probes now follow workflow 0019. The full suite is reserved for hosted CI. Engineering time through local verification is about 35 minutes, from 21:56 UTC. The PR records subsequent review and CI time.
+The reviewer caught conflicting synthetic migration numbers in the deployment drill. Its expand and failure
+probes now follow workflow 0019. The full suite runs on hosted CI. The first run lacked two synthetic
+passwords in each workflow. The next found malformed Compose files, stale role and producer counts and
+a test selector example that reached over half the suite. Codex regenerated both files and corrected the
+checks. The owner authorized a one-time correction of missing commit evidence.
+
+Engineering began at 21:56 UTC. The first local verification took about 35 minutes. Elapsed time through
+the hosted corrections was about two hours and ten minutes. The PR records the final review and CI time.
 
 ## PR handoff
 

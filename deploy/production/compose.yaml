@@ -115,11 +115,11 @@
         {
           "source": "capture_agreements_password",
           "target": "capture_agreements_password"
-        }
+        },
         {
           "source": "capture_flask_history_password",
           "target": "capture_flask_history_password"
-        }
+        },
         {
           "source": "capture_membership_password",
           "target": "capture_membership_password"

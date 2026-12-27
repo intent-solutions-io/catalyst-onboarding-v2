@@ -750,8 +750,8 @@ The one item the owner must supply is a read-only credential for the service mai
 The agreements source has its own capture producer too (dy7.9.6, slice 1), built on the same kit.
 `catalyst-onboarding-capture@agreements.service` (the same template plus
 `catalyst-onboarding-capture@agreements.service.d/capture-role.conf`, started by `onboarding-source-cycle` together with the
-identity and correspondence producers, so the three cost one 20-second slot, not three: 12 + 20 + 7 x 12 + 12 = 128 of the
-cycle's 135 seconds; one after the other they would take 168) runs `manage.py catalyst_onboarding_capture agreements` as
+four other producers, so the five share one 20-second slot: 12 + 20 + 7 x 12 + 12 = 128 of the
+cycle's 135 seconds; one after the other they would take 208) runs `manage.py catalyst_onboarding_capture agreements` as
 `catalyst-cust-agreements` and as the SELECT-only `catalyst_capture_agreements` login (provisioned from
 `capture_agreements_password`; workflow migration 0016 grants it exactly the columns its projection reads and fails if the
 role is missing). Those columns DO include personal data, read for digesting and matching only and never emitted, logged
