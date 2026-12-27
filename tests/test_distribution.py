@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 from django.utils import timezone
 
+from applications import identity
 from applications.models import Application, VersionAdoption
 from correspondence import distribution as audience
 from provisioning.models import (
@@ -216,9 +217,9 @@ def test_forward_alias_cycle_shared_destination_and_stale_incomplete_evidence(
         and len(selected) == 1
     )
     # Exercise the same normalization without putting routable recipients in fixtures.
-    assert audience.GOOGLE_MAIL_DOMAINS == ("gmail.com", "googlemail.com")
+    assert identity.GOOGLE_MAIL_DOMAINS == ("gmail.com", "googlemail.com")
     monkeypatch.setattr(
-        audience, "GOOGLE_MAIL_DOMAINS", ("webmail.invalid", "alias.invalid")
+        identity, "GOOGLE_MAIL_DOMAINS", ("webmail.invalid", "alias.invalid")
     )
     assert audience.delivery_key(
         "person.44+other@webmail.invalid"
@@ -376,7 +377,8 @@ def test_gateway_rechecks_after_reservation_and_never_reuses_permission(
 
 
 @pytest.mark.parametrize(
-    "objection", ["foreign", "suspended", "wrong_account", "stopped"]
+    "objection",
+    ["foreign", "suspended", "wrong_account", "stopped", "imported_suspended"],
 )
 def test_later_mailbox_or_agreement_objection_overrides_an_earlier_approval(
     group, objection
@@ -400,14 +402,18 @@ def test_later_mailbox_or_agreement_objection_overrides_an_earlier_approval(
         )
     else:
         facts = dict(
-            suspended=objection == "suspended",
+            suspended=objection in ("suspended", "imported_suspended"),
             local_part="different" if objection == "wrong_account" else box.local_part,
             domain=box.domain,
         )
+        if objection == "imported_suspended":
+            facts.update(source="first_generation", decision="ours")
         ProvisioningEvidence.objects.create(
             request=request,
             actor_ref="synthetic",
-            kind="staff_confirmed" if objection == "foreign" else "adapter_read",
+            kind="staff_confirmed"
+            if objection in ("foreign", "imported_suspended")
+            else "adapter_read",
             facts={"decision": "conflict"} if objection == "foreign" else facts,
         )
     report, selected = audience.evaluate(g.plan, g.evidence, g.now)
@@ -415,3 +421,127 @@ def test_later_mailbox_or_agreement_objection_overrides_an_earlier_approval(
     assert report["reasons"] == {
         ("protected" if objection == "stopped" else "ownership_unresolved"): 1
     }
+
+
+def test_retained_alias_is_checked_in_both_directions_without_selecting_it(group):
+    from django.db import transaction
+    from tests.test_repeat_confirmation import retention
+
+    g = group
+    a, b = [x[0] for x in g.rows]
+    at = timezone.now()
+    # Use the existing rollback-only retention fixture. No real messages are needed.
+    for address in (b.email_key, "retained@example.invalid"):
+        with transaction.atomic():
+            retention(
+                application=a,
+                other_address=address,
+                state="confirmed",
+                verified_confirmed_at=at,
+                other_confirmed_at=at,
+                resolved_at=at,
+            )
+            assert not a.address_changes.exists()
+            result, selected = audience.evaluate(g.plan, g.evidence, g.now)
+            if address == b.email_key:
+                assert (
+                    result["hold"]
+                    and not selected
+                    and result["reasons"] == {"overlapping_claims": 2}
+                )
+            else:
+                assert not result["hold"]
+                alternate = audience.delivery_key(address)
+                assert all(x["destination"] != alternate for x in selected.values())
+                for key, rows, reason in (
+                    ("suppressed", [alternate], "suppressed"),
+                    ("routes", [[alternate, digest("outside")]], "routing_review"),
+                ):
+                    evidence = deepcopy(g.evidence)
+                    evidence[key] = rows
+                    evidence["counts"][key] = 1
+                    summary, allowed = audience.evaluate(g.plan, evidence, g.now)
+                    assert summary["hold"] and summary["reasons"] == {reason: 1}
+                    assert g.cases[0] not in allowed
+            transaction.set_rollback(True)
+
+
+def test_identity_dispute_always_holds_even_at_expected_count(group, monkeypatch):
+    from correspondence.staff_items import open_item
+
+    g = group
+    g.plan["expected"] = 1
+    g.evidence["plan"] = key = digest(g.plan)
+    bind(g.evidence)
+    open_item("identity_conflict", "synthetic:conflict", application=g.rows[0][0])
+    data = {
+        "": dict(evidence_uid=51321, commissioned=True),
+        "plans": g.plan,
+        "evidence": g.evidence,
+    }
+    monkeypatch.setattr(audience, "_read", lambda directory, name, uid: data[directory])
+    result = audience.run(key)
+    assert result["eligible"] == result["expected"] == 1 and result["hold"]
+    assert result["reasons"] == {"identity_unresolved": 1}
+    request = dict(
+        plan=key,
+        message=g.plan["message"],
+        nonce=digest("nonce"),
+        destination=g.evidence["reviews"][g.cases[1]]["account"],
+    )
+    with pytest.raises(ValueError):
+        audience.run(key, request)
+
+
+def test_a_new_membership_link_invalidates_the_same_size_approved_audience(
+    group, monkeypatch
+):
+    from applications.models import ApplicationEvent
+
+    g = group
+    app = g.rows[0][0]
+    # An unrelated intake address need not be acceptable to the transport.
+    unrelated = "o'neill@example.invalid"
+    Application.objects.create(
+        email=unrelated, email_key=unrelated, display_name="Other", stage="closed"
+    )
+    summary, selected = audience.evaluate(g.plan, g.evidence, g.now)
+    assert not summary["hold"]
+    key = summary["plan"]
+    data = {
+        "": dict(evidence_uid=51321, commissioned=True),
+        "plans": g.plan,
+        "evidence": g.evidence,
+        "approvals": dict(
+            audience=summary["audience"],
+            authority=digest("approval"),
+            approved_at=g.now,
+            expires_at=g.now + 120,
+        ),
+    }
+    monkeypatch.setattr(audience, "_read", lambda directory, name, uid: data[directory])
+    ApplicationEvent.objects.bulk_create(
+        [
+            ApplicationEvent(
+                application=app,
+                kind="adopted_existing_member",
+                actor_type="system",
+                actor_ref="synthetic",
+                data={"scope_sha256": digest("new link"), "existing_case": True},
+            )
+        ]
+    )
+    new = audience.run(key)
+    assert (
+        not new["hold"]
+        and new["eligible"] == 2
+        and new["audience"] != summary["audience"]
+    )
+    request = dict(
+        plan=key,
+        message=g.plan["message"],
+        destination=selected[g.cases[1]]["destination"],
+        nonce=digest("nonce"),
+    )
+    with pytest.raises(ValueError):
+        audience.run(key, request)

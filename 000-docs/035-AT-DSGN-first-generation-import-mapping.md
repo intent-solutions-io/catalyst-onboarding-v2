@@ -534,7 +534,9 @@ or person requires a new decision. A name match or unverified alias always requi
 - To reconcile an existing case, specify its canonical `application_ref`. Require the same
   active dossier, verified current and intake address, name and independently verified signer.
   A changed or unresolved address, disputed instrument, job in flight, pause, erasure or
-  withdrawal holds the correction. A wrong reference cannot fall back to creation.
+  withdrawal holds the correction. Check both the proposed contact and mailbox against all
+  intake, changed and retained contacts and mailbox claims. Address equivalence can only
+  identify conflicts. A wrong reference cannot fall back to creation.
 - For both paths, retain the individual authority, original versions, execution and custody
   evidence privately. Check every competing contact and mailbox, including any second
   account, pending credential, prior adoption and surviving erased claim. An existing

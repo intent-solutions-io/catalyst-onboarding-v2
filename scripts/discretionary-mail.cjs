@@ -40,7 +40,26 @@ function redeem(host, request) {
     Number(process.hrtime.bigint() - started) / 1e6 < answer.remaining_ms &&
     Date.now() < answer.until * 1000);
 }
+function checkTransport(mail) {
+  // Never accept an alternate envelope, raw MIME, headers, or transport plugin
+  // that could change the reviewed content or address after this check.
+  const allowed = new Set(['from', 'to', 'subject', 'text', 'html', 'replyTo',
+    'inReplyTo', 'references', 'attachments']);
+  requireSafe(mail && Object.getPrototypeOf(mail) === Object.prototype);
+  for (const key of Reflect.ownKeys(mail)) {
+    const field = Object.getOwnPropertyDescriptor(mail, key);
+    requireSafe(allowed.has(key) && Object.hasOwn(field, 'value'));
+    if (key === 'attachments') {
+      requireSafe(Array.isArray(field.value));
+    } else {
+      requireSafe(typeof field.value === 'string');
+      if (!['text', 'html'].includes(key)) requireSafe(!/[\r\n]/u.test(field.value));
+    }
+  }
+  requireSafe(['from', 'to', 'subject'].every(k => Object.hasOwn(mail, k) && mail[k].trim()));
+}
 function guard(mail, args) {
+  checkTransport(mail);
   const policy = JSON.parse(fs.readFileSync(path.join(__dirname, 'policy.json'), 'utf8'));
   const directory = path.join(__dirname, 'individual');
   const stat = fs.lstatSync(directory);

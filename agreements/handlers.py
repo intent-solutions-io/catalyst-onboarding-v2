@@ -1092,9 +1092,12 @@ class CreateAgreement(_ProviderStep):
                 self._issue_result_target(instance.pk, plan).update(
                     issue_status=self.uncertain_status, updated_at=Now()
                 )
+                attempt = EnvelopeAttempt.objects.only("public_id").get(
+                    pk=plan.attempt_id
+                )
                 open_item(
                     DUPLICATE_ENVELOPES,
-                    f"create:{instance.public_id}",
+                    f"create:{attempt.public_id}",
                     application=instance.application,
                     pending_action_id=claim.id,
                 )

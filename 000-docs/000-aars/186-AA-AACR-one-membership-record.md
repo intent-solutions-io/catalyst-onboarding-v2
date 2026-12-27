@@ -112,6 +112,25 @@ Keep it consumed until the sender reconciles the attempt.
   [Hosted checks and specialist decisions](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/395)
   apply only to their recorded revision.
 
+### Independent review
+
+The security, data and workflow reviewers requested changes on `ed81765`. The
+revision now checks intake, changed and retained contacts and reservations in both
+directions. It locks the affected destinations in order and rechecks them at commit.
+An unresolved identity holds the whole audience even if the projected count matches.
+Changing member coverage or adoption history invalidates a prior approval. A valid
+historical address outside the sender's formats can still participate in collision checks.
+
+A direct provider response and recovery now both use the agreement attempt's duplicate
+hold. The latest account observation includes staff-recorded provider evidence, so a
+suspended imported mailbox cannot qualify. The transport rejects alternate envelopes,
+raw messages, extra headers and alternate content before claiming. The installed clients
+had fixed options. No evidence showed an override in the original distribution.
+
+Focused retests cover these findings. The [PR](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/395)
+records each specialist's disposition for the final revision. A separate independent
+operational audit is still required.
+
 ## 5. Issues and root causes
 
 Codex used an ad hoc audience and the installed operator client for repeated single messages without checking the whole audience. An auxiliary status
@@ -179,7 +198,9 @@ point is catalyst-v2-dy7.9.17, the User Agreement signing link after verified ND
 
 ## SDLC and CI/CD efficiency
 
-The change affects identity, privacy, agreement ownership, restore safety and dispatch. Codex
+The change affects identity, privacy, agreement ownership, restore safety and dispatch.
+One lead, one model assistant and three independent specialists participated. Review was
+limited to one initial pass and correction checks for named findings. Codex
 performed the private comparison, integration, testing and publication work. The existing M Plan
 served five MiniMax-M4 calls with 115,355 reported tokens. Four completed. One output reached
 its limit and supplied only a partial collision analysis. The source separation, synthetic
@@ -190,10 +211,13 @@ undiscoverable. Credits consumed in plan units were unavailable. No private reco
 Work began at 07:35 UTC. The isolated tests used the existing PostgreSQL harness. The broader focused run
 passed 195 checks and caught the contradictory fixture. Its corrected coverage and
 the acceptance register passed 36 checks. Another 56 passed after testing the established ownership
-rules, stopped agreements and both responses to a lost provider reply. The local Markdown glob included unrelated
+rules, stopped agreements and both responses to a lost provider reply. The correction run passed
+78 checks. Three transport tests and 24 offline checks against the installed clients passed.
+The local Markdown glob included unrelated
 Git metadata. Running the same script against the publication files passed with the index. Hosted CI
 provides the full run for cross-cutting changes. Repeating the entire suite locally would duplicate
-that work. The PR records timing, independent findings, fixes, duplicate runs and check links.
+that work. The first commit was ready for independent review at 09:01 UTC. The PR records
+elapsed time through the correction checks, integration, hosted runs and review decisions.
 Billed minutes are unavailable. No required check was waived.
 
 ## PR handoff

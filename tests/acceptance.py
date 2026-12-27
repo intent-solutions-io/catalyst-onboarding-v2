@@ -1664,6 +1664,8 @@ P6_SUPPORTING = {
     "dy7.11.15 the owner can discover one guarded attachment, preserve an active case and its mailbox, and prevent competing agreement claims without a new external effect": [
         "test_member_adopt::test_owner_discovery_seven_publishers_and_one_silent_attachment",
         "test_member_adopt::test_case_reference_is_never_an_identity_override_or_a_fallback",
+        "test_member_adopt::test_cross_address_claim_after_discovery_prevents_attachment",
+        "test_member_adopt::test_retained_secondary_alone_prevents_an_unrelated_new_adoption",
         "test_member_adopt::test_an_nda_needs_its_own_instrument_before_discovery_or_attachment",
         "test_member_adopt::test_unverified_inactive_withdrawn_and_paused_cases_cannot_be_linked",
         "test_member_adopt::test_owned_mailbox_and_prior_agreement_are_preserved_when_linking",
@@ -1676,6 +1678,9 @@ P6_SUPPORTING = {
         "test_distribution::test_forward_alias_cycle_shared_destination_and_stale_incomplete_evidence",
         "test_distribution::test_protected_plan_dispatch_revalidates_and_consumes_once",
         "test_distribution::test_personal_purpose_cannot_reuse_company_review_or_bypass_member_holds",
+        "test_distribution::test_retained_alias_is_checked_in_both_directions_without_selecting_it",
+        "test_distribution::test_identity_dispute_always_holds_even_at_expected_count",
+        "test_distribution::test_a_new_membership_link_invalidates_the_same_size_approved_audience",
         "test_distribution::test_gateway_rechecks_after_reservation_and_never_reuses_permission",
         "test_distribution::test_later_mailbox_or_agreement_objection_overrides_an_earlier_approval",
     ],

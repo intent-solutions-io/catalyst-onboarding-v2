@@ -114,7 +114,9 @@ Continue separately authorized onboarding, signatures, credentials and individua
    claims, alias and forwarding edges, bounced or closed destinations, withdrawals and holds.
    Use the evaluator's `delivery_key` on both ends of every routing edge and all suppressed
    addresses. Retain literal and equivalent destinations in the supporting proof. Unresolved
-   alias or forwarding coverage makes the review incomplete. Account for all candidates,
+   alias or forwarding coverage makes the review incomplete. Include retained secondary
+   addresses in conflict, routing and suppression checks. Never select them by association.
+   Account for all candidates,
    nonmembers, shared and service accounts. Where an identity
    cannot be confirmed, leave it unresolved. Never substitute a forward target or merge names.
 3. The [V2 command](../correspondence/management/commands/catalyst_distribution.py)
@@ -146,6 +148,11 @@ Continue separately authorized onboarding, signatures, credentials and individua
    refusal. Preserve evidence and claims. Recover the claim store and revoke stale decisions
    before re-enabling after restore. Never substitute another client or use individual-support
    flags to continue. Rehearse against [synthetic cases only](../tests/test_distribution.py).
+
+The preview binds current membership and contact claims. An agreement coverage change
+or historical attachment invalidates it even when the audience size and destination
+stay the same. Reject alternate envelopes, additional headers, raw messages, attachments
+or other unreviewed content in a distribution.
 
 A genuinely individual new message uses `--individual` on the installed operator client.
 Routine threaded support and transactional application jobs keep their distinct authority.

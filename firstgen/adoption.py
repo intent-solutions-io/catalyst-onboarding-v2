@@ -37,7 +37,12 @@ from agreements.models import (
 )
 from applications import members
 from applications.forms import EMAIL_MAX
-from applications.identity import email_key, lock_recipient
+from applications.identity import (
+    email_key,
+    lock_recipient,
+    collision_key,
+    contact_claims,
+)
 from applications.models import (
     Application,
     ApplicationEvent,
@@ -334,10 +339,31 @@ def _missing_claim_digest():
     )
 
 
-def _scope(entry, domain, ua, app, reservation, live):
+def _contacts(entry, domain, app, *, lock=False):
+    """Check the proposed contact and mailbox against *all* other case addresses."""
+    owners, by_case = contact_claims()
+    subject = app.pk if app else None
+    keys = {entry.key, *by_case[subject]}
+    if entry.local_part:
+        keys.add(f"{entry.local_part}@{domain}")
+    if lock:
+        # Confirmation and retention use these same transaction locks. Read
+        # again after waiting, including a new claim committed by the waiter.
+        for key in sorted(keys | {collision_key(k) for k in keys}):
+            lock_recipient(key)
+        owners, by_case = contact_claims()
+        if not by_case[subject].issubset(keys):
+            raise Refused("protected_state_changed")
+    if any(owners[collision_key(key)] - {subject} for key in keys):
+        raise Refused("address_known_to_v2")
+    return receipts.digest(sorted(keys))
+
+
+def _scope(entry, domain, ua, app, reservation, live, contacts=None):
     """Bind every approval to the exact owner input, local state and surviving claim coverage."""
     coverage = {"missing": _missing_claim_digest()}
     native = {
+        "contacts": contacts or _contacts(entry, domain, app),
         "case": [
             app.pk,
             app.stage,
@@ -406,8 +432,6 @@ def _target(entry, lock):
             raise Refused("case_identity_mismatch")
     else:
         app = None
-    if lock:
-        lock_recipient(entry.key)
     known = list(
         Application.objects.filter(
             Q(email_key=entry.key) | Q(address_changes__new_address__iexact=entry.key)
@@ -444,7 +468,9 @@ def _protect(app, entry):
         or identity_held(app)
         or hard_bounce_open(app)
         or holding_items(app).exists()
-        or AddressRetention.objects.filter(application=app, state="pending").exists()
+        or AddressRetention.objects.filter(
+            application=app, state__in=("pending", "conflict")
+        ).exists()
         or app.address_changes.exclude(state=AddressChange.State.SUPERSEDED).exists()
         or app.withdrawals.exclude(state__in=("expired", "superseded")).exists()
         or AutomationPause.objects.filter(
@@ -532,6 +558,7 @@ def prepare(entry, domain, *, lock):
     ):
         raise Refused("nda_is_a_user_agreement")
     reservation = _reservation(entry, domain, app, lock)
+    contacts = _contacts(entry, domain, app, lock=lock)
     names = Application.objects.filter(display_name__iexact=entry.display_name)
     if (names.exclude(pk=app.pk) if app else names).exists():
         raise Refused("name_matches_existing_case_needs_review")
@@ -549,8 +576,8 @@ def prepare(entry, domain, *, lock):
             covers = {**live.covers, **covers}
         elif live.covers != covers:
             raise Refused("member_on_file_different_record_needs_correct")
-    scope = _scope(entry, domain, ua, app, reservation, live)
-    return app, (ua, nda, reservation, covers, bool(app and live), scope)
+    scope = _scope(entry, domain, ua, app, reservation, live, contacts)
+    return app, (ua, nda, reservation, covers, bool(app and live), contacts, scope)
 
 
 def discover(raw, domain):
@@ -571,7 +598,7 @@ def adopt(
     app, facts = prepare(entry, domain, lock=True)
     if facts is None:
         return "unchanged", app
-    ua, nda, reservation, covers, extend, scope = facts
+    ua, nda, reservation, covers, extend, contacts, scope = facts
     _check_independent_history(entry, scope)
     existing = app is not None
     if not app:
@@ -652,7 +679,11 @@ def adopt(
         )  # every deferred guard, before the entry commits
     if existing:
         _protect(app, entry)
-    if restore_hold_active() or _missing_claim_digest() != scope["missing"]:
+    if (
+        restore_hold_active()
+        or _missing_claim_digest() != scope["missing"]
+        or _contacts(entry, domain, app) != contacts
+    ):
         raise Refused("protected_state_changed")
     _check_independent_history(entry, scope)
     return ("linked" if existing else "adopted"), app

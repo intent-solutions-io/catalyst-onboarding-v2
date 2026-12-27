@@ -8,18 +8,17 @@ import hashlib
 import os
 import re
 import time
-from collections import Counter, defaultdict
+from collections import Counter
 from pathlib import Path
 from uuid import UUID
 
 from django.db import connection, transaction
 
 from agreements.completion import stopped
-from applications.identity import email_key
-from applications.models import Application, Stage
+from applications.identity import email_key, contact_claims, collision_key
+from applications.models import Application, Stage, MemberAgreementOnFile
 from firstgen.importer import restore_hold_active
 from firstgen.mailboxes import confirmed_current_owner
-from provisioning.models import AddressReservation
 from workflow import (
     onboarding_guard,
     onboarding_receipts as receipts,
@@ -28,13 +27,12 @@ from workflow import (
 from workflow.models import AutomationPause
 
 from .messages import verified_address
-from .models import AddressChange, AddressRetention
+from .models import AddressRetention
 from .staff_items import holding_items, identity_held, hard_bounce_open
 
 ROOT = Path("/run/catalyst/distribution")
 CLAIMS = Path("/var/lib/catalyst/distribution-claims")
 LIFE = 300
-GOOGLE_MAIL_DOMAINS = ("gmail.com", "googlemail.com")
 
 
 def address_digest(address):
@@ -47,33 +45,44 @@ def address_digest(address):
 
 def delivery_key(address):
     """Expand known provider equivalences for collision checks only, never identity matching."""
-    local, domain = email_key(address).rsplit("@", 1)
-    if domain in GOOGLE_MAIL_DOMAINS:
-        local = local.partition("+")[0].replace(".", "")
-        domain = GOOGLE_MAIL_DOMAINS[0]
-    return address_digest(f"{local}@{domain}")
+    # Historical addresses may be valid for intake but outside the operator
+    # transport's supported subset. Only apply that restriction to destinations.
+    return hashlib.sha256(collision_key(address).encode()).hexdigest()
 
 
 def _box(reservation):
     return f"{reservation.local_part}@{reservation.domain}"
 
 
-def _claims():
-    """Include old and disputed claims. Never merge people from these lookup keys."""
-    claims = defaultdict(set)
-    for query in (
-        Application.objects.values_list("pk", "email_key"),
-        AddressChange.objects.values_list("application_id", "new_address"),
+def _membership(app):
+    # Attachment can append coverage and an event without saving the dossier.
+    # Pin the append-only revisions as well as Application.updated_at.
+    coverage = (
+        MemberAgreementOnFile.objects.filter(
+            email_key=app.email_key, superseded_at__isnull=True
+        )
+        .order_by("pk")
+        .values_list("pk", "covers", "completion_verified")
+    )
+    adoptions = (
+        app.events.filter(kind="adopted_existing_member")
+        .order_by("pk")
+        .values_list("pk", "data__scope_sha256")
+    )
+    return receipts.digest([list(coverage), list(adoptions)])
+
+
+def _local(app, claims, aliases):
+    if (
+        identity_held(app)
+        or app.address_changes.filter(state__in=("pending", "conflict")).exists()
+        or AddressRetention.objects.filter(
+            application=app, state__in=("pending", "conflict")
+        ).exists()
     ):
-        for pk, address in query:
-            if "@" in address:
-                claims[delivery_key(address)].add(pk)
-    for row in AddressReservation.objects.all():
-        claims[delivery_key(_box(row))].add(row.application_id)
-    return claims
-
-
-def _local(app, claims):
+        return "identity_unresolved"
+    if any(claims[collision_key(value)] != {app.pk} for value in aliases):
+        return "overlapping_claims"
     if app.stage != Stage.ACTIVE:
         return "not_current"
     if (
@@ -81,18 +90,13 @@ def _local(app, claims):
             subject_type="application", subject_id=app.public_ref
         ).exists()
         or stopped(app)
-        or identity_held(app)
         or hard_bounce_open(app)
         or holding_items(app).exists()
-        or AddressRetention.objects.filter(application=app, state="pending").exists()
         or app.withdrawals.exclude(state__in=("expired", "superseded")).exists()
     ):
         return "protected"
     contact = verified_address(app)
-    if (
-        not contact
-        or app.address_changes.filter(state__in=("pending", "conflict")).exists()
-    ):
+    if not contact:
         return "identity_unresolved"
     reservations = list(app.reservations.filter(released_at__isnull=True)[:2])
     if len(reservations) != 1:
@@ -109,7 +113,7 @@ def _local(app, claims):
     ):
         return "ownership_unresolved"
     if any(
-        claims[delivery_key(value)] != {app.pk}
+        claims[collision_key(value)] != {app.pk}
         for value in (app.email_key, contact, _box(box))
     ):
         return "overlapping_claims"
@@ -230,7 +234,7 @@ def evaluate(plan, evidence, now):
     apps = {
         str(a.public_ref): a for a in Application.objects.filter(public_ref__in=cases)
     }
-    claims = _claims()
+    claims, contacts = contact_claims()
     reviews = evidence["reviews"]
     people = Counter(item["person"] for item in reviews.values() if item["person"])
     # Do not traverse a forward to select its endpoint. Quarantine both ends of every route,
@@ -241,7 +245,8 @@ def evaluate(plan, evidence, now):
     for ref in sorted(cases):
         app = apps.get(ref)
         row = reviews[ref]
-        facts = _local(app, claims) if app else "identity_unresolved"
+        aliases = contacts[app.pk] if app else set()
+        facts = _local(app, claims, aliases) if app else "identity_unresolved"
         person = row["person"]
         if not person or row["standing"] == "unknown" or row["ownership"] == "unknown":
             excluded[ref] = "identity_unresolved"
@@ -260,7 +265,8 @@ def evaluate(plan, evidence, now):
                 *addresses.values(),
                 address_digest(app.email_key),
                 delivery_key(contact),
-                delivery_key(app.email_key),
+                *(delivery_key(k) for k in aliases),
+                *(hashlib.sha256(k.encode()).hexdigest() for k in aliases),
             }
             if (
                 addresses["company"] != row["account"]
@@ -284,6 +290,8 @@ def evaluate(plan, evidence, now):
             else:
                 selected[ref] = {
                     "person": person,
+                    "membership": _membership(app),
+                    "claims": receipts.digest(sorted(aliases)),
                     "destination": addresses[plan["channel"]],
                     "reservation": str(box.public_id),
                     "request": str(request.public_id),

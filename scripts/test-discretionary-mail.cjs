@@ -79,3 +79,20 @@ test('A plan binds a single destination to the reviewed content, sender and fres
     assert.throws(() => deliver(plan), /Message held/);
   }
 });
+
+test('Alternate routing or content never reaches the reviewer or individual transport', t => {
+  const {deliver, calls, mail} = client(t);
+  for (const fields of [
+    {envelope:{to:'other@example.invalid'}}, {raw:'Other mail'}, {alternatives:[{content:'Other'}]},
+    {headers:{Bcc:'other@example.invalid'}}, {icalEvent:{}}, {sender:'other@example.invalid'},
+    {text:{path:'local'}}, {html:Buffer.from('extra')}, {attachments:{length:0}},
+    {to:[mail.to]}, {subject:['text']}, {from:{address:mail.to}}, {replyTo:'a\r\nBcc: b'},
+    {references:'ref\r\nTo: other'}, {inReplyTo:'ref\r\nCc: other'},
+  ]) {
+    for (const options of [{distribution:hash('approved')}, {individual:true}]) {
+      assert.throws(() => deliver(options, fields), /Message held/);
+    }
+  }
+  assert.equal(calls.length,0);
+  deliver({}, {inReplyTo:'<thread@example.invalid>',references:'<prior@example.invalid>',attachments:[]});
+});

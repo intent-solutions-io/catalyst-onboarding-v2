@@ -120,20 +120,23 @@ def confirmed_current_owner(request):
         or ownership_unreviewed(request)
     ):
         return False
-    latest = (
-        request.evidence.filter(kind=ProvisioningEvidence.Kind.ADAPTER_READ)
-        .order_by("-pk")
-        .first()
-    )
-    if latest is not None:
-        facts = latest.facts
-        if (
-            not isinstance(facts, dict)
-            or facts.get("suspended") is not False
-            or (facts.get("local_part"), facts.get("domain"))
-            != (request.reservation.local_part, request.reservation.domain)
-        ):
+    for observation in request.evidence.filter(
+        kind__in=(
+            ProvisioningEvidence.Kind.ADAPTER_READ,
+            ProvisioningEvidence.Kind.STAFF_CONFIRMED,
+        )
+    ).order_by("-pk"):
+        facts = observation.facts
+        if not isinstance(facts, dict):
             return False
+        if observation.kind == ProvisioningEvidence.Kind.STAFF_CONFIRMED and facts == {
+            "decision": "ours"
+        }:
+            continue  # A decision alone does not supersede an account read.
+        return facts.get("suspended") is False and (
+            facts.get("local_part"),
+            facts.get("domain"),
+        ) == (request.reservation.local_part, request.reservation.domain)
     return True
 
 

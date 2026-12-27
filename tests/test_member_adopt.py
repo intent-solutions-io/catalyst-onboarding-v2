@@ -1337,6 +1337,25 @@ def test_owned_mailbox_and_prior_agreement_are_preserved_when_linking(
         actor_ref="synthetic",
         facts={"decision": "ours"},
     )
+
+    def original_observation(suspended):
+        ProvisioningEvidence.objects.create(
+            request=request,
+            kind="staff_confirmed",
+            actor_ref="synthetic",
+            facts={
+                "decision": "ours",
+                "source": "first_generation",
+                "local_part": mailbox.local_part,
+                "domain": mailbox.domain,
+                "suspended": suspended,
+            },
+        )
+
+    original_observation(True)
+    result, report = adopt(path)
+    assert report["refusals"] == {"mailbox_ownership_uncertain": 1}
+    original_observation(False)
     result, batch = adopt(path, "--discover")
     assert (
         result.returncode == 0
@@ -1394,7 +1413,7 @@ def test_protected_state_after_discovery_refuses_the_stale_obligation(
 def test_a_historical_instrument_cannot_be_assigned_to_a_native_issuer(
     g, monkeypatch, recovery
 ):
-    from agreements import handlers
+    from agreements import handlers, services
     from correspondence.models import StaffItem
     from tests.test_agreements import admitted, approve, activate, nda, run_worker
 
@@ -1434,4 +1453,74 @@ def test_a_historical_instrument_cannot_be_assigned_to_a_native_issuer(
     assert StaffItem.objects.filter(
         application=app, reason_code=handlers.DUPLICATE_ENVELOPES
     ).exists()
+    with pytest.raises(services.Refused, match="duplicate_envelopes_open"):
+        services.decide_uncertain_create(instance.pk, g.agreement_decider, "abandon")
     assert not g.fake.calls("POST", "/envelope/distribute")
+
+
+@pytest.mark.parametrize("claim", ["intake_mailbox", "reserved_contact"])
+def test_cross_address_claim_after_discovery_prevents_attachment(
+    snapshot, tmp_path, publisher_estate, claim
+):
+    candidate = zeph()
+    path = write(tmp_path, [candidate])
+    result, batch = adopt(path, "--discover")
+    assert result.returncode == 0
+    adoption_estate(publisher_estate, batch)
+    other_address = (
+        f"{ZEPH[2]}@{DOMAIN}"
+        if claim == "intake_mailbox"
+        else "someone@example.invalid"
+    )
+    other = Application.objects.create(
+        email=other_address,
+        email_key=other_address,
+        display_name="Another member",
+        stage="active",
+    )
+    if claim == "reserved_contact":
+        local, domain = ZEPH[1].split("@")
+        AddressReservation.objects.create(
+            application=other,
+            local_part=local,
+            domain=domain,
+            basis="reviewed_exception",
+            reviewed_by="synthetic",
+        )
+    before = (
+        Application.objects.count(),
+        AddressReservation.objects.count(),
+        ApplicationEvent.objects.count(),
+    )
+    result, report = adopt(path, receipt_directory=publisher_estate.ready)
+    assert result.returncode == 1 and report["refusals"] == {"address_known_to_v2": 1}
+    assert not report["created"]
+    assert before == (
+        Application.objects.count(),
+        AddressReservation.objects.count(),
+        ApplicationEvent.objects.count(),
+    )
+
+
+def test_retained_secondary_alone_prevents_an_unrelated_new_adoption(snapshot):
+    from django.db import transaction
+    from django.utils import timezone
+    from tests.test_repeat_confirmation import retention
+
+    # As in the retention guard tests the placeholder message keys are deferred
+    # and rolled back. No corresponding AddressChange exists.
+    with transaction.atomic():
+        app = Application.objects.get(email_key=CASEY[1])
+        at = timezone.now()
+        retention(
+            application=app,
+            other_address=ZEPH[1],
+            state="confirmed",
+            verified_confirmed_at=at,
+            other_confirmed_at=at,
+            resolved_at=at,
+        )
+        assert not app.address_changes.exists()
+        with pytest.raises(adoption.Refused, match="address_known_to_v2"):
+            adoption.discover(zeph(), DOMAIN)
+        transaction.set_rollback(True)
