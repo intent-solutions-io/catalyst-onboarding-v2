@@ -1085,6 +1085,20 @@ class CreateAgreement(_ProviderStep):
         )
 
         def write():
+            from firstgen.adoption import reserved_in_history
+
+            if reserved_in_history(result):
+                self._finish_attempt(plan.attempt_id, Out.UNKNOWN, "historical_claim")
+                self._issue_result_target(instance.pk, plan).update(
+                    issue_status=self.uncertain_status, updated_at=Now()
+                )
+                open_item(
+                    DUPLICATE_ENVELOPES,
+                    f"create:{instance.public_id}",
+                    application=instance.application,
+                    pending_action_id=claim.id,
+                )
+                return
             self._finish_attempt(
                 plan.attempt_id, Out.SUCCEEDED, "created", envelope_id=result
             )
@@ -1555,6 +1569,16 @@ class ReconcileAgreement:
         envelope_id = found[0].id
 
         def write():
+            from firstgen.adoption import reserved_in_history
+
+            if reserved_in_history(envelope_id):
+                open_item(
+                    DUPLICATE_ENVELOPES,
+                    f"create:{attempt.public_id}",
+                    application=instance.application,
+                    pending_action_id=claim.id,
+                )
+                return
             current = AgreementInstance.objects.get(pk=instance.pk)
             if (
                 current.issue_status != "create_uncertain"

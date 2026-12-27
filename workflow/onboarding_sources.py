@@ -63,6 +63,8 @@ MEMBER_RESET = "member_password_reset"
 # bbl.26: the signer's own copy of an agreement both sides signed (`agreements.signed_copy`; also its ledger kind).
 SIGNED_COPY = "send_signed_copy"
 JOURNEY = {RECEIPT, EVIDENCE, ASSESS, ROUTINE, *COORDINATOR, SERVICE_REPLY}
+# Worker discovery only. The owner discovers a single adoption separately.
+ADOPTION = "historical_member_adoption"
 EFFECTS = {VERIFY, QUESTION, NDA, *CREDENTIALS, *NDA_STEPS, *CONTINUATION, *JOURNEY}
 ENVELOPE_STATUS = {
     "distribute_pending": "DRAFT",
@@ -142,6 +144,7 @@ FAULTS = frozenset(
 # EXEMPT effects pass after the guard's identity and ambiguity checks; their own local
 # checks and duplicate suppression still apply at the dispatch site.
 DISCOVERED = {
+    ADOPTION: "one owner-discovered entry, never a pending action",
     VERIFY: "the first contact challenge of a new submission",
     QUESTION: "the first clarification question of a verified applicant",
     NDA: "the initial NDA of an admitted applicant",
@@ -166,7 +169,6 @@ DISCOVERED = {
 }
 HELD = {
     "issue_invitation": "an owner path: an invitation can precede any application",
-    "historical_member_adoption": "an owner path: adoption reconciles first-generation history",
     "continue_imported_assessment": "imported cases always carry first-generation history",
     "reprepare_legacy_review": "imported cases always carry first-generation history",
     "reminder": "a later message to an applicant already in correspondence",
@@ -821,6 +823,13 @@ def load_batch(config):
     require(batch["issued_at"] <= now < batch["expires_at"] <= batch["issued_at"] + 300)
     requests = batch["requests"]
     require(isinstance(requests, list) and len(requests) <= 128)
+    if config.get("adoption_only") is True:
+        from . import onboarding_adoption
+
+        require(set(batch) == {"generation", "issued_at", "expires_at", "requests"})
+        require(len(requests) == 1 and isinstance(requests[0], dict))
+        onboarding_adoption.validate(requests[0])
+        return batch
     seen = set()
     for r in requests:
         require(
@@ -914,6 +923,10 @@ def run_role(role, config, native=None):
                     request["effect"],
                     cycle=batch["generation"],
                 )
+            elif request["effect"] == ADOPTION:
+                from . import onboarding_adoption
+
+                onboarding_adoption.observe(role, request, batch, config, stage)
             elif role == "django_history":
                 require(native is not None)
                 with receipts.publication(
@@ -957,7 +970,7 @@ def run_role(role, config, native=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("role", choices=[*sorted(STREAMS), "assemble"])
+    parser.add_argument("role", choices=[*sorted(receipts.SOURCES), "assemble"])
     parser.add_argument("--config", type=Path, required=True)
     args = parser.parse_args()
     try:
@@ -970,4 +983,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    # Use the imported module's Held class for adapters that import this module in turn.
+    from .onboarding_sources import main as run_cli
+
+    run_cli()

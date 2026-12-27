@@ -101,6 +101,42 @@ def ownership_unreviewed(request):
     )
 
 
+def confirmed_current_owner(request):
+    """Require the same ownership proof as existing-member recovery.
+
+    Seeing a mailbox is insufficient. A later negative staff decision or a
+    contradictory account read overrides an earlier positive. Live evidence
+    and approval are separate checks at the two reconciliation entry points.
+    """
+    if (
+        request.status != "active"
+        or not request.approved_at
+        or request.stop_requested_at
+        or request.revocations.exists()
+        or request.superseded_by_id
+        or not closure.proven_ours(request)
+        or closure.refused_as_foreign(request)
+        or settled_absent(request)
+        or ownership_unreviewed(request)
+    ):
+        return False
+    latest = (
+        request.evidence.filter(kind=ProvisioningEvidence.Kind.ADAPTER_READ)
+        .order_by("-pk")
+        .first()
+    )
+    if latest is not None:
+        facts = latest.facts
+        if (
+            not isinstance(facts, dict)
+            or facts.get("suspended") is not False
+            or (facts.get("local_part"), facts.get("domain"))
+            != (request.reservation.local_part, request.reservation.domain)
+        ):
+            return False
+    return True
+
+
 def can_confirm(user):
     return services.can(user, "operate_provisioning") and user.has_perm(
         "applications.view_application"

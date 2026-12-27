@@ -1,0 +1,417 @@
+"""Purpose-bound discretionary distribution. No message is ever transmitted."""
+
+import json
+import time
+from copy import deepcopy
+from types import SimpleNamespace
+
+import pytest
+from django.utils import timezone
+
+from applications.models import Application, VersionAdoption
+from correspondence import distribution as audience
+from provisioning.models import (
+    AddressReservation,
+    ProvisioningRequest,
+    ProvisioningEvidence,
+)
+from tests.test_data_model import challenge, version
+from tests.test_onboarding_sources import publisher_estate  # noqa: F401
+from workflow.models import AutomationPause, PendingAction
+from workflow.onboarding_receipts import digest
+
+
+def member(number, email=None):
+    contact = email or f"person{number}@example.invalid"
+    app = Application.objects.create(
+        email=contact,
+        email_key=contact,
+        display_name="Same name",
+        stage="active",
+        contact_verified_at=timezone.now(),
+    )
+    VersionAdoption.objects.create(
+        application=app,
+        submission_version=version(app),
+        via_challenge=challenge(app, used_at=timezone.now()),
+    )
+    box = AddressReservation.objects.create(
+        application=app,
+        local_part=f"person{number}",
+        domain="company.invalid",
+        basis="reviewed_exception",
+        reviewed_by="synthetic",
+    )
+    request = ProvisioningRequest.objects.create(
+        application=app,
+        reservation=box,
+        method="checklist",
+        quota_mb=100,
+        send_limit=5,
+        prerequisite_digest=digest(number),
+        approval_digest=digest([number, "approval"]),
+        approved_by="synthetic",
+        approved_at=timezone.now(),
+        status="active",
+    )
+    ProvisioningEvidence.objects.create(
+        request=request,
+        kind="staff_confirmed",
+        actor_ref="synthetic",
+        facts={"decision": "ours"},
+    )
+    return app, box, request
+
+
+def bind(data):
+    for ref, item in data["reviews"].items():
+        item["binding"] = audience.review_binding(data, ref)
+    return data
+
+
+@pytest.fixture
+def group(privileged_reset):
+    rows = [member(1), member(2)]
+    cases = [str(app.public_ref) for app, _, _ in rows]
+    reviews = {
+        str(app.public_ref): dict(
+            person=digest(["person", app.pk]),
+            account=audience.address_digest(audience._box(box)),
+            contact=audience.address_digest(app.email_key),
+            ownership="exclusive",
+            account_state="active",
+            standing="current",
+            permission="allowed",
+            proof=digest(["proof", app.pk]),
+        )
+        for app, box, _ in rows
+    }
+    plan = dict(
+        purpose="project-feedback",
+        channel="company",
+        cases=cases,
+        message=digest("approved message"),
+        expected=2,
+    )
+    now = int(time.time())
+    evidence = dict(
+        plan=digest(plan),
+        reviews=reviews,
+        observed_at=now,
+        expires_at=now + 240,
+        complete=True,
+        proof=digest("authoritative purpose-specific review"),
+        routes=[],
+        suppressed=[],
+        counts=dict(reviews=2, routes=0, suppressed=0),
+    )
+    bind(evidence)
+    return SimpleNamespace(
+        rows=rows, plan=plan, evidence=evidence, now=now, cases=cases
+    )
+
+
+def test_one_verified_recipient_per_person_exclusions_and_fail_closed(group):
+    g = group
+    summary, selected = audience.evaluate(g.plan, g.evidence, g.now)
+    assert (
+        not summary["hold"] and summary["eligible"] == summary["distinct_people"] == 2
+    )
+    assert {s["destination"] for s in selected.values()} == {
+        r["account"] for r in g.evidence["reviews"].values()
+    }
+    assert "@" not in json.dumps(summary)
+    first, second = g.cases
+
+    def check(change, reason, held=True):
+        data = deepcopy(g.evidence)
+        plan = dict(g.plan, expected=1)
+        data["plan"] = digest(plan)
+        data["reviews"][first].update(change)
+        bind(data)
+        result, recipients = audience.evaluate(plan, data, g.now)
+        assert (
+            result["hold"] is held
+            and first not in recipients
+            and result["reasons"][reason]
+        )
+        return result
+
+    check({"person": None}, "identity_unresolved")
+    check({"ownership": "shared"}, "non_personal", False)
+    check({"standing": "ended"}, "not_current", False)
+    check({"ownership": "service"}, "non_personal", False)
+    check({"contact": digest("wrong contact")}, "ownership_unresolved")
+    check({"account": digest("other mailbox")}, "ownership_unresolved")
+    check({"account_state": "suspended"}, "inactive_account", False)
+    check({"account_state": "closed"}, "inactive_account", False)
+    check({"account_state": "unknown"}, "ownership_unresolved")
+    check({"permission": "denied"}, "no_permission", False)
+    check({"permission": "unknown"}, "no_permission", False)
+    result = check(
+        {"person": g.evidence["reviews"][second]["person"]}, "duplicate_person"
+    )
+    assert (
+        result["distinct_people"] == 1
+        and result["eligible"] == 0
+        and result["reasons"] == {"duplicate_person": 2}
+    )
+    for field in ("person", "account", "contact"):
+        data = deepcopy(g.evidence)
+        data["suppressed"] = [data["reviews"][first][field]]
+        data["counts"]["suppressed"] = 1
+        result, recipients = audience.evaluate(g.plan, data, g.now)
+        assert (
+            result["hold"]
+            and result["reasons"] == {"suppressed": 1}
+            and first not in recipients
+        )
+
+
+def test_forward_alias_cycle_shared_destination_and_stale_incomplete_evidence(
+    group, monkeypatch
+):
+    g = group
+    box = g.evidence["reviews"][g.cases[0]]["account"]
+    external = digest("unverified external target")
+    for routes in (
+        [[box, external]],
+        [[external, box]],
+        [[box, external], [external, box]],
+    ):
+        data = dict(
+            g.evidence,
+            routes=routes,
+            counts=dict(g.evidence["counts"], routes=len(routes)),
+        )
+        summary, selected = audience.evaluate(g.plan, data, g.now)
+        assert (
+            summary["hold"]
+            and g.cases[0] not in selected
+            and summary["reasons"] == {"routing_review": 1}
+        )
+    for change in (
+        dict(complete=False),
+        dict(reviews={}),
+        dict(observed_at=g.now + 1),
+        dict(expires_at=g.now),
+        dict(expires_at=g.now + 301),
+        dict(routes=[[box, external]]),
+        dict(counts={}),
+        dict(plan=digest("different plan")),
+    ):
+        with pytest.raises(ValueError):
+            audience.evaluate(g.plan, dict(g.evidence, **change), g.now)
+    moved = g.rows[0][0]
+    Application.objects.create(
+        email=moved.email,
+        email_key=moved.email_key,
+        display_name="Closed case",
+        stage="closed",
+    )
+    summary, selected = audience.evaluate(g.plan, g.evidence, g.now)
+    assert (
+        summary["hold"]
+        and summary["reasons"] == {"overlapping_claims": 1}
+        and len(selected) == 1
+    )
+    # Exercise the same normalization without putting routable recipients in fixtures.
+    assert audience.GOOGLE_MAIL_DOMAINS == ("gmail.com", "googlemail.com")
+    monkeypatch.setattr(
+        audience, "GOOGLE_MAIL_DOMAINS", ("webmail.invalid", "alias.invalid")
+    )
+    assert audience.delivery_key(
+        "person.44+other@webmail.invalid"
+    ) == audience.delivery_key("person44@alias.invalid")
+    assert audience.address_digest(
+        "person.44+other@webmail.invalid"
+    ) != audience.address_digest("person44@webmail.invalid")
+
+
+def test_protected_plan_dispatch_revalidates_and_consumes_once(
+    group, publisher_estate, monkeypatch
+):
+    g = group
+    e = publisher_estate
+    root = e.private(e.queue.parent / "campaign")
+    sender = e.owner + 64
+    custodian = e.owner + 80
+    e.reader[0] = sender
+    monkeypatch.setattr(audience, "ROOT", root)
+    monkeypatch.setattr(audience, "CLAIMS", e.private(root / "claims", sender))
+    e.put(
+        root,
+        "config.json",
+        e.encode(dict(evidence_uid=custodian, commissioned=True)),
+        e.owner,
+    )
+    key = digest(g.plan)
+    e.put(e.private(root / "plans"), key + ".json", e.encode(g.plan), e.owner)
+    evidence = e.private(root / "evidence", custodian)
+    e.put(evidence, key + ".json", e.encode(g.evidence), custodian)
+    report = audience.run(key)
+    assert not report["hold"]
+    reviews = g.evidence["reviews"]
+    first, second = g.cases
+    request = dict(
+        plan=key,
+        message=g.plan["message"],
+        destination=reviews[first]["account"],
+        nonce=digest("unique nonce"),
+    )
+    with pytest.raises(FileNotFoundError):
+        audience.run(key, request)
+    approval = dict(
+        audience=report["audience"],
+        authority=digest("recorded approval"),
+        approved_at=g.now,
+        expires_at=g.now + 180,
+    )
+    e.put(e.private(root / "approvals"), key + ".json", e.encode(approval), e.owner)
+    for change in (
+        dict(message=digest("not reviewed")),
+        dict(destination=reviews[first]["contact"]),
+        dict(plan=digest("wrong purpose")),
+        dict(extra=True),
+    ):
+        with pytest.raises(ValueError):
+            audience.run(key, dict(request, **change))
+    stale = dict(g.evidence, proof=digest("changed evidence, identical count"))
+    e.put(evidence, key + ".json", e.encode(stale), custodian)
+    with pytest.raises(ValueError):
+        audience.run(key, request)
+    e.put(evidence, key + ".json", e.encode(g.evidence), custodian)
+    assert audience.run(key, request)["permit"] == request["nonce"]
+    with pytest.raises(FileExistsError):
+        audience.run(key, dict(request, nonce=digest("repeat")))
+    # Membership loss anywhere in the approved audience must stop even the unchanged destination.
+    Application.objects.filter(pk=g.rows[0][0].pk).update(stage="withdrawn")
+    with pytest.raises(ValueError):
+        audience.run(key, dict(request, destination=reviews[second]["account"]))
+    assert audience.run(key)["reasons"] == {"not_current": 1}
+    assert not PendingAction.objects.exists()
+
+
+def test_personal_purpose_cannot_reuse_company_review_or_bypass_member_holds(group):
+    g = group
+    plan = dict(g.plan, channel="personal")
+    with pytest.raises(ValueError):
+        audience.evaluate(plan, g.evidence, g.now)
+    evidence = dict(deepcopy(g.evidence), plan=digest(plan))
+    with pytest.raises(ValueError):
+        audience.evaluate(plan, evidence, g.now)
+    bind(evidence)
+    report, recipients = audience.evaluate(plan, evidence, g.now)
+    assert (
+        not report["hold"]
+        and recipients[g.cases[0]]["destination"]
+        == evidence["reviews"][g.cases[0]]["contact"]
+    )
+    app = g.rows[0][0]
+    AutomationPause.objects.create(
+        subject_type="application",
+        subject_id=app.public_ref,
+        reason="protected",
+        actor_ref="operator",
+    )
+    ProvisioningRequest.objects.filter(pk=g.rows[1][2].pk).update(
+        stop_requested_at=timezone.now()
+    )
+    report, recipients = audience.evaluate(plan, evidence, g.now)
+    assert (
+        report["hold"]
+        and not recipients
+        and report["reasons"] == {"protected": 1, "ownership_unresolved": 1}
+    )
+
+
+def test_gateway_rechecks_after_reservation_and_never_reuses_permission(
+    group, monkeypatch
+):
+    g = group
+    changed = dict(
+        g.plan, purpose="unrelated", message=digest("another approved message")
+    )
+    with pytest.raises(ValueError):
+        audience.evaluate(changed, dict(g.evidence, plan=digest(changed)), g.now)
+    report, selected = audience.evaluate(g.plan, g.evidence, g.now)
+    key = report["plan"]
+    files = {
+        "": dict(evidence_uid=51321, commissioned=True),
+        "plans": g.plan,
+        "evidence": g.evidence,
+        "approvals": dict(
+            audience=report["audience"],
+            authority=digest("decision"),
+            approved_at=g.now,
+            expires_at=g.now + 180,
+        ),
+    }
+    monkeypatch.setattr(
+        audience, "_read", lambda directory, name, uid: files[directory]
+    )
+
+    # Single-use claim happens outside the read-only snapshot. A simultaneous hold must win.
+    def hold(*args):
+        app = g.rows[1][0]
+        AutomationPause.objects.create(
+            subject_type="application",
+            subject_id=app.public_ref,
+            reason="withdrawal review",
+            actor_ref="operator",
+        )
+
+    monkeypatch.setattr(audience, "_reserve", hold)
+    with pytest.raises(ValueError):
+        audience.run(
+            key,
+            dict(
+                plan=key,
+                message=g.plan["message"],
+                nonce=digest("fresh"),
+                destination=selected[g.cases[0]]["destination"],
+            ),
+        )
+    assert AutomationPause.objects.filter(subject_id=g.rows[1][0].public_ref).exists()
+
+
+@pytest.mark.parametrize(
+    "objection", ["foreign", "suspended", "wrong_account", "stopped"]
+)
+def test_later_mailbox_or_agreement_objection_overrides_an_earlier_approval(
+    group, objection
+):
+    from agreements.completion import STOPPED_EVENT
+    from applications.models import ApplicationEvent
+
+    g = group
+    app, box, request = g.rows[0]
+    if objection == "stopped":
+        ApplicationEvent.objects.bulk_create(
+            [
+                ApplicationEvent(
+                    application=app,
+                    kind=STOPPED_EVENT,
+                    actor_type="system",
+                    actor_ref="synthetic",
+                    data={},
+                )
+            ]
+        )
+    else:
+        facts = dict(
+            suspended=objection == "suspended",
+            local_part="different" if objection == "wrong_account" else box.local_part,
+            domain=box.domain,
+        )
+        ProvisioningEvidence.objects.create(
+            request=request,
+            actor_ref="synthetic",
+            kind="staff_confirmed" if objection == "foreign" else "adapter_read",
+            facts={"decision": "conflict"} if objection == "foreign" else facts,
+        )
+    report, selected = audience.evaluate(g.plan, g.evidence, g.now)
+    assert report["hold"] and g.cases[0] not in selected
+    assert report["reasons"] == {
+        ("protected" if objection == "stopped" else "ownership_unresolved"): 1
+    }

@@ -1347,6 +1347,73 @@ The timer is enabled while the hold stands, so the first receipts are fresh and 
 
 **Rollback.** Restore the hold **first**, then stop the cycle: recreate `IMMEDIATE_HOLD` and confirm both runtime readers refuse (a refused lookup holds an action; it never completes or fails one), and only then `systemctl disable --now catalyst-onboarding-source-cycle.timer`. Set the monitoring variable back to `0` only after the timer is off. Between the two there is never a moment in which receipts may be read and nothing refreshes them. Receipts already assembled expire on their own, within fifteen minutes, and are refused meanwhile.
 
+## Owner-requested member attachment
+
+This is a separate one-entry application of the seven-source architecture for
+[035 §17](035-AT-DSGN-first-generation-import-mapping.md#17-existing-members-outside-any-case-attachment-dy75).
+It has no timer, worker discovery or authority to send. Use a synthetic test estate
+first. Never repurpose a running worker batch, mount a writable source into the
+application or restore a retired address directory. A deployment and a specific
+individual decision are separate prerequisites for live use.
+
+1. Use fresh role-specific configurations and separate batch, capture, source and
+   publication directories using the protection model in §2. For this path enroll
+   **seven** independent custodian UIDs, one for V2 history as well as the other six.
+   Keep these separate from all seven publisher UIDs, the assembler, the applicant
+   runtime and the person requesting attachment. Give the publishers traverse access
+   to the separate source root via a restricted group (0750), with only their own
+   subdirectory accessible (0700). Give each publisher read-only access to its
+   approved custodian's captures and pins. Only the assembler can publish the result.
+2. With the operator's approved entry run `catalyst_member_adopt --discover` per 035.
+   Protect the one-obligation output as `batch.json`. The owner of the configuration
+   and batch directories is root. The assembler requires `publisher_uids`,
+   `publication_directory`, `source_directory` and `batch_directory`. Set
+   `adoption_only` to true in its configuration and all seven publisher configurations.
+   Each publisher requires `role`, `capture_uid`, `captures`, `pins`, `source_directory`,
+   `batch_directory`, `revocation` set to `bounded`, the approved `query_sha256` and
+   `authority_sha256`. For `flask_history`, retain the verified `inventory_sha256` and
+   `retirement_receipt`. Their ordered pair, hashed with `onboarding_receipts.digest`,
+   is that source's authority. Never reconnect the previous database.
+3. Each custodian must independently match authoritative records, check every exclusion
+   and document the searched coverage including absences. Use [the purpose-specific
+   streams](../workflow/onboarding_adoption.py) and the §18 table in 035. Check
+   original import and custody, V2 snapshot, gaps and erased claims, verified signer
+   and name, current membership and exact individual decision, mailbox and competing
+   ownership, executed versions and other claims, prior messages and suppression.
+   Bind `evidence_sha256` to the retained private supporting proof. Never copy the
+   discovery values or a synthetic fixture to assert that a search succeeded.
+   An incomplete search, ambiguous suppression, unresolved forwarding or missing
+   authority must withhold the positive. Do not issue a fresh approval for a replay.
+4. Within the same 300-second generation, write each complete, counted projection
+   as `captures/<sha256-of-exact-bytes>.json`, then atomically publish the custodian's
+   `pins/<scope>.json` with `source`, `effect`, `scope`, `generation` and `capture_sha256`.
+   Use single-link 0640 files. Preserve the original proof, authority, generation
+   and observed interval. Run the command below as each corresponding publisher,
+   then with role `assemble` as the trusted assembler. A missing file is a fault.
+   A complete conflicting record is a case hold. Neither permits attachment.
+
+   ```sh
+   python -m workflow.onboarding_sources "$role" --config "$protected_config"
+   ```
+
+5. Verify owner-only access to the read-only runtime bundle, exact scope and
+   findings. Run the application dry run, verify zero durable work, then require
+   the approved identical request and fresh bundle again at commit. An existing
+   case must retain its reference and prior claims. Verify a second run is unchanged
+   and creates no external work. Preserve individual approval, decision and event
+   evidence in restricted custody.
+6. To revoke, withdraw the affected pin and rerun its publisher and assembler.
+   Prove the runtime refuses the request. A custodian change alone cannot recall a
+   previously assembled result. For immediate isolation fence the private owner
+   mount, withhold operator access and verify refusal. Keep the ordinary cycle
+   independent. Clear stale bundles before restore, retain claims and never replay
+   an adoption automatically. A committed correction requires case review.
+
+The [synthetic fixture](../tests/test_onboarding_sources.py) exercises every stream
+and missing or altered proof. A separate isolated rehearsal used seven publisher
+identities and seven custodian owners, refused cross-writes and withdrew a valid
+bundle on termination. No production activation follows from these checks.
+
 ## 4. What this request does not do
 
 - It does not start or enable the cycle before step 10, send any message, create any agreement or credential, or change an activation setting.

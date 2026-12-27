@@ -525,6 +525,20 @@ approves the wording; it does not perform the in-application approval, a deploym
 
 ### 4.6 Controlling decisions and historical authority
 
+**Owner decision of December 27, 2026, catalyst-v2-bbl.25.29.** Catalyst V2 is the only
+operational membership and onboarding population, including every verified current member
+regardless of original intake, approved agreement version or mailbox origin. Keep provenance
+for evidence, retention, agreement verification and duplicate prevention. Never revive the
+retired platform, address lists or historical candidate categories for routine use.
+
+The November 21 direction stands. Use [035 §17](035-AT-DSGN-first-generation-import-mapping.md#17-existing-members-outside-any-case-attachment-dy75)
+for one independently authorized attachment. Do not infer ownership, consent or eligibility
+from a name, an address, a signature alone or a working mailbox. Preserve withdrawals,
+erasure, termination, holds and suppression. A historical correction authorizes no external
+effect. The [operating matrix](039-AT-DECR-autonomous-operating-model-and-authority-matrix.md#4-escalation)
+controls discretionary communications, including sequences of individual messages.
+Keep the feedback distribution and corrections held for specific owner direction.
+
 Jeremy Longshore, December 21, 2026, supplemental operational directive (`catalyst-v2-bbl.24`).
 [039 §4](039-AT-DECR-autonomous-operating-model-and-authority-matrix.md#4-escalation) governs business reporting,
 routine resolution, engineering escalation and policy-based inactivity closure. Existing authority limits remain.

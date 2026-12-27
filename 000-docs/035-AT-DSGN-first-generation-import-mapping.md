@@ -516,44 +516,60 @@ Executed agreements remain history; changing the current template does not reiss
 
 ## 17. Existing members outside any case: attachment (dy7.5)
 
-Owner decision of 2026-11-21 on `catalyst-v2-211.7.6` ("attach the 25"): existing members who
-completed a User Agreement on the first generation's pilot or legacy signing path, outside any
-first-generation case, take part in v2 as active member cases. The import keeps their completed
-envelopes only as `ua_details_capture` records of no case, with the personal columns dropped
-(section 1), so v2 does not know them by address. The owner-run `catalyst_member_adopt`
-(`firstgen/adoption.py`) attaches them from a private file that lives only on the host.
+The November 21 member decision remains in force under the December 27 clarification
+in 011 §4.6. The import preserved standalone completed User Agreements in unowned
+`ua_details_capture` records, without personal columns. A capture proves that an
+instrument existed. It cannot establish identity or authorize attachment by itself.
 
-Per accepted entry, in one transaction: an application at `active` (contact not verified, so no
-v2 path mails them until staff verify the address); the member-on-file record through
-`applications.members`, so nobody signs again; a system automation pause; for an existing company
-mailbox, a live reservation and an `active` checklist provisioning request, as the import does for
-a mailbox the first generation created, so v2 never reserves or creates the name again (the
-mailbox is never read, created, adopted or changed: P5-D-5, P5-D-10); and one
-`adopted_existing_member` event, inserted without the save signal so not even a Twenty projection
-is queued. Nothing is sent, nothing is queued, and the import records stay unchanged.
+Use the owner database role and a private file with a single `members` array. Each entry
+has `email`, `display_name`, `user_agreement_envelope_id` and `user_agreement_version`.
+Supply `nda_envelope_id` and `nda_version` together when applicable. Use
+`mailbox_local_part` only for a reconciled existing account in the approved domain
+(`CATALYST_PROVISIONING_DOMAIN` or the reviewed `--mailbox-domain`). Omission requires
+independent proof that there is no such account. A different domain, version, account
+or person requires a new decision. A name match or unverified alias always requires review.
 
-Refusals, each a code: the User Agreement envelope is not an unattached `ua_details_capture`
-record of the snapshot (`envelope_not_in_first_generation_snapshot`), belongs to an imported case
-(`envelope_attached_to_a_case`), is an agreement instance of v2 or was adopted already; the address
-matches an intake address or a confirmed current or historical recipient on an existing application (`address_known_to_v2`); a re-run of the same entry reports `unchanged`
-and a changed one is refused (`adopted_with_different_input`; label corrections go through
-`catalyst_member_on_file --correct`); the mailbox name is already reserved; or the name matches
-an existing case, regardless of address (`name_matches_existing_case_needs_review`). A name
-match is a reason for manual identity review, not proof that the two entries are the same person.
-Distinct aliases without established identity proof still need independent reconciliation. The adoption command serializes ownership checks for historical agreement envelopes, including an optional NDA without a corresponding snapshot row. The provider is not read:
-the V2 signing account cannot read first-generation envelopes (section 16).
+- For a person with no known V2 case, omit `application_ref`. A known address stops creation
+  with `address_known_to_v2`. Never change the address to get past this check.
+- To reconcile an existing case, specify its canonical `application_ref`. Require the same
+  active dossier, verified current and intake address, name and independently verified signer.
+  A changed or unresolved address, disputed instrument, job in flight, pause, erasure or
+  withdrawal holds the correction. A wrong reference cannot fall back to creation.
+- For both paths, retain the individual authority, original versions, execution and custody
+  evidence privately. Check every competing contact and mailbox, including any second
+  account, pending credential, prior adoption and surviving erased claim. An existing
+  agreement, ambiguous ownership or a legal restriction cannot be overwritten.
+
+Discover one entry at a time outside the worker. Keep output off shared logs.
 
 ```text
-manage.py catalyst_member_adopt --input <private file, or - for standard input> --recorded-by "<who>" --dry-run
-manage.py catalyst_member_adopt --input <private file, or - for standard input> --recorded-by "<who>"
+manage.py catalyst_member_adopt --input <private-file> --recorded-by <operator> --discover
 ```
 
-The file is `{"members": [...]}`; each entry has `email`, `display_name`,
-`user_agreement_envelope_id` and `user_agreement_version` (a plain label such as `ua-v2.4`), and
-optionally `nda_envelope_id` with `nda_version` and `mailbox_local_part` (the domain is
-`--mailbox-domain`, default `CATALYST_PROVISIONING_DOMAIN`). The report gives counts, the outcome
-of each entry by its index, refusal codes and public references, never an address, name or
-envelope id. Exit 0 when every entry is adopted or unchanged, 1 when one is refused. Local erasure scrubs the adoption event payload. Historical agreement-on-file material can remain under review, and an unattached import capture can still exist. Retire the old input roster in accordance with the applicable privacy decision. If the surviving records cannot exclude an earlier erased adoption, the committing service requires independent evidence before creating another active dossier. Reusing an old input, changing the address or claiming the same agreement under a different name cannot settle that question. Tests: `tests/test_member_adopt.py`.
+Use [141](141-OD-CHNG-commissioning-the-seven-onboarding-history-sources.md#owner-requested-member-attachment)
+to qualify the separate, five-minute obligation. The request is private even though its
+identities are digests. Keep the owner decision for this individual and the seven records
+of independent findings in restricted custody. Verify the dry run, impact and authority
+before the identical apply. If freshness lapses start again at discovery.
+
+```text
+manage.py catalyst_member_adopt --input <private-file> --recorded-by <operator> --dry-run
+manage.py catalyst_member_adopt --input <private-file> --recorded-by <operator>
+```
+
+Each write locks claims and rechecks the receipt in its own transaction. A new case is
+active, paused and contact-unverified. An existing case stays at its current stage with its
+verification intact. Add only missing compatible member coverage through `applications.members`.
+Retain the same live reservation and request, or record a proven historical account as a
+reservation and checklist. A checklist supplies no new provider observation or credential.
+Do not create an account, issue agreements, deliver messages or queue a projection. Check
+the one `adopted_existing_member` event and zero new external work. Preserve import rows.
+
+The private outcome is `adopted`, `linked`, `unchanged` for an identical replay, or
+`refused` with a reason code and nonzero exit. Never treat a changed replay as a correction.
+If ownership or authority changes, withhold the receipt and investigate. Erasure can scrub
+event data. Preserve suppression and never rebuild a dossier from the entry file.
+See [tests](../tests/test_member_adopt.py) for the rollback and competing claims.
 
 ## 18. Commissioning historical evidence for a single outbound obligation
 

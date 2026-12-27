@@ -546,7 +546,8 @@ def test_dy7112_the_receipt_expects_the_identity_state_of_the_stage_its_request_
 def test_dy7112_the_registry_classifies_every_effect_once_with_a_reason():
     names = [*sources.DISCOVERED, *sources.HELD, *sources.EXEMPT]
     assert len(names) == len(set(names))
-    assert set(sources.DISCOVERED) == sources.EFFECTS
+    assert set(sources.DISCOVERED) == sources.EFFECTS | {sources.ADOPTION}
+    assert sources.ADOPTION not in sources.DISCOVERY_KIND
     for effect in names:
         assert sources.category(effect) in sources.CATEGORIES
     assert sources.category("not_a_registered_effect") is None
@@ -1500,3 +1501,253 @@ def test_dy795_delivery_payload_must_match_the_verified_setup_mode():
             streams,
         )
         assert bool(streams["prior_credentials"]) is expected
+
+
+def adoption_estate(estate, batch):
+    """Seven unrelated custodians attest synthetic rows over the same protected batch."""
+    r = batch["requests"][0]
+    scope = r["subject"]
+    box, who, case, ua = (scope[k] for k in ("mailbox", "identity", "case", "ua"))
+    instruments = [
+        {"type": k, "version": scope[k + "_version"], "envelope": scope[k]}
+        for k in ["nda", "ua"]
+        if scope[k]
+    ]
+    streams = {
+        "identity": dict(
+            subjects=[dict(contact=who, case=case, name=scope["name"], signer=ua)],
+            other_people=[],
+            aliases_in_conflict=[],
+            revocations=[],
+        ),
+        "membership": dict(
+            members=[dict(contact=who, standing="current", agreement=ua)],
+            owner_decisions=[
+                dict(entry=scope["input"], case=case, purpose=r["effect"])
+            ],
+            terminations=[],
+            other_claims=[],
+        ),
+        "django_history": dict(
+            snapshot=[
+                dict(case=case, native=scope["native"], missing=scope["missing"])
+            ],
+            prior_adoptions=[],
+            erasure_matches=[],
+            restore_gaps=[],
+            open_effects=[],
+        ),
+        "flask_history": dict(
+            captures=[
+                {
+                    "record": scope["ua_record"],
+                    "import": scope["import"],
+                    "case": None,
+                    "envelope": ua,
+                }
+            ],
+            other_claims=[],
+            unplaced=[],
+        ),
+        "mailbox": dict(
+            accounts=[dict(address=box, owner=who, status="active")] if box else [],
+            reservations=[dict(address=box, case=case)]
+            if scope["reservation"] == "owned"
+            else [],
+            aliases=[],
+            pending_credentials=[],
+            other_accounts=[],
+            uncertain_history=[],
+        ),
+        "correspondence": dict(
+            searches=[dict(contact=who, case=case, mailbox=box, entry=scope["input"])],
+            suppression=[],
+            pending=[],
+            uncertain=[],
+            holds=[],
+        ),
+        "agreements": dict(
+            instruments=instruments,
+            executions=[
+                dict(
+                    envelope=i["envelope"],
+                    status="completed",
+                    signer=who,
+                    company="completed",
+                    custody="verified",
+                )
+                for i in instruments
+            ],
+            superseded=[],
+            other_claims=[],
+            unplaced=[],
+        ),
+    }
+    estate.put(estate.queue, "batch.json", estate.encode(batch), estate.owner)
+    # An otherwise valid discovery cannot enter the normal worker cycle.
+    with pytest.raises(ValueError):
+        sources.load_batch(estate.assembler)
+    estate.assembler.update(adoption_only=True)
+    docs = {}
+    for role, rows in streams.items():
+        cfg = estate.configs[role]
+        uid = estate.uids[role] + 100
+        cfg.update(
+            adoption_only=True,
+            role=role,
+            capture_uid=uid,
+            captures=estate.private(
+                estate.queue.parent / ("adoption-captures-" + role), uid
+            ),
+            pins=estate.private(estate.queue.parent / ("adoption-pins-" + role), uid),
+            query_sha256=receipts.digest([role, "query"]),
+            authority_sha256=receipts.digest([role, "authority"]),
+        )
+        if role == "flask_history":
+            cfg["inventory_sha256"] = receipts.digest("inventory")
+            cfg["retirement_receipt"] = receipts.digest("retirement")
+            cfg["authority_sha256"] = receipts.digest(
+                [cfg["inventory_sha256"], cfg["retirement_receipt"]]
+            )
+        docs[role] = dict(
+            scope=r["scope"],
+            effect=r["effect"],
+            source=role,
+            generation=batch["generation"],
+            query_sha256=cfg["query_sha256"],
+            authority_sha256=cfg["authority_sha256"],
+            observed_at=batch["issued_at"],
+            expires_at=batch["expires_at"],
+            complete=True,
+            evidence_sha256=receipts.digest([role, "records"]),
+            unknown_intervals=[],
+            records=rows,
+            counts={k: len(v) for k, v in rows.items()},
+        )
+
+    def publish(role, doc=None):
+        if role == "assemble":
+            estate.reader[0] = estate.owner
+            return sources.run_role(role, estate.assembler)
+        cfg = estate.configs[role]
+        export = docs[role] if doc is None else doc
+        ref = receipts.digest(export)
+        pin = dict(
+            scope=r["scope"],
+            source=role,
+            generation=batch["generation"],
+            effect=r["effect"],
+            capture_sha256=ref,
+        )
+        estate.put(
+            cfg["captures"], ref + ".json", estate.encode(export), cfg["capture_uid"]
+        )
+        estate.put(
+            cfg["pins"], r["scope"] + ".json", estate.encode(pin), cfg["capture_uid"]
+        )
+        estate.reader[0] = estate.uids[role]
+        return sources.run_role(role, cfg)
+
+    for role in docs:
+        assert publish(role)["held"] == 0
+    assert publish("assemble")["held"] == 0
+    return publish, docs
+
+
+def test_owner_obligation_requires_independent_complete_source_evidence(
+    publisher_estate,
+):
+    from copy import deepcopy
+    from workflow import onboarding_adoption, onboarding_guard
+
+    estate = publisher_estate
+    scope = {
+        k: receipts.digest(k)
+        for k in (
+            "input",
+            "identity",
+            "name",
+            "import",
+            "ua",
+            "ua_version",
+            "native",
+            "missing",
+            "case",
+            "mailbox",
+            "nda",
+            "nda_version",
+        )
+    }
+    scope.update(version=2, ua_record=1, effect=sources.ADOPTION, reservation="owned")
+    batch = onboarding_adoption.discovery(scope)
+    publish, docs = adoption_estate(estate, batch)
+    assert onboarding_guard.independent_disposition(scope) == ""
+    assert (
+        onboarding_guard.independent_disposition(dict(scope, case=None))
+        == onboarding_guard.HISTORY
+    )
+    for role, stream in {
+        "flask_history": "other_claims",
+        "django_history": "erasure_matches",
+        "identity": "aliases_in_conflict",
+        "membership": "terminations",
+        "mailbox": "other_accounts",
+        "agreements": "superseded",
+        "correspondence": "suppression",
+    }.items():
+        wrong = deepcopy(docs[role])
+        wrong["records"][stream].append({"other": True})
+        wrong["counts"][stream] += 1
+        result = publish(role, wrong)
+        assert result["held"] == 1 and result["faults"] == 0, result
+        assert publish("assemble")["held"] == 1
+        assert (
+            onboarding_guard.independent_disposition(scope) == onboarding_guard.HISTORY
+        )
+        assert publish(role)["held"] == 0
+        assert publish("assemble")["held"] == 0
+    for patch in (
+        dict(complete=False),
+        dict(unknown_intervals=[1]),
+        dict(authority_sha256="wrong"),
+        dict(generation=receipts.digest("other")),
+        dict(source="mailbox"),
+        dict(records={}),
+        dict(counts={}),
+        dict(expires_at=0),
+        dict(observed_at=0),
+        dict(extra="unknown"),
+    ):
+        assert publish("identity", dict(docs["identity"], **patch))["faults"] == 1
+        assert publish("assemble")["held"] == 1
+    doc = deepcopy(docs["agreements"])
+    doc["records"]["executions"][0]["company"] = "pending"
+    assert publish("agreements", doc)["reasons"] == {"held_by_case": 1}
+    assert publish("agreements")["held"] == 0
+    assert publish("identity")["held"] == 0
+    cfg = estate.configs["flask_history"]
+    mark = cfg["retirement_receipt"]
+    cfg["retirement_receipt"] = receipts.digest("wrong retirement")
+    assert publish("flask_history")["faults"] == 1
+    cfg["retirement_receipt"] = mark
+    assert publish("flask_history")["held"] == 0
+    cfg = estate.configs["identity"]
+    name = receipts.digest(docs["identity"]) + ".json"
+    estate.put(
+        cfg["captures"],
+        name,
+        estate.encode(dict(docs["identity"], evidence_sha256=mark)),
+        cfg["capture_uid"],
+    )
+    estate.reader[0] = estate.uids["identity"]
+    assert sources.run_role("identity", cfg)["reasons"] == {"held_capture_invalid": 1}
+    assert publish("assemble")["held"] == 1
+    assert publish("identity")["held"] == 0
+    assert publish("assemble")["held"] == 0
+    cfg = estate.configs["membership"]
+    cfg["capture_uid"] = estate.configs["identity"]["capture_uid"]
+    for directory in ("pins", "captures"):
+        estate.mark(cfg[directory], cfg["capture_uid"])
+    assert publish("membership")["held"] == 0
+    assert publish("assemble")["faults"] == 1
+    assert onboarding_guard.independent_disposition(scope) == onboarding_guard.HISTORY

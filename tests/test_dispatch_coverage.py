@@ -373,9 +373,10 @@ def test_dy7112_every_dispatched_effect_is_in_exactly_one_category_with_a_reason
 
 
 def test_dy7112_every_discovered_effect_is_requested_by_the_cycle():
-    assert set(sources.DISCOVERED) == sources.EFFECTS
-    for effect in sources.DISCOVERED:
-        assert effect in sources.EFFECTS, effect
+    assert set(sources.DISCOVERED) == sources.EFFECTS | {sources.ADOPTION}
+    assert sources.ADOPTION not in sources.DISCOVERY_KIND
+    for effect in sources.EFFECTS:
+        assert effect in sources.DISCOVERED, effect
         assert sources.DISCOVERY_KIND[effect] in cycle.DUE_KINDS, effect
     assert not (set(sources.HELD) | set(sources.EXEMPT)) & sources.EFFECTS
 
