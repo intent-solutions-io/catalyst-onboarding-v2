@@ -90,6 +90,12 @@ Allowed status values are Not started, Authorized, In progress, Blocked, Awaitin
 
 [Report 185](000-aars/185-AA-AACR-mailbox-and-first-credential-evidence.md) records mailbox evidence (catalyst-v2-dy7.9.5). The seven sources have implementation paths. Commissioning and the later agreement link remain open.
 
+[Report 187](000-aars/187-AA-AACR-membership-and-identity-review.md) continues catalyst-v2-bbl.25.29 and
+catalyst-v2-dy7.11.15 from `3d7b5d0`. The independent operational review distinguishes signer
+evidence, current control and membership authority. All 27 individual claims remain held.
+[PR 396](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/396) records the review,
+checks and integration status. Release, commissioning and verified outcomes remain separate.
+
 [Report 186](000-aars/186-AA-AACR-one-membership-record.md) records the membership and distribution incident
 (catalyst-v2-bbl.25.29 and catalyst-v2-dy7.11.15) from `d2b8471`.
 [PR 395](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/395) carries review and
