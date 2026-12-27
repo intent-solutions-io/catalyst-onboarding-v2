@@ -13,7 +13,7 @@ from django.db.models import Count
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_GET, require_POST
 
-from applications.models import TERMINAL_STAGES
+from applications.models import Stage, TERMINAL_STAGES
 from correspondence.mime import redact
 from workflow.models import AutomationPause
 
@@ -50,21 +50,22 @@ FIELDS = {
     "case_release": ("status", "released_at", "released_by"),
 }
 GUIDANCE = {
-    "requested": "Contact verification and review must be continued in v2; the old confirmation link is not accepted.",
-    "reviewing": "Review the preserved assessment history before recording the next decision in v2.",
-    "needs_information": "Read the legacy question drafts and applicant replies before continuing the review.",
-    "held": "Review the reason for the hold before making a new decision.",
-    "lapsed": "Review the previous stage and any open question or signing envelope before reopening the case.",
-    "nda_pending": "Reconcile the existing NDA envelope before creating or sending another agreement.",
-    "setup_pending": "Reconcile the existing User Agreement envelope and captured details before proceeding.",
-    "release_pending": "Verify the completed agreements and any release already performed before provisioning.",
-    "provisioning": "Reconcile the existing mailbox and any welcome delivery before creating an account or sending again.",
-    "active": "Confirm mailbox ownership and existing access before transferring ongoing account operations.",
-    "suspended": "Preserve the suspension and review account access before resuming any automation.",
-    "offboarding": "Verify that the outstanding access revocation has completed; a closed v2 stage is not proof of revocation.",
-    "offboarded": "Preserve the completed offboarding record; do not recreate access.",
-    "withdrawn": "Preserve the withdrawal; do not restart onboarding.",
-    "declined": "Preserve the decision; do not restart onboarding without a new authorized decision.",
+    Stage.SUBMITTED: "Check contact verification before any review. Only a current confirmation link can be used.",
+    Stage.CONTACT_VERIFIED: "Review the verified contact and outstanding evidence requirements.",
+    Stage.EVIDENCE: "Review the evidence status before assessment.",
+    Stage.ASSESSING: "Check assessment progress and any open review items.",
+    Stage.AWAITING_ANSWERS: "Review the outstanding questions and replies before continuing.",
+    Stage.AWAITING_DECISION: "Check the current qualification evidence and any unresolved questions.",
+    Stage.ON_HOLD: "Preserve the hold until its cause has been reviewed.",
+    Stage.ADMITTED: "Check agreement requirements and any agreements already on file.",
+    Stage.AGREEMENTS: "Check existing envelopes and recorded signatures before any agreement action.",
+    Stage.AGREEMENTS_COMPLETE: "Verify the completed agreements and any release already performed before provisioning.",
+    Stage.PROVISIONING: "Verify mailbox ownership and any credential delivery before further action.",
+    Stage.ACTIVE: "Confirm current membership and mailbox ownership before account operations.",
+    Stage.LAPSED: "Review the previous stage and any open question or signing envelope before reopening the case.",
+    Stage.DECLINED: "Preserve the decision. Do not restart onboarding without a new authorized decision.",
+    Stage.WITHDRAWN: "Preserve the withdrawal. Do not restart onboarding. Check outstanding access revocation.",
+    Stage.CLOSED: "Preserve closure. Check outstanding access revocation without restoring access.",
 }
 
 
@@ -192,6 +193,18 @@ def history_response(request, public_ref, *, error="", note="", status=200):
             raise Http404
         records = records.filter(v1_table=table)
     page = Paginator(records, PAGE_SIZE).get_page(request.GET.get("page"))
+    application = case.application
+    may_review = (
+        application.stage in review.STAGES
+        and case.v1_state in review.SOURCE_STATES
+        and application.contact_verified_at is not None
+        and review.can_review(request.user)
+    )
+    prepared = (
+        may_review
+        and application.stage in (Stage.AWAITING_DECISION, Stage.ON_HOLD)
+        and review.assessment_context(application)
+    )
     return render(
         request,
         "firstgen/history.html",
@@ -203,17 +216,14 @@ def history_response(request, public_ref, *, error="", note="", status=200):
             "counts": counts,
             "rows": [(record, displayed_fields(record)) for record in page],
             "guidance": GUIDANCE.get(
-                case.v1_state, "This legacy state needs an explicit handover decision."
+                application.stage, "Review this case before deciding how to proceed."
             ),
             "paused": AutomationPause.objects.filter(
                 subject_type="application", subject_id=public_ref
             ).exists(),
             "open_case": case.application.stage not in TERMINAL_STAGES,
-            "can_prepare_review": (
-                review.can_review(request.user)
-                and case.application.stage in review.STAGES
-                and case.v1_state in review.SOURCE_STATES
-            ),
+            "can_prepare_review": may_review
+            and (not prepared or application.stage == Stage.ON_HOLD),
             "review_digest": review.review_state(case.application)["digest"],
             "can_adopt_envelope": legacy_agreements.can_adopt(request.user)
             and case.application.stage == "agreements",
@@ -267,7 +277,7 @@ def history_response(request, public_ref, *, error="", note="", status=200):
             ).select_related("agreement_type"),
             "review_error": error,
             "review_note": note,
-            "prepared_review": review.assessment_context(case.application),
+            "prepared_review": prepared,
         },
         status=status,
     )

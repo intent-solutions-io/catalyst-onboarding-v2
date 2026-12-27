@@ -1478,6 +1478,7 @@ def test_every_p6_test_is_mapped():
     """Every test written for P6 (the files that hold only P6 tests, and the 6b, 9kg and p6 tests in shared files) is
     a staging case, a named P6 design rule, or already part of an earlier gate."""
     p6_files = (
+        "test_distribution",
         "test_web_security",
         "test_health",
         "test_system_health",

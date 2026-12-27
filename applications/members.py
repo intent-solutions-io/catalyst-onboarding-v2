@@ -1,8 +1,8 @@
-"""Members whose first-generation agreements are on file (9kg.52; 030 Q4 and Q8, D-51): "referenced, not re-signed".
+"""Members with agreements on file (9kg.52, 030 Q4 and Q8, D-51). Preserve signed agreements.
 
-The owner records the fact by hand from the private roster through the owner-run `catalyst_member_on_file`: which
+After verifying execution the owner records through `catalyst_member_on_file` which
 agreement types are covered, each with its version as an owner-typed plain label, and that completion was verified
-off-system. No legacy identifier and no document copy enter v2: a label must match `LABEL` (letters, digits, spaces
+independently. A label must match `LABEL` (letters, digits, spaces
 and `.,()+-`, so no link, path, address or `@`) and may not hold a run of `RUN_MAX` or more characters without a
 space (no pasted identifier). The recorder's name follows the same rule at `RECORDER_MAX` characters. A member without
 a verified completion gets no row (a new participant), and an address v2 does not know (no invitation and no
@@ -23,7 +23,7 @@ from django.db.models.functions import Now
 from .identity import email_key
 from .models import Application, Invitation, MemberAgreementOnFile
 
-# The agreement types a first-generation record may cover, in order. Names only: `applications` never imports the
+# The agreement types a record may cover, in order. Names only. `applications` never imports the
 # agreements app (003 ADR-01); a test keeps this equal to the seeded agreement types.
 COVERABLE = ("nda", "user_agreement")
 LABEL = re.compile(r"^[A-Za-z0-9 .,()+-]{1,100}$")
@@ -57,7 +57,11 @@ def check_recorder(value: str) -> str:
 
 
 def check_covers(covers: dict) -> dict:
-    cleaned = {key: check_label(label) for key, label in (covers or {}).items() if label is not None}
+    cleaned = {
+        key: check_label(label)
+        for key, label in (covers or {}).items()
+        if label is not None
+    }
     if not cleaned:
         raise Refused("covers_nothing")
     if set(cleaned) - set(COVERABLE):
@@ -66,10 +70,15 @@ def check_covers(covers: dict) -> dict:
 
 
 def known(key: str) -> bool:
-    return Invitation.objects.filter(email_key=key).exists() or Application.objects.filter(email_key=key).exists()
+    return (
+        Invitation.objects.filter(email_key=key).exists()
+        or Application.objects.filter(email_key=key).exists()
+    )
 
 
-def record(email: str, covers: dict, recorded_by: str, *, correct: bool = False) -> tuple[MemberAgreementOnFile, str]:
+def record(
+    email: str, covers: dict, recorded_by: str, *, correct: bool = False
+) -> tuple[MemberAgreementOnFile, str]:
     """Owner path only (the application role may not insert). Returns the live row and what happened: "recorded",
     "unchanged" (the same coverage again) or "corrected" (a different coverage with `correct`, superseding)."""
     key = email_key(email)
@@ -77,21 +86,31 @@ def record(email: str, covers: dict, recorded_by: str, *, correct: bool = False)
     with transaction.atomic():
         if not known(key):
             raise Refused("unknown_member")
-        live = MemberAgreementOnFile.objects.select_for_update().filter(email_key=key, superseded_at__isnull=True).first()
+        live = (
+            MemberAgreementOnFile.objects.select_for_update()
+            .filter(email_key=key, superseded_at__isnull=True)
+            .first()
+        )
         if live is not None and live.covers == cleaned:
             return live, "unchanged"
         if live is not None and not correct:
             raise Refused("different_record_needs_correct")
         if live is not None:
             MemberAgreementOnFile.objects.filter(pk=live.pk).update(superseded_at=Now())
-        row = MemberAgreementOnFile.objects.create(email_key=key, covers=cleaned, completion_verified=True,
-                                                   recorded_by=recorder)
+        row = MemberAgreementOnFile.objects.create(
+            email_key=key,
+            covers=cleaned,
+            completion_verified=True,
+            recorded_by=recorder,
+        )
         row.refresh_from_db()  # the database clock's value
     return row, "corrected" if live is not None else "recorded"
 
 
 def on_file(application) -> MemberAgreementOnFile | None:
-    return MemberAgreementOnFile.objects.filter(email_key=application.email_key, superseded_at__isnull=True).first()
+    return MemberAgreementOnFile.objects.filter(
+        email_key=application.email_key, superseded_at__isnull=True
+    ).first()
 
 
 def covers(application) -> dict:
@@ -108,11 +127,23 @@ def describe(application) -> str:
     """One line for the staff dossier: a visible state, never a document and never an identifier."""
     row = on_file(application)
     if row is None:
-        return "new participant: no first-generation agreement on file; signs the current versions"
-    text = (f"agreement on file, first-generation: {_labels(row.covers)}; completion verified by the owner off-system"
-            f" (attested, not read from the provider); recorded by {row.recorded_by} at {row.recorded_at:%Y-%m-%d %H:%M:%S} UTC")
-    previous = (MemberAgreementOnFile.objects.filter(email_key=row.email_key, superseded_at__isnull=False)
-                .order_by("-superseded_at", "-id").first())
+        return "No separate agreement on file. Check the agreement record before issuing anything."
+    # The fixed system recorder isn't a personal attestation. Keep the original audit row private.
+    if row.recorded_by == "first-generation import":
+        evidence = "Completion recorded. Check custody separately. Recorded"
+    else:
+        evidence = (
+            "Completion verified by the owner off-system by attestation."
+            f" No direct provider check. Recorded by {row.recorded_by}"
+        )
+    text = f"Agreement on file — {_labels(row.covers)} · {evidence} at {row.recorded_at:%Y-%m-%d %H:%M:%S} UTC"
+    previous = (
+        MemberAgreementOnFile.objects.filter(
+            email_key=row.email_key, superseded_at__isnull=False
+        )
+        .order_by("-superseded_at", "-id")
+        .first()
+    )
     if previous is not None:
-        text += f"; corrected from {_labels(previous.covers)}"
+        text += f" · corrected from {_labels(previous.covers)}"
     return text

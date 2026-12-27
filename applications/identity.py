@@ -49,3 +49,16 @@ def current_address_cases(address):
         .annotate(moved_to=Subquery(latest.values("new_address")[:1]))
         .filter(Q(moved_to__iexact=key) | Q(moved_to__isnull=True, email_key=key))
     )
+
+
+# These equivalences are solely for detecting collisions. Never merge cases or
+# choose a recipient on the strength of this key.
+GOOGLE_MAIL_DOMAINS = ("gmail.com", "googlemail.com")
+
+
+def collision_key(address):
+    local, domain = email_key(address).rsplit("@", 1)
+    if domain in GOOGLE_MAIL_DOMAINS:
+        local = local.partition("+")[0].replace(".", "")
+        domain = GOOGLE_MAIL_DOMAINS[0]
+    return f"{local}@{domain}"

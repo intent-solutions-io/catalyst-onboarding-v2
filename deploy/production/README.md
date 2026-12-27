@@ -613,7 +613,7 @@ and use group-read access only for approved readers. Use dedicated service crede
 | `discover.json` | `batch_directory` and integer `limit` from 1 to 128. Namespace-root writer of the batch file only. Runs as the SELECT-only `catalyst_source` role with `CATALYST_PROCESS_ROLE=source` (dy7.10.2), the same login as django_history; install `catalyst-onboarding-source@discover.service.d/source-role.conf`. It reads exactly the columns the source role is granted and writes no database row. |
 | `django_history.json` | `batch_directory`, its own `source_directory`, `revocation` set to `bounded`. Runs as the SELECT-only `catalyst_source` role with `CATALYST_PROCESS_ROLE=source` (dy7.9.2); install `catalyst-onboarding-source@django_history.service.d/source-role.conf`. Of the history tree it sees the batch and its own directory only. No provider, mail, webhook, assessment or Twenty credential. |
 | Each remaining source | Same three settings plus integer `capture_uid`, `pins`, `captures`, `dataset` and `query_sha256`. Independent custodian produces the protected projection and pin from the authoritative source. The publisher reads both and can write only its own source directory. |
-| `flask_history.json` | Pin `retirement_receipt`, integer UTC `retired_at` and `inventory_sha256` for the completed import. |
+| `flask_history.json` | Use the V2 case register with dataset `case-register-1`. Pin `inventory_sha256`, independent `coverage_sha256` and integer UTC `reviewed_at`. |
 | `mailbox.json` | Pin `domain_sha256` for the company domain and the mailbox producer’s query. See document 141 for the shared inputs and the separate login. |
 | `membership.json` | Pin `provider_tenant_sha256` for the signing account and the membership producer’s query. |
 | `agreements.json` | Also supply `required_versions` with approved `nda` and `user_agreement` template-tuple digests. |
@@ -880,12 +880,12 @@ equivalent sends. A digest alone cannot establish identity or authorize a negati
 from independently protected read-only access. Its capture includes `source`, `dataset`,
 `scope` and the complete named `streams` object below. The pin repeats the source, dataset,
 scope, case, effect and identity digest. It supplies `complete`, `unknown_intervals`, per-stream
-`counts`, `query_sha256`, `capture_sha256`, `observed_at` and `expires_at`. The Flask
-pin additionally supplies `retirement_receipt`, `through_retirement` and `unattached_coverage`.
+`counts`, `query_sha256`, `capture_sha256`, `observed_at` and `expires_at`. The case register
+pin also supplies `register_sha256` and `unattached_coverage` as described in [141](../../000-docs/141-OD-CHNG-commissioning-the-seven-onboarding-history-sources.md#history-and-membership-prerequisites).
 
 | Custodian projection | Required streams |
 |---|---|
-| Archived Flask | Cases, unattached records, intakes, releases, mailboxes, agreements and correspondence through writer retirement. |
+| V2 case register | All cases, unassigned records, intakes, releases, mailboxes, agreements and correspondence within the approved inventory. |
 | Identity | Current verified binding or initial challenge, aliases, conflicts and revocations. |
 | Membership | Authoritative roster, adoptions, community status and exceptions. |
 | Mailbox | Accounts, aliases, reservations, creation, provider verification and prior credentials. |

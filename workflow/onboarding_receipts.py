@@ -76,6 +76,7 @@ def required_findings(effect):
 
 
 OK, EXPIRED, INVALID = "ok", "expired", "invalid"
+ADOPTION_SECONDS = 300
 FRESH_SECONDS = 900  # no observation may claim a longer life than this
 RECEIPT_NAME = re.compile("[0-9a-f]{64}[.]json")
 TEMPORARY_NAME = re.compile("[.]observation-[0-9a-f]{32}")
@@ -94,6 +95,9 @@ def assess(observations, scope, effect, now):
     """
     if not isinstance(observations, dict) or set(observations) != SOURCES:
         return INVALID
+    lifetime = (
+        ADOPTION_SECONDS if effect == "historical_member_adoption" else FRESH_SECONDS
+    )
     expired = False
     for source, finding in required_findings(effect).items():
         fact = observations[source]
@@ -112,7 +116,7 @@ def assess(observations, scope, effect, now):
             or not re.fullmatch("[0-9a-f]{64}", ref)
             or type(start) is not int
             or type(end) is not int
-            or not start < end <= start + FRESH_SECONDS
+            or not start < end <= start + lifetime
             or now < start
         ):
             return INVALID
@@ -175,6 +179,7 @@ def _read_observations(
         directory, uid=os.geteuid() if publisher_uids is not None else None
     ) as root:
         observations, absent = {}, None
+        custodians = set()
         for source in sorted(SOURCES):
             uid = publisher_uids[source] if publisher_uids is not None else None
             with open_directory(source, parent=root, uid=uid) as source_dir:
@@ -216,6 +221,19 @@ def _read_observations(
                         )
                     ):
                         raise ValueError("source receipt contradicts the observation")
+                    if effect == "historical_member_adoption":
+                        # A single exporter or the adopting process cannot speak for the seven sources.
+                        custodian = manifest.get("capture_uid")
+                        if (
+                            not cycle
+                            or type(custodian) is not int
+                            or custodian <= 0
+                            or custodian == RUNTIME_OWNER
+                            or custodian in publisher_uids.values()
+                            or custodian in custodians
+                        ):
+                            raise ValueError("invalid adoption custodian")
+                        custodians.add(custodian)
                 observations[source] = fact
         if absent is not None:
             raise absent

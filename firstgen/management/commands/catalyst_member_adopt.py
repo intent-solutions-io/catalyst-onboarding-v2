@@ -1,25 +1,16 @@
-"""Attach existing first-generation members to v2 as active member cases (dy7.5; owner decision 211.7.6). Owner only.
+"""Reconcile an existing member through the owner role without starting onboarding (035 §17).
 
-    manage.py catalyst_member_adopt --input <private JSON file, or - for standard input> --recorded-by "<who>" [--dry-run]
-                                    [--mailbox-domain <domain>]
+Use --input with a restricted JSON file or - for stdin and supply --recorded-by.
+The members array contains email, display_name, user_agreement_envelope_id and
+user_agreement_version. Optional fields are a matching pair of nda_envelope_id and
+nda_version, an existing mailbox_local_part in the approved domain, and an explicit
+application_ref for a verified active case. Never create around an existing claim.
 
-Run as the migration owner, like `catalyst_import_v1` and `catalyst_member_on_file`: the application role may not
-insert the member-on-file record, and the command refuses any other login. The input file is private and lives only
-on the host (never in the repository): `{"members": [entry, ...]}`, one entry per person:
-
-    {"email": "...", "display_name": "...",
-     "user_agreement_envelope_id": "...", "user_agreement_version": "ua-v2.4",      (required)
-     "nda_envelope_id": "...", "nda_version": "nda-v1.1",                          (optional; an NDA id needs its version)
-     "mailbox_local_part": "..."}                                                  (optional: an existing company mailbox)
-
-What each accepted entry creates, and every refusal, is in firstgen.adoption. A mailbox name is reserved on
-`--mailbox-domain` (default CATALYST_PROVISIONING_DOMAIN). `--dry-run` runs everything in one transaction and rolls it
-back, so it reports the same refusals a real run would. Prints JSON: counts, the outcome of each entry by its index
-in the file, refusal codes and the public references of the applications; never an address, a name or an envelope
-id. The input is never echoed, even when it cannot be read. The log line carries the recorder and the counts only.
-
-Exit status: 0 every entry adopted or unchanged; 1 an entry was refused (the others are done; a re-run after fixing
-the file adopts the rest and reports the done ones unchanged).
+--discover returns a single private seven-source obligation and performs no write.
+--dry-run exercises the same transactions as apply and rolls them all back.
+A normal run commits each accepted entry separately. Every new attachment needs
+its own authority and receipt. Exit 0 means all entries were adopted, linked or
+unchanged. A refusal exits 1 with the private report and never logs personal data.
 """
 
 import json
@@ -47,7 +38,9 @@ def _read(path: str) -> list:
         else:
             with open(path, encoding="utf-8") as handle:
                 raw = handle.read()
-        document = json.loads(raw)
+        from workflow.onboarding_receipts import _unique_fields
+
+        document = json.loads(raw, object_pairs_hook=_unique_fields)
     except (
         OSError,
         UnicodeDecodeError,
@@ -70,7 +63,7 @@ def _read(path: str) -> list:
 
 
 class Command(BaseCommand):
-    help = "Attach existing first-generation members (completed User Agreement, no v2 case) as active member cases."
+    help = "Record verified members (completed User Agreement, new or explicitly identified active case) without messaging."
 
     def add_arguments(self, parser):
         parser.add_argument(
@@ -89,7 +82,13 @@ class Command(BaseCommand):
             default=None,
             help="the domain of the existing mailboxes (default CATALYST_PROVISIONING_DOMAIN)",
         )
-        parser.add_argument(
+        mode = parser.add_mutually_exclusive_group()
+        mode.add_argument(
+            "--discover",
+            action="store_true",
+            help="Print one private owner obligation, without writes",
+        )
+        mode.add_argument(
             "--dry-run",
             action="store_true",
             help="do everything in one transaction, then roll back",
@@ -116,6 +115,16 @@ class Command(BaseCommand):
                 "refused (not_the_owner): run this as the migration owner"
             )
         entries = _read(input_path)
+        if options["discover"]:
+            if len(entries) != 1:
+                raise CommandError("refused (one_entry_required)")
+            try:
+                with transaction.atomic():
+                    batch = adoption.discover(entries[0], domain)
+            except adoption.Refused as why:
+                raise CommandError(f"refused ({why})") from None
+            self.stdout.write(json.dumps(batch, sort_keys=True))
+            return
         if dry_run:  # one transaction around everything, rolled back; each entry is a savepoint inside it
             try:
                 with transaction.atomic():
@@ -129,12 +138,13 @@ class Command(BaseCommand):
         self.stdout.write(json.dumps(report, indent=1, sort_keys=True))
         counts = report["counts"]
         logger.warning(
-            "existing-member adoption %s by %s: %d adopted, %d unchanged, %d refused",
+            "existing-member adoption %s by %s: %d adopted, %d unchanged, %d refused%s",
             "dry run" if dry_run else "run",
             recorder,
             counts["adopted"],
             counts["unchanged"],
             counts["refused"],
+            f", {counts['linked']} linked" if counts.get("linked") else "",
         )
         if counts["refused"]:
             raise CommandError(

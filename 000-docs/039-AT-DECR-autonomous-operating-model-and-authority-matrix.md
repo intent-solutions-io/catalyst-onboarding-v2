@@ -96,6 +96,81 @@ requires a listed slice in `LIVE` and a tier below 3. Section 9 identifies which
 
 ## 4. Escalation
 
+### Organizational mail and discretionary distribution hold (owner, December 27, 2026)
+
+Bob, Claude, Codex and all authorized assistants use V2 as the sole operating population.
+Stop discretionary distributions, including sequential single messages, unless the following
+controls are commissioned and the exact purpose, recipients and content have current approval.
+Never use a mailbox export, previous send, old roster or historical candidate list to select
+people. The earlier feedback message and any correction require specific owner approval.
+Continue separately authorized onboarding, signatures, credentials and individual support.
+
+1. Prepare a private purpose, reviewed message digest, one channel (`company` or `personal`),
+   unique current V2 case references and the expected eligible count. Select one destination
+   per natural person. Do not split the same audience across plans or channels. The operator
+   client's `--dry-run` provides the message digest. It grants no sending permission.
+2. The independent evidence custodian reconciles current participation and purpose-specific
+   permission, signer and verified contact, exclusive mailbox ownership, active account state, suppressions, prior
+   claims, alias and forwarding edges, bounced or closed destinations, withdrawals and holds.
+   Use the evaluator's `delivery_key` on both ends of every routing edge and all suppressed
+   addresses. Retain literal and equivalent destinations in the supporting proof. Unresolved
+   alias or forwarding coverage makes the review incomplete. Include retained secondary
+   addresses in conflict, routing and suppression checks. Never select them by association.
+   Use `address_digest` for each account and contact. Restrict the selected destination to
+   the supported transport format. Retain other addresses in collision and suppression checks.
+   Confirm that any superseded requests lead to a single current request on this reservation.
+   For a newly linked historical mailbox without independent provisioning proof, the custodian
+   must also match its current owner to the exact protected event and include the event's
+   `scope_sha256` as `attachment` in that person's review before calculating `review_binding`.
+   A checklist, scope or matching name alone never qualifies. This supplies no provider authority.
+   Account for nonmembers, shared and service accounts. Where an identity
+   cannot be confirmed, leave it unresolved. Never substitute a forward target or merge names.
+3. The [V2 command](../correspondence/management/commands/catalyst_distribution.py)
+   reads root-protected `config.json`, `plans/<key>.json`, `approvals/<key>.json` and a
+   separately owned `evidence/<key>.json` under `/run/catalyst/distribution`.
+   Use dedicated directories (0750), single-link regular files (0640), trusted ancestors
+   and read-only runtime mounts. The key is the canonical plan digest in
+   [the evaluator](../correspondence/distribution.py). Enroll a separate positive
+   `evidence_uid`. The sender cannot write these records. Use a non-root management
+   process with V2 read access. Keep `commissioned` false until separately approved.
+4. Run `manage.py catalyst_distribution --preview <key>`. Show purpose, channel, expected
+   and eligible counts, distinct people, exclusions and reasons. Map the private digests
+   back to the reviewed case references in custody. A changed count, unresolved identity,
+   shared destination, duplicate person, forwarding issue or missing evidence stops the
+   affected send. Resolve it and obtain a fresh review. Never trim an approved list silently.
+5. Bind the independent purpose review to each case, proof reference and observation interval
+   using `review_binding`. Bind the owner's recorded authority to the exact preview audience
+   and validity interval within the five-minute evidence lifetime. Preserve the original
+   manifest, exclusions, approval, message and receipts in restricted custody. The client
+   must also be separately enabled. A release alone leaves sending disabled.
+6. For each direct address the [operator client](../scripts/discretionary-mail.cjs) supplies
+   `--distribution <key>` and requests one `--claim` over the approved authenticated channel.
+   Re-read the entire audience before and after reserving the destination in persistent
+   `/var/lib/catalyst/distribution-claims` (private, writable only by the dedicated command).
+   Never accept a changed input or an expired permit. A timeout, missing receipt or uncertain
+   SMTP result consumes the claim. Stop and reconcile Sent and delivery evidence before
+   considering any further action. Keep used claims through restore.
+   The final database snapshot and file checks after the claim are V2's dispatch decision.
+   The client rechecks local authorization, lifetime and nonce immediately before calling SMTP.
+   Do not cache, schedule, retry or pass on a permit. Each permit lasts at most ten seconds,
+   including the claim and return trip. A subsequent stop blocks later decisions. An in-flight
+   decision cannot be recalled atomically across V2 and SMTP. Treat that one delivery as
+   uncertain, stop the client and reconcile the exact message before any further action.
+7. To withdraw, disable the client, remove approvals and disable commissioning. Verify
+   refusal. Preserve evidence and claims. Recover the claim store and revoke stale decisions
+   before re-enabling after restore. Never substitute another client or use individual-support
+   flags to continue. Rehearse against [synthetic cases only](../tests/test_distribution.py).
+
+The preview binds current membership and contact claims. An agreement coverage change
+or historical attachment invalidates it even when the audience size and destination
+stay the same. Reject alternate envelopes, additional headers, raw messages, attachments
+or other unreviewed content in a distribution.
+
+A genuinely individual new message uses `--individual` on the installed operator client.
+Routine threaded support and transactional application jobs keep their distinct authority.
+Repeated content to another destination is held. The message sender is responsible for
+recognizing a campaign even when the wording changes.
+
 ### Individual onboarding contact and staff assistance (owner direction, 2026-12-22)
 
 Publish the agreements role mailbox named in AGENTS.md for individual Catalyst onboarding questions. Bob owns the inbox,

@@ -408,6 +408,31 @@ def test_legacy_review_screen_requires_post_csrf_and_authority_and_preserves_ref
     assert not PendingAction.objects.exists()
 
 
+def test_withdrawal_removes_prior_verification_and_decision_prompts(legacy):
+    from provisioning import closure
+    from tests.test_agreements import grant
+
+    closer = grant(legacy, staff(legacy, "case-closer"), "close_application")
+    client = logged_in(legacy.user)
+    reviewed = app("CAT-RQ00-0002")
+    prepare(reviewed, legacy.user)
+    for application in (app("CAT-RQ00-0001"), reviewed):
+        url = reverse("firstgen_staff:history", args=[application.public_ref])
+        decision = reverse("assessments_staff:decision", args=[application.public_ref])
+        before = client.get(url).content.decode()
+        if application == reviewed:
+            assert decision in before
+        else:
+            assert "contact verification" in before
+        closure.close_application(
+            application.pk, closer, "withdrawn", "Verified withdrawal request"
+        )
+        page = client.get(url).content.decode()
+        assert "Preserve the withdrawal" in page
+        assert "Continue contact verification" not in page
+        assert decision not in page and "Record review and continue" not in page
+
+
 def test_a_new_v2_reply_invalidates_review_and_must_finish_processing(legacy):
     from correspondence.models import InboundMessage
 
@@ -532,6 +557,12 @@ def test_a_human_hold_can_be_reviewed_again_without_erasing_the_hold_or_pause(le
     )
     application.refresh_from_db()
     assert application.stage == "on_hold"
+    shown = (
+        logged_in(legacy.user)
+        .get(reverse("firstgen_staff:history", args=[application.public_ref]))
+        .content.decode()
+    )
+    assert "Preserve the hold" in shown and "Record review and continue" in shown
     renewed = prepare(application, legacy.user)
     application.refresh_from_db()
     assert renewed.pk != original.pk and application.stage == "awaiting_decision"

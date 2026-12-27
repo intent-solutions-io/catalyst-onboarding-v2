@@ -169,7 +169,12 @@ def test_9kg1111_the_eligible_effects_are_every_discovered_and_held_effect_but_f
         "provision_set_password",
     }
     assert not sources.V2_RECORDS_ELIGIBLE & set(sources.EXEMPT)
-    assert set(sources.V2_RECORDS_REQUIRED) <= set(sources.HELD)
+    # One owner request can be discovered without becoming a worker action
+    # or gaining a shortcut around its independent evidence.
+    required = set(sources.V2_RECORDS_REQUIRED)
+    assert required & set(sources.DISCOVERED) == {sources.ADOPTION}
+    assert required - {sources.ADOPTION} <= set(sources.HELD)
+    assert sources.ADOPTION not in sources.HELD
 
 
 @pytest.mark.django_db

@@ -306,7 +306,7 @@ def test_timer_form_requires_post_csrf_and_scoped_envelope(timers):
     )
     assert response.status_code == 302
     shown = client.get(response.url).content.decode()
-    assert "Follow-up handover recorded" in shown and "Original due time" in shown
+    assert "Follow-up review recorded" in shown and "Original due time" in shown
     assert AutomationPause.objects.filter(
         subject_id=timers.application.public_ref
     ).exists()

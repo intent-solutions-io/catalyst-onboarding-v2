@@ -15,32 +15,8 @@ import psycopg
 from psycopg import sql
 from psycopg.rows import dict_row
 
-# Every first-generation table this import reads row by row, with its primary key (034 section 1.5).
-TABLES = {
-    "onboarding_case": "id",
-    "case_event": "id",
-    "intake_request": "id",
-    "intake_revision": "id",
-    "applicant_credential": "id",
-    "agreement": "id",
-    "legacy_agreement_import": "agreement_id",
-    "agreement_details": "id",
-    "ua_details_capture": "envelope_id",
-    "outbound_message": "id",
-    "inbound_message": "id",
-    "applicant_message": "id",
-    "mailbox_cursor": "folder",
-    "review_run": "id",
-    "review_evidence": "id",
-    "review_question": "id",
-    "review_draft": "id",
-    "crm_projection": "case_id",
-    "crm_review_item": "id",
-    "case_release": "id",
-    "mailbox_account": "id",
-}
-# Operational tables: counted and summarised, never imported (035 section 2.9).
-COUNTED = ("job", "intake_rate_event")
+from .record_types import COUNTED as COUNTED, TABLES as TABLES
+
 # Dormant tables, empty in production on 2026-10-31. A row in one is not mapped: the import reports it and fails.
 DORMANT = (
     "setup_case",

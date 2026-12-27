@@ -329,6 +329,9 @@ jobs:
           fetch-depth: 0 # full history for the secret scan
           persist-credentials: false
 
+      - name: Discretionary mail guard with synthetic transport
+        run: node --test scripts/test-discretionary-mail.cjs
+
       - name: Markdown lint
         uses: DavidAnson/markdownlint-cli2-action@3ce8f712b5d8f31acd8e201be6d97e3d2bb23eb7 # v25.1.0
         with:

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Catalyst shows one current membership population. Seven independent checks protect case links. Discretionary mail requires verified ownership and permission for the exact audience. ([PR #395](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/395), [report 186](000-docs/000-aars/186-AA-AACR-one-membership-record.md))
+
 - Catalyst checks the reserved mailbox against the mail host and the case’s creation, verification and credential history. A disputed address or earlier delivery holds the step. ([#394](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/394), [185](000-docs/000-aars/185-AA-AACR-mailbox-and-first-credential-evidence.md))
 
 - Catalyst checks the completed import and the signing and mail host listings for prior onboarding and membership. It no longer needs a separate address list from the retired system. ([#393](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/393), [184](000-docs/000-aars/184-AA-AACR-completed-import-and-membership.md))

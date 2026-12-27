@@ -1,7 +1,6 @@
-"""Historical evidence from the settled import and current provider listings.
+"""Read only the V2 case register and current provider listings.
 
-The retirement receipt and the digest of the reviewed import inventory are enrolled
-together. A fresh batch may reuse that inventory only while the database agrees.
+The independent coverage decision remains valid only while the V2 inventory matches.
 Neither producer can authorize adoption, an invitation or a service reply.
 """
 
@@ -15,7 +14,7 @@ from applications.models import Application, ApplicationEvent, MemberAgreementOn
 from correspondence.models import AddressChange
 from firstgen import mailbox_history, signing_history
 from firstgen.models import ImportedCase, ImportedRecord, ImportRun
-from firstgen.source import COUNTED, TABLES
+from firstgen.record_types import COUNTED, TABLES
 from workflow import onboarding_agreements_capture as agreements
 from workflow import onboarding_identity_capture as identity
 from workflow import onboarding_receipts as receipts
@@ -148,9 +147,9 @@ def inventory():
     return proof, owners, records
 
 
-class FlaskHistory:
+class CaseRegister:
     source = "flask_history"
-    dataset = "completed-import-1"
+    dataset = sources.REGISTER_DATASET
     query_sha256 = receipts.digest(
         [
             dataset,
@@ -162,27 +161,20 @@ class FlaskHistory:
     )
 
     def check_config(self, config):
-        for key in ("retirement_receipt", "inventory_sha256"):
-            sources.require(sources.hex_digest(config[key]))
-        sources.require(count(config["retired_at"]) > 0)
+        sources.register_authority(config, config["reviewed_at"])
+        sources.require(not {"inputs", "inputs_uid"} & config.keys())
 
     def prepare(self, config, now):
         try:
+            approval = sources.register_authority(config, now)
             proof, owners, records = inventory()
-            sources.require(
-                proof == config["inventory_sha256"] and config["retired_at"] <= now
-            )
+            sources.require(proof == config["inventory_sha256"])
         except KeyError, TypeError, ValueError:
             raise Refusal("input_untrusted") from None
         return (
             owners,
             records,
-            {
-                "retirement_receipt": config["retirement_receipt"],
-                "through_retirement": config["retired_at"],
-                "unattached_coverage": True,
-                "inventory_sha256": proof,
-            },
+            {"register_sha256": approval, "unattached_coverage": True},
         )
 
     def derive(self, state, request, now):

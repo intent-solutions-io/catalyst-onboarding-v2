@@ -10,7 +10,24 @@ tables) is in git history at `579255f`.
 | Earlier snapshot | 2026-12-20T19:10Z (`catalyst_health` and named settings in the running worker, read-only counts, repository state) |
 | Classification | Public; aggregate counts only |
 | Latest operational review | 2026-12-25T20:41Z (read-only production census of every application; the mailboxes from which we write to applicants and the owner's mail were read at 20:45Z) |
+| Membership review | 2026-12-27, [186](000-aars/186-AA-AACR-one-membership-record.md). One current population. The census is complete. Discretionary distributions remain held. Individual attachment, deployment and operational audit remain pending. |
 | Milestone reports | [185](000-aars/185-AA-AACR-mailbox-and-first-credential-evidence.md), [184](000-aars/184-AA-AACR-completed-import-and-membership.md), [183](000-aars/183-AA-AACR-the-alarm-tells-known-people-from-a-fault.md), [182](000-aars/182-AA-AACR-two-lists-that-show-who-is-already-known.md), [181](000-aars/181-AA-AACR-session-closeout-efficiency-and-milestone-2-handoff.md), [180](000-aars/180-AA-AACR-a-broken-model-connection-is-retried.md), [179](000-aars/179-AA-AACR-a-password-link-without-a-confirmed-address.md), [178](000-aars/178-AA-AACR-letters-that-arrive-after-an-erasure.md), [177](000-aars/177-AA-AACR-independent-proof-of-stored-agreements.md), [176](000-aars/176-AA-AACR-release-live-and-recovery-closed.md), [175](000-aars/175-AA-AACR-operational-continuity-and-consolidated-release.md), [174](000-aars/174-AA-AACR-mail-without-an-application-stays-in-the-report.md), [173](000-aars/173-AA-AACR-signing-link-again-after-a-return.md), [172](000-aars/172-AA-AACR-line-breaks-of-an-html-only-reply.md), [171](000-aars/171-AA-AACR-shorter-times-for-new-requests-only.md), [170](000-aars/170-AA-AACR-fewer-of-our-own-notes-hold-a-step.md), [169](000-aars/169-AA-AACR-the-owners-answers-on-ai-tools-and-naming.md), [168](000-aars/168-AA-AACR-a-copy-of-every-signed-agreement.md), [167](000-aars/167-AA-AACR-two-corrections-before-the-next-release.md), [166](000-aars/166-AA-AACR-last-blocked-applicants-and-member-password-reset.md), [165](000-aars/165-AA-AACR-production-recovery-access-and-applicant-delivery.md), [164](000-aars/164-AA-AACR-permanent-journeys-and-reply-automation-readiness.md), [163](000-aars/163-AA-AACR-applicant-recovery-window-and-missing-operations.md), [162](000-aars/162-AA-AACR-reply-continuation-qualification-and-release-readiness.md), [161](000-aars/161-AA-AACR-autonomous-onboarding-operational-acceptance-and-applicant-backlog-recovery.md), [160](000-aars/160-AA-AACR-staff-assistance-and-mail-verification.md), [159](000-aars/159-AA-AACR-private-staff-browser-access.md), [158](000-aars/158-AA-AACR-approved-admissions-and-applicant-progression.md), [157](000-aars/157-AA-AACR-applicant-operations-and-correspondence.md), [156](000-aars/156-AA-AACR-operational-recovery-and-applicant-obligations.md), [155](000-aars/155-AA-AACR-production-release-and-applicant-recovery.md), [154](000-aars/154-AA-AACR-applicant-recovery-and-automation-integrity.md) |
+
+## December 27 membership and distribution update
+
+V2 is the single operating record. The read-only review at 08:24 UTC found 219 applications,
+127 active cases with a company mailbox and 38 open applications outside active membership.
+All 65 audited application references match V2 cases. Twenty-seven completed User Agreements
+need proof of case ownership. All remain held. Provisioning, delivery and support continue under existing
+authority. Hold discretionary distributions, including repeated single sends. See
+[186](000-aars/186-AA-AACR-one-membership-record.md) for the inventory, private evidence limits
+and outstanding decisions. The earlier operational snapshots below retain their original dates.
+
+Production serves `58e0ba5`. The pre-incident main revision `d2b8471` also includes reports
+184 and 185. The guarded owner attachment and audience preview need separate release and
+commissioning. Keep catalyst-v2-bbl.25.29 and catalyst-v2-dy7.11.15 first through operational
+verification and independent audit. Preserve the Milestone 2 return point
+catalyst-v2-dy7.9.17, the User Agreement signing link. Do not start it during this review.
 
 ## December 26 operational update
 

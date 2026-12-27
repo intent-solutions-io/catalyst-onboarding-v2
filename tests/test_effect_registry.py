@@ -121,6 +121,7 @@ OUTWARD = {
     "assessments/fetch.py": "the evidence fetcher's reads through the egress proxy (disabled in a live environment)",
     "config/backup.py": "backup sets and the restore's working files",
     "config/release.py": "the deploy adapter's release bookkeeping files",
+    "correspondence/distribution.py": "one exclusive, durable, single-use destination claim in protected storage, retained through restore. No transport or provider access",
     "correspondence/imap.py": "the IMAP client (its writes are the imap family)",
     "correspondence/transport.py": "the SMTP client (the smtp family)",
     "provisioning/mxroute.py": "the live MXroute client (its writes are the mailhost family) and the IMAP login check of a "

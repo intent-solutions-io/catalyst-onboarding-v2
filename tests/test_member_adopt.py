@@ -36,9 +36,11 @@ from provisioning.models import AddressReservation, ProvisioningRequest
 from tests.firstgen_v1 import V1
 from tests.support import manage_as_owner, run
 from tests.test_agreements import grant
+from tests.test_agreements import a, c, d, ev, g  # noqa: F401 (agreement fixture chain)
 from tests.test_erasure import decided, erase, owner_scan  # noqa: F401  (decided is a fixture)
 from tests.test_inbound import mailbox, p2, ready, tls  # noqa: F401 (isolated mail fixtures)
 from tests.test_outbound import staff
+from tests.test_onboarding_sources import adoption_estate, publisher_estate  # noqa: F401
 from workflow.models import AutomationPause, PendingAction
 
 DOMAIN = "members.example.test"
@@ -146,15 +148,17 @@ def publish_synthetic_receipt(
         v1_table="ua_details_capture", data__envelope_id=parsed.ua_envelope
     )
     effect = "historical_member_adoption"
+    missing = adoption._missing_envelope_claims()
+    assert missing.count() == missing_claims
+    assert (
+        missing.order_by("-pk").values_list("pk", flat=True).first()
+        == last_missing_claim
+    )
+    live = MemberAgreementOnFile.objects.filter(
+        email_key=parsed.key, superseded_at__isnull=True
+    ).first()
     scope = onboarding_receipts.digest(
-        {
-            "version": 1,
-            "effect": effect,
-            "input": parsed.digest(DOMAIN),
-            "ua_record": capture.pk,
-            "missing_claims": missing_claims,
-            "last_missing_claim": last_missing_claim,
-        }
+        adoption._scope(parsed, DOMAIN, capture, None, None, live)
     )
     observations = {
         source: {
@@ -162,7 +166,7 @@ def publish_synthetic_receipt(
             "finding": finding,
             "receipt_sha256": onboarding_receipts.digest([source, scope]),
             "observed_at": now,
-            "expires_at": now + 600,
+            "expires_at": now + 240,
         }
         for source, finding in onboarding_receipts.required_findings(effect).items()
     }
@@ -787,21 +791,35 @@ def test_dy7_5_parse_checks_each_entry_without_the_database():
 
 
 def test_dy7_5_an_envelope_already_adopted_in_either_role_is_refused_in_both_gates(
-    snapshot, tmp_path
+    snapshot, v1, tmp_path
 ):
     """#207 review: an envelope used as one person's NDA cannot be another's User Agreement, and the reverse."""
     first = entry(
         *QUILL,
         envelope=OUTSIDE[1],
-        nda_envelope_id=OUTSIDE[2],
+        nda_envelope_id="historical-nda-later-claimed-as-ua",
         nda_version="nda-v1.1",
     )
     assert adopt(write(tmp_path, [first]))[0].returncode == 0
+    # A contradictory capture arrived later. The original attachment could not
+    # have used a known User Agreement as its NDA.
+    v1.insert(
+        "ua_details_capture",
+        envelope_id=first["nda_envelope_id"],
+        outcome="written",
+        completed_at=v1.at(20),
+        first_seen_at=v1.at(20),
+        updated_at=v1.at(20),
+    )
+    manage_as_owner("catalyst_import_v1", "--source-dsn", v1.dsn, "--run-by", RECORDER)
     result, report = adopt(
         write(
             tmp_path,
             [
-                entry(email="role-ua@example.test", envelope=OUTSIDE[2]),
+                entry(
+                    email="role-ua@example.test",
+                    envelope="historical-nda-later-claimed-as-ua",
+                ),
                 entry(
                     email="role-nda@example.test",
                     envelope=OUTSIDE[3],
@@ -1046,7 +1064,8 @@ def test_dy7_5_erasing_an_adopted_member_clears_everything_the_adoption_wrote(
     assert result.returncode == 1 and report["created"] == {}
     assert report["refusals"] == {
         "historical_envelope_already_adopted": len(known_replays),
-        "onboarding_history_unverified": len(uncertain) + 1,
+        "onboarding_history_unverified": len(uncertain),
+        "nda_is_a_user_agreement": 1,
     }
     assert (
         Application.objects.count(),
@@ -1085,3 +1104,458 @@ def test_dy7_5_erasing_an_adopted_member_clears_everything_the_adoption_wrote(
         before[1],
         before[2],
     )
+
+
+def existing_case(stage="active", verified=True):
+    from django.utils import timezone
+
+    from applications.models import VersionAdoption
+    from tests.test_data_model import challenge, version
+
+    app = Application.objects.create(
+        email=ZEPH[1],
+        email_key=ZEPH[1],
+        display_name=ZEPH[0],
+        stage=stage,
+        contact_verified_at=timezone.now() if verified else None,
+    )
+    if verified:
+        VersionAdoption.objects.create(
+            application=app,
+            submission_version=version(app),
+            via_challenge=challenge(app, used_at=timezone.now()),
+        )
+    return app
+
+
+@pytest.mark.parametrize("existing", [True, False])
+def test_owner_discovery_seven_publishers_and_one_silent_attachment(
+    snapshot, tmp_path, publisher_estate, existing
+):
+    from config.onboarding_outcomes import with_origin
+
+    app = existing_case() if existing else None
+    if app:
+        prior = with_origin(Application.objects.all()).get(pk=app.pk).onboarding_origin
+        identity = app.stage, app.contact_verified_at, app.email_key, app.display_name
+    candidate = zeph(**({"application_ref": str(app.public_ref)} if app else {}))
+    path = write(tmp_path, [candidate])
+    estate = publisher_estate
+
+    def counts():
+        return (
+            Application.objects.count(),
+            MemberAgreementOnFile.objects.count(),
+            AddressReservation.objects.count(),
+            ProvisioningRequest.objects.count(),
+            ApplicationEvent.objects.count(),
+            AutomationPause.objects.count(),
+            PendingAction.objects.count(),
+            OutboundMessage.objects.count(),
+            AgreementInstance.objects.count(),
+        )
+
+    before = counts()
+    result, batch = adopt(path, "--discover")
+    assert result.returncode == 0, result.stderr
+    assert_private(result, ZEPH[0], ZEPH[1], OUTSIDE[0])
+    assert len(batch["requests"]) == 1
+    result, refused = adopt(path, receipt_directory=estate.ready)
+    assert refused["refusals"] == {"onboarding_history_unverified": 1}
+    adoption_estate(estate, batch)
+    result, dry = adopt(path, "--dry-run", receipt_directory=estate.ready)
+    assert result.returncode == 0, result.stderr
+    assert dry["dry_run"] and counts() == before
+    result, report = adopt(path, receipt_directory=estate.ready)
+    assert result.returncode == 0 and not report["dry_run"]
+    assert report["created"] == dry["created"]
+    assert report["entries"][0]["outcome"] == ("linked" if app else "adopted")
+    after = counts()
+    assert [a - b for a, b in zip(after, before, strict=True)] == [
+        int(not existing),
+        1,
+        1,
+        1,
+        1,
+        int(not existing),
+        0,
+        0,
+        0,
+    ]
+    target = Application.objects.get(email_key=ZEPH[1])
+    event = target.events.get(kind=adoption.EVENT)
+    assert event.data["scope_sha256"] == batch["requests"][0]["scope"]
+    assert event.data["existing_case"] is existing
+    if app:
+        assert target.pk == app.pk
+        assert (
+            target.stage,
+            target.contact_verified_at,
+            target.email_key,
+            target.display_name,
+        ) == identity
+        assert (
+            with_origin(Application.objects.all()).get(pk=target.pk).onboarding_origin
+            == prior
+        )
+        check_attached_mailbox_review(target, event.data["scope_sha256"])
+    else:
+        assert not target.contact_verified_at
+    (estate.ready / (event.data["scope_sha256"] + ".json")).unlink()
+    result, rerun = adopt(path, receipt_directory=estate.ready)
+    assert rerun["counts"]["unchanged"] == 1 and counts() == after
+    result, refusal = adopt(
+        write(tmp_path, [entry(*QUILL)]), receipt_directory=estate.ready
+    )
+    assert refusal["refusals"] == {"envelope_already_adopted": 1} and counts() == after
+
+
+def check_attached_mailbox_review(target, scope):
+    from correspondence import distribution
+    from provisioning import closure
+    from tests.test_distribution import audience_group, bind
+    from workflow.onboarding_receipts import digest
+
+    box = target.reservations.get()
+    request = box.requests.get()
+    assert not closure.proven_ours(request) and not request.evidence.exists()
+    group = audience_group([(target, box, request)])
+    ref = group.cases[0]
+    review = group.evidence["reviews"][ref]
+
+    def evaluate():
+        return distribution.evaluate(group.plan, bind(group.evidence), group.now)
+
+    # Neither a checklist nor an unrelated independent review qualifies.
+    for attachment in (None, digest("different adoption")):
+        if attachment:
+            review["attachment"] = attachment
+        summary, selected = evaluate()
+        assert summary["hold"] and not selected
+        assert summary["reasons"] == {"ownership_unresolved": 1}
+    review["attachment"] = scope
+    summary, selected = evaluate()
+    assert not summary["hold"] and selected[ref]["request"] == str(request.public_id)
+    review["permission"] = "denied"
+    summary, selected = evaluate()
+    assert (
+        summary["hold"] and not selected and summary["reasons"] == {"no_permission": 1}
+    )
+    assert not closure.proven_ours(request) and not request.evidence.exists()
+
+
+def test_case_reference_is_never_an_identity_override_or_a_fallback(snapshot, tmp_path):
+    from uuid import uuid4
+
+    app = existing_case()
+    target = str(app.public_ref)
+    entries = [
+        zeph(application_ref=None),
+        zeph(application_ref=str(uuid4())),
+        zeph(application_ref=target, email=QUILL[1]),
+        zeph(application_ref=target, display_name=QUILL[0]),
+        zeph(),
+        zeph(email=QUILL[1]),
+    ]
+    result, report = adopt(write(tmp_path, entries))
+    assert result.returncode == 1
+    assert report["refusals"] == {
+        "application_ref_malformed": 1,
+        "case_identity_mismatch": 3,
+        "address_known_to_v2": 1,
+        "name_matches_existing_case_needs_review": 1,
+    }
+    assert report["created"] == {}
+    assert not Application.objects.filter(email_key=QUILL[1]).exists()
+
+
+def test_an_nda_needs_its_own_instrument_before_discovery_or_attachment(
+    snapshot, tmp_path
+):
+    for candidate, reason in (
+        (zeph(nda_envelope_id=""), "missing_nda_envelope_id"),
+        (zeph(nda_envelope_id=OUTSIDE[1]), "nda_is_a_user_agreement"),
+    ):
+        result, report = adopt(write(tmp_path, [candidate]))
+        assert result.returncode == 1 and report["refusals"] == {reason: 1}
+        assert report["created"] == {}
+
+
+def test_unverified_inactive_withdrawn_and_paused_cases_cannot_be_linked(
+    snapshot, tmp_path
+):
+    from django.utils import timezone
+
+    app = existing_case(verified=False)
+    path = write(tmp_path, [zeph(application_ref=str(app.public_ref))])
+
+    def protected():
+        result, report = adopt(path)
+        assert report["refusals"] == {"case_protected": 1} and not report["created"], (
+            result.stderr
+        )
+
+    protected()
+    for stage in ["withdrawn", "closed", "submitted", "active"]:
+        Application.objects.filter(pk=app.pk).update(
+            stage=stage, contact_verified_at=timezone.now()
+        )
+        if stage == "active":
+            AutomationPause.objects.create(
+                subject_type="application",
+                subject_id=app.public_ref,
+                reason="hold",
+                actor_ref="review",
+            )
+        protected()
+    assert not app.events.filter(kind=adoption.EVENT).exists()
+
+
+def test_owned_mailbox_and_prior_agreement_are_preserved_when_linking(
+    snapshot, tmp_path, publisher_estate
+):
+    from django.utils import timezone
+    from workflow.onboarding_receipts import digest
+
+    app = existing_case()
+    manage_as_owner(
+        "catalyst_member_on_file",
+        app.email,
+        "--nda",
+        "nda-v1.1",
+        "--completion-verified",
+        "--recorded-by",
+        RECORDER,
+    )
+    prior = MemberAgreementOnFile.objects.get(email_key=app.email_key)
+    mailbox = AddressReservation.objects.create(
+        application=app,
+        local_part=ZEPH[2],
+        domain=DOMAIN,
+        basis="reviewed_exception",
+        reviewed_by="synthetic",
+    )
+    request = ProvisioningRequest.objects.create(
+        application=app,
+        reservation=mailbox,
+        method="checklist",
+        quota_mb=100,
+        send_limit=5,
+        prerequisite_digest=digest("original"),
+        approval_digest=digest("approval"),
+        approved_by="synthetic",
+        approved_at=timezone.now(),
+        status="active",
+    )
+    path = write(
+        tmp_path,
+        [entry(application_ref=str(app.public_ref), mailbox_local_part=ZEPH[2])],
+    )
+    from provisioning.models import ProvisioningEvidence
+
+    # Reservation and a bare account read cannot stand in for an ownership decision.
+    ProvisioningEvidence.objects.create(
+        request=request,
+        kind="adapter_read",
+        actor_ref="synthetic",
+        facts={
+            "local_part": mailbox.local_part,
+            "domain": mailbox.domain,
+            "suspended": False,
+        },
+    )
+    result, report = adopt(path)
+    assert report["refusals"] == {"mailbox_ownership_uncertain": 1}
+    ProvisioningEvidence.objects.create(
+        request=request,
+        kind="staff_confirmed",
+        actor_ref="synthetic",
+        facts={"decision": "ours"},
+    )
+
+    def original_observation(suspended):
+        ProvisioningEvidence.objects.create(
+            request=request,
+            kind="staff_confirmed",
+            actor_ref="synthetic",
+            facts={
+                "decision": "ours",
+                "source": "first_generation",
+                "local_part": mailbox.local_part,
+                "domain": mailbox.domain,
+                "suspended": suspended,
+            },
+        )
+
+    original_observation(True)
+    result, report = adopt(path)
+    assert report["refusals"] == {"mailbox_ownership_uncertain": 1}
+    original_observation(False)
+    result, batch = adopt(path, "--discover")
+    assert (
+        result.returncode == 0
+        and batch["requests"][0]["subject"]["reservation"] == "owned"
+    ), result.stderr
+    adoption_estate(publisher_estate, batch)
+    result, report = adopt(path, receipt_directory=publisher_estate.ready)
+    assert result.returncode == 0 and report["counts"]["linked"] == 1, result.stderr
+    assert report["created"] == {
+        "applications.ApplicationEvent": 1,
+        "applications.MemberAgreementOnFile": 1,
+    }
+    prior.refresh_from_db()
+    assert prior.superseded_at and prior.covers == {"nda": "nda-v1.1"}
+    assert (
+        app.reservations.get().pk == mailbox.pk
+        and app.provisioning_requests.get().pk == request.pk
+    )
+    assert app.provisioning_requests.get().approval_digest == digest("approval")
+    assert adoption.members.covers(app) == {
+        "nda": "nda-v1.1",
+        "user_agreement": "ua-v2.4",
+    }
+    assert not PendingAction.objects.exists()
+
+
+def test_protected_state_after_discovery_refuses_the_stale_obligation(
+    snapshot, tmp_path, publisher_estate
+):
+    app = existing_case()
+    path = write(tmp_path, [zeph(application_ref=str(app.public_ref))])
+    _, batch = adopt(path, "--discover")
+    adoption_estate(publisher_estate, batch)
+    ApplicationEvent.objects.bulk_create(
+        [
+            ApplicationEvent(
+                application=app,
+                kind="history_changed",
+                actor_type="system",
+                actor_ref="test",
+            )
+        ]
+    )
+    result, report = adopt(path, receipt_directory=publisher_estate.ready)
+    assert result.returncode == 1 and report["refusals"] == {
+        "onboarding_history_unverified": 1
+    }
+    assert (
+        not PendingAction.objects.exists()
+        and not app.events.filter(kind=adoption.EVENT).exists()
+    )
+
+
+@pytest.mark.parametrize("recovery", [False, True])
+def test_a_historical_instrument_cannot_be_assigned_to_a_native_issuer(
+    g, monkeypatch, recovery
+):
+    from agreements import handlers, services
+    from correspondence.models import StaffItem
+    from tests.test_agreements import admitted, approve, activate, nda, run_worker
+
+    app = admitted(g, monkeypatch)
+    approve(g)
+    activate()
+    prior = Application.objects.create(
+        email="prior@example.invalid",
+        email_key="prior@example.invalid",
+        display_name="Prior member",
+        stage="active",
+    )
+    envelope = "envelope_0001"
+    ApplicationEvent.objects.bulk_create(
+        [
+            ApplicationEvent(
+                application=prior,
+                kind="adopted_existing_member",
+                actor_type="system",
+                actor_ref="test",
+                data={
+                    "ua_envelope_id": envelope,
+                    "nda_envelope_id": "",
+                    "ua_record": 1,
+                },
+            )
+        ]
+    )
+    # The fake issues envelope_0001. The provider may return it immediately or
+    # lose the reply and supply it on a subsequent search.
+    if recovery:
+        g.fake.fault("POST /envelope/use", ("drop_after",))
+    run_worker()
+    assert len(g.fake.calls("POST", "/envelope/use")) == 1
+    instance = nda(app)
+    assert not instance.envelope_id and instance.issue_status == "create_uncertain"
+    assert StaffItem.objects.filter(
+        application=app, reason_code=handlers.DUPLICATE_ENVELOPES
+    ).exists()
+    with pytest.raises(services.Refused, match="duplicate_envelopes_open"):
+        services.decide_uncertain_create(instance.pk, g.agreement_decider, "abandon")
+    assert not g.fake.calls("POST", "/envelope/distribute")
+
+
+@pytest.mark.parametrize("claim", ["intake_mailbox", "reserved_contact"])
+def test_cross_address_claim_after_discovery_prevents_attachment(
+    snapshot, tmp_path, publisher_estate, claim
+):
+    candidate = zeph()
+    path = write(tmp_path, [candidate])
+    result, batch = adopt(path, "--discover")
+    assert result.returncode == 0
+    adoption_estate(publisher_estate, batch)
+    other_address = (
+        f"{ZEPH[2]}@{DOMAIN}"
+        if claim == "intake_mailbox"
+        else "someone@example.invalid"
+    )
+    other = Application.objects.create(
+        email=other_address,
+        email_key=other_address,
+        display_name="Another member",
+        stage="active",
+    )
+    if claim == "reserved_contact":
+        local, domain = ZEPH[1].split("@")
+        AddressReservation.objects.create(
+            application=other,
+            local_part=local,
+            domain=domain,
+            basis="reviewed_exception",
+            reviewed_by="synthetic",
+        )
+    before = (
+        Application.objects.count(),
+        AddressReservation.objects.count(),
+        ApplicationEvent.objects.count(),
+    )
+    result, report = adopt(path, receipt_directory=publisher_estate.ready)
+    assert result.returncode == 1 and report["refusals"] == {"address_known_to_v2": 1}
+    assert not report["created"]
+    assert before == (
+        Application.objects.count(),
+        AddressReservation.objects.count(),
+        ApplicationEvent.objects.count(),
+    )
+
+
+def test_retained_secondary_alone_prevents_an_unrelated_new_adoption(snapshot):
+    from django.db import transaction
+    from django.utils import timezone
+    from tests.test_repeat_confirmation import retention
+
+    # As in the retention guard tests the placeholder message keys are deferred
+    # and rolled back. No corresponding AddressChange exists.
+    with transaction.atomic():
+        app = Application.objects.get(email_key=CASEY[1])
+        at = timezone.now()
+        retention(
+            application=app,
+            other_address=ZEPH[1],
+            state="confirmed",
+            verified_confirmed_at=at,
+            other_confirmed_at=at,
+            resolved_at=at,
+        )
+        assert not app.address_changes.exists()
+        with pytest.raises(adoption.Refused, match="address_known_to_v2"):
+            adoption.discover(zeph(), DOMAIN)
+        transaction.set_rollback(True)

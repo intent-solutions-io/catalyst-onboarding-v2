@@ -1661,6 +1661,32 @@ P6_CASES = {
 }
 
 P6_SUPPORTING = {
+    "dy7.11.15 the owner can discover one guarded attachment, preserve an active case and its mailbox, and prevent competing agreement claims without a new external effect": [
+        "test_member_adopt::test_owner_discovery_seven_publishers_and_one_silent_attachment",
+        "test_member_adopt::test_case_reference_is_never_an_identity_override_or_a_fallback",
+        "test_member_adopt::test_cross_address_claim_after_discovery_prevents_attachment",
+        "test_member_adopt::test_retained_secondary_alone_prevents_an_unrelated_new_adoption",
+        "test_member_adopt::test_an_nda_needs_its_own_instrument_before_discovery_or_attachment",
+        "test_member_adopt::test_unverified_inactive_withdrawn_and_paused_cases_cannot_be_linked",
+        "test_member_adopt::test_owned_mailbox_and_prior_agreement_are_preserved_when_linking",
+        "test_member_adopt::test_protected_state_after_discovery_refuses_the_stale_obligation",
+        "test_onboarding_sources::test_owner_obligation_requires_independent_complete_source_evidence",
+        "test_member_adopt::test_a_historical_instrument_cannot_be_assigned_to_a_native_issuer",
+    ],
+    "bbl.25.29 the reviewed V2 audience binds the purpose, message and permission to one current person and destination through final dispatch, including suppression and routing review": [
+        "test_distribution::test_one_verified_recipient_per_person_exclusions_and_fail_closed",
+        "test_distribution::test_forward_alias_cycle_shared_destination_and_stale_incomplete_evidence",
+        "test_distribution::test_protected_plan_dispatch_revalidates_and_consumes_once",
+        "test_distribution::test_personal_purpose_cannot_reuse_company_review_or_bypass_member_holds",
+        "test_distribution::test_retained_alias_is_checked_in_both_directions_without_selecting_it",
+        "test_distribution::test_identity_dispute_always_holds_even_at_expected_count",
+        "test_distribution::test_a_new_membership_link_invalidates_the_same_size_approved_audience",
+        "test_distribution::test_verified_successor_requires_one_same_owner_chain",
+        "test_distribution::test_an_incoming_request_from_a_different_reservation_breaks_ownership",
+        "test_distribution::test_transport_checks_only_the_selected_channel",
+        "test_distribution::test_gateway_rechecks_after_reservation_and_never_reuses_permission",
+        "test_distribution::test_later_mailbox_or_agreement_objection_overrides_an_earlier_approval",
+    ],
     "t1x.3 injection markers tell technical prose from instructions, and a superseded marker set's flag is re-assessed once": [
         "test_injection_markers::test_t1x3_technical_prose_raises_no_role_or_delimiter_marker",
         "test_injection_markers::test_t1x3_override_attempts_still_raise_their_marker",
@@ -2680,6 +2706,7 @@ P6_SUPPORTING = {
         "test_legacy_review::test_legacy_review_refuses_open_identity_items_and_keeps_the_pause",
         "test_legacy_review::test_legacy_review_routine_admit_is_refused_only_for_provider_history",
         "test_legacy_review::test_legacy_review_screen_requires_post_csrf_and_authority_and_preserves_refused_notes",
+        "test_legacy_review::test_withdrawal_removes_prior_verification_and_decision_prompts",
         "test_legacy_review::test_a_new_v2_reply_invalidates_review_and_must_finish_processing",
         "test_legacy_review::test_late_v1_withdrawal_and_signing_states_cannot_reuse_the_initial_case_label",
         "test_legacy_review::test_each_verified_pre_signing_source_state_reaches_human_review",
@@ -4973,7 +5000,7 @@ P6_SUPPORTING = {
         "test_post_restore::test_dy7915_a_queued_retry_after_a_refusal_is_made_uncertain_by_the_restore_and_never_sent",
     ],
     "dy7.9.1 and dy7.9.4 the completed import and membership evidence": (
-        "test_onboarding_sources::test_dy791_import_is_bound_to_the_retirement_and_actual_rows",
+        "test_onboarding_sources::test_dy791_register_is_bound_to_coverage_and_actual_rows",
         "test_onboarding_sources::test_dy791_incomplete_history_refuses_every_subject",
         "test_onboarding_sources::test_dy794_membership_distinguishes_prior_signatures_and_uncertainty",
         "test_onboarding_sources::test_dy794_historical_records_do_not_authorize_member_service",

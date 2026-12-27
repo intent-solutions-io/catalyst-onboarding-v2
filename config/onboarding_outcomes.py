@@ -26,7 +26,11 @@ def with_origin(queryset):
     return queryset.annotate(
         onboarding_origin=Case(
             When(
-                Exists(events.filter(kind="adopted_existing_member")),
+                Exists(
+                    events.filter(kind="adopted_existing_member").exclude(
+                        data__contains={"existing_case": True}
+                    )
+                ),
                 then=Value("adopted"),
             ),
             When(

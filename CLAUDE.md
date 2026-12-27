@@ -40,9 +40,28 @@ Also, as an engineering practice and not an owner order: finish all texts before
 
 Use the owner decision in [blueprint 011 §4.6](000-docs/011-PP-PLAN-master-blueprint.md#corporate-retention-and-privacy-decision-december-5-2026) and the published corporate retention policy for privacy work. Verify subject scope, record class, minimization, access, holds, third-party interests, provider evidence, retries, immutable receipts and restore suppression. Eligibility, case-specific authority, operational activation and external completion require separate evidence.
 
+## Discretionary distribution hold (owner, 2026-12-27)
+
+Bob, Claude, Codex and all assistants must use Catalyst V2 for organizational audiences. Stop
+discretionary bulk mail, including repeated single sends, unless a purpose-specific V2 decision
+covers the exact audience and message, current permissions, ownership, suppression, withdrawals,
+duplicate people and destinations, shared addresses and forwarding. Show exclusions and the
+audience count before approval. Revalidate at dispatch. Hold on any unexpected size, unresolved
+identity or material change. Never select recipients from mailbox listings, old rosters or prior
+mail. No repeat or correction of the feedback distribution without specific owner approval.
+Continue authorized transactional onboarding, agreements, credentials and individual support.
+Use [039 §4](000-docs/039-AT-DECR-autonomous-operating-model-and-authority-matrix.md#4-escalation)
+for the V2 preview and one-use dispatch decision. Attach a verified existing member only through
+[035 §17](000-docs/035-AT-DSGN-first-generation-import-mapping.md#17-existing-members-outside-any-case-attachment-dy75)
+with individual authority and seven independent findings. Keep historical evidence out of routine lists.
+
 ## Duplicate onboarding prevention
 
-Before applicant-facing communication or automated onboarding, reconcile Flask v1 and Django v2 history, verified identities, membership, existing company mailboxes, executed agreements and previous correspondence. Recheck the individual and the specific outstanding obligation at dispatch and provisioning, including older queued actions after migration or restore. Existing members, prior mailbox owners, completed steps and ambiguous history require suppression of redundant onboarding. Never blindly replay historical work. A genuinely new applicant may automatically receive the verified first credential delivery once for the same newly created mailbox. Exercise remediation, migration, recovery and deployment checks with synthetic recipients only. See the controlling owner decision in blueprint 011.
+Use one current V2 case reference in routine work. Describe people by their current status and obligations.
+Do not divide the population by entry date, origin or application route. The V2 case register stands
+on its own. Its independent coverage review includes unlinked records and unresolved claims.
+
+Before applicant-facing communication or automated onboarding, reconcile the V2 case register, current case, verified identities, membership, existing company mailboxes, executed agreements and previous correspondence. Recheck the individual and the specific outstanding obligation at dispatch and provisioning, including older queued actions after migration or restore. Existing members, prior mailbox owners, completed steps and ambiguous history require suppression of redundant onboarding. Never blindly replay historical work. A genuinely new applicant may automatically receive the verified first credential delivery once for the same newly created mailbox. Exercise remediation, migration, recovery and deployment checks with synthetic recipients only. See the controlling owner decision in blueprint 011.
 
 ## Read first
 
