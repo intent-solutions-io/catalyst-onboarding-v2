@@ -130,7 +130,15 @@ def current_request(reservation, *, lock=False):
     key = current.pk
     while key in predecessors:
         key = predecessors.pop(key)
-    return None if predecessors else current
+    # A foreign reservation can point into the start of this chain. The
+    # one-to-one constraint only rules out a second incoming edge. The
+    # earliest request must have no predecessor anywhere in the database.
+    if (
+        predecessors
+        or ProvisioningRequest.objects.filter(superseded_by_id=key).exists()
+    ):
+        return None
+    return current
 
 
 def confirmed_current_owner(request, *, attachment=None):

@@ -17,8 +17,8 @@ tables) is in git history at `579255f`.
 
 V2 is the single operating record. The read-only review at 08:24 UTC found 219 applications,
 127 active cases with a company mailbox and 38 open applications outside active membership.
-All 65 originals are present. Twenty-seven completed User Agreements outside a case require
-separate proof. Every one remains held. Provisioning, delivery and support continue under existing
+All 65 audited application references match V2 cases. Twenty-seven completed User Agreements
+need proof of case ownership. All remain held. Provisioning, delivery and support continue under existing
 authority. Hold discretionary distributions, including repeated single sends. See
 [186](000-aars/186-AA-AACR-one-membership-record.md) for the inventory, private evidence limits
 and outstanding decisions. The earlier operational snapshots below retain their original dates.

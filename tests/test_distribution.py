@@ -167,6 +167,39 @@ def test_verified_successor_requires_one_same_owner_chain(group):
     assert g.cases[0] not in selected
 
 
+@pytest.mark.parametrize("earlier", [False, True])
+def test_an_incoming_request_from_a_different_reservation_breaks_ownership(
+    group, earlier
+):
+    from django.db import transaction
+    from firstgen.mailboxes import current_request
+
+    app, box, active = group.rows[0]
+    other, foreign, _ = member(3)
+
+    def predecessor(owner, reservation, successor):
+        return ProvisioningRequest.objects.create(
+            application=owner,
+            reservation=reservation,
+            method="checklist",
+            quota_mb=100,
+            send_limit=5,
+            prerequisite_digest=digest("previous"),
+            approval_digest=digest("previous approval"),
+            status="superseded",
+            superseded_by=successor,
+        )
+
+    first = predecessor(app, box, active) if earlier else active
+    assert current_request(box) == active
+    predecessor(other, foreign, first)
+    with transaction.atomic():
+        assert current_request(box, lock=True) is None
+    summary, selected = audience.evaluate(group.plan, group.evidence, group.now)
+    assert summary["hold"] and summary["reasons"] == {"ownership_unresolved": 1}
+    assert set(selected) == {group.cases[1]}
+
+
 def test_one_verified_recipient_per_person_exclusions_and_fail_closed(group):
     g = group
     summary, selected = audience.evaluate(g.plan, g.evidence, g.now)

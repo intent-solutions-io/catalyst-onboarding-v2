@@ -7,10 +7,11 @@ import pytest
 from django.test import Client
 from django.urls import reverse
 
+from applications.models import Stage
 from firstgen.models import ImportedCase, ImportedRecord
 from firstgen.staff_views import GUIDANCE, displayed_fields
 from tests.firstgen_v1 import new_id
-from tests.test_first_generation_import import STAGES, import_v1, populate, v1  # noqa: F401 (fixture)
+from tests.test_first_generation_import import import_v1, populate, v1  # noqa: F401 (fixture)
 from tests.test_staff import change_url, logged_in, make_user
 from workflow.models import AutomationPause, PendingAction
 
@@ -27,13 +28,16 @@ def test_legacy_history_is_available_for_every_imported_state_without_changing_c
     client = logged_in(make_user(privileged_reset, "legacy-reader"))
     pauses = list(AutomationPause.objects.order_by("pk").values())
     assert PendingAction.objects.count() == 0
-    assert set(state for state, _ in STAGES.values()) == set(GUIDANCE)
+    assert set(Stage.values) == set(GUIDANCE)
     saw_agreement = False
     for case in ImportedCase.objects.select_related("application"):
         response = client.get(history(case))
         assert response.status_code == 200
         shown = response.content.decode()
-        assert case.application.reference in shown and GUIDANCE[case.v1_state] in shown
+        assert (
+            case.application.reference in shown
+            and GUIDANCE[case.application.stage] in shown
+        )
         assert "Legacy history" not in shown and "State recorded by v1" not in shown
         assert "does not prove the current provider state" in shown
         assert "no-store" in response["Cache-Control"]

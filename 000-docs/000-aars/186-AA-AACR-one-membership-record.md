@@ -139,6 +139,12 @@ A valid contact can expose a collision even when the sender cannot address it. T
 rechecks local authorization after claiming. The cutoff and uncertain delivery procedure are
 in [039](../039-AT-DECR-autonomous-operating-model-and-authority-matrix.md#organizational-mail-and-discretionary-distribution-hold-owner-december-27-2026).
 
+On `3eafb35` the data reviewer found an incoming request from another reservation could
+go undetected. The workflow reviewer found an outdated decision prompt after withdrawal.
+We reproduced both with synthetic PostgreSQL records. Validation now checks the beginning
+of each ownership chain for any outside predecessor. Current stage and reviewer authority
+control staff guidance. A withdrawal removes decision prompts. A held case remains reviewable.
+
 Focused retests cover these findings. The [PR](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/395)
 records each specialist's disposition for the final revision. A separate independent
 operational audit is still required.
@@ -218,8 +224,8 @@ point is catalyst-v2-dy7.9.17, the User Agreement signing link after verified ND
 ## SDLC and CI/CD efficiency
 
 The change affects identity, privacy, agreement ownership, restore safety and dispatch.
-One lead, one model assistant and three independent specialists participated. Review was
-limited to one initial pass and correction checks for named findings. Codex
+One lead, one model assistant and three independent specialists participated. Each
+specialist reviewed the implementation once and revisited only corrections and their impact. Codex
 performed the private comparison, integration, testing and publication work. The existing M Plan
 served five MiniMax-M4 calls with 115,355 reported tokens. Four completed. One output reached
 its limit and supplied only a partial collision analysis. The source separation, synthetic
@@ -244,13 +250,16 @@ used the same Compose services with the hosted UID and an isolated staged tree.
 | 09:43 | Staff wording and coverage | Interrupted after 65 passes and one stale capitalization assertion |
 | 09:48, 09:54 | Tree `4c77591`, hosted failures, runbook, roles and test inventories | 47 passes before interruption, 126 in 202.87 on resumption, 170 distinct passes |
 | 09:57 | Staff screens, owner command and agreement holds | 7 passed in 96.93 |
+| 10:04 | `3eafb35` with regression tests for both findings | All three failed as expected in 55.62 |
+| 10:06 | Tree `f3aadd2`, ownership, current stage, protected forms and inventories | 53 passed in 284.46 |
 
 The [first hosted runtime run](https://github.com/intent-solutions-io/catalyst-onboarding-v2/actions/runs/52087124851)
 on `4ff976c` passed 6,979 and failed six in 27m 17s. Seven jobs used 5,563 runner seconds
 and retained four artifacts totaling 8,611,076 bytes. We should have included root identity,
 the durable claim writer, the receipt mode inventory and application import boundaries
 in the first local selection. We fixed all four causes. Two local test processes stopped
-early. The exact affected selections passed after correction or resumption.
+early. One invalid local selector stopped before collection. The affected checks ran again
+after correcting the selection or resuming the suite.
 
 Four synthetic transport tests and 24 offline installed-client checks passed. The local
 Markdown glob included unrelated Git metadata. The publication snapshot passed with
