@@ -60,6 +60,10 @@ with individual authority and seven independent findings. Keep historical eviden
 Use one current V2 case reference in routine work. Describe people by their current status and obligations.
 Do not divide the population by entry date, origin or application route. The V2 case register stands
 on its own. Its independent coverage review includes unlinked records and unresolved claims.
+When reporting membership, separate people, contact groups, applications, signed documents,
+accounts and deliveries. Exclude verified tests. Preserve erasures and show uncertain links
+separately. Use only allowlisted aggregates in diagnostics and public reports. Private record keys
+can identify a person even when they appear as field names. See [187](000-docs/000-aars/187-AA-AACR-membership-and-identity-review.md).
 
 Before applicant-facing communication or automated onboarding, reconcile the V2 case register, current case, verified identities, membership, existing company mailboxes, executed agreements and previous correspondence. Recheck the individual and the specific outstanding obligation at dispatch and provisioning, including older queued actions after migration or restore. Existing members, prior mailbox owners, completed steps and ambiguous history require suppression of redundant onboarding. Never blindly replay historical work. A genuinely new applicant may automatically receive the verified first credential delivery once for the same newly created mailbox. Exercise remediation, migration, recovery and deployment checks with synthetic recipients only. See the controlling owner decision in blueprint 011.
 
