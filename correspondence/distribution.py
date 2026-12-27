@@ -15,10 +15,10 @@ from uuid import UUID
 from django.db import connection, transaction
 
 from agreements.completion import stopped
-from applications.identity import email_key, contact_claims, collision_key
+from applications.identity import email_key, collision_key
 from applications.models import Application, Stage, MemberAgreementOnFile
 from firstgen.importer import restore_hold_active
-from firstgen.mailboxes import confirmed_current_owner
+from firstgen.mailboxes import confirmed_current_owner, current_request
 from workflow import (
     onboarding_guard,
     onboarding_receipts as receipts,
@@ -28,6 +28,7 @@ from workflow.models import AutomationPause
 
 from .messages import verified_address
 from .models import AddressRetention
+from .ownership import contact_claims
 from .staff_items import holding_items, identity_held, hard_bounce_open
 
 ROOT = Path("/run/catalyst/distribution")
@@ -36,11 +37,8 @@ LIFE = 300
 
 
 def address_digest(address):
-    # Same canonical ASCII destination and byte hash as the transport.
-    value = email_key(address)
-    if not re.fullmatch(r"[a-z0-9._+%-]+@[a-z0-9.-]+", value):
-        raise ValueError("invalid destination")
-    return hashlib.sha256(value.encode("ascii")).hexdigest()
+    """Bind the evidence for every contact. Only the selected address needs SMTP support."""
+    return hashlib.sha256(email_key(address).encode()).hexdigest()
 
 
 def delivery_key(address):
@@ -72,7 +70,7 @@ def _membership(app):
     return receipts.digest([list(coverage), list(adoptions)])
 
 
-def _local(app, claims, aliases):
+def _local(app, claims, aliases, attachment):
     if (
         identity_held(app)
         or app.address_changes.filter(state__in=("pending", "conflict")).exists()
@@ -102,12 +100,11 @@ def _local(app, claims, aliases):
     if len(reservations) != 1:
         return "ownership_unresolved"
     box = reservations[0]
-    requests = list(box.requests.select_related("reservation").all()[:2])
+    request = current_request(box)
     if (
-        len(requests) != 1
-        or requests[0].application_id != app.pk
-        or not confirmed_current_owner(requests[0])
-        or app.provisioning_requests.exclude(pk=requests[0].pk)
+        not request
+        or not confirmed_current_owner(request, attachment=attachment)
+        or app.provisioning_requests.exclude(pk=request.pk)
         .filter(status="active")
         .exists()
     ):
@@ -117,7 +114,7 @@ def _local(app, claims, aliases):
         for value in (app.email_key, contact, _box(box))
     ):
         return "overlapping_claims"
-    return contact, box, requests[0]
+    return contact, box, request
 
 
 def review_binding(evidence, ref):
@@ -189,7 +186,7 @@ def _validate(plan, evidence, now):
     for ref, item in evidence["reviews"].items():
         require(
             isinstance(item, dict)
-            and set(item)
+            and set(item) - {"attachment"}
             == {
                 "person",
                 "contact",
@@ -204,6 +201,7 @@ def _validate(plan, evidence, now):
         )
         require(
             sources.hex_digest(item["proof"])
+            and ("attachment" not in item or sources.hex_digest(item["attachment"]))
             and item["binding"] == review_binding(evidence, ref)
         )
         for key in ("person", "contact", "account"):
@@ -246,7 +244,11 @@ def evaluate(plan, evidence, now):
         app = apps.get(ref)
         row = reviews[ref]
         aliases = contacts[app.pk] if app else set()
-        facts = _local(app, claims, aliases) if app else "identity_unresolved"
+        facts = (
+            _local(app, claims, aliases, row.get("attachment"))
+            if app
+            else "identity_unresolved"
+        )
         person = row["person"]
         if not person or row["standing"] == "unknown" or row["ownership"] == "unknown":
             excluded[ref] = "identity_unresolved"
@@ -256,10 +258,8 @@ def evaluate(plan, evidence, now):
             excluded[ref] = facts
         else:
             contact, box, request = facts
-            addresses = {
-                "company": address_digest(_box(box)),
-                "personal": address_digest(contact),
-            }
+            contacts_by_channel = {"company": _box(box), "personal": contact}
+            addresses = {k: address_digest(v) for k, v in contacts_by_channel.items()}
             keys = {
                 person,
                 *addresses.values(),
@@ -287,6 +287,11 @@ def evaluate(plan, evidence, now):
                 excluded[ref] = "suppressed"
             elif row["permission"] != "allowed":
                 excluded[ref] = "no_permission"
+            elif not re.fullmatch(
+                r"[a-z0-9._+%-]+@[a-z0-9.-]+",
+                email_key(contacts_by_channel[plan["channel"]]),
+            ):
+                excluded[ref] = "unsupported_destination"
             else:
                 selected[ref] = {
                     "person": person,

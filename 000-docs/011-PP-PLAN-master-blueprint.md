@@ -528,8 +528,11 @@ approves the wording; it does not perform the in-application approval, a deploym
 **Owner decision of December 27, 2026, catalyst-v2-bbl.25.29.** Catalyst V2 is the only
 operational membership and onboarding population, including every verified current member
 regardless of original intake, approved agreement version or mailbox origin. Keep provenance
-for evidence, retention, agreement verification and duplicate prevention. Never revive the
-retired platform, address lists or historical candidate categories for routine use.
+for evidence, retention, agreement verification and duplicate prevention. Use only current V2
+records and applicable current provider evidence for routine work. Show current case references,
+status and obligations. No grouping by origin and no outside roster, application lookup or
+archive reference. The independent case register review covers all records, including those
+without an assigned case. Keep historical provenance in protected evidence.
 
 The November 21 direction stands. Use [035 §17](035-AT-DSGN-first-generation-import-mapping.md#17-existing-members-outside-any-case-attachment-dy75)
 for one independently authorized attachment. Do not infer ownership, consent or eligibility

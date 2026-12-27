@@ -116,8 +116,14 @@ Continue separately authorized onboarding, signatures, credentials and individua
    addresses. Retain literal and equivalent destinations in the supporting proof. Unresolved
    alias or forwarding coverage makes the review incomplete. Include retained secondary
    addresses in conflict, routing and suppression checks. Never select them by association.
-   Account for all candidates,
-   nonmembers, shared and service accounts. Where an identity
+   Use `address_digest` for each account and contact. Restrict the selected destination to
+   the supported transport format. Retain other addresses in collision and suppression checks.
+   Confirm that any superseded requests lead to a single current request on this reservation.
+   For a newly linked historical mailbox without independent provisioning proof, the custodian
+   must also match its current owner to the exact protected event and include the event's
+   `scope_sha256` as `attachment` in that person's review before calculating `review_binding`.
+   A checklist, scope or matching name alone never qualifies. This supplies no provider authority.
+   Account for nonmembers, shared and service accounts. Where an identity
    cannot be confirmed, leave it unresolved. Never substitute a forward target or merge names.
 3. The [V2 command](../correspondence/management/commands/catalyst_distribution.py)
    reads root-protected `config.json`, `plans/<key>.json`, `approvals/<key>.json` and a
@@ -144,6 +150,12 @@ Continue separately authorized onboarding, signatures, credentials and individua
    Never accept a changed input or an expired permit. A timeout, missing receipt or uncertain
    SMTP result consumes the claim. Stop and reconcile Sent and delivery evidence before
    considering any further action. Keep used claims through restore.
+   The final database snapshot and file checks after the claim are V2's dispatch decision.
+   The client rechecks local authorization, lifetime and nonce immediately before calling SMTP.
+   Do not cache, schedule, retry or pass on a permit. Each permit lasts at most ten seconds,
+   including the claim and return trip. A subsequent stop blocks later decisions. An in-flight
+   decision cannot be recalled atomically across V2 and SMTP. Treat that one delivery as
+   uncertain, stop the client and reconcile the exact message before any further action.
 7. To withdraw, disable the client, remove approvals and disable commissioning. Verify
    refusal. Preserve evidence and claims. Recover the claim store and revoke stale decisions
    before re-enabling after restore. Never substitute another client or use individual-support

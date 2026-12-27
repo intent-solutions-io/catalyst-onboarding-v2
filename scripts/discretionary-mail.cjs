@@ -26,7 +26,7 @@ function bindIndividual(directory, key, target) {
     requireSafe(fs.lstatSync(entry).isFile() && fs.readFileSync(entry, 'utf8') === target);
   }
 }
-function redeem(host, request) {
+function redeem(host, request, policyFile, policyBytes) {
   requireSafe(/^[a-zA-Z0-9][a-zA-Z0-9.-]*$/.test(host));
   const started = process.hrtime.bigint();
   const result = spawnSync('/usr/bin/ssh', ['-T', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
@@ -35,6 +35,9 @@ function redeem(host, request) {
   });
   requireSafe(result.status === 0);
   const answer = JSON.parse(result.stdout);
+  // A local withdrawal during the remote claim must stop this handoff,
+  // even when V2 already consumed the destination.
+  requireSafe(fs.readFileSync(policyFile).equals(policyBytes));
   requireSafe(answer.permit === request.nonce && Number.isSafeInteger(answer.until) &&
     Number.isSafeInteger(answer.remaining_ms) && answer.remaining_ms <= 10000 &&
     Number(process.hrtime.bigint() - started) / 1e6 < answer.remaining_ms &&
@@ -60,7 +63,9 @@ function checkTransport(mail) {
 }
 function guard(mail, args) {
   checkTransport(mail);
-  const policy = JSON.parse(fs.readFileSync(path.join(__dirname, 'policy.json'), 'utf8'));
+  const policyFile = path.join(__dirname, 'policy.json');
+  const policyBytes = fs.readFileSync(policyFile);
+  const policy = JSON.parse(policyBytes.toString('utf8'));
   const directory = path.join(__dirname, 'individual');
   const stat = fs.lstatSync(directory);
   requireSafe(stat.isDirectory() && stat.uid === process.geteuid() && !(stat.mode & 0o077));
@@ -79,7 +84,7 @@ function guard(mail, args) {
       !args.individual && !mail.inReplyTo && !mail.references && !args.threadHeadersFile &&
       !mail.attachments?.length);
     return redeem(policy.host, {plan: args.distribution, message: messageDigest(mail), destination,
-      nonce: crypto.randomBytes(32).toString('hex')});
+      nonce: crypto.randomBytes(32).toString('hex')}, policyFile, policyBytes);
   }
   // Existing scheduled support to one pinned operator can continue unchanged.
   requireSafe(args.individual === true || Boolean(mail.inReplyTo) || policy.operator.includes(destination));

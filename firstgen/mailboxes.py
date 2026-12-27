@@ -101,7 +101,39 @@ def ownership_unreviewed(request):
     )
 
 
-def confirmed_current_owner(request):
+def current_request(reservation, *, lock=False):
+    """Allow a single uninterrupted handover to the active request for this owner."""
+    rows = reservation.requests.select_related("reservation").order_by("pk")
+    if lock:
+        rows = rows.select_for_update(of=("self",))
+    current, predecessors = None, {}
+    for request in rows:
+        if request.application_id != reservation.application_id:
+            return None
+        if request.status == "active" and not current:
+            current = request
+        elif (
+            request.status == "superseded"
+            and request.superseded_by_id
+            and not request.stop_requested_at
+            and not request.revocations.exists()
+            and not closure.refused_as_foreign(request)
+            and (not imported_records(request).exists() or transferred(request))
+        ):
+            # superseded_by is one-to-one. An orphan, fork or cycle must not
+            # disappear simply because the other request says it is active.
+            predecessors[request.superseded_by_id] = request.pk
+        else:
+            return None
+    if not current or current.superseded_by_id:
+        return None
+    key = current.pk
+    while key in predecessors:
+        key = predecessors.pop(key)
+    return None if predecessors else current
+
+
+def confirmed_current_owner(request, *, attachment=None):
     """Require the same ownership proof as existing-member recovery.
 
     Seeing a mailbox is insufficient. A later negative staff decision or a
@@ -114,11 +146,19 @@ def confirmed_current_owner(request):
         or request.stop_requested_at
         or request.revocations.exists()
         or request.superseded_by_id
-        or not closure.proven_ours(request)
         or closure.refused_as_foreign(request)
         or settled_absent(request)
         or ownership_unreviewed(request)
     ):
+        return False
+    if attachment is not None:
+        # Only a separate, current audience review can supply the scope of a
+        # historical link. Never turn that link into provider action authority.
+        from .adoption import reviewed_mailbox_link
+
+        if not reviewed_mailbox_link(request, attachment):
+            return False
+    elif not closure.proven_ours(request):
         return False
     for observation in request.evidence.filter(
         kind__in=(

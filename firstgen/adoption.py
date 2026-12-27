@@ -41,7 +41,6 @@ from applications.identity import (
     email_key,
     lock_recipient,
     collision_key,
-    contact_claims,
 )
 from applications.models import (
     Application,
@@ -50,6 +49,7 @@ from applications.models import (
     Stage,
 )
 from correspondence.messages import verified_address
+from correspondence.ownership import contact_claims
 from correspondence.models import AddressChange, AddressRetention
 from correspondence.staff_items import holding_items, identity_held, hard_bounce_open
 from erasure.models import ErasureAudit
@@ -63,7 +63,7 @@ from .models import ImportedRecord
 ACTOR = "system:adopt:existing-member"  # a system pause: resuming it needs the decision-maker review and a reason
 EVENT = "adopted_existing_member"
 PAUSE_REASON = (
-    "Existing first-generation member attached by the owner (dy7.5): automation stays off; v2 sends nothing and"
+    "Existing membership recorded by the owner. Automation stays off. Catalyst sends nothing and"
     " changes no mailbox or agreement for them until staff have reviewed the case"
 )
 REQUIRED = (
@@ -285,6 +285,70 @@ def _mailbox_digests(ua_record):
     }
 
 
+def _link_digest(request, scope):
+    return receipts.digest(
+        [
+            scope,
+            str(request.application.public_ref),
+            request.application.email_key,
+            str(request.reservation.public_id),
+            request.reservation.address,
+            str(request.public_id),
+        ]
+    )
+
+
+def reviewed_mailbox_link(request, scope):
+    """Match a current independent audience review to the exact owner attachment.
+
+    A checklist or a generic event is insufficient. This is a historical link,
+    never evidence of provider creation, delivery or authority to close a mailbox.
+    """
+    reservation = request.reservation
+    if (
+        request.method != "checklist"
+        or reservation.reviewed_by != ACTOR
+        or reservation.application_id != request.application_id
+        or reservation.released_at
+        or not isinstance(scope, str)
+        or not re.fullmatch("[0-9a-f]{64}", scope)
+    ):
+        return False
+    events = list(
+        request.application.events.filter(
+            kind=EVENT, actor_type="system", actor_ref=ACTOR
+        ).values_list("data", flat=True)[:2]
+    )
+    if len(events) != 1 or not isinstance(events[0], dict):
+        return False
+    facts = events[0]
+    ua = facts.get("ua_record")
+    if (
+        type(ua) is not int
+        or ua <= 0
+        or facts.get("scope_sha256") != scope
+        or facts.get("mailbox_link_sha256") != _link_digest(request, scope)
+        or facts.get("reservation") != str(reservation.public_id)
+        or request.approved_by != f"owner:{facts.get('recorded_by')}"
+        or any(
+            getattr(request, key) != value
+            for key, value in _mailbox_digests(ua).items()
+        )
+    ):
+        return False
+    live = MemberAgreementOnFile.objects.filter(
+        email_key=request.application.email_key,
+        completion_verified=True,
+        superseded_at__isnull=True,
+    ).first()
+    return bool(
+        live
+        and str(live.public_id) == facts.get("member_on_file")
+        and live.covers.get("user_agreement") == facts.get("ua_version")
+        and facts.get("ua_version")
+    )
+
+
 def _missing_envelope_claims():
     return ApplicationEvent.objects.filter(kind=EVENT).exclude(
         data__has_keys=["ua_record", "ua_envelope_id", "nda_envelope_id"]
@@ -373,7 +437,7 @@ def _scope(entry, domain, ua, app, reservation, live, contacts=None):
         ]
         if app
         else None,
-        "reservation": [reservation.pk, reservation.requests.get().pk]
+        "reservation": [reservation.pk, reservation.requests.get(status="active").pk]
         if reservation
         else None,
         "coverage": [live.pk, live.covers] if live else None,
@@ -491,7 +555,7 @@ def _protect(app, entry):
 
 
 def _reservation(entry, domain, app, lock):
-    from .mailboxes import confirmed_current_owner
+    from .mailboxes import confirmed_current_owner, current_request
 
     matches = AddressReservation.objects.all()
     if lock:
@@ -518,15 +582,11 @@ def _reservation(entry, domain, app, lock):
         and row.local_part.lower() == entry.local_part
     ):
         raise Refused("mailbox_already_reserved")
-    requests = row.requests.all()
-    if lock:
-        requests = requests.select_for_update()
-    claims = list(requests.order_by("pk")[:2])
+    claim = current_request(row, lock=lock)
     if (
-        len(claims) != 1
-        or claims[0].application_id != app.pk
-        or not confirmed_current_owner(claims[0])
-        or app.provisioning_requests.exclude(pk=claims[0].pk).exists()
+        not claim
+        or not confirmed_current_owner(claim)
+        or app.provisioning_requests.exclude(reservation=row).exists()
     ):
         raise Refused("mailbox_ownership_uncertain")
     return row
@@ -622,6 +682,7 @@ def adopt(
         raise Refused(f"member_on_file_{why}") from None
     if outcome != "unchanged":
         created["applications.MemberAgreementOnFile"] += 1
+    link = {}
     if entry.local_part and reservation is None:
         reservation = AddressReservation.objects.create(
             application=app,
@@ -630,7 +691,7 @@ def adopt(
             basis="reviewed_exception",
             reviewed_by=ACTOR,
         )
-        ProvisioningRequest.objects.create(
+        request = ProvisioningRequest.objects.create(
             application=app,
             reservation=reservation,
             method="checklist",
@@ -641,6 +702,7 @@ def adopt(
             approved_by=f"owner:{recorder}",
             approved_at=timezone.now(),
         )
+        link["mailbox_link_sha256"] = _link_digest(request, receipts.digest(scope))
         created["provisioning.AddressReservation"] += 1
         created["provisioning.ProvisioningRequest"] += 1
     # bulk_create sends no post_save: crm.projection queues a Twenty projection on every saved event, and an
@@ -668,6 +730,7 @@ def adopt(
                     "contact_verified": app.contact_verified_at is not None,
                     "scope_sha256": receipts.digest(scope),
                     "input_sha256": scope["input"],
+                    **link,
                 },
             )
         ]

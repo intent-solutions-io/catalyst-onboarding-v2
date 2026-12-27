@@ -5,7 +5,7 @@ Apply the [material evidence requirements](009-DR-STND-developer-workflow-and-qu
 | Field | Value |
 |---|---|
 | Document | `141-OD-CHNG-commissioning-the-seven-onboarding-history-sources` |
-| Version | 0.8.0 (2026-12-26): the import replaces the archive list. 0.7.0 (2026-12-26): somebody who is held on purpose is told apart from a fault (bead `dy7.9.23`): a publisher's run ends with an error only for a fault, step 9 lists every reason with what it means and what somebody does, and the acceptance test of the set-up is "no fault, and every hold explained". Three files were corrected after a trial under systemd 255: the unit of the whole cycle names every unit it starts, or the health report would call each source stale after a good run; the health report waits for the end of a run under way, or it would call a running source stale; and the `django_history` unit can reach its own directory. Step 4 says how a host with earlier units gets the new ones and that two enrollment files name the application's profile, and step 9 compares every installed file with the release before the first cycle. 0.6.0 (2026-12-25): step 8c sets up the identity source: its producer, the supplier of the mail host's list `catalyst-supply-identity` and the pinned list of the first system's addresses (bead `dy7.9.21`); every supplier takes its key as systemd 255 hands it over (bead `dy7.21.8`). 0.5.0 (2026-12-25): step 8b covers the independent custody proof for the agreements producer (bead `dy7.9.20`) as numbered commands with their checks, gates and way back: the custody supplier `catalyst-supply-custody` with an empty mount view, migration `0018`, the grouped read of the agreement service (envelope listing version 2), one shared group for the suppliers' configuration directory, and the producers' configuration files given to the capture groups that exist. 0.4.1 (2026-12-21): review fixes to the agreements producer (bead `dy7.9.6`): `custody_unproven` holds every completed instrument of a gated type, imported first-generation history of every table holds, commissioning gates for the token scope, tenant coverage and list shape, `envelope_listing.json` named as personal data. 0.4.0 (2026-12-21): step 8a covers the agreements capture producer and its envelope-listing supplier (bead `dy7.9.6`, slice 1; custody is `dy7.9.20`): migration `0016`, the owner-only prerequisites. 0.3.1 (2026-12-20): review fixes to the supplier (bead `dy7.9.13`): complete-or-refused listing, the login rate, its own configuration directory, the unit's rollback and prerequisites. 0.3.0 (2026-12-20): step 8a covers the correspondence source's Sent-folder supplier (bead `dy7.9.13`): its identity, unit, configuration and credential, and the one item only the owner can supply. 0.2.1 (2026-12-20): the correspondence producer derives the NDA signing link (bead `dy7.9.12`): migration `0014`, the `signing_base_url` configuration key, and the signing link is no longer recorded as an expected `not_derivable`. 0.2.0 (2026-12-20): step 8a covers the identity and correspondence capture producers (migrations `0012`, `0013`). 0.1.1 (2026-12-10): custodian identities renamed `catalyst-cust-<ext>` (the host limits user names to 32 characters and `catalyst-custodian-correspondence` is 33); the CPython 3.14.10 install for step 4 |
+| Version | 0.9.0 (2026-12-27) uses the V2 case register and a separate owner decision. 0.8.0 (2026-12-26): the import replaces the archive list. 0.7.0 (2026-12-26): somebody who is held on purpose is told apart from a fault (bead `dy7.9.23`): a publisher's run ends with an error only for a fault, step 9 lists every reason with what it means and what somebody does, and the acceptance test of the set-up is "no fault, and every hold explained". Three files were corrected after a trial under systemd 255: the unit of the whole cycle names every unit it starts, or the health report would call each source stale after a good run; the health report waits for the end of a run under way, or it would call a running source stale; and the `django_history` unit can reach its own directory. Step 4 says how a host with earlier units gets the new ones and that two enrollment files name the application's profile, and step 9 compares every installed file with the release before the first cycle. 0.6.0 (2026-12-25): step 8c sets up the identity source: its producer, the supplier of the mail host's list `catalyst-supply-identity` and the pinned list of the first system's addresses (bead `dy7.9.21`); every supplier takes its key as systemd 255 hands it over (bead `dy7.21.8`). 0.5.0 (2026-12-25): step 8b covers the independent custody proof for the agreements producer (bead `dy7.9.20`) as numbered commands with their checks, gates and way back: the custody supplier `catalyst-supply-custody` with an empty mount view, migration `0018`, the grouped read of the agreement service (envelope listing version 2), one shared group for the suppliers' configuration directory, and the producers' configuration files given to the capture groups that exist. 0.4.1 (2026-12-21): review fixes to the agreements producer (bead `dy7.9.6`): `custody_unproven` holds every completed instrument of a gated type, imported first-generation history of every table holds, commissioning gates for the token scope, tenant coverage and list shape, `envelope_listing.json` named as personal data. 0.4.0 (2026-12-21): step 8a covers the agreements capture producer and its envelope-listing supplier (bead `dy7.9.6`, slice 1; custody is `dy7.9.20`): migration `0016`, the owner-only prerequisites. 0.3.1 (2026-12-20): review fixes to the supplier (bead `dy7.9.13`): complete-or-refused listing, the login rate, its own configuration directory, the unit's rollback and prerequisites. 0.3.0 (2026-12-20): step 8a covers the correspondence source's Sent-folder supplier (bead `dy7.9.13`): its identity, unit, configuration and credential, and the one item only the owner can supply. 0.2.1 (2026-12-20): the correspondence producer derives the NDA signing link (bead `dy7.9.12`): migration `0014`, the `signing_base_url` configuration key, and the signing link is no longer recorded as an expected `not_derivable`. 0.2.0 (2026-12-20): step 8a covers the identity and correspondence capture producers (migrations `0012`, `0013`). 0.1.1 (2026-12-10): custodian identities renamed `catalyst-cust-<ext>` (the host limits user names to 32 characters and `catalyst-custodian-correspondence` is 33); the CPython 3.14.10 install for step 4 |
 | Status | **PROPOSED.** Ten host steps, in order, each with commands, verification and rollback. Writing this request authorizes nothing. Each step runs only under the recorded host authority for the release (`039` section 9); none sends a message, an agreement or a credential, and no step enables an automatic effect. |
 | Owner | Jeremy Longshore |
 | Beads | `dy7.21` (the per-role unit definitions and this request); related: `dy7.9.2` (the django_history source role), `dy7.10.1` (bounded source waits), `dy7.10.2` (the scheduled cycle), `dy7.11.8` (staff clearance through the worker) |
@@ -14,7 +14,7 @@ Apply the [material evidence requirements](009-DR-STND-developer-workflow-and-qu
 
 ## 1. The request
 
-- **What.** Commission the onboarding-history publishers so that the bounded cycle (discover, seven sources, assemble) can run on the production host, in the order below, with the **timer not enabled and an `IMMEDIATE_HOLD` in place until step 10**. Seven sources are the archived Flask history, Django history, identity, membership, mailbox, agreements and correspondence. Discover and assemble are the two roles that are not sources; both run as root.
+- **What.** Commission the onboarding-history publishers so that the bounded cycle (discover, seven sources, assemble) can run on the production host, in the order below, with the **timer not enabled and an `IMMEDIATE_HOLD` in place until step 10**. Seven sources are the V2 case register, current case state, identity, membership, mailbox, agreements and correspondence. Discover and assemble are the two roles that are not sources; both run as root.
 - **Why the unit set matters.** Each source is an independent custodian of one kind of evidence. A source that can read another source's capture, write another source's directory, reach the network or hold a secret it does not use is no longer independent, and the December 6 decision (a missing receipt or source never establishes absence) depends on that independence. The drop-ins in `deploy/production/` give each role exactly its own paths, identity and no more. `tests/test_source_cycle.py` (dy7.21 tests) fails if a role has no drop-in, shares a user, can write outside its own publication path, or has a network without being a documented database role.
 - **Duplicate-onboarding invariant.** Nothing here replays an old message, agreement or credential. While the hold stands every receipt lookup is refused and a refused lookup holds the action; it never completes or fails it. After the hold is lifted, an action that was held keeps its existing hold and tracked resolution; no step bulk-releases, requeues or re-sends.
 - **Evidence.** Commands run, their exit status, the counts and codes they print, file modes and owners, systemd properties and digests of the installed files. Kept in the private operations record; this repository gets the digests and logical identifiers only.
@@ -196,7 +196,7 @@ rm -r "$d" && systemctl daemon-reload
 
 Expected, per role: the effective user and groups are the unit's; a write into another source's directory, into the publication directory, into the batch, into its own `pins` or `captures`, and a write anywhere else on the filesystem each fail; a socket connection fails (no network); the secrets directory is not visible. The assembler can read the seven source directories and write only the publication directory. Repeat with `discover` and `django_history`: each can write only its one `ReadWritePaths` directory (discover the batch directory, django_history its own source directory) and nowhere else; they connect as `catalyst_source` and as no other login, and refuse to start under any other login, process role or held secret (their existing guards).
 
-**Verify (synthetic refusals).** With a single synthetic obligation and a scratch estate (not the live directories), each of the following is held and counted, and none publishes a positive: no pin; an expired pin; a pin with another dataset or `query_sha256`; `unknown_intervals` not empty or `complete` not true; a capture whose digest differs from the pin; a capture or pin with two links; a source directory with mode `0755`; a source directory with another owner; a flask pin without the retirement receipt or `through_retirement`; agreements with the wrong template tuple. The scratch run prints counts and codes only. While the hold stands, the live runtime refuses every lookup in both web and worker, and the refused action is held, never completed or failed.
+**Verify (synthetic refusals).** With a single synthetic obligation and a scratch estate (not the live directories), each of the following is held and counted, and none publishes a positive: no pin; an expired pin; a pin with another dataset or `query_sha256`; `unknown_intervals` not empty or `complete` not true; a capture whose digest differs from the pin; a capture or pin with two links; a source directory with mode `0755`; a source directory with another owner; a case register pin without the approved `register_sha256` or complete unassigned coverage; agreements with the wrong template tuple. The scratch run prints counts and codes only. While the hold stands, the live runtime refuses every lookup in both web and worker, and the refused action is held, never completed or failed.
 
 **Rollback.** The hold stays. Remove the overlay and recreate web and worker. Delete the `zz-probe.conf` runtime drop-ins (they live in `/run` and vanish at reboot).
 
@@ -205,7 +205,7 @@ Expected, per role: the effective user and groups are the unit's; a write into a
 **Do.** For each of the six external sources, the named custodian (recorded in the private operations record with the date of the approval) does the following with their own `catalyst-cust-<ext>` identity, and nothing else:
 
 - produces `pins/<scope>.json` and the matching `captures/<capture_sha256>.json` from the authoritative source, with the streams in the table of `deploy/production/README.md` and `035` section 18, as `0640`, one link, owner `catalyst-cust-<ext>`, group `catalyst-capture-<ext>`;
-- supplies the role configuration values: `capture_uid` (the custodian UID), `pins`, `captures`, `dataset` and `query_sha256`; Flask also `retirement_receipt` and `retired_at`; agreements also `required_versions`, and the tenant and writer-fence digests the NDA steps check. Root installs each as `/etc/catalyst/onboarding-source/<role>.json`, `0640`, per section 2.
+- supplies the role configuration values: `capture_uid` (the custodian UID), `pins`, `captures`, `dataset` and `query_sha256`; the case register also `inventory_sha256`, `coverage_sha256` and `reviewed_at`; agreements also `required_versions`, and the tenant and writer-fence digests the NDA steps check. Root installs each as `/etc/catalyst/onboarding-source/<role>.json`, `0640`, per section 2.
 
 `django_history`'s configuration (`batch_directory`, `source_directory`, `revocation: bounded`), `discover.json` (`batch_directory`, `limit` from 1 to 128) and `assemble.json` (`batch_directory`, the common `source_directory`, `publication_directory`, `publisher_uids`) are root's.
 
@@ -463,19 +463,19 @@ any copy under the corporate retention and privacy rules (no copy into evidence,
 
 **Further commissioning gates (each recorded before the supplier or the producer is enabled).**
 
-- **Legacy coverage (a gate: before the agreements source is enabled).** A read-only canary must show that the envelope
-  listing contains the envelopes of the **unattached imported records** (the imported first-generation user-agreement records
-  of no case, `ua_details_capture` rows with no application). Read-only production evidence (2026-12-21): 27 unattached
+- **Agreement coverage before enabling this source.** A read-only canary must show that the envelope
+  listing contains the envelopes of the **independently signed agreements** (the User Agreements
+  without a case, `ua_details_capture` rows with no application). Read-only production evidence (2026-12-21): 27 unattached
   `ua_details_capture` records; all 27 ids have the same id format as native v2 envelopes; none is bound to a legacy token and
   none is a v2 instance. If **any** of them cannot be placed by the listing, every subject is held: that is a **hold-all, not
   a pass**, and the pass's JSON line says so as `"counts": {"unplaceable_unattached_records": N}` (a code and an integer, no
   identifier), and the publisher holds everybody with the fault `held_unplaceable_history`; enabling the source with N above
   zero publishes nothing for anyone. The canary is a live provider read, made
   only under the commissioning authorization for this step, and its result (the count, never an id) is recorded. Also record a
-  known first-generation envelope and a known v2 envelope, both chosen by the owner, appearing in the listing (by digest). The
+  known independent envelope and a case-linked envelope, both chosen by the owner, appearing in the listing (by digest). The
   hold-all is cleared by covering the account, never by weakening the producer.
 - **Address-coverage limit (recorded, not fixed here).** A record of no case keeps no personal column, so it is placed only by
-  its envelope's recipients in the listing. A person whose first-generation envelope used a different address from the one
+  its envelope's recipients in the listing. A person whose earlier envelope used a different address from the one
   they apply with is placed as another person's, and their history is not seen by this producer.
 - **The gate column is migration-only trust.** The producer reads `agreements_agreementtype.gate` and asks for the custody
   proof for any value other than `signing`. Only the migration owner can change that column (the application
@@ -1201,13 +1201,20 @@ for read access to the two suppliers' input directories. Its unit exposes just t
 mounts and permissions before running either unit.
 
 Use the same producer settings as in step 8c for each source, with its own identities and directories.
-For `flask_history-capture.json`, omit `inputs` and `inputs_uid`. Use dataset `completed-import-1`.
-With the retired writer's receipt and the final reconciliation in hand, have the custodian verify the source,
-cutoff, table totals, case links and unattached records. Run `workflow.onboarding_history_capture.inventory()`
-in the read-only Django environment and take only the first element, the digest. Record that digest as
-`inventory_sha256` with `retirement_receipt` and `retired_at` in both configurations. A later import or a
-different inventory requires a new review. The digest alone proves neither the cutoff nor the completeness of
-the original transfer.
+For the case register (`flask_history-capture.json`, the fixed service key), omit `inputs`
+and `inputs_uid`. Use dataset `case-register-1`. The only records it reads are in V2.
+An independent custodian verifies the single-writer boundary, record counts, coverage through
+the review time, ownership links, unassigned records and absence of gaps using V2's protected
+records. Do not substitute an applicant list or count for the review.
+
+Run `workflow.onboarding_history_capture.inventory()` in the read-only V2 environment.
+Record the first element as `inventory_sha256`. Retain the independent coverage decision
+for that exact inventory in restricted custody. Set `coverage_sha256` to its digest and
+`reviewed_at` to the positive UTC epoch second of that decision. Install these three values
+in both configurations. The publisher verifies the `register_sha256` binding computed by
+`onboarding_sources.register_authority` and requires coverage of unassigned records. A changed
+inventory, missing proof, future review or mismatched pin must block clearance. Withdraw
+any prior pins and verify a synthetic refusal before enabling the cycle.
 
 For `membership-capture.json`, use dataset `membership-projection-2`. Set `inputs` and `inputs_uid` to the
 agreements supplier's directory and UID, and `mailhost_inputs` and `mailhost_uid` to the identity supplier's
@@ -1353,7 +1360,7 @@ This is a separate one-entry application of the seven-source architecture for
 [035 §17](035-AT-DSGN-first-generation-import-mapping.md#17-existing-members-outside-any-case-attachment-dy75).
 It has no timer, worker discovery or authority to send. Use a synthetic test estate
 first. Never repurpose a running worker batch, mount a writable source into the
-application or restore a retired address directory. A deployment and a specific
+application or base the review on an address directory. A deployment and a specific
 individual decision are separate prerequisites for live use.
 
 1. Use fresh role-specific configurations and separate batch, capture, source and
@@ -1371,13 +1378,13 @@ individual decision are separate prerequisites for live use.
    `adoption_only` to true in its configuration and all seven publisher configurations.
    Each publisher requires `role`, `capture_uid`, `captures`, `pins`, `source_directory`,
    `batch_directory`, `revocation` set to `bounded`, the approved `query_sha256` and
-   `authority_sha256`. For `flask_history`, retain the verified `inventory_sha256` and
-   `retirement_receipt`. Their ordered pair, hashed with `onboarding_receipts.digest`,
-   is that source's authority. Never reconnect the previous database.
+   `authority_sha256`. For the case register, use the same `inventory_sha256`,
+   `coverage_sha256` and `reviewed_at` as the independent custodian. Set the authority
+   to the result of `onboarding_sources.register_authority(config, observed_at)`.
 3. Each custodian must independently match authoritative records, check every exclusion
    and document the searched coverage including absences. Use [the purpose-specific
    streams](../workflow/onboarding_adoption.py) and the §18 table in 035. Check
-   original import and custody, V2 snapshot, gaps and erased claims, verified signer
+   the V2 register and custody, current case state, gaps and erased claims, verified signer
    and name, current membership and exact individual decision, mailbox and competing
    ownership, executed versions and other claims, prior messages and suppression.
    Bind `evidence_sha256` to the retained private supporting proof. Never copy the

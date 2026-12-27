@@ -1,29 +1,29 @@
 {% extends "correspondence/staff/base.html" %}{% load correspondence_display %}
 {% block nav %}<nav><a href="{% url 'admin:applications_application_change' application.pk %}">Application dossier</a></nav>{% endblock %}
 {% block content %}
-<h1>Legacy history: <bdi>{{ case.reference|visible }}</bdi></h1>
+<h1>Case history for <bdi>{{ application.reference|visible }}</bdi></h1>
 <p><bdi>{{ application.display_name|visible }}</bdi></p>
 <dl>
-  <dt>State recorded by v1</dt><dd>{{ case.v1_state|visible }}{% if case.v1_resume_state %} (previously {{ case.v1_resume_state|visible }}){% endif %}</dd>
-  <dt>Current v2 stage</dt><dd>{{ application.stage }}</dd>
-  <dt>Imported</dt><dd>{{ case.imported_at|date:"Y-m-d H:i" }} UTC</dd>
+  <dt>State at review</dt><dd>{{ case.v1_state|visible }}{% if case.v1_resume_state %} (previously {{ case.v1_resume_state|visible }}){% endif %}</dd>
+  <dt>Current stage</dt><dd>{{ application.stage }}</dd>
+  <dt>Recorded</dt><dd>{{ case.imported_at|date:"Y-m-d H:i" }} UTC</dd>
   <dt>Contact verification recorded</dt><dd>{{ application.contact_verified_at|yesno:"Yes,No" }}</dd>
   <dt>Automation paused</dt><dd>{{ paused|yesno:"Yes,No" }}</dd>
 </dl>
-<h2>Handover review</h2>
+<h2>Outstanding actions</h2>
 <p>{{ guidance }}</p>
-{% if open_case %}<p>Resuming automation alone does not continue an old question, transfer an open signing envelope or recreate a pending job. Reconcile each outstanding operation before sending again.</p>{% endif %}
-<p>This history records what v1 knew at import. It does not prove the current provider state or completion of the handover.</p>
+{% if open_case %}<p>Resuming automation alone does not resume a question, process an open signing envelope or recreate a pending job. Reconcile each outstanding operation before sending again.</p>{% endif %}
+<p>A previous observation does not prove the current provider state. Verify outstanding actions separately.</p>
 {% if review_error %}<p role="alert">Review was not recorded: {{ review_error|visible }}</p>{% endif %}
-{% if prepared_review %}<p>A staff review of the current preserved history is recorded. Continue on the <a href="{% url 'assessments_staff:decision' application.public_ref %}">qualification decision screen</a>.{% if paused %} Automation remains paused until its separate handover review and resume.{% endif %}</p>{% endif %}
+{% if prepared_review %}<p>A staff review of the current preserved history is recorded. Continue on the <a href="{% url 'assessments_staff:decision' application.public_ref %}">qualification decision screen</a>.{% if paused %} Automation remains paused until its separate review and resume.{% endif %}</p>{% endif %}
 {% if can_prepare_review %}
 <h3>Continue before signing</h3>
-<p>For verified cases still awaiting review or information, record how the old questions and replies will inform a human qualification decision. Also review <a href="{% url 'correspondence_staff:application' application.public_ref %}">correspondence received in v2</a>. No answer is marked satisfied and no message is sent. Any envelope, release or mailbox record requires its own reconciliation path.</p>
+<p>For verified cases still awaiting review or information, record how previous questions and replies will inform a human qualification decision. Also review <a href="{% url 'correspondence_staff:application' application.public_ref %}">current correspondence</a>. No answer is marked satisfied and no message is sent. Any envelope, release or mailbox record requires its own reconciliation path.</p>
 <form method="post" action="{% url 'firstgen_staff:prepare_review' application.public_ref %}">
   {% csrf_token %}<input type="hidden" name="digest" value="{{ review_digest }}">
-  <p><label><input type="checkbox" name="source_stopped" value="yes" required> I verified that v1 no longer operates this case, its replies or its timers, and that v2 owns their continuation.</label></p>
+  <p><label><input type="checkbox" name="source_stopped" value="yes" required> I verified that Catalyst alone manages this case, its replies and its timers.</label></p>
   <p><label><input type="checkbox" name="history_reviewed" value="yes" required> I reviewed the preserved questions and replies and will resolve them in the human qualification review.</label></p>
-  <p><label>Handover evidence and question disposition <textarea name="note" minlength="10" maxlength="500" required>{{ review_note }}</textarea></label></p>
+  <p><label>Review evidence and question disposition <textarea name="note" minlength="10" maxlength="500" required>{{ review_note }}</textarea></label></p>
   <button type="submit">Record review and continue to qualification</button>
 </form>
 {% endif %}
@@ -34,21 +34,21 @@
   {% csrf_token %}<input type="hidden" name="digest" value="{{ review_digest }}">
   <p><label>Preserved agreement <select name="record" required><option value="">Choose an agreement</option>{% for record in legacy_envelopes %}<option value="{{ record.pk }}">{{ record.data.document_type|visible }} — {{ record.data.document_version|visible }} — {{ record.data.status|visible }} (record {{ record.pk }})</option>{% endfor %}</select></label></p>
   <p><label>Approved historical template <select name="template" required><option value="">Choose a template</option>{% for version in historical_templates %}<option value="{{ version.pk }}">{{ version.agreement_type.key }} — version {{ version.version }} — provider template {{ version.provider_template_number }} ({{ version.status }})</option>{% endfor %}</select></label></p>
-  <p><label><input type="checkbox" name="source_stopped" value="yes" required> I verified that v1 no longer operates this case, envelope, callbacks or timers.</label></p>
+  <p><label><input type="checkbox" name="source_stopped" value="yes" required> I verified that Catalyst alone manages this case, envelope, callbacks and timers.</label></p>
   <p><label><input type="checkbox" name="mapping_reviewed" value="yes" required> I verified this historical template and the configured applicant and company recipients, and reviewed the preserved agreement history.</label></p>
-  <p><label>Handover evidence <textarea name="note" minlength="10" maxlength="500" required>{{ review_note }}</textarea></label></p>
+  <p><label>Review evidence <textarea name="note" minlength="10" maxlength="500" required>{{ review_note }}</textarea></label></p>
   <button type="submit">Read and adopt the existing envelope</button>
 </form>
 {% if adopted_envelopes %}
 <h3>Continue signing follow-ups</h3>
-{% for receipt in signing_timer_receipts %}<p>Follow-up handover recorded: {{ receipt.data.delivered_followups }} earlier reminders or resends.{% if receipt.data.action %} Original due time: {{ receipt.data.due_at|visible }}. Overdue timers receive grace on resume.{% else %} No new timer: {{ receipt.data.reason|visible }}.{% endif %}</p>{% endfor %}
-<p>Transfer the remaining reminder or closing-note timer using the preserved delivery history and a fresh envelope read. Uncertain v1 deliveries must be reconciled first. Existing reminders count against the allowance. The case stays paused; overdue timers receive the normal grace period when staff resume it.</p>
+{% for receipt in signing_timer_receipts %}<p>Follow-up review recorded. {{ receipt.data.delivered_followups }} earlier reminders or resends.{% if receipt.data.action %} Original due time: {{ receipt.data.due_at|visible }}. Overdue timers receive grace on resume.{% else %} No new timer: {{ receipt.data.reason|visible }}.{% endif %}</p>{% endfor %}
+<p>Check the remaining reminder or closing-note timer using the preserved delivery history and a fresh envelope read. Uncertain deliveries must be reconciled first. Existing reminders count against the allowance. The case stays paused; overdue timers receive the normal grace period when staff resume it.</p>
 <form method="post" action="{% url 'firstgen_staff:prepare_signing_timers' application.public_ref %}">
   {% csrf_token %}<input type="hidden" name="digest" value="{{ review_digest }}">
   <p><label>Adopted agreement <select name="instance" required><option value="">Choose an agreement</option>{% for instance in adopted_envelopes %}<option value="{{ instance.pk }}">{{ instance.agreement_type.key }} — {{ instance.envelope_id|visible }}</option>{% endfor %}</select></label></p>
-  <p><label><input type="checkbox" name="source_stopped" value="yes" required> I verified that v1 no longer sends or schedules work for this envelope.</label></p>
+  <p><label><input type="checkbox" name="source_stopped" value="yes" required> I verified that only Catalyst sends or schedules work for this envelope.</label></p>
   <p><label><input type="checkbox" name="timers_reviewed" value="yes" required> I reviewed the delivery history, resends and outstanding jobs in the frozen source.</label></p>
-  <p><label>Timer handover evidence <textarea name="note" minlength="10" maxlength="500" required>{{ review_note }}</textarea></label></p>
+  <p><label>Timer review evidence <textarea name="note" minlength="10" maxlength="500" required>{{ review_note }}</textarea></label></p>
   <button type="submit">Record and prepare remaining follow-ups</button>
 </form>
 {% endif %}
@@ -60,10 +60,10 @@
 {% for receipt in release_receipts %}<p>Release handoff recorded {{ receipt.occurred_at|date:"Y-m-d H:i" }} UTC. Review its status on the <a href="{% url 'provisioning_staff:provisioning' application.public_ref %}">provisioning screen</a>.</p>{% endfor %}
 <form method="post" action="{% url 'firstgen_staff:prepare_release' application.public_ref %}">
   {% csrf_token %}<input type="hidden" name="digest" value="{{ release_digest }}">
-  <p><label><input type="checkbox" name="source_stopped" value="yes" required> The source writer and release jobs for this case have stopped.</label></p>
+  <p><label><input type="checkbox" name="source_stopped" value="yes" required> I verified that only Catalyst can release this case and no other release job is running.</label></p>
   <p><label><input type="checkbox" name="completion_reviewed" value="yes" required> I verified the completed agreement evidence and the historical references that cover this applicant.</label></p>
   <p><label><input type="checkbox" name="effects_reviewed" value="yes" required> I reviewed outstanding operations and confirmed no release or mailbox creation has already occurred.</label></p>
-  <p><label>Handover evidence <textarea name="note" minlength="10" maxlength="500" required>{{ review_note }}</textarea></label></p>
+  <p><label>Review evidence <textarea name="note" minlength="10" maxlength="500" required>{{ review_note }}</textarea></label></p>
   <button type="submit">Record and prepare provisioning handoff</button>
 </form>
 {% endif %}
@@ -86,7 +86,7 @@
   <p>For an existing account's credential recovery or retained access, these must match the limits you verified at the provider. The form never changes provider limits.</p>
   <p><label>Quota (MB) <input name="quota_mb" type="number" min="1" value="{{ recovery_values.quota_mb|default:option.request.quota_mb }}" required></label>
   <label>Send limit <input name="send_limit" type="number" min="1" max="9600" value="{{ recovery_values.send_limit|default:option.request.send_limit }}" required></label></p>
-  <p><label><input type="checkbox" name="source_stopped" value="yes" required> The source writers for this case, mailbox and welcome have stopped.</label></p>
+  <p><label><input type="checkbox" name="source_stopped" value="yes" required> I verified that only Catalyst manages this case, mailbox and welcome message.</label></p>
   <p><label><input type="checkbox" name="inflight_settled" value="yes" required> I verified that source operations cannot complete later or retry; no source operation is still in flight.</label></p>
   <p><label><input type="checkbox" name="ownership_reviewed" value="yes" required> I verified the address, ownership decision and the limits shown above.</label></p>
   <p><label><input type="checkbox" name="delivery_reviewed" value="yes" required> I checked the current welcome round and recipient evidence. The selected outcome preserves verified delivery or explicitly requests replacement credentials.</label></p>
@@ -97,13 +97,13 @@
 {% endif %}
 
 {% if can_confirm_mailbox and mailbox_requests %}
-<h3>Transfer existing mailbox ownership</h3>
-<p>Review the frozen source and confirm that this mailbox belongs to this applicant. The provider is read again before recording ownership. No mailbox is created, password changed, welcome sent or suspension lifted by this form. For a closed or withdrawn case, this records the obligation and queues native access revocation, which can run while automation is paused.</p>
+<h3>Verify existing mailbox ownership</h3>
+<p>Review the recorded evidence and confirm that this mailbox belongs to this applicant. The provider is read again before recording ownership. No mailbox is created, password changed, welcome sent or suspension lifted by this form. For a closed or withdrawn case, this records the obligation and queues native access revocation, which can run while automation is paused.</p>
 {% for receipt in mailbox_receipts %}<p>Mailbox ownership review recorded {{ receipt.occurred_at|date:"Y-m-d H:i" }} UTC.{% if receipt.data.revocation_requested %} Access revocation was requested; verify its remaining obligations on the provisioning screen.{% endif %}</p>{% endfor %}
 <form method="post" action="{% url 'firstgen_staff:confirm_mailbox' application.public_ref %}">
   {% csrf_token %}<input type="hidden" name="digest" value="{{ review_digest }}">
   <p><label>Existing mailbox <select name="request" required>{% for item in mailbox_requests %}<option value="{{ item.pk }}">{{ item.reservation.address|visible }} ({{ item.status }})</option>{% endfor %}</select></label></p>
-  <p><label><input type="checkbox" name="source_stopped" value="yes" required> The source writer for this case and mailbox has stopped.</label></p>
+  <p><label><input type="checkbox" name="source_stopped" value="yes" required> I verified that only Catalyst manages this case and mailbox.</label></p>
   <p><label><input type="checkbox" name="ownership_reviewed" value="yes" required> I verified the recorded mailbox creation and this applicant's ownership.</label></p>
   <p><label>Ownership evidence <textarea name="note" minlength="10" maxlength="500" required>{{ review_note }}</textarea></label></p>
   <button type="submit">Confirm existing mailbox ownership</button>

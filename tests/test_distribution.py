@@ -72,7 +72,10 @@ def bind(data):
 
 @pytest.fixture
 def group(privileged_reset):
-    rows = [member(1), member(2)]
+    return audience_group([member(1), member(2)])
+
+
+def audience_group(rows):
     cases = [str(app.public_ref) for app, _, _ in rows]
     reviews = {
         str(app.public_ref): dict(
@@ -92,7 +95,7 @@ def group(privileged_reset):
         channel="company",
         cases=cases,
         message=digest("approved message"),
-        expected=2,
+        expected=len(rows),
     )
     now = int(time.time())
     evidence = dict(
@@ -104,12 +107,64 @@ def group(privileged_reset):
         proof=digest("authoritative purpose-specific review"),
         routes=[],
         suppressed=[],
-        counts=dict(reviews=2, routes=0, suppressed=0),
+        counts=dict(reviews=len(rows), routes=0, suppressed=0),
     )
     bind(evidence)
     return SimpleNamespace(
         rows=rows, plan=plan, evidence=evidence, now=now, cases=cases
     )
+
+
+def test_transport_checks_only_the_selected_channel(privileged_reset):
+    g = audience_group([member(3, "o'neill@example.invalid"), member(4)])
+    first, second = g.cases
+    summary, selected = audience.evaluate(g.plan, g.evidence, g.now)
+    assert not summary["hold"] and set(selected) == {first, second}
+    assert selected[first]["destination"] == g.evidence["reviews"][first]["account"]
+    # The same unselected address is still subject to suppression.
+    suppressed = deepcopy(g.evidence)
+    suppressed["suppressed"] = [g.evidence["reviews"][first]["contact"]]
+    suppressed["counts"]["suppressed"] = 1
+    summary, selected = audience.evaluate(g.plan, suppressed, g.now)
+    assert summary["reasons"] == {"suppressed": 1} and first not in selected
+    plan = dict(g.plan, channel="personal")
+    g.evidence["plan"] = digest(plan)
+    summary, selected = audience.evaluate(plan, bind(g.evidence), g.now)
+    assert summary["hold"] and summary["reasons"] == {"unsupported_destination": 1}
+    assert set(selected) == {second}
+
+
+def test_verified_successor_requires_one_same_owner_chain(group):
+    from provisioning import core
+
+    g = group
+    app, box, active = g.rows[0]
+    old = ProvisioningRequest.objects.create(
+        application=app,
+        reservation=box,
+        method="checklist",
+        quota_mb=100,
+        send_limit=5,
+        prerequisite_digest=digest("previous"),
+        approval_digest=digest("previous approval"),
+        status="superseded",
+    )
+    summary, selected = audience.evaluate(g.plan, g.evidence, g.now)
+    assert summary["reasons"] == {"ownership_unresolved": 1}
+    assert summary["hold"] and g.cases[0] not in selected
+    core.set_status(old, "superseded", superseded_by=active)
+    summary, selected = audience.evaluate(g.plan, g.evidence, g.now)
+    assert not summary["hold"]
+    assert selected[g.cases[0]]["request"] == str(active.public_id)
+    ProvisioningEvidence.objects.create(
+        request=old,
+        kind="staff_confirmed",
+        actor_ref="synthetic",
+        facts={"decision": "conflict"},
+    )
+    summary, selected = audience.evaluate(g.plan, g.evidence, g.now)
+    assert summary["hold"] and summary["reasons"] == {"ownership_unresolved": 1}
+    assert g.cases[0] not in selected
 
 
 def test_one_verified_recipient_per_person_exclusions_and_fail_closed(group):
@@ -326,6 +381,18 @@ def test_personal_purpose_cannot_reuse_company_review_or_bypass_member_holds(gro
     )
 
 
+def delegate_preview(monkeypatch, key, files):
+    """Host UID must never decide which path the test exercises."""
+    monkeypatch.setattr(
+        audience, "_read", lambda directory, name, uid: files[directory]
+    )
+    for forbidden in (audience.receipts.RUNTIME_OWNER, files[""]["evidence_uid"]):
+        monkeypatch.setattr(audience.os, "geteuid", lambda uid=forbidden: uid)
+        with pytest.raises(ValueError):
+            audience.run(key)
+    monkeypatch.setattr(audience.os, "geteuid", lambda: 51322)
+
+
 def test_gateway_rechecks_after_reservation_and_never_reuses_permission(
     group, monkeypatch
 ):
@@ -348,9 +415,7 @@ def test_gateway_rechecks_after_reservation_and_never_reuses_permission(
             expires_at=g.now + 180,
         ),
     }
-    monkeypatch.setattr(
-        audience, "_read", lambda directory, name, uid: files[directory]
-    )
+    delegate_preview(monkeypatch, key, files)
 
     # Single-use claim happens outside the read-only snapshot. A simultaneous hold must win.
     def hold(*args):
@@ -479,7 +544,7 @@ def test_identity_dispute_always_holds_even_at_expected_count(group, monkeypatch
         "plans": g.plan,
         "evidence": g.evidence,
     }
-    monkeypatch.setattr(audience, "_read", lambda directory, name, uid: data[directory])
+    delegate_preview(monkeypatch, key, data)
     result = audience.run(key)
     assert result["eligible"] == result["expected"] == 1 and result["hold"]
     assert result["reasons"] == {"identity_unresolved": 1}
@@ -519,7 +584,7 @@ def test_a_new_membership_link_invalidates_the_same_size_approved_audience(
             expires_at=g.now + 120,
         ),
     }
-    monkeypatch.setattr(audience, "_read", lambda directory, name, uid: data[directory])
+    delegate_preview(monkeypatch, key, data)
     ApplicationEvent.objects.bulk_create(
         [
             ApplicationEvent(

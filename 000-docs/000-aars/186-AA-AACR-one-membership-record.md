@@ -2,20 +2,20 @@
 
 ## Owner report
 
-We stopped discretionary distributions from account lists and removed a retired roster from the
-operator's status view. The earlier message went to **194 company and 158 personal addresses**.
+We blocked discretionary distributions from account lists. The operator's status view now
+uses only Catalyst. The earlier message went to **194 company and 158 personal addresses**.
 There were 352 separate messages. We cannot reliably count distinct people from that evidence.
 Of the 194 company addresses, 127 had a current V2 membership link and 67 lacked one.
 The owner authorized the communication. The selection process never established permission for
 each recipient for that purpose.
 
-Each matching Sent copy had one recipient. We found no exposure of another recipient in the
+Each of the 352 Sent copies had one recipient. We found no exposure of another recipient in the
 addressing fields or message. One bounce and one possible external forwarding path need follow-up.
 There is no confirmed inappropriate delivery. The available evidence cannot rule one out.
 Keep the hold. Do not resend or send a correction. Continue individual support and ordinary onboarding.
 
-The original 65 applications are all present. Twenty-seven independently signed User Agreements
-have no originating case. We checked each one privately. All 27 remain held. Three also have a
+All 65 audited application references match V2 cases. Twenty-seven independently signed User
+Agreements lack a case link. We checked each one privately. All 27 remain held. Three also have a
 conflicting name or forwarding evidence. We resolved six missing agreement version labels without
 altering a document. No person was merged, newly enrolled, contacted or moved by this work.
 The service still runs [58e0ba5](https://github.com/intent-solutions-io/catalyst-onboarding-v2/commit/58e0ba560a2dafa5546a1e7e117ea3fa390701be).
@@ -51,7 +51,7 @@ Rows overlap except for the seven mailbox classes. No row can establish a total 
 | Distinct natural persons | Unknown | Unknown | Identity disputes stay separate |
 | Active V2 members with verified primary ownership | 127 | 127 | 94 have contact verification times, 33 lack them |
 | Open applications outside active membership | 38 | 38 | Current dossiers, all intake paths |
-| Applications, all stages | 219 | 219 | Includes all 65 original applications |
+| Applications, all stages | 219 | 219 | Includes the 65 audited references and eight synthetic cases |
 | Company accounts | 218 | 218 | Includes 24 omitted from the send |
 | Primary / verified additional | 127 / 0 | 127 / 0 | One possible additional account remains unresolved |
 | Shared / service / administrative | 3 / 5 / 2 | 3 / 5 / 2 | Functional classifications are provisional |
@@ -68,18 +68,23 @@ Rows overlap except for the seven mailbox classes. No row can establish a total 
 | Purpose checks missing / priority reviews | 352 / 146 | 352 / 146 | Review by destination and person separately |
 | Confirmed inappropriate deliveries | 0 established | 0 established | Actual end recipients remain uncertain |
 | Open obligations | Held | Held | Ownership, authority, custody, permissions and two counsel decisions |
-| Retired roster in status / discretionary sender | Included / unchecked | Removed / blocked | Operator controls changed locally |
+| Extra list in status / discretionary sender | Included / unchecked | Removed / blocked | Operator controls changed locally |
 
 ## 3. Architecture and tradeoffs
 
 The [adoption command](../../firstgen/management/commands/catalyst_member_adopt.py) discovers a
 single private obligation outside the worker. [Seven separate producers](../../workflow/onboarding_adoption.py)
-check the completed import, V2 case and erasure state, identity, membership authority, mailbox,
+check the V2 case register, current case and erasure state, identity, membership authority, mailbox,
 agreements and correspondence for the exact input. The usual new-applicant clearance cannot satisfy it.
 [Attachment](../../firstgen/adoption.py) locks claims and rechecks current state. A new case is paused
 and has no invented contact verification. An existing active case requires its explicit reference,
 verified contact and matching evidence. Native agreement creation and recovery share the claim lock.
 The audit event queues no work.
+
+Staff see the current case reference, stage, outstanding action and agreements on file. The
+independent register check binds the reviewed V2 inventory, coverage digest and review date.
+It checks unassigned records too. No other application or address directory is consulted.
+Stable internal role and receipt identifiers preserve the existing access boundaries.
 
 The [mailbox check](../../firstgen/mailboxes.py) reuses the existing recovery and
 revocation evidence. A bare provider read cannot establish ownership. A staff rejection
@@ -123,9 +128,16 @@ historical address outside the sender's formats can still participate in collisi
 
 A direct provider response and recovery now both use the agreement attempt's duplicate
 hold. The latest account observation includes staff-recorded provider evidence, so a
-suspended imported mailbox cannot qualify. The transport rejects alternate envelopes,
+suspended mailbox cannot qualify. The transport rejects alternate envelopes,
 raw messages, extra headers and alternate content before claiming. The installed clients
 had fixed options. No evidence showed an override in the original distribution.
+
+The three specialists approved `4ff976c` after corrections. Automated review then identified
+three more gaps. Replaced requests now require one uninterrupted ownership chain. A checklist
+link needs the exact recorded approval and current agreement plus a separate audience decision.
+A valid contact can expose a collision even when the sender cannot address it. The client also
+rechecks local authorization after claiming. The cutoff and uncertain delivery procedure are
+in [039](../039-AT-DECR-autonomous-operating-model-and-authority-matrix.md#organizational-mail-and-discretionary-distribution-hold-owner-december-27-2026).
 
 Focused retests cover these findings. The [PR](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/395)
 records each specialist's disposition for the final revision. A separate independent
@@ -134,7 +146,7 @@ operational audit is still required.
 ## 5. Issues and root causes
 
 Codex used an ad hoc audience and the installed operator client for repeated single messages without checking the whole audience. An auxiliary status
-command appended a retired list and could hide a failed V2 lookup. The corrected command reported
+command appended a second list and could hide a failed V2 lookup. The corrected command reported
 219 cases and propagated simulated upstream failures. The original exclusion work file was
 unavailable. The private companion labels the 24 exclusions as reconstructed and preserves the
 actual manifest, content, message identifiers, Sent copies and bounce evidence separately.
@@ -152,9 +164,12 @@ an existing correspondence hold affecting two more messages. The original snapsh
 both show that hold. The corrected count in both columns is **146**. The disjoint
 groups are 114 unlinked, two with earlier withdrawal history, 27 personal destinations
 missing verification time, one bounce and two subject to the additional hold.
-No mailbox was disabled, renamed or reassigned.
+These 146 comprise 69 company and 77 personal addresses. The other 206 still lack a purpose
+decision. Fifty-two consistency checks compared the ledger, case coverage, instruments,
+mailboxes, saved message identifiers and content digests. No mailbox was disabled,
+renamed or reassigned.
 
-Import preserved independently signed envelopes without creating a case. Worker discovery excluded
+An independently signed agreement does not automatically create a case. Worker discovery excluded
 the owner-only purpose. The original command also refused known addresses. Creating a duplicate
 case or using the input file to clear the guard would defeat the identity check.
 
@@ -185,6 +200,10 @@ verify the same input is held, then roll back code through the guarded release p
 claims and adoption events through restore. Never undo an attachment by deleting a case or
 replaying a message. The synthetic dry run rolls back all writes. The negative publication tests
 withdraw a formerly valid observation. No production rollback or new restore measurement occurred.
+A separate PostgreSQL rehearsal used a synthetic row written by the serving code. We applied
+the four pending migrations, read the row with the candidate, switched back to the serving
+code and returned to the candidate. The same row remained readable with no queued effect.
+This tests schema compatibility only.
 The [December 25 restore drill](176-AA-AACR-release-live-and-recovery-closed.md#the-first-restore-of-a-real-backup)
 stopped at erasure replay. No end-to-end recovery time or release receipt was established.
 
@@ -208,17 +227,37 @@ erasure cases, envelope concurrency review and final evidence recheck informed t
 We rejected automatic alias selection, owner-supplied clearance and a proposal to keep adoption
 undiscoverable. Credits consumed in plan units were unavailable. No private record was supplied.
 
-Work began at 07:35 UTC. The isolated tests used the existing PostgreSQL harness. The broader focused run
-passed 195 checks and caught the contradictory fixture. Its corrected coverage and
-the acceptance register passed 36 checks. Another 56 passed after testing the established ownership
-rules, stopped agreements and both responses to a lost provider reply. The correction run passed
-78 checks. Three transport tests and 24 offline checks against the installed clients passed.
-The local Markdown glob included unrelated
-Git metadata. Running the same script against the publication files passed with the index. Hosted CI
-provides the full run for cross-cutting changes. Repeating the entire suite locally would duplicate
-that work. The first commit was ready for independent review at 09:01 UTC. The PR records
-elapsed time through the correction checks, integration, hosted runs and review decisions.
-Billed minutes are unavailable. No required check was waived.
+Work began at 07:35 UTC on December 27. The first candidate was ready at 09:01.
+The first correction reviews ended at 09:18. The table records overlapping selections,
+never a sum of distinct tests. Local runs used `scripts/test.sh` with `PYTEST_ARGS` and
+synthetic PostgreSQL 16.15. The pinned runtime reported Python 3.14.10. The root check
+used the same Compose services with the hosted UID and an isolated staged tree.
+
+| Start UTC | Working revision and selection | Measured result and pytest seconds |
+|---|---|---|
+| 08:00, 08:03 | `d2b8471` plus edits, attachment fixtures | 4 passed / 1 failed in 69.32, 91 / 1 in 389.14 |
+| 08:12, 08:15 | Audience and ownership claims | 14 passed in 111.56, 23 in 287.67 |
+| 08:29, 08:39 | Selection, dispatch, acceptance and owner paths | 152 passed in 185.79, 195 / 1 in 680.52 |
+| 08:47, 08:54, 09:00 | Database roles, restrictions and aliases | 36 passed in 153.66, 56 in 224.73, 115 in 64.50 |
+| 09:07 | `ed81765` plus review fixes | 78 passed in 386.67 |
+| 09:32, 09:38 | `4ff976c` plus audience and register edits | 18 passed in 114.83, 133 in 192.36 |
+| 09:43 | Staff wording and coverage | Interrupted after 65 passes and one stale capitalization assertion |
+| 09:48, 09:54 | Tree `4c77591`, hosted failures, runbook, roles and test inventories | 47 passes before interruption, 126 in 202.87 on resumption, 170 distinct passes |
+| 09:57 | Staff screens, owner command and agreement holds | 7 passed in 96.93 |
+
+The [first hosted runtime run](https://github.com/intent-solutions-io/catalyst-onboarding-v2/actions/runs/52087124851)
+on `4ff976c` passed 6,979 and failed six in 27m 17s. Seven jobs used 5,563 runner seconds
+and retained four artifacts totaling 8,611,076 bytes. We should have included root identity,
+the durable claim writer, the receipt mode inventory and application import boundaries
+in the first local selection. We fixed all four causes. Two local test processes stopped
+early. The exact affected selections passed after correction or resumption.
+
+Four synthetic transport tests and 24 offline installed-client checks passed. The local
+Markdown glob included unrelated Git metadata. The publication snapshot passed with
+the index. The full hosted suite is necessary for shared identity and dispatch code.
+A second local full suite would duplicate it. The PR records final timing, exact revisions,
+review decisions, hosted results and integration. Cache rates and billed minutes were
+unavailable at publication. No required check was waived.
 
 ## PR handoff
 

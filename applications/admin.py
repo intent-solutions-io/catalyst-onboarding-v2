@@ -93,7 +93,7 @@ class VersionInline(ReadOnlyTabularInline):
 def describe_answers(fields: dict):
     """A definition list of the 034 row 3 answers in a submission, for the dossier."""
     if "residence_country" not in fields:
-        return "none recorded (a version before the first-generation fields)"
+        return "These fields were not recorded for this version."
     yes_no = {True: "yes", False: "no"}
     education = fields.get("education") or []
     credentials = (fields.get("claims") or {}).get("credentials") or []
@@ -352,7 +352,7 @@ class ApplicationAdmin(ReadOnlyModelAdmin):
     def company_address(self, obj):
         return obj.reserved_company_address or "Not reserved"
 
-    @admin.display(description="Legacy case history")
+    @admin.display(description="Case history")
     def legacy_history(self, obj):
         case = (
             apps.get_model("firstgen", "ImportedCase")
@@ -360,11 +360,11 @@ class ApplicationAdmin(ReadOnlyModelAdmin):
             .first()
         )
         if case is None:
-            return "Not imported from v1"
+            return "No additional case records"
         return format_html(
-            '<a href="{}">Review legacy questions, replies and agreement state ({})</a>',
+            '<a href="{}">Review questions, replies and agreement status ({})</a>',
             reverse("firstgen_staff:history", args=[obj.public_ref]),
-            case.reference,
+            obj.reference,
         )
 
     def get_queryset(self, request):
@@ -472,7 +472,7 @@ class ApplicationAdmin(ReadOnlyModelAdmin):
         """9kg.43: the launch mode, and this applicant's invitation where the mode needs one (never a token)."""
         return invitations.describe(obj)
 
-    @admin.display(description="first-generation agreement")
+    @admin.display(description="Agreement on file")
     def member_agreement(self, obj):
         """9kg.52 (030 Q4): whether the owner recorded that this member's agreement is on file; a state, never a document."""
         return members.describe(obj)

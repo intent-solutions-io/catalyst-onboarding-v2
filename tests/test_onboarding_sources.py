@@ -782,9 +782,14 @@ def publisher_estate(tmp_path, monkeypatch):
                 captures=archive,
                 query_sha256=receipts.digest(role),
                 dataset="test-v1",
-                retirement_receipt=receipts.digest("retired"),
-                retired_at=1,
             )
+            if role == "flask_history":
+                cfg.update(
+                    dataset=sources.REGISTER_DATASET,
+                    coverage_sha256=receipts.digest("reviewed coverage"),
+                    inventory_sha256=receipts.digest("register"),
+                    reviewed_at=1,
+                )
 
     def capture(role, r, rows, now):
         cfg = configs[role]
@@ -817,9 +822,14 @@ def publisher_estate(tmp_path, monkeypatch):
             "expires_at": now + 180,
             "complete": True,
             "unknown_intervals": [],
-            "retirement_receipt": cfg["retirement_receipt"],
-            "through_retirement": 1,
-            "unattached_coverage": True,
+            **(
+                dict(
+                    register_sha256=sources.register_authority(cfg, now),
+                    unattached_coverage=True,
+                )
+                if role == "flask_history"
+                else {}
+            ),
             "capture_sha256": ref,
             "counts": {k: len(v) for k, v in rows.items()},
         }
@@ -1207,21 +1217,37 @@ def history_request(app):
     }
 
 
-def test_dy791_import_is_bound_to_the_retirement_and_actual_rows(imported):
+def test_dy791_register_is_bound_to_coverage_and_actual_rows(imported, monkeypatch):
     from applications.models import Application
-    from workflow import onboarding_history_capture as history
+    from firstgen import source
+    from workflow import onboarding_capture, onboarding_history_capture as history
 
+    def unexpected_read(*args, **kwargs):
+        pytest.fail("a V2 decision must only consult V2 records")
+
+    monkeypatch.setattr(source, "read", unexpected_read)
+    monkeypatch.setattr(onboarding_capture, "read_input", unexpected_read)
     app, _ = imported
-    deriver = history.FlaskHistory()
+    deriver = history.CaseRegister()
     config = {
-        "retirement_receipt": TENANT,
-        "retired_at": 100,
+        "coverage_sha256": TENANT,
+        "reviewed_at": 100,
         "inventory_sha256": history.inventory()[0],
     }
+    deriver.check_config(config)
+    with pytest.raises(ValueError):
+        deriver.check_config({**config, "inputs": "unexpected"})
     state = deriver.prepare(config, 101)
     request = history_request(app)
     derived = deriver.derive(state, request, 101)
-    assert derived["pin_extra"]["through_retirement"] == 100
+    assert derived["pin_extra"] == {
+        "register_sha256": sources.register_authority(config, 101),
+        "unattached_coverage": True,
+    }
+    changed = {**config, "coverage_sha256": receipts.digest("different review")}
+    assert derived["pin_extra"]["register_sha256"] != sources.register_authority(
+        changed, 101
+    )
     assert len(derived["streams"]["agreements"]) == 2
     assert len(derived["streams"]["mailboxes"]) == 1
     with pytest.raises(sources.Held, match="held_by_cases"):
@@ -1232,7 +1258,10 @@ def test_dy791_import_is_bound_to_the_retirement_and_actual_rows(imported):
     request = history_request(fresh)
     sources.qualify(deriver.source, request, deriver.derive(state, request, 101))
     for changed in (
-        {"retired_at": 102},
+        {"reviewed_at": 102},
+        {"reviewed_at": True},
+        {"coverage_sha256": ""},
+        {"coverage_sha256": config["inventory_sha256"]},
         {"inventory_sha256": receipts.digest("other")},
     ):
         with pytest.raises(history.Refusal):
@@ -1364,7 +1393,7 @@ def test_dy791_failed_recheck_withdraws_the_previous_pin(imported, publisher_est
 
     app, _ = imported
     estate = publisher_estate
-    deriver = history.FlaskHistory()
+    deriver = history.CaseRegister()
     config = estate.configs[deriver.source]
     config.update(
         dataset=deriver.dataset,
@@ -1605,9 +1634,10 @@ def adoption_estate(estate, batch):
         )
         if role == "flask_history":
             cfg["inventory_sha256"] = receipts.digest("inventory")
-            cfg["retirement_receipt"] = receipts.digest("retirement")
-            cfg["authority_sha256"] = receipts.digest(
-                [cfg["inventory_sha256"], cfg["retirement_receipt"]]
+            cfg["coverage_sha256"] = receipts.digest("independent coverage")
+            cfg["reviewed_at"] = 1
+            cfg["authority_sha256"] = sources.register_authority(
+                cfg, batch["issued_at"]
             )
         docs[role] = dict(
             scope=r["scope"],
@@ -1726,10 +1756,10 @@ def test_owner_obligation_requires_independent_complete_source_evidence(
     assert publish("agreements")["held"] == 0
     assert publish("identity")["held"] == 0
     cfg = estate.configs["flask_history"]
-    mark = cfg["retirement_receipt"]
-    cfg["retirement_receipt"] = receipts.digest("wrong retirement")
+    mark = cfg["coverage_sha256"]
+    cfg["coverage_sha256"] = receipts.digest("wrong coverage")
     assert publish("flask_history")["faults"] == 1
-    cfg["retirement_receipt"] = mark
+    cfg["coverage_sha256"] = mark
     assert publish("flask_history")["held"] == 0
     cfg = estate.configs["identity"]
     name = receipts.digest(docs["identity"]) + ".json"

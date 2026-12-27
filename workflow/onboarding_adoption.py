@@ -241,19 +241,7 @@ def observe(source, request, batch, config, stage):
         require(doc["complete"] is True and doc["unknown_intervals"] == [])
         require(sources.hex_digest(doc["evidence_sha256"]))
         if source == "flask_history":
-            # Use the completed import and its retirement evidence. No legacy lookup.
-            require(
-                all(
-                    sources.hex_digest(config[field])
-                    for field in ("inventory_sha256", "retirement_receipt")
-                )
-            )
-            require(
-                doc["authority_sha256"]
-                == receipts.digest(
-                    [config["inventory_sha256"], config["retirement_receipt"]]
-                )
-            )
+            require(doc["authority_sha256"] == sources.register_authority(config, at))
         rows = doc["records"]
         require(
             isinstance(rows, dict)

@@ -564,6 +564,11 @@ active, paused and contact-unverified. An existing case stays at its current sta
 verification intact. Add only missing compatible member coverage through `applications.members`.
 Retain the same live reservation and request, or record a proven historical account as a
 reservation and checklist. A checklist supplies no new provider observation or credential.
+Where a request has been replaced, require one uninterrupted chain on the same reservation
+and case. A disconnected, disputed or revoked claim stops the action. A newly linked
+mailbox binds the approved scope, case, contact, request and address into the owner event.
+Only a separate current [audience review](039-AT-DECR-autonomous-operating-model-and-authority-matrix.md#organizational-mail-and-discretionary-distribution-hold-owner-december-27-2026)
+can cite that link for a particular message. It cannot authorize a provider action.
 Do not create an account, issue agreements, deliver messages or queue a projection. Check
 the one `adopted_existing_member` event and zero new external work. Preserve import rows.
 
@@ -579,8 +584,8 @@ The November 3 import is a bounded snapshot. The Flask writers had stopped befor
 
 | Source | Evidence the responsible operator must verify |
 |---|---|
-| Flask history | Archive custodian verifies the original export identity, table inventory, extraction cutoff and retired-writer evidence. Account for unattached rows and any later legacy interval before clearing an absence. |
-| Django history | Application operator reconciles the dossier, imported record identifiers, pauses, adoption events and durable actions at the exact case, input and stage. |
+| V2 case register | The independent custodian verifies the approved V2 inventory, sole-writer boundary, case links, unassigned records and coverage through the review date. A gap or changed inventory stops clearance. |
+| Django history | Application operator reconciles the dossier, recorded identifiers, pauses, membership events and durable actions at the exact case, input and stage. |
 | Identity | Identity operator verifies original and confirmed historical addresses, current recipient proof and competing claims. A shared address or similar name goes to review. |
 | Membership | Membership operator compares the authorized roster, historical adoption and applicable community access. Community access alone cannot establish that a new applicant owns an existing account. |
 | Mailbox | Provisioning operator reconciles the provider account, reservation, original create attempt and any previous credential exchange. The first verified credential can go once to the same newly created mailbox. |

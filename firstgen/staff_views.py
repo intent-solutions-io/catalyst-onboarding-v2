@@ -50,18 +50,18 @@ FIELDS = {
     "case_release": ("status", "released_at", "released_by"),
 }
 GUIDANCE = {
-    "requested": "Contact verification and review must be continued in v2; the old confirmation link is not accepted.",
-    "reviewing": "Review the preserved assessment history before recording the next decision in v2.",
-    "needs_information": "Read the legacy question drafts and applicant replies before continuing the review.",
+    "requested": "Continue contact verification and review. Only a current confirmation link can be used.",
+    "reviewing": "Review the preserved assessment history before recording the next decision.",
+    "needs_information": "Read the question drafts and applicant replies before continuing the review.",
     "held": "Review the reason for the hold before making a new decision.",
     "lapsed": "Review the previous stage and any open question or signing envelope before reopening the case.",
     "nda_pending": "Reconcile the existing NDA envelope before creating or sending another agreement.",
     "setup_pending": "Reconcile the existing User Agreement envelope and captured details before proceeding.",
     "release_pending": "Verify the completed agreements and any release already performed before provisioning.",
     "provisioning": "Reconcile the existing mailbox and any welcome delivery before creating an account or sending again.",
-    "active": "Confirm mailbox ownership and existing access before transferring ongoing account operations.",
+    "active": "Confirm mailbox ownership and existing access before continuing account operations.",
     "suspended": "Preserve the suspension and review account access before resuming any automation.",
-    "offboarding": "Verify that the outstanding access revocation has completed; a closed v2 stage is not proof of revocation.",
+    "offboarding": "Verify that the outstanding access revocation has completed; a closed case alone cannot prove revocation.",
     "offboarded": "Preserve the completed offboarding record; do not recreate access.",
     "withdrawn": "Preserve the withdrawal; do not restart onboarding.",
     "declined": "Preserve the decision; do not restart onboarding without a new authorized decision.",
@@ -203,7 +203,7 @@ def history_response(request, public_ref, *, error="", note="", status=200):
             "counts": counts,
             "rows": [(record, displayed_fields(record)) for record in page],
             "guidance": GUIDANCE.get(
-                case.v1_state, "This legacy state needs an explicit handover decision."
+                case.v1_state, "Review this case before deciding how to proceed."
             ),
             "paused": AutomationPause.objects.filter(
                 subject_type="application", subject_id=public_ref

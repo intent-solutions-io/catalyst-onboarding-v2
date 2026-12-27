@@ -1681,6 +1681,8 @@ P6_SUPPORTING = {
         "test_distribution::test_retained_alias_is_checked_in_both_directions_without_selecting_it",
         "test_distribution::test_identity_dispute_always_holds_even_at_expected_count",
         "test_distribution::test_a_new_membership_link_invalidates_the_same_size_approved_audience",
+        "test_distribution::test_verified_successor_requires_one_same_owner_chain",
+        "test_distribution::test_transport_checks_only_the_selected_channel",
         "test_distribution::test_gateway_rechecks_after_reservation_and_never_reuses_permission",
         "test_distribution::test_later_mailbox_or_agreement_objection_overrides_an_earlier_approval",
     ],
@@ -4996,7 +4998,7 @@ P6_SUPPORTING = {
         "test_post_restore::test_dy7915_a_queued_retry_after_a_refusal_is_made_uncertain_by_the_restore_and_never_sent",
     ],
     "dy7.9.1 and dy7.9.4 the completed import and membership evidence": (
-        "test_onboarding_sources::test_dy791_import_is_bound_to_the_retirement_and_actual_rows",
+        "test_onboarding_sources::test_dy791_register_is_bound_to_coverage_and_actual_rows",
         "test_onboarding_sources::test_dy791_incomplete_history_refuses_every_subject",
         "test_onboarding_sources::test_dy794_membership_distinguishes_prior_signatures_and_uncertainty",
         "test_onboarding_sources::test_dy794_historical_records_do_not_authorize_member_service",

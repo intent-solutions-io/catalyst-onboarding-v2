@@ -23,6 +23,7 @@ function client(t) {
     const request = JSON.parse(options.input);
     assert.deepEqual(Object.keys(request).sort(), ['destination','message','nonce','plan']);
     calls.push(request);
+    if (gateway.withdraw) fs.writeFileSync(path.join(dir, 'policy.json'), '{"commissioned":false}');
     return {status: 0, stdout: JSON.stringify({
       permit: request.nonce, until: Math.floor(Date.now() / 1000) + 5, remaining_ms: 5000,
       ...gateway.answer,
@@ -41,6 +42,13 @@ function client(t) {
   }
   return {deliver, policy, calls, gateway, mail, messageDigest};
 }
+
+test('A local withdrawal while V2 consumes the claim stops the immediate handoff', t => {
+  const {deliver, gateway, calls} = client(t);
+  gateway.withdraw = true;
+  assert.throws(() => deliver({distribution:hash('approved')}), /Message held/);
+  assert.equal(calls.length,1);
+});
 
 test('No unclassified send, CC, group, repeated single sends or incident replay', t => {
   const {deliver,policy,calls} = client(t);

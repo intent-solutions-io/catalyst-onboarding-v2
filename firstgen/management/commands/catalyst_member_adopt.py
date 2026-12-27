@@ -63,7 +63,7 @@ def _read(path: str) -> list:
 
 
 class Command(BaseCommand):
-    help = "Attach existing first-generation members (completed User Agreement, new or explicitly identified active case) without messaging."
+    help = "Record verified members (completed User Agreement, new or explicitly identified active case) without messaging."
 
     def add_arguments(self, parser):
         parser.add_argument(

@@ -1198,6 +1198,7 @@ def test_owner_discovery_seven_publishers_and_one_silent_attachment(
             with_origin(Application.objects.all()).get(pk=target.pk).onboarding_origin
             == prior
         )
+        check_attached_mailbox_review(target, event.data["scope_sha256"])
     else:
         assert not target.contact_verified_at
     (estate.ready / (event.data["scope_sha256"] + ".json")).unlink()
@@ -1207,6 +1208,40 @@ def test_owner_discovery_seven_publishers_and_one_silent_attachment(
         write(tmp_path, [entry(*QUILL)]), receipt_directory=estate.ready
     )
     assert refusal["refusals"] == {"envelope_already_adopted": 1} and counts() == after
+
+
+def check_attached_mailbox_review(target, scope):
+    from correspondence import distribution
+    from provisioning import closure
+    from tests.test_distribution import audience_group, bind
+    from workflow.onboarding_receipts import digest
+
+    box = target.reservations.get()
+    request = box.requests.get()
+    assert not closure.proven_ours(request) and not request.evidence.exists()
+    group = audience_group([(target, box, request)])
+    ref = group.cases[0]
+    review = group.evidence["reviews"][ref]
+
+    def evaluate():
+        return distribution.evaluate(group.plan, bind(group.evidence), group.now)
+
+    # Neither a checklist nor an unrelated independent review qualifies.
+    for attachment in (None, digest("different adoption")):
+        if attachment:
+            review["attachment"] = attachment
+        summary, selected = evaluate()
+        assert summary["hold"] and not selected
+        assert summary["reasons"] == {"ownership_unresolved": 1}
+    review["attachment"] = scope
+    summary, selected = evaluate()
+    assert not summary["hold"] and selected[ref]["request"] == str(request.public_id)
+    review["permission"] = "denied"
+    summary, selected = evaluate()
+    assert (
+        summary["hold"] and not selected and summary["reasons"] == {"no_permission": 1}
+    )
+    assert not closure.proven_ours(request) and not request.evidence.exists()
 
 
 def test_case_reference_is_never_an_identity_override_or_a_fallback(snapshot, tmp_path):

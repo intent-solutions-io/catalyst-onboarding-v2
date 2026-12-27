@@ -121,9 +121,9 @@ def _next_action(application, instances) -> tuple[str, str]:
         application=application, status="open", reason_code=completion.REFERENCE_BLOCKED
     ).exists():
         return (
-            "The NDA is referenced from the first generation but the User Agreement is not: the database (D-15) refuses"
-            " a User Agreement without a verified NDA, so nothing is issued. Record the User Agreement as on file"
-            " too, or decide a change to D-15",
+            "Only the NDA is on file. Issuance is on hold because the database (D-15) refuses"
+            " a User Agreement without a verified NDA. Check for an executed User Agreement before"
+            " recording any additional coverage.",
             "owner",
         )
     if StaffItem.objects.filter(
@@ -147,8 +147,7 @@ def _next_action(application, instances) -> tuple[str, str]:
         and application.stage == "admitted"
     ):
         return (
-            "Every required agreement is on file from the first generation and referenced; the release starts the"
-            " sequence, which hands off without issuing anything",
+            "Every required agreement is on file. Releasing the sequence issues no new agreements.",
             "owner (activation)",
         )
     if next_type is not None and not completion.details_confirmed(

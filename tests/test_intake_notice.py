@@ -871,7 +871,7 @@ def test_9kg_52_the_dossier_shows_the_member_on_file_state(privileged_reset, set
     staff = logged_in(make_user(privileged_reset, "dossier-staff"))
     before = staff.get(change_url(app)).content.decode()
     assert (
-        "new participant: no first-generation agreement on file; signs the current versions"
+        "No separate agreement on file. Check the agreement record before issuing anything."
         in before
     )
     assert (
@@ -880,8 +880,8 @@ def test_9kg_52_the_dossier_shows_the_member_on_file_state(privileged_reset, set
     on_file(ADA, "--nda", LABEL_A, "--user-agreement", LABEL_B)
     after = staff.get(change_url(app)).content.decode()
     assert (
-        f"agreement on file, first-generation: nda {LABEL_A}, user_agreement {LABEL_B}; completion verified by the owner"
-        " off-system (attested, not read from the provider); recorded by owner probe at "
+        f"Agreement on file — nda {LABEL_A}, user_agreement {LABEL_B} · Completion verified by the owner"
+        " off-system by attestation. No direct provider check. Recorded by owner probe at "
     ) in after
     assert (
         "corrected from" not in after
@@ -890,7 +890,7 @@ def test_9kg_52_the_dossier_shows_the_member_on_file_state(privileged_reset, set
     on_file(ADA, "--nda", LABEL_C, "--correct")
     corrected = staff.get(change_url(app)).content.decode()
     assert (
-        f"first-generation: nda {LABEL_C};" in corrected
+        f"Agreement on file — nda {LABEL_C} ·" in corrected
         and f"corrected from nda {LABEL_A}, user_agreement {LABEL_B}" in corrected
     )
     # A separate new applicant has an invitation from the notice-aware issuance path.
@@ -899,7 +899,10 @@ def test_9kg_52_the_dossier_shows_the_member_on_file_state(privileged_reset, set
         Client(), email=BOB, name="Other Example"
     )  # a name on the scan's fixture list (9kg.40)
     other_dossier = staff.get(change_url(other)).content.decode()
-    assert members.on_file(other) is None and "new participant" in other_dossier
+    assert (
+        members.on_file(other) is None
+        and "No separate agreement on file" in other_dossier
+    )
     assert (
         "issued by the owner; its mail carried data notice version 1" in other_dossier
     )
@@ -936,7 +939,7 @@ def test_9kg_52_a_covered_user_agreement_preserves_membership_without_issuing_a_
         reverse("agreements_staff:agreements", args=[app.public_ref])
     ).content.decode()
     assert (
-        f"First-generation agreement on file, version <bdi>{LABEL_B}</bdi>, referenced; counsel confirms coverage before"
+        f"Agreement on file, version <bdi>{LABEL_B}</bdi>, referenced. Counsel confirms coverage before"
         " launch"
     ) in page
     assert "user_agreement &middot; referenced" in page
@@ -983,11 +986,11 @@ def test_9kg_52_a_referenced_nda_is_never_issued_and_an_uncovered_user_agreement
         reverse("agreements_staff:agreements", args=[app.public_ref])
     ).content.decode()
     assert (
-        f"First-generation agreement on file, version <bdi>{LABEL_A}</bdi>, referenced"
-        in page
+        f"Agreement on file, version <bdi>{LABEL_A}</bdi>, referenced" in page
         and "nda &middot; referenced" in page
     )
     assert "the database (D-15) refuses a User Agreement without a verified NDA" in page
+    assert "Only the NDA is on file" in page and "first generation" not in page
     # Recording the User Agreement as on file too settles it: everything is referenced and the sequence hands off.
     on_file(app.email_key, "--nda", LABEL_A, "--user-agreement", LABEL_B, "--correct")
     completion.enqueue_advance(Application.objects.get(pk=app.pk))
@@ -1001,6 +1004,21 @@ def test_9kg_52_a_member_with_every_agreement_on_file_hands_off_without_issuing_
 ):
     app = admitted(h, monkeypatch)
     on_file(app.email_key, "--nda", LABEL_A, "--user-agreement", LABEL_B)
+    owner = Client()
+    owner.force_login(h.template_owner)
+    templates = owner.get(reverse("agreements_staff:templates")).content.decode()
+    assert (
+        "verified signing envelopes" in templates and "legacy-envelope" not in templates
+    )
+    client = Client()
+    client.force_login(h.agreement_decider)
+    ready = client.get(
+        reverse("agreements_staff:agreements", args=[app.public_ref])
+    ).content.decode()
+    assert (
+        "Every required agreement is on file" in ready
+        and "first generation" not in ready
+    )
     approve(h)
     activate()
     run_worker()
@@ -1022,7 +1040,7 @@ def test_9kg_52_a_member_with_every_agreement_on_file_hands_off_without_issuing_
         reverse("agreements_staff:agreements", args=[app.public_ref])
     ).content.decode()
     assert (
-        page.count("counsel confirms coverage before launch") == 2
+        page.count("Counsel confirms coverage before launch") == 2
         and "No agreements yet." not in page
     )
     on_file(app.email_key, "--nda", LABEL_C, "--user-agreement", LABEL_B, "--correct")
@@ -1031,7 +1049,7 @@ def test_9kg_52_a_member_with_every_agreement_on_file_hands_off_without_issuing_
     )  # a correction changes the digest
 
 
-# --- the decision: no v2 decline for an existing member (030 Q8) --------------------------------------------------
+# --- the decision: Declining an existing member is disabled (030 Q8) --------------------------------------------------
 
 
 def decision_form(app, outcome):
@@ -1080,7 +1098,7 @@ def test_9kg_52_the_decision_form_offers_no_decline_for_a_member_on_file_and_ref
     on_file(app.email_key, "--nda", LABEL_A)
     page = client.get(page_url).content.decode()
     assert '<option value="decline">' not in page and '<option value="hold">' in page
-    assert "no v2 decline for an existing member (council record 030 Q8)" in page
+    assert "Declining an existing member is disabled (council record 030 Q8)" in page
     forged = client.post(
         reverse("assessments_staff:decide", args=[app.public_ref]),
         decision_form(app, "decline"),

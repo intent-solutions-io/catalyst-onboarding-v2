@@ -53,7 +53,7 @@ LOCK_TIMEOUT_MS = 2000
 # One deriver per dataset. A later producer registers its own deriver, its own role key and its own kind here.
 DERIVERS = {
     "identity": identity.DERIVER,
-    "flask_history": history.FlaskHistory(),
+    "flask_history": history.CaseRegister(),
     "membership": history.Membership(),
     "mailbox": mailbox.Mailbox(),
     "correspondence": correspondence.DERIVER,

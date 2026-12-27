@@ -280,6 +280,19 @@ def hex_digest(value):
     return isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value) is not None
 
 
+REGISTER_DATASET = "case-register-1"
+
+
+def register_authority(config, observed_at):
+    """Bind the reviewed V2 inventory, including records with no case, to one approval."""
+    inventory = config["inventory_sha256"]
+    approval = config["coverage_sha256"]
+    reviewed = config["reviewed_at"]
+    require(hex_digest(inventory) and hex_digest(approval) and inventory != approval)
+    require(type(reviewed) is int and 0 < reviewed <= observed_at)
+    return receipts.digest([REGISTER_DATASET, inventory, approval, reviewed])
+
+
 def _streams(source, captured):
     """The capture's streams, whole: every stream of the source, each a list of records."""
     rows = captured["streams"]
@@ -398,7 +411,7 @@ def qualify(
         require(request.get("held") is False)
     rows = _streams(source, captured)
     case = request["case"]
-    # The archive custodian covers the entire retired writer interval, including unattached rows: any match requires
+    # The register custodian covers all V2 records, including unattached rows. Any match requires
     # case-specific historical reconciliation. Correspondence streams are searched under ALL identities for this exact
     # purpose and also for earlier welcome/credential/verification equivalents. An SMTP acceptance plus a failed Sent
     # filing must never authorize replay.
@@ -729,21 +742,9 @@ def observe(source, request, batch, config, stage=None):
                 and pin["tenant"] == config["provider_tenant_sha256"]
             )
         if source == "flask_history":
-            if pin["dataset"] == "completed-import-1":
-                require(
-                    hex_digest(config["inventory_sha256"])
-                    and pin["inventory_sha256"] == config["inventory_sha256"]
-                )
+            require(pin["dataset"] == REGISTER_DATASET)
             require(
-                hex_digest(config["retirement_receipt"])
-                and pin["retirement_receipt"] == config["retirement_receipt"]
-            )
-            require(
-                type(config["retired_at"]) is int
-                and 0 < config["retired_at"] <= pin["observed_at"]
-            )
-            require(
-                pin["through_retirement"] == config["retired_at"]
+                pin["register_sha256"] == register_authority(config, pin["observed_at"])
                 and pin["unattached_coverage"] is True
             )
         if source == "agreements" and request["effect"] in NDA_STEPS:

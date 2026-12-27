@@ -10,5 +10,5 @@
 <input type="hidden" name="digest" value="{{ r.digest }}"><button>Approve exactly this version</button></form>{% endif %}</td></tr>
 {% empty %}<tr><td colspan="8">No template versions.</td></tr>{% endfor %}
 </table>
-<p>Consequence: approving a newer version makes it the only current version and retires the previous version in the same transaction. Older drafts and retired versions cannot replace it. Existing agreements and verified legacy-envelope handovers keep their original template and approval.</p>
+<p>Consequence: approving a newer version makes it the only current version and retires the previous version in the same transaction. Older drafts and retired versions cannot replace it. Existing agreements and verified signing envelopes keep their original template and approval.</p>
 {% endblock %}
