@@ -286,6 +286,7 @@ READ_ONLY_ROLE_KEYS = (
     "capture_agreements",
     "capture_flask_history",
     "capture_membership",
+    "capture_mailbox",
 )
 ROLE_FLAGS = (
     "rolsuper",

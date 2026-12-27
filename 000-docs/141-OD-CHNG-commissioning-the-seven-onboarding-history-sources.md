@@ -220,35 +220,34 @@ Expected, per role: the effective user and groups are the unit's; a write into a
 For the identity and correspondence sources, step 8's hand-placed pin and capture are replaced by producers in the
 repository: `manage.py catalyst_onboarding_capture identity` and `... correspondence`, started together by
 `onboarding-source-cycle` after discover and before the publishers. The commands for the identity source are in
-step 8c. The agreements source has its producer too (the last part of this step, and step 8b). The mailbox source still follows step 8
-until their producers exist. Only items 1 to 6 below are
+step 8c. The agreements source has its producer too (the last part of this step, and step 8b). The mailbox source uses the producer described below. Only items 1 to 6 below are
 needed for the release; commissioning the producers is a separate host change with its own authorization. The cycle script
-starts all five producers and all four suppliers, so a missing unit makes every cycle report failure: it is installed last of
-all, once everything here, in steps 8b and 8c and in the history and membership checks below has run by hand.
+starts all six producers and all four suppliers, so a missing unit makes every cycle report failure: it is installed last of
+all, once everything here, in steps 8b and 8c and in the history, membership and mailbox checks below has run by hand.
 
-**Before the release that carries migrations `0018` and `0019`** (host and secret changes, each needing the owner's
+**Before the release that carries migrations `0018` through `0020`** (host and secret changes, each needing the owner's
 go):
 
 1. Read-only: the serving pointer and the nine existing roles, catalog facts only, as in step 2. Load the target
    image on the host; item 4 and the guard both need it present.
-2. Check the existing identity, correspondence and agreements passwords. Create `capture_flask_history_password`
-   and `capture_membership_password` beside `source_password`, same owner and mode, two different values. Never print them.
-3. Add the two new secret mappings to the host's reviewed compose definition (one re-render from the release commit) and
+2. Check the existing identity, correspondence and agreements passwords. Create `capture_flask_history_password`,
+   `capture_membership_password` and `capture_mailbox_password` beside `source_password`, same owner and mode, three different values. Never print them.
+3. Add the three new secret mappings to the host's reviewed compose definition (one re-render from the release commit) and
    record the new `compose_sha256` for the rollout evidence. Only the provisioning service mounts them.
-4. Run role provisioning with the **target** image (the serving image does not know the two new roles). Expect
-   `11 roles ready`.
-5. Read-only, for each of `catalyst_capture_flask_history` and `catalyst_capture_membership`: can log in, has no other
+4. Run role provisioning with the **target** image (the serving image does not know the three new roles). Expect
+   `12 roles ready`.
+5. Read-only, for each of `catalyst_capture_flask_history`, `catalyst_capture_membership` and `catalyst_capture_mailbox`: can log in, has no other
    attribute, inherits nothing, is a member of nothing, defaults to read-only transactions, holds no table privilege
-   yet, and is a different login from the other.
-6. Read-only, with the target image: `catalyst_release readback roles` shows both roles; the applied and known
-   migrations include `workflow.0018_capture_agreements_custody_grants` and
-   `workflow.0019_history_membership_grants` (check against the migrations between the serving commit and the
+   yet, and is a different login from the others.
+6. Read-only, with the target image: `catalyst_release readback roles` shows all three roles; the applied and known
+   migrations include `workflow.0018_capture_agreements_custody_grants`,
+   `workflow.0019_history_membership_grants` and `workflow.0020_mailbox_grants` (check against the migrations between the serving commit and the
    release commit; if others exist, list them too).
 
 The guard's preflight refuses `database_role_missing` before the fence if item 4 was skipped. Nothing is stopped, but
 the refusal still leaves a hold that must be reconciled before the next run. After the release the migrated-stage
 readback requires each capture role to read at least one table and write none (`capture_role_grants_differ`, shared
-by both roles; the readback file says which). Build the release with `scripts/build_release_package.py` and
+by all three roles; the readback file says which). Build the release with `scripts/build_release_package.py` and
 `scripts/rollout_evidence.py`, never the superseded private builder.
 
 **Commissioning the producers** (after that release; each item applies to both unless it says otherwise; for the identity source it
@@ -446,7 +445,7 @@ Only the owner can supply items 2 and 3 and the values of item 4 (nothing below 
    **Commissioning gate:** before enabling, canary the token's scope with a real write, never with that POST, and record the
    result. A network rule that allows only GET would stop every pass.
 3. **The role login** `capture_agreements_password` (a different value from every other login), provisioned with the other roles
-   (`11 roles ready`), and its copy at `/etc/catalyst/onboarding-source/secrets/capture_agreements_password` for the unit.
+   (`12 roles ready`), and its copy at `/etc/catalyst/onboarding-source/secrets/capture_agreements_password` for the unit.
 4. **The producer's configuration** `/etc/catalyst/onboarding-source/agreements-capture.json` (`root:catalyst-capture-agreements`,
    `0640`; the publisher of the same source, a member of that group, can read it: it holds no secret) with `capture_uid`, `inputs_uid`,
    `custody_inputs_uid`, `publisher_uid`, `pins`, `captures`, `inputs`, `custody_inputs`, `batch_directory`, `dataset`
@@ -822,8 +821,8 @@ units' own lines say:
 - The publisher: `faults` is 0. Its `reasons` then name only people who are held on purpose. Step 9 says what each reason means and,
   for a fault, what to repair.
 
-**9.** The cycle script, then the health report last, then the timer if it was running. The cycle starts the producers and suppliers of
-all five producers, so do this only when steps 8a and 8c and the history and membership checks are complete. Until then keep the installed cycle
+**9.** The cycle script, then the health report last, then the timer if it was running. The cycle starts all four suppliers and
+all six producers, so do this only when steps 8a and 8c and the history, membership and mailbox checks are complete. Until then keep the installed cycle
 script and health report, and start this step's units by hand.
 
 ```sh
@@ -1215,6 +1214,33 @@ agreements supplier's directory and UID, and `mailhost_inputs` and `mailhost_uid
 directory and UID. Match `provider_tenant_sha256` to the agreements listing in both configurations. Verify
 the supplier's coverage of historical signers. Community access alone supplies no ownership evidence.
 
+### Mailbox evidence
+
+Before workflow migration `0020_mailbox_grants`, provision `catalyst_capture_mailbox` with its own
+`capture_mailbox_password`. After the migration and before starting the unit, check six readable tables and two restricted views, zero writable tables, no inherited grants,
+and refusal of reads of token and reveal columns. Confirm that `catalyst_mailbox_events` and
+`catalyst_mailbox_history` are readable and that direct reads of event and import data fail. Install its password copy with the same protection
+as the membership copy. Install the mailbox capture drop-in and add only `catalyst-cust-mailbox` to
+`catalyst-capture-identity` for access to the supplier's inputs. Verify the effective mount and file
+permissions. The producer needs the identity supplier's `inputs` and `inputs_uid`, its own directories
+and identities, dataset `mailbox-projection-1` and `domain_sha256` in both producer and publisher.
+Use the digest of the lower-case domain with `workflow.onboarding_receipts.digest`. Compare the actual
+provider account and domain with the serving profile. The second document, `mailbox_proof.json`, binds
+suspensions, disputed address forms and forward destinations to the exact `provider_proof.json`.
+An unusual destination is counted. Check that the provider exposes every relevant account and alias.
+A truncated response above the floors can evade detection. Obtain owner acceptance of shared input
+coverage and of relying on recorded creation and delivery only where the current listing agrees.
+
+On a synthetic estate, check a reserved absent address, the same mailbox after creation and verification,
+and the single completed credential. A suspended account, forward, previous owner or second series
+must hold the step. Remove the second document, substitute a different listing and age it beyond
+180 seconds separately. Each failure must withdraw the pin. Restore the supplier and repeat the cycle.
+To roll back, stop the timer, hold dispatches, withdraw mailbox pins and stop the mailbox capture unit.
+Reverse workflow 0020 and verify zero column grants. If reversal fails, keep the hold and investigate.
+After verifying revocation, remove the new drop-in, configuration, group membership and password copy,
+then retire the dedicated login. Recheck the former service inventory before restarting any timer.
+Rehearse the reversal and reapplication on an isolated database and check the other roles are intact.
+
 With the hold in place, run each capture unit after discovery and its suppliers. Copy the emitted query digest
 to the matching publisher configuration. Check that a known member is held, a new person has empty history
 and membership streams, and missing inputs or a changed inventory leave no valid pin. Keep the timer stopped
@@ -1239,7 +1265,7 @@ Then create the retained evidence directory (`root:root 0700`, outside the histo
 ```sh
 ev=/var/lib/catalyst/onboarding-history-evidence/step9-$(date -u +%Y%m%dT%H%M%SZ); install -d -o root -g root -m 0700 "$ev"
 systemctl start catalyst-onboarding-source-cycle.service
-for u in capture@flask_history capture@membership capture@identity capture@correspondence capture@agreements supply@correspondence supply@agreements supply@custody supply@identity \
+for u in capture@flask_history capture@membership capture@mailbox capture@identity capture@correspondence capture@agreements supply@correspondence supply@agreements supply@custody supply@identity \
          source@discover source@flask_history source@django_history \
          source@identity source@membership source@mailbox source@agreements source@correspondence source@assemble; do
   systemctl show "catalyst-onboarding-$u.service" -p Result -p ExecMainStatus

@@ -854,3 +854,32 @@ def test_dy7921_the_suppliers_bounds_fit_the_units_slot():
     slot = int(re.search(r"^TimeoutStartSec=(\d+)s$", text, re.M)[1])
     assert slot == 12
     assert supplier.PASS_DEADLINE + supplier.IO_TIMEOUT < slot
+
+
+def test_dy795_mailbox_projection_preserves_uncertainty_and_forward_destinations():
+    from workflow.onboarding_digests import address_digest
+
+    boxes = [
+        without(box("unknown"), "suspended"),
+        box("paused", suspended=True),
+        box("different", "other@example.test"),
+    ]
+    forwards = [
+        {**forward("alias"), "destinations": ["target@example.test", "unusual"]}
+    ]
+    proof = supplier.build_document(
+        supplier.parse(boxes, "username", DOMAIN)[1],
+        supplier.parse(forwards, "alias", DOMAIN)[1],
+        100,
+    )
+    doc = supplier.mailbox_document(DOMAIN, boxes, forwards, proof)
+    assert set(doc["suspended"]) == {
+        address_digest(f"{name}@{DOMAIN}") for name in ("paused", "unknown")
+    }
+    assert set(doc["disputed"]) == {
+        address_digest(f"different@{DOMAIN}"),
+        address_digest("other@example.test"),
+    }
+    assert doc["destinations"] == [address_digest("target@example.test")]
+    assert doc["unusual"] == 1
+    assert "@" not in json.dumps(doc)

@@ -1154,6 +1154,11 @@ a second claim to the same address. Check the reconciled import and retirement r
 inventory against that evidence. No separate archive address list is needed. For a signer without a case, use the
 signing service and the mail host. A missing or disputed record still holds the affected step.
 
+**Implementation evidence.** [Report 185](000-aars/185-AA-AACR-mailbox-and-first-credential-evidence.md) records the mailbox
+producer. The case must show its own reservation, creation after a verified absence, a matching provider
+read and the exact first delivery where required. The current listing must agree. The separate decision
+on that coverage is due before commissioning.
+
 **Supplement of December 23, 2026: two forms from one person (`catalyst-v2-bbl.24`).** The owner decided for one case that two forms
 count as one application. The system can now record such a decision. A person who may read the submissions confirms it on the case's
 staff item, with a reason. The record names exactly the forms it covers, so a later form holds the case again. It is refused when

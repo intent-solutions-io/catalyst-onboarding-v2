@@ -125,6 +125,7 @@ jobs:
       CATALYST_DB_CAPTURE_AGREEMENTS_PASSWORD: synthetic-ci-capture-agreements-only
       CATALYST_DB_CAPTURE_FLASK_HISTORY_PASSWORD: synthetic-ci-capture-flask-history-only
       CATALYST_DB_CAPTURE_MEMBERSHIP_PASSWORD: synthetic-ci-capture-membership-only
+      CATALYST_DB_CAPTURE_MAILBOX_PASSWORD: synthetic-ci-capture-mailbox-only
     steps:
       - name: Install test container tools
         run: apk add --no-cache --repositories-file /dev/null -X https://packages.wolfi.dev/os git bash coreutils openssl-4.0 gnutar zstd libstdc++

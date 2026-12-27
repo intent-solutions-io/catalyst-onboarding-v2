@@ -679,6 +679,7 @@ def test_dy7913_the_new_kind_may_read_the_sent_folder_and_never_send(monkeypatch
             ("capture_agreements", False, False),
             ("capture_flask_history", False, False),
             ("capture_membership", False, False),
+            ("capture_mailbox", False, False),
             ("management", False, False),
         ):
             monkeypatch.setitem(runtime._declared, "kind", kind)
@@ -1459,6 +1460,7 @@ def test_dy7913_the_cycle_refreshes_the_listing_beside_discovery_and_before_any_
             "correspondence",
             "flask_history",
             "identity",
+            "mailbox",
             "membership",
         )
     ]

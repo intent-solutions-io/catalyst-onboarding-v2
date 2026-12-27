@@ -36,6 +36,7 @@ PASSWORDS = {
     "capture_agreements": os.environ["CATALYST_DB_CAPTURE_AGREEMENTS_PASSWORD"],
     "capture_flask_history": os.environ["CATALYST_DB_CAPTURE_FLASK_HISTORY_PASSWORD"],
     "capture_membership": os.environ["CATALYST_DB_CAPTURE_MEMBERSHIP_PASSWORD"],
+    "capture_mailbox": os.environ["CATALYST_DB_CAPTURE_MAILBOX_PASSWORD"],
 }
 SECRETS = [*PASSWORDS.values(), superuser_login()[1]]
 # Trigger inventory (003 ADR-14): append-only on versions and events (2), no-truncate on versions, events,
@@ -521,6 +522,7 @@ def test_mail_scope_capture_and_destructive_authorization_use_separate_database_
             "capture_agreements",
             "capture_flask_history",
             "capture_membership",
+            "capture_mailbox",
         ):
             for table in (scope, decision):
                 cursor.execute(
@@ -544,6 +546,7 @@ def test_mail_scope_capture_and_destructive_authorization_use_separate_database_
                         "capture_agreements",
                         "capture_flask_history",
                         "capture_membership",
+                        "capture_mailbox",
                     )
                     else {"SELECT"}
                 )
@@ -1308,8 +1311,7 @@ NO_PASSWORDS = {
         "CAPTURE_AGREEMENTS",
         "CAPTURE_FLASK_HISTORY",
         "CAPTURE_MEMBERSHIP",
-        "CAPTURE_FLASK_HISTORY",
-        "CAPTURE_MEMBERSHIP",
+        "CAPTURE_MAILBOX",
         "ADMIN",
     )
 }
@@ -1330,6 +1332,7 @@ def staging_secret_files(tmp_path):
         "capture_agreements",
         "capture_flask_history",
         "capture_membership",
+        "capture_mailbox",
     ):
         (directory / f"{key}_password").write_text(
             os.environ[f"CATALYST_DB_{key.upper()}_PASSWORD"] + "\n"
@@ -1406,7 +1409,7 @@ def test_6b6_staging_provisioning_succeeds_from_files_and_stores_only_password_h
             **admin,
         )
         assert result.returncode == 0, result.stderr
-        assert "11 roles ready" in result.stdout
+        assert "12 roles ready" in result.stdout
         with psycopg.connect(
             host=connection.settings_dict["HOST"],
             port=connection.settings_dict["PORT"],

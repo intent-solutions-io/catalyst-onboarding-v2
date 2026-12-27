@@ -25,6 +25,7 @@ CAPTURE_KINDS = frozenset(
         "capture_agreements",
         "capture_flask_history",
         "capture_membership",
+        "capture_mailbox",
     }
 )
 ENFORCED_KINDS = frozenset({"web", "worker", "source"}) | CAPTURE_KINDS

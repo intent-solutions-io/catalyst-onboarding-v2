@@ -1296,6 +1296,7 @@ CAPTURE_ROLES = (
     "capture_agreements",
     "capture_flask_history",
     "capture_membership",
+    "capture_mailbox",
 )
 TWENTY_TOKEN_DENIED_ROLES = ("fetcher", "reconcile", "source", *CAPTURE_ROLES)
 

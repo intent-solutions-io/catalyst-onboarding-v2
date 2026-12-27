@@ -603,6 +603,7 @@ def protection_state(conn):
                 roles["capture_agreements"],
                 roles["capture_flask_history"],
                 roles["capture_membership"],
+                roles["capture_mailbox"],
             ]
         ],
     ).fetchall()
