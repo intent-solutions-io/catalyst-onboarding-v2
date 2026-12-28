@@ -506,6 +506,22 @@ def v2_native(application):
     )
 
 
+def records_answer(application):
+    """Whether V2's own records may answer the history check for this case, while the mode is in force: a V2-native
+    case, or (bbl.25.31) an imported case the owner named, unless it was adopted as an existing member or the import
+    carries a mailbox or release record for it. Every case-level refusal of the mode still applies to both."""
+    if v2_native(application):
+        return True
+    return (
+        str(application.public_ref)
+        in settings.CATALYST_ONBOARDING_HISTORY_IMPORTED_CASES
+        and not application.events.filter(kind="adopted_existing_member").exists()
+        and not ImportedRecord.objects.filter(
+            application=application, v1_table__in=("mailbox_account", "case_release")
+        ).exists()
+    )
+
+
 def v2_records_in_force():
     """9kg.111.1: the owner's temporary V2-records mode is configured completely and its last day has not passed."""
     return guards.v2_records_in_force(settings, timezone.now())
@@ -574,7 +590,7 @@ def _v2_records_disposition(application, effect, scope, aliases, *, service_repl
         if _restore_hold():
             return HISTORY
         return INVALID if hold_active() else ""
-    if effect not in V2_RECORDS_ELIGIBLE or not v2_native(application):
+    if effect not in V2_RECORDS_ELIGIBLE or not records_answer(application):
         return None
     # The case's end and the operator's hold decide before anything may wait: a caller that tolerates a wait
     # (`staff_intent`) must not turn either into success.
@@ -638,10 +654,15 @@ def _v2_records_disposition(application, effect, scope, aliases, *, service_repl
         or (effect == QUESTION and holding_items(application).exists())
     ):
         return HISTORY
+    listed = str(application.public_ref) in (
+        settings.CATALYST_ONBOARDING_HISTORY_IMPORTED_CASES
+    )
     logger.info(
         "onboarding guard cleared on V2 records: effect=%s ref=%s",
         effect,
-        getattr(settings, "CATALYST_ONBOARDING_HISTORY_MODE_REF", ""),
+        settings.CATALYST_ONBOARDING_HISTORY_IMPORTED_REF
+        if listed
+        else settings.CATALYST_ONBOARDING_HISTORY_MODE_REF,
     )
     return ""
 
@@ -847,7 +868,7 @@ def wait_cause(application, effect, *, input_ref="", action_id=None) -> str:
     if application is not None and v2_records_in_force():
         if effect in ROUTED and _restore_hold():
             return ledger.CONDITION
-        if effect in V2_RECORDS_ELIGIBLE and v2_native(application):
+        if effect in V2_RECORDS_ELIGIBLE and records_answer(application):
             try:
                 scope = obligation_scope(
                     application,

@@ -4802,6 +4802,18 @@ P6_SUPPORTING = {
         "test_countersign_release::test_9kg789_a_native_release_waiting_on_new_mail_backs_off_and_then_runs",
         "test_countersign_release::test_9kg789_a_native_release_stopped_only_by_an_internal_item_ends_held_at_the_limit",
     ],
+    "catalyst-v2-bbl.25.31: the imported cases the owner named pass the history check on V2 records, every refusal kept": [
+        "test_v2_records_mode::test_a_listed_imported_case_passes_on_v2_records_and_an_unlisted_one_waits",
+        "test_v2_records_mode::test_a_listed_case_still_refuses_a_mailbox_or_release_record_an_adoption_and_anything_on_file",
+        "test_v2_records_mode::test_a_listed_case_still_refuses_under_the_operators_hold",
+        "test_v2_records_mode::test_a_listed_case_takes_its_nda_through_create_distribute_and_link",
+        "test_v2_records_mode::test_the_list_is_nothing_without_the_mode_or_after_its_last_day",
+        "test_v2_records_mode::test_start_up_refuses_a_malformed_list_or_a_missing_reference",
+        "test_v2_records_mode::test_a_held_lapse_is_released_for_a_listed_case_and_stays_held_otherwise",
+        "test_v2_records_mode::test_a_held_lapse_of_a_listed_case_with_nothing_in_the_way_is_released",
+        "test_v2_records_mode::test_a_listed_case_with_the_open_item_waits_until_it_is_acknowledged",
+        "test_processing::test_the_first_generation_waiting_reply_item_is_acknowledged_once",
+    ],
     "9kg.111.1 (owner-2026-12-18-catalyst-temporary-v2-history-mode) a time-limited V2-records mode lets a V2-native case pass the onboarding guard on V2's own records, while imported cases, adoption and imported-assessment effects, closing notices outside their own stage, invitations with a superseded agreement or any address change, rows held at the source-wait limit (released by the guard's own answer only for a native case), members (superseded records included), repeat submissions, identity conflicts, address changes, pauses and the restore hold, hard bounces, withdrawn, closed, declined, lapsed and held cases, the operator hold and the dispatch sites' duplicate checks keep their refusals or waits; staff-approved replies keep member service but not a withdrawn case or the restore hold; the mode reverts to the seven-source policy at its last day and is recorded by health and the release readback": [
         "test_v2_records_mode::test_9kg1111_a_new_v2_native_applicant_clears_and_the_default_still_needs_the_receipt",
         "test_or04_rollout::test_9kg1111_fail_closed_with_the_v2_records_mode_reports_guarded_completions_and_refuses_them_without_it",

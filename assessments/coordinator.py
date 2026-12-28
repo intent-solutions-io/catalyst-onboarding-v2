@@ -1440,7 +1440,7 @@ def _escalate_held_wait(application, rows, why: str):
     if existing:
         return item
     conditions = []
-    if onboarding_guard.v2_records_in_force() and onboarding_guard.v2_native(
+    if onboarding_guard.v2_records_in_force() and onboarding_guard.records_answer(
         application
     ):
         # Under the owner's V2-records mode a native case has no receipt to wait for: what holds it is a condition on

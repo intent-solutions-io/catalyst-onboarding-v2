@@ -9,6 +9,7 @@ import hashlib
 import ipaddress
 import logging
 import re
+import uuid
 from datetime import date, datetime, timezone
 from urllib.parse import urlsplit
 from collections.abc import Mapping
@@ -1918,6 +1919,11 @@ HISTORY_MODE_FIXED = (
     "CATALYST_ONBOARDING_HISTORY_MODE_REF",
 )
 HISTORY_MODE_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/#-]{2,119}")
+HISTORY_IMPORTED_FIXED = (
+    "CATALYST_ONBOARDING_HISTORY_IMPORTED_CASES",
+    "CATALYST_ONBOARDING_HISTORY_IMPORTED_REF",
+)
+HISTORY_IMPORTED_MAX = 3
 
 
 def history_mode_until(settings) -> date | None:
@@ -1960,9 +1966,10 @@ def history_mode_problems(settings, environ: Mapping[str, str]) -> list[str]:
     A last day already past is accepted: the mode simply is not in force."""
     problems = [
         f"{name} may not be set from the environment"
-        for name in HISTORY_MODE_FIXED
+        for name in HISTORY_MODE_FIXED + HISTORY_IMPORTED_FIXED
         if name in environ
     ]
+    problems += _history_imported_problems(settings)
     mode = getattr(settings, "CATALYST_ONBOARDING_HISTORY_MODE", "seven_sources")
     if mode not in HISTORY_MODES:
         problems.append(
@@ -1983,6 +1990,34 @@ def history_mode_problems(settings, environ: Mapping[str, str]) -> list[str]:
                 "CATALYST_ONBOARDING_HISTORY_MODE_REF must name the owner's approval for the v2_records mode"
             )
     return problems
+
+
+def _canonical_uuid(value) -> bool:
+    try:
+        return isinstance(value, str) and str(uuid.UUID(value)) == value
+    except ValueError:
+        return False
+
+
+def _history_imported_problems(settings) -> list[str]:
+    """bbl.25.31: the named imported cases are a short list of distinct public references with their approval."""
+    cases = getattr(settings, "CATALYST_ONBOARDING_HISTORY_IMPORTED_CASES", [])
+    if (
+        not isinstance(cases, list)
+        or len(cases) > HISTORY_IMPORTED_MAX
+        or not all(_canonical_uuid(case) for case in cases)
+        or len(set(cases)) != len(cases)
+    ):
+        return [
+            "CATALYST_ONBOARDING_HISTORY_IMPORTED_CASES must be a list of at most "
+            f"{HISTORY_IMPORTED_MAX} distinct case references"
+        ]
+    ref = getattr(settings, "CATALYST_ONBOARDING_HISTORY_IMPORTED_REF", "")
+    if cases and not (isinstance(ref, str) and HISTORY_MODE_REF.fullmatch(ref)):
+        return [
+            "CATALYST_ONBOARDING_HISTORY_IMPORTED_REF must name the owner's approval for the listed cases"
+        ]
+    return []
 
 
 SHORTER_TIMES_EARLIEST = datetime(2026, 12, 25, tzinfo=timezone.utc)

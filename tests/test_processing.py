@@ -2582,3 +2582,37 @@ def test_bbl22_a_restore_replays_the_recorded_action_and_counts_a_lost_item_as_i
         seq=2,
     )
     assert restore.replay([missing], None)["target_missing"] == 1
+
+
+def test_the_first_generation_waiting_reply_item_is_acknowledged_once(mailbox):
+    """bbl.25.31: a first-generation item with no v2 action of its own is offered "acknowledge" to a decision-maker,
+    refused without the permission, resolved once on record, and moves no ledger row."""
+    from correspondence.staff_items import open_item
+    from correspondence.staff_views import resolutions_for
+    from tests.test_staff import make_user
+    from workflow.models import PendingAction
+
+    item = open_item(
+        "legacy_questions_waiting_existing_reply",
+        "synthetic-legacy-reply",
+        application=mailbox.app,
+    )
+    assert resolutions_for(mailbox.decider, item) == ["acknowledge"]
+    nobody = make_user(mailbox.committed, "no-permission", group=False)
+    assert resolutions_for(nobody, item) == []
+    with pytest.raises(PermissionDenied):
+        processing.resolve_exception(item.pk, "acknowledge", nobody)
+    with pytest.raises(Refused, match="resolution_not_allowed_for_this_reason"):
+        processing.resolve_exception(item.pk, "dismiss", mailbox.decider)
+    before = list(PendingAction.objects.order_by("pk").values())
+    processing.resolve_exception(
+        item.pk, "acknowledge", mailbox.decider, note="Reply settled by hand"
+    )
+    item.refresh_from_db()
+    assert item.status == "resolved"
+    assert item.resolution.resolution_code == "acknowledge"
+    assert item.resolution.resolved_by == f"user:{mailbox.decider.pk}"
+    assert item.resolution.note == "Reply settled by hand"
+    assert list(PendingAction.objects.order_by("pk").values()) == before
+    with pytest.raises(Refused, match="item_already_resolved"):
+        processing.resolve_exception(item.pk, "acknowledge", mailbox.decider)

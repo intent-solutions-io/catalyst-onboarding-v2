@@ -1164,6 +1164,12 @@ def onboarding_mode_health(now=None) -> dict:
         "in_force": in_force,
         "days_remaining": remaining,
         "ref_set": guards.history_mode_ref_valid(settings),
+        # bbl.25.31: how many imported cases are named, only when any are; never which.
+        **(
+            {"imported_cases": len(listed)}
+            if (listed := settings.CATALYST_ONBOARDING_HISTORY_IMPORTED_CASES)
+            else {}
+        ),
         "anomalies": anomalies,
     }
 
