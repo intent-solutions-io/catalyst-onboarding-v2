@@ -8,7 +8,7 @@
 | Access may outlast a departure | High | Known cases are restricted or held for a decision. The automatic step is missing |
 | Forwarding needs regular review | Medium | Every path is listed for a decision |
 | An address can change its holder | Medium | Known changes are recorded. Mail content was not examined |
-| A mailbox can be created outside Catalyst | High | Reduced. The tool refuses without membership and both agreements. Direct use of the mail host stays possible until the daily comparison exists |
+| A mailbox can be created outside Catalyst | High | Reduced. The tool refuses without membership and both agreements. Direct use of the mail host stays possible. The daily comparison will report it |
 
 No misuse was found. The available evidence cannot rule it out.
 

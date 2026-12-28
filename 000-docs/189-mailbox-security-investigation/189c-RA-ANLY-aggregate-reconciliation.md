@@ -59,7 +59,7 @@ known duplicates. The upper one is the 187 estimate, which includes provisional 
 
 ## Later finding
 
-Two of the mailboxes counted without a case belong to cases that already existed under another address or name.
+Two of the mailboxes counted without a case match cases that already existed under another address or name.
 [Report 190](../000-aars/190-AA-AACR-membership-and-access-remediation.md) has the updated totals.
 
 ## Duplicates

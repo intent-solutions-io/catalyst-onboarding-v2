@@ -3,8 +3,8 @@
 ## Owner report
 
 **Result.** All 81 holders outside active membership now have a status, a next action, a responsible party and, where
-something is open, a follow-up date. Few of them could move further. Finishing onboarding would give an existing holder
-a second mailbox, because Catalyst V2 does not recognize the first one. We found this before sending any agreement and
+something is open, a follow-up date. None of the 81 moved to a new stage. Finishing onboarding would normally
+give an existing holder a second mailbox, because Catalyst V2 does not recognize the first one. We found this before sending any agreement and
 stopped there.
 
 | Measure | Before | After | Verified change |
@@ -12,13 +12,13 @@ stopped there.
 | Company mailboxes | 218 | 219 | One new person signed both agreements. V2 then created the mailbox in the ordinary way |
 | Active members | 127 | 127 | None. The new person is in setup |
 | Mailboxes outside active membership | 81 | 82 | The original 81, plus the new person in setup |
-| Of these, without a direct case reference | 78 | 76 | Two belong to cases that already existed |
+| Of these, without a direct case reference | 78 | 76 | Two match cases that already existed |
 | Without both recorded agreements | 75 | 75 | None |
 | Open and without both agreements | 72 | 72 | None |
-| Signed User Agreements without a case | 27 | 27 | None |
+| Signed User Agreements not attached to a case | 27 | 27 | None |
 | Confirmed duplicate pairs | 5 | 5 | None merged. Three holders were asked |
 | Candidate pairs | 11 | 11 | Five are covered by a question to the person or a colleague |
-| People waiting for a company decision | 4 | 3 | One admitted. One waits for a missing step, two for counsel |
+| People waiting for a company decision | 4 | 3 | One admitted. One waits for a missing step, the others for advice |
 | Unconfirmed access outcomes | 2 | 2 | No answer yet |
 | Agreements issued through this work | 0 | 1 | One NDA after an admission |
 | People moved forward in the workflow by this work | 0 | 1 | The same person |
@@ -33,13 +33,13 @@ original 81 or the group named in the row.
 - Seven people received an individual question about a second mailbox, a legal name, a forwarding path or who still
   takes part. Each message has a provider acceptance and one matching Sent copy. None is answered yet.
 - The mailbox tool now also refuses a mailbox that exists already.
-- Two obsolete setup files were removed. The others need a decision.
-- The owner's three family and counsel exceptions are recorded privately, outside membership counts and distributions.
+- Obsolete setup material was reviewed. The details are private.
+- Authorized exceptions are recorded privately, outside membership counts and distributions.
 
 **What was not done**
 
 - No agreement went to an existing mailbox holder, because of the second-mailbox defect (catalyst-v2-bbl.25.30).
-- No mailbox was closed for missing activity. The mail host shows no sign-ins, and the approved inactivity rule covers
+- No mailbox was closed for missing activity. The mail host does not report sign-ins, and the approved inactivity rule covers
   applications, not mailboxes. Two mailboxes that were suspended before remain suspended.
 - Twelve unsigned requests are left to lapse on December 30, as the owner decided. No reminder or second request was sent.
 - The 14-day schedule for holders has not started. Its clock would run against people while the obstacle is ours.
@@ -50,9 +50,7 @@ original 81 or the group named in the row.
 |---|---|---|
 | Lock mailboxes with no sign of use, reversibly and with contents kept | Approve | Answer in the private report |
 | Pause the one open case where a signature would create a second mailbox | Approve until the defect is fixed | Answer in the private report |
-| Remove the remaining setup files without changing working credentials first | Approve | Answer in the private report |
-| Confirm the outside forwarding of one family exception | Keep if correct | Answer in the private report |
-| Which agreements apply to counsel | The NDA already on file | Answer in the private report |
+| Remaining private points on exceptions and old material | In the private report | Answer in the private report |
 
 The private companion holds the named register, separate work lists, evidence and the full decision wording.
 
@@ -72,7 +70,9 @@ only asked to finish their paperwork.
 | **Total** | **81** |
 
 The 78 mailboxes without a direct case reference were checked in both directions against every V2 case, by address,
-address history and full name. Two belong to existing cases. The others have no case. A name alone was never accepted as proof.
+address history and full name. Two match existing cases: one by a personal address, one by full name and a contact shared with the
+other mailbox, which the holder still has to confirm. No case was found for the others. One of the three references counted
+earlier rests on a name only and is unproven. No link was recorded and nothing was merged on these matches.
 
 ## 3. Architecture and tradeoffs
 
@@ -85,7 +85,7 @@ the defect is fixed over sending them now, because a second mailbox and a second
 - The admission was read back: decision, NDA issue and link delivery to the mail server followed within a minute.
 - The staff session for each entry was closed and the permission audit was clean.
 - The mailbox tool passes 37 tests with a simulated host. Two deliberate faults each made a test fail.
-  An independent reviewer approved the exact commit
+  An independent reviewer approved the exact commit, as recorded in the pull request
   ([intent-os PR 1140](https://github.com/intent-solutions-io/intent-os/pull/1140)).
 - An independent recount of the totals and a disclosure comparison are recorded in this report's pull request.
 
@@ -93,7 +93,7 @@ the defect is fixed over sending them now, because a second mailbox and a second
 
 | Issue | Cause | Tracker |
 |---|---|---|
-| Existing holders would get a second mailbox | The release step takes the next free name when an address exists | catalyst-v2-bbl.25.30 |
+| Existing holders would normally get a second mailbox | The release step takes the next free name when an address exists | catalyst-v2-bbl.25.30 |
 | Signed agreements cannot be attached | The guarded attachment waits for its recorded prerequisites | catalyst-v2-dy7.11.15 |
 | A complete answer cannot be credited | The question was sent as a letter outside the case | catalyst-v2-bbl.25.31 |
 

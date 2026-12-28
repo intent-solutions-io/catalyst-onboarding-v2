@@ -18,7 +18,7 @@ tables) is in git history at `579255f`.
 ## December 28 membership remediation
 
 All 81 holders outside active membership have a status, a next action and a responsible party. Two of their mailboxes
-belong to existing cases, so 76 lack one. One waiting applicant was admitted and received the NDA. V2 would
+match existing cases, so 76 lack one. One waiting applicant was admitted and received the NDA. V2 would normally
 create a second mailbox for an existing holder who finishes onboarding (catalyst-v2-bbl.25.30). Send no agreement to an
 existing holder until that is fixed. See [190](000-aars/190-AA-AACR-membership-and-access-remediation.md). Stop for the owner's audit.
 
