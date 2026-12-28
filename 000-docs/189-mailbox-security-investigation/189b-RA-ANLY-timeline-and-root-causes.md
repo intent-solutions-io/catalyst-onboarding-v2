@@ -13,7 +13,7 @@
 | November 3 | Event | Catalyst V2 takes over provisioning |
 | December 18 | Event | An audit finds the group without paperwork. The follow-up is tracked in catalyst-v2-bbl.23 |
 | December 27 | Event | Report 187 classifies all 218 accounts |
-| December 28 | Event | This investigation dates and explains them |
+| December 28 | Event | This investigation traces their origins, with dates or bounds where evidence allows |
 
 ## What the history shows
 
@@ -32,7 +32,7 @@ Catalyst V2 requests.
 | 1 | Mailboxes were issued before the company had agreements to sign | Creation dates against the first agreements | High | No, for the Catalyst route |
 | 2 | A mailbox tool outside Catalyst has no membership or agreement check | Its change history from July to December | High | Yes, until catalyst-v2-bbl.23 is done |
 | 3 | Nobody regularly compared the mail host with the membership record | No such comparison existed before the December audits | High | Yes |
-| 4 | Leaving did not automatically close access | Departure does not reliably close access | High | Yes |
+| 4 | Leaving did not automatically close access | Comparison of departure records with mailbox state | High | Yes |
 | 5 | Approvals were given in conversation and not recorded | No approval record for most individual creations | Medium, because logs are incomplete | Yes, outside Catalyst |
 | 6 | Addresses were reassigned, and some people received a second one | Export, notices and correspondence compared | High for reassignment, medium for the rest | Yes, outside Catalyst |
 

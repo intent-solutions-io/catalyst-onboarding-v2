@@ -22,8 +22,8 @@ have no recorded approver.
 through forwarding. We found no misuse. The available evidence cannot rule it out.
 
 **What changed.** Every one of the 81 now has a holder, stated with its certainty, and a recommended outcome.
-Departure records were checked, corrected where needed and backed by a provider receipt where access was
-restricted. No member was contacted, merged or attached. Membership stays at 127.
+Departure records were checked. Access changes made in this investigation have a provider receipt. Full closure is
+not verified. No member was contacted, merged or attached. Membership stays at 127.
 
 **What did not run.** We requested no logs or support from the mail provider, by owner decision. We did not sign in to any
 mailbox or examine the content of reassigned ones. The two access outcomes left open in
@@ -67,13 +67,13 @@ group, because the group includes team members and people who signed everything 
   first described as hand-made came from the first-generation system after both signatures.
 - Restricted access was read again separately. The restriction itself rests on the provider's confirmation.
 - The document lint and index check passed. A comparison with 1,318 private identifiers and 331 names found no match.
-- An independent review of the first commit requested changes to seven passages. All were made. The
+- An independent review of the first commit and of the second requested changes, eleven in all. All were made. The
   [pull request](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/398) records the test results, the final review and the hosted checks.
 
 ## 5. Issues and root causes
 
 The six causes are in [189b](../189-mailbox-security-investigation/189b-RA-ANLY-timeline-and-root-causes.md). During the
-work, departure evidence in the earlier register needed correction and is now supported.
+work, departure evidence in the earlier register needed correction. The investigation's own record reflects it.
 
 ## 6. Lessons learned
 
