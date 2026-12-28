@@ -180,8 +180,9 @@ temporary command is about 860 lines plus its tests that must be removed after t
 - **One review of the documents.** Two reviewers read this report and the changed specifications at the first
   published revision, one for accuracy against the code and one for disclosure. They found four blocking points: a
   command written with an option it does not have, two statements in specification 023 that the code does not
-  support, and one sentence about authorized exceptions that described too small a group. All four are corrected,
-  and so are the advisory points that named an open weakness too precisely.
+  support, and one sentence about authorized exceptions that described too small a group. The confirmation of the
+  corrections found two more false statements in the corrected sentences themselves. All six are corrected, and so
+  are the advisory points that named an open weakness too precisely.
 - **Document tests and the final tree:** `156 passed in 452.41s (0:07:32)` for the five document modules; the runbook reader and the document scans on the final texts: `133 passed in 394.88s (0:06:34)`; the release and reconciliation modules on the final tree: `93 passed, 5 warnings in 278.23s (0:04:38)`; the document modules and the runbook reader after the review corrections: `209 passed in 425.36s (0:07:05)`
 - **Hosted checks on the final revision:** recorded in the pull request, as the merge guard requires them.
 - **Production, read-only:** no case other than the paused one is exposed to a second mailbox; the release frees no
@@ -271,7 +272,7 @@ Business acceptance: An existing holder who finishes onboarding keeps their one 
 
 Verification: Focused local runs, four independent review rounds of the code and one of the documents, hosted checks on the final revision and read-only production checks. The PR records the exact results.
 
-Migration: Provisioning 0015 and 0016 and applications 0013 add a permitted value, constraints and a trigger. No existing row changes. Recovery after migration is forward only.
+Migration: Provisioning 0015 and 0016 and applications 0013 add a permitted value, constraints and a trigger. No existing row changes. Recovery of a failed deploy after migration is forward only.
 
 Privacy: Aggregates only. Names, addresses, case references, envelope numbers and messages stay in restricted custody. The work list for the run is read from standard input and destroyed after use.
 

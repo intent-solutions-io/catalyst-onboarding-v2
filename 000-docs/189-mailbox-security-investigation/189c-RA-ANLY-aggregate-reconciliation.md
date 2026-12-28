@@ -68,8 +68,8 @@ Two of the mailboxes counted without a case match cases that already existed und
 changed nothing in the group: 81 mailboxes outside active membership, of which 43 wait for the company, 28 for a
 confirmation of identity or participation, 5 for the person and 5 are exceptions, closed or suspended. Of the 43,
 40 are ready for the one-time run and a few are handled separately. These totals move when the change is released
-and the run is done. A new applicant completed ordinary onboarding during the session, so the company-wide totals
-are 220 mailboxes and 129 active members.
+and the run is done. New members have completed ordinary onboarding since the snapshot above, so the company-wide
+totals are now 220 mailboxes and 129 active members.
 
 ## Duplicates
 

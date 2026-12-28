@@ -1031,8 +1031,8 @@ verified contact. A name match never makes one. The evidence is one of three kin
 
 The record stores the identity it was made for: the verification time, the latest address-change and
 retained-address rows of the case (in any state) and the number of repeat submissions. If any of these differs at
-release, nothing is attached and the case is held. The adopted version is not stored; a new version alone does not
-hold the case.
+release, nothing is attached and the case is held. The adopted version itself is not stored; a new
+submission is a repeat, and a repeat holds the case.
 
 ### 19.2 What release does
 

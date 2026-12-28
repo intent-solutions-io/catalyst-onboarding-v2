@@ -630,8 +630,8 @@ Every step is a dry run unless `--apply --approval-ref` is given. The output has
 - For an entry that creates a case, an address, name or envelope that this system already knows refuses the entry;
   a case with the same name that the work list names as already checked does not. Unsettled mail from the contact, a
   repeated entry, a changed file and a case whose mailbox record a person cleared before refuse any entry.
-- An entry can instead name a case that already exists. `record` then creates no case and no version and only
-  records the mailbox; `confirm` records no agreement on file and admits nobody, and no verifier or version labels
+- An entry can instead name a case that already exists. `record` then creates no case and no version; it pauses the
+  case, if it is not already paused, and records the mailbox; `confirm` records no agreement on file and admits nobody, and no verifier or version labels
   are stored for it. The ordinary steps of that case go on after `start`.
 - The command cannot recognise an erased person, because an erased record matches nothing. The work list is
   therefore regenerated after an erasure check, and `erasure_checked` only attests that this was done.

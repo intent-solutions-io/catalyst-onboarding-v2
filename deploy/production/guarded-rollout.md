@@ -231,7 +231,8 @@ compose definition, so compare the profile's list and the count in `catalyst_hea
 the change and before building evidence. Before a case is listed, settle its waiting reply and acknowledge its old
 waiting-reply item, and check the mail host and the records for a mailbox or membership of that person under another
 address: the list replaces that check for the named cases. Once a case is listed, the next sweep releases its rows
-held for missing source evidence, unless the case is paused, stopped or held for identity; a held closing step then
+held for missing source evidence, unless the case is paused, stopped or held for identity or another release refusal applies
+(`workflow/release_held.py`); a held closing step then
 closes the case and sends its closing note.
 
 **Model-use approvals.** `catalyst_health` reports `model_use`: each purpose's recorded approval as `approved`,
