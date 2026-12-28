@@ -10,17 +10,24 @@ tables) is in git history at `579255f`.
 | Earlier snapshot | 2026-12-20T19:10Z (`catalyst_health` and named settings in the running worker, read-only counts, repository state) |
 | Classification | Public; aggregate counts only |
 | Latest operational review | [188](000-aars/188-AA-AACR-production-release-and-member-support.md) covers individual support and the release verified on December 27 at 21:47 UTC. |
-| Mailbox investigation | [189](000-aars/189-AA-AACR-company-mailbox-investigation.md) covers all 218 company mailboxes. Owner decisions on 81 of them are open. |
+| Mailbox investigation | [189](000-aars/189-AA-AACR-company-mailbox-investigation.md) covers all 218 company mailboxes. |
+| Membership remediation | [190](000-aars/190-AA-AACR-membership-and-access-remediation.md) gives each of the 81 holders a status and a next action. Agreements for existing holders wait for catalyst-v2-bbl.25.30. |
 | Membership review | [187](000-aars/187-AA-AACR-membership-and-identity-review.md) supplies the baseline. The restricted register holds individual evidence. Discretionary distributions and unverified attachments remain suspended. |
 | Milestone reports | [185](000-aars/185-AA-AACR-mailbox-and-first-credential-evidence.md), [184](000-aars/184-AA-AACR-completed-import-and-membership.md), [183](000-aars/183-AA-AACR-the-alarm-tells-known-people-from-a-fault.md), [182](000-aars/182-AA-AACR-two-lists-that-show-who-is-already-known.md), [181](000-aars/181-AA-AACR-session-closeout-efficiency-and-milestone-2-handoff.md), [180](000-aars/180-AA-AACR-a-broken-model-connection-is-retried.md), [179](000-aars/179-AA-AACR-a-password-link-without-a-confirmed-address.md), [178](000-aars/178-AA-AACR-letters-that-arrive-after-an-erasure.md), [177](000-aars/177-AA-AACR-independent-proof-of-stored-agreements.md), [176](000-aars/176-AA-AACR-release-live-and-recovery-closed.md), [175](000-aars/175-AA-AACR-operational-continuity-and-consolidated-release.md), [174](000-aars/174-AA-AACR-mail-without-an-application-stays-in-the-report.md), [173](000-aars/173-AA-AACR-signing-link-again-after-a-return.md), [172](000-aars/172-AA-AACR-line-breaks-of-an-html-only-reply.md), [171](000-aars/171-AA-AACR-shorter-times-for-new-requests-only.md), [170](000-aars/170-AA-AACR-fewer-of-our-own-notes-hold-a-step.md), [169](000-aars/169-AA-AACR-the-owners-answers-on-ai-tools-and-naming.md), [168](000-aars/168-AA-AACR-a-copy-of-every-signed-agreement.md), [167](000-aars/167-AA-AACR-two-corrections-before-the-next-release.md), [166](000-aars/166-AA-AACR-last-blocked-applicants-and-member-password-reset.md), [165](000-aars/165-AA-AACR-production-recovery-access-and-applicant-delivery.md), [164](000-aars/164-AA-AACR-permanent-journeys-and-reply-automation-readiness.md), [163](000-aars/163-AA-AACR-applicant-recovery-window-and-missing-operations.md), [162](000-aars/162-AA-AACR-reply-continuation-qualification-and-release-readiness.md), [161](000-aars/161-AA-AACR-autonomous-onboarding-operational-acceptance-and-applicant-backlog-recovery.md), [160](000-aars/160-AA-AACR-staff-assistance-and-mail-verification.md), [159](000-aars/159-AA-AACR-private-staff-browser-access.md), [158](000-aars/158-AA-AACR-approved-admissions-and-applicant-progression.md), [157](000-aars/157-AA-AACR-applicant-operations-and-correspondence.md), [156](000-aars/156-AA-AACR-operational-recovery-and-applicant-obligations.md), [155](000-aars/155-AA-AACR-production-release-and-applicant-recovery.md), [154](000-aars/154-AA-AACR-applicant-recovery-and-automation-integrity.md) |
+
+## December 28 membership remediation
+
+All 81 holders outside active membership have a status, a next action and a responsible party. Two of their mailboxes
+belong to existing cases, so 76 lack one. One waiting applicant was admitted and received the NDA. V2 would
+create a second mailbox for an existing holder who finishes onboarding (catalyst-v2-bbl.25.30). Send no agreement to an
+existing holder until that is fixed. See [190](000-aars/190-AA-AACR-membership-and-access-remediation.md). Stop for the owner's audit.
 
 ## December 28 mailbox investigation
 
 The 218 mailboxes are 127 of active members, 81 held outside active membership and 10 functional ones. Of the 81,
 74 predate the first NDA of September 28. Every active member's mailbox followed both signatures. Membership stays
-at 127. Nobody uses the mailbox tool outside Catalyst for a person
-until it checks membership and agreements (catalyst-v2-bbl.23). See
-[189](000-aars/189-AA-AACR-company-mailbox-investigation.md). Stop for the owner's audit.
+at 127. The mailbox tool outside Catalyst now checks membership and
+agreements (catalyst-v2-bbl.23). See [189](000-aars/189-AA-AACR-company-mailbox-investigation.md).
 
 ## December 27 release and member support
 

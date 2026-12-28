@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Each of the 81 mailbox holders outside active membership has a status, a next action and a responsible party. One waiting applicant was admitted. Agreements for existing holders are held, because V2 would create a second mailbox for them. The mailbox tool outside Catalyst also refuses a mailbox that already exists. ([report 190](000-docs/000-aars/190-AA-AACR-membership-and-access-remediation.md))
+
 - The origin of all 218 company mailboxes is traced, with dates or bounds where evidence allows, and each has a recommended outcome. Of the 81 held outside active membership, 74 were created before the first agreement existed. Every active member's mailbox followed both signatures. The owner decides on each of the 81. ([PR #398](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/398), [report 189](000-docs/000-aars/189-AA-AACR-company-mailbox-investigation.md))
 
 - Production now supports password recovery through a verified agreement signer when a member lacks a confirmed private address. Four of eight people still need a company decision. New tests protect reply review and incomplete case history. All 76 unresolved mailbox links and 27 signed claims remain held. ([PR #397](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/397), [report 188](000-docs/000-aars/188-AA-AACR-production-release-and-member-support.md))
