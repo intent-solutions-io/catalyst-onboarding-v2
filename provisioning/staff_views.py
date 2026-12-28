@@ -32,7 +32,7 @@ from correspondence.models import StaffItem
 from workflow import ledger, onboarding_guard
 from workflow.models import AutomationPause, PendingAction
 
-from . import closure, core, credentials, services
+from . import closure, core, credentials, holders, services
 from .models import (
     AccessRevocation,
     AddressReservation,
@@ -129,6 +129,7 @@ ITEM_TEXT = {
     core.ITEM_CHECKLIST: "create the mailbox in the panel, then a different operator attests it",
     core.ITEM_FAILED: "creation failed: supersede the request or fix the cause",
     core.ITEM_LATE_MAILBOX: "a mailbox appeared late: confirm whether it is ours",
+    holders.ITEM: "the existing mailbox record holds the case: no second mailbox is created",
     "provisioning_revocation_needs_staff": "access removal needs staff: see Revocation",
     "provisioning_withdrawal_link_failed": "the withdrawal link could not be sent: send a new one",
     "provisioning_setup_needs_staff": "the password link needs staff: send a new one",
@@ -185,6 +186,18 @@ def _phase(status: str) -> str:
     return "Stopped or closed"
 
 
+def _holder_release_owner(application) -> str:
+    """Who moves a verified holder on: the release attaches the mailbox once the agreements are complete."""
+    from config.onboarding_outcomes import automatic_mailbox_handoff_pending
+
+    if automatic_mailbox_handoff_pending(application):
+        return "system"
+    held = PendingAction.objects.filter(
+        kind=core.HANDOFF, subject_id=application.public_ref, status="held"
+    )
+    return "owner" if held.exists() else "the agreements stage"
+
+
 def _next_action(application, requests, items) -> tuple[str, str]:  # noqa: C901 (one table per status)
     """(what happens next, who owns it), in plain words."""
     if application.stage in ("withdrawn", "closed"):
@@ -216,6 +229,13 @@ def _next_action(application, requests, items) -> tuple[str, str]:  # noqa: C901
         items and live is None
     ):
         return "Resolve the open provisioning items below", "staff"
+    # Only these can be a holder's: a verified record has no request, an attached one an active request (bbl.25.30).
+    if live is None or live.status == "active":
+        holder = holders.state(application).name
+        if holder == "attached":
+            return "keeps existing mailbox", "nobody"
+        if holder == "verified":
+            return "keeps existing mailbox", _holder_release_owner(application)
     if live is None:
         from config.onboarding_outcomes import automatic_mailbox_handoff_pending
 
@@ -270,14 +290,16 @@ def _decidable(r, open_codes: set[str]) -> bool:
         core.ITEM_CONFIRM_FOUND,
     }:
         return True
-    return (
-        r.stop_requested_at is not None
-        and r.attempts.filter(
-            step="create",
-            outcome="conflict",
-            code__in=("present_but_not_provably_ours", "conflict_after_ours"),
-        ).exists()
-    )
+    if r.stop_requested_at is None:
+        return False
+    if r.reservation.basis == AddressReservation.Basis.EXISTING_HOLDER:
+        # bbl.25.30: the person had this mailbox before the case; offered until staff decide what happens to it.
+        return closure.unproven_present(r)
+    return r.attempts.filter(
+        step="create",
+        outcome="conflict",
+        code__in=("present_but_not_provably_ours", "conflict_after_ours"),
+    ).exists()
 
 
 def _offered(r, open_codes: set[str], closed: bool) -> set[str]:
@@ -302,6 +324,15 @@ def _offered(r, open_codes: set[str], closed: bool) -> set[str]:
     if s not in CLOSED_REQUEST and s not in IN_FLIGHT:
         offered.add("supersede")
     return offered
+
+
+def _item_text(application, item) -> str:
+    text = ITEM_TEXT.get(item.reason_code, "")
+    if item.reason_code == holders.ITEM:
+        current = holders.state(application)
+        if current.name == "held" and current.code in holders.HOLD_TEXT:
+            text = f"{text}. Next step: {holders.HOLD_TEXT[current.code]}"
+    return text
 
 
 def _context(request, application, *, error="", form=None):
@@ -388,7 +419,7 @@ def _context(request, application, *, error="", form=None):
             }
         )
     items = [
-        {"item": i, "text": ITEM_TEXT.get(i.reason_code, "")}
+        {"item": i, "text": _item_text(application, i)}
         for i in open_items
         if not any(i.dedupe_key == f"provisioning:{r.public_id}" for r in requests)
     ]

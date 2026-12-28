@@ -1319,6 +1319,10 @@ P5_SUPPORTING = {
         "test_existing_holder::test_bbl25_30_a_restore_that_lost_a_change_holds_the_case",
         "test_existing_holder::test_bbl25_30_a_restore_that_kept_the_record_attaches_again_with_no_write",
         "test_existing_holder::test_bbl25_30_an_attached_member_counts_as_activated_and_a_detached_one_does_not",
+        "test_provisioning_screen::test_bbl25_30_the_screen_offers_the_decision_for_a_closed_members_existing_mailbox",
+        "test_provisioning_screen::test_bbl25_30_an_active_existing_mailbox_is_not_offered_for_decision",
+        "test_provisioning_screen::test_bbl25_30_the_screen_shows_the_existing_mailbox_item_and_the_latest_next_step",
+        "test_provisioning_screen::test_bbl25_30_the_next_action_says_the_case_keeps_its_existing_mailbox",
     ],
     "P5 records are append-only for every role": [
         "test_provisioning::test_p5_records_are_fixed_for_every_role",
