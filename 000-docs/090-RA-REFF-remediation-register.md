@@ -88,6 +88,11 @@ Allowed status values are Not started, Authorized, In progress, Blocked, Awaitin
 
 ## Operational recovery integration
 
+[Report 189](000-aars/189-AA-AACR-company-mailbox-investigation.md) traces the origin of all 218 company mailboxes
+(catalyst-v2-bbl.25.29). An independent recount confirmed the main mailbox counts; some categories rely on report 187. The owner decides individually on the 81 held
+outside active membership. Permanent controls are tracked in catalyst-v2-bbl.23 and catalyst-v2-bbl.30 to
+catalyst-v2-bbl.32. Production is unchanged at `3d7b5d0`.
+
 [Report 188](000-aars/188-AA-AACR-production-release-and-member-support.md) records the December 27 release of
 `3d7b5d0`, owner-authorized support, recipient checks and independent evidence for
 catalyst-v2-bbl.25.29 and catalyst-v2-dy7.11.15. All 76 ownership reviews and 27
