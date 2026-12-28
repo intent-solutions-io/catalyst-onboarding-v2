@@ -6,6 +6,7 @@ holder's mailbox is named apart from the naming rule's candidates unless a test 
 """
 
 import json
+import threading
 import uuid
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -18,6 +19,7 @@ from django.utils import timezone
 from agreements import completion
 from applications.models import Application, Stage
 from config import post_restore
+from correspondence.models import AddressChange, AddressRetention
 from correspondence.staff_items import open_item, resolve_item
 from provisioning import (
     auto_release,
@@ -65,7 +67,12 @@ from tests.test_provisioning import (  # noqa: F401
     pv,
     release,
 )
-from tests.test_v2_records_mode import clock, mode, seven_sources  # noqa: F401
+from tests.test_v2_records_mode import (  # noqa: F401
+    DANGLING,
+    clock,
+    mode,
+    seven_sources,
+)
 from workflow import journal, ledger, onboarding_guard
 from workflow.models import PendingAction
 
@@ -517,15 +524,17 @@ def test_bbl25_30_a_same_name_mailbox_never_attaches_an_unmarked_case(
 def test_bbl25_30_a_newcomer_with_a_holders_name_gets_the_next_free_address(
     pv, monkeypatch, settings, host_check
 ):
+    """The newcomer's own release, while another case is the verified holder of the address their name would give."""
     settings.CATALYST_PROVISIONING_NAMING_HOST_CHECK = host_check
-    app = complete(pv, monkeypatch)
-    verified(pv, app, "ada.example")
-    newcomer = Application.objects.create(
-        email="ada.second@example.test",
-        email_key="ada.second@example.test",
-        display_name="Ada Example",
-    )
-    assert services._propose(newcomer, DOMAIN) == "ada.example2"
+    holder = verified_application("grace@example.test")
+    verified(pv, holder, "ada.example")
+    newcomer = complete(pv, monkeypatch)
+    assert release_one(newcomer) == "released"
+    request = ProvisioningRequest.objects.get(application=newcomer)
+    assert request.status == "awaiting_approval"
+    assert request.reservation.local_part == "ada.example2"
+    assert holders.state(newcomer).name == "unmarked"
+    assert not held_items(newcomer).exists()
 
 
 # --- the guard ----------------------------------------------------------------------------------------------------
@@ -595,20 +604,21 @@ def test_bbl25_30_two_concurrent_releases_attach_once(pv, monkeypatch):
     app = complete(pv, monkeypatch)
     verified(pv, app)
     pk, outcomes = handoff(app).pk, []
+    both = threading.Barrier(2, timeout=30)
+    lock = core.lock
+
+    def lock_together(*args):  # both have read the host before either takes the lock
+        both.wait()
+        return lock(*args)
+
+    monkeypatch.setattr(core, "lock", lock_together)
     threads = [
         pv.committed.thread(lambda: outcomes.append(services.release(pk, 1, "D-47")))
         for _ in range(2)
     ]
     for thread in threads:
         thread.join(30)
-    assert outcomes.count("attached_existing_mailbox") == 1
-    assert set(outcomes) <= {
-        "attached_existing_mailbox",
-        "existing_mailbox_attached",
-        "existing_mailbox_changed_meanwhile",
-        "agreements_incomplete",
-        "not_held",
-    }
+    assert sorted(outcomes) == ["attached_existing_mailbox", "not_held"]
     assert ProvisioningRequest.objects.filter(application=app).count() == 1
     assert app.events.filter(kind=holders.ATTACHED).count() == 1
 
@@ -704,6 +714,40 @@ def test_bbl25_30_the_database_refuses_any_other_insert_for_a_marked_case(
     refuses(lambda: request_on(holder, status="failed_needs_staff"))
 
 
+def test_bbl25_30_the_database_refuses_to_approve_or_create_an_older_request_of_a_marked_case(
+    pv, monkeypatch
+):
+    """What an earlier image would do with a request made before the mark: no insert, only its status moves."""
+    app = complete(pv, monkeypatch)
+    assert release_one(app) == "released"
+    requests = ProvisioningRequest.objects.filter(application=app)
+
+    def move(status):
+        requests.filter(approved_by="").update(
+            status=status, approved_by="user:1", approved_at=timezone.now()
+        )
+        requests.update(status=status)  # approval is written once
+
+    def refuses(status):
+        with (
+            pytest.raises(Exception, match="keeps an existing mailbox"),
+            transaction.atomic(),
+        ):
+            move(status)
+
+    mailbox()
+    assert record(pv, app) == "existing_mailbox_open_request"
+    refuses("approved")
+    refuses("create_pending")
+    # An exchange already open when the case was marked may still settle, and nothing follows it.
+    with transaction.atomic():
+        move("create_uncertain")
+        move("approved")
+        refuses("create_pending")
+        transaction.set_rollback(True)
+    assert requests.get().status == "awaiting_approval"
+
+
 @pytest.mark.parametrize("change", ["contact", "repeat"])
 def test_bbl25_30_an_identity_change_after_the_record_holds_the_attach(
     pv, monkeypatch, change
@@ -717,6 +761,143 @@ def test_bbl25_30_an_identity_change_after_the_record_holds_the_attach(
     assert release_one(app) == "existing_mailbox_unresolved"
     assert holders.state(app).code == "existing_mailbox_identity_changed"
     assert not ProvisioningRequest.objects.exists() and held_items(app).count() == 1
+
+
+def second_address(app, kind):
+    """A confirmed address change or retention row; its parent ids are dangling, so it is never committed."""
+    fields = {
+        "application": app,
+        "state": "confirmed",
+        "verified_confirmed_at": timezone.now(),
+        "expires_at": timezone.now(),
+        "held_message_id": DANGLING,
+        "verified_request_id": DANGLING,
+    }
+    if kind == "change":
+        AddressChange.objects.create(
+            new_address="ada.new@example.test",
+            new_address_challenge_id=DANGLING,
+            new_confirmed_at=timezone.now(),
+            **fields,
+        )
+    else:
+        AddressRetention.objects.create(
+            other_address="ada.new@example.test",
+            other_challenge_id=DANGLING,
+            other_confirmed_at=timezone.now(),
+            held_messages=[],
+            held_sha256="0" * 64,
+            evidence={},
+            approval_ref="synthetic",
+            **fields,
+        )
+
+
+@pytest.mark.parametrize("kind", ["change", "retention"])
+def test_bbl25_30_a_confirmed_second_address_ends_the_allowance_and_holds_the_attach(
+    pv, monkeypatch, kind
+):
+    app = admitted(pv, monkeypatch)
+    support.on_file(app.email, "--user-agreement", "Synthetic UA label")
+    verified(pv, app)
+    assert ask(app, "issue_nda") != "onboarding_existing_member"
+    with transaction.atomic():
+        second_address(app, kind)
+        assert ask(app, "issue_nda") == "onboarding_existing_member"
+        application, _ = core.lock(app.pk)
+        outcome = holders.attach_locked(application, None, "", "synthetic")
+        assert outcome == "existing_mailbox_unresolved"
+        assert holders.state(app).code == "existing_mailbox_identity_changed"
+        assert not ProvisioningRequest.objects.exists()
+        transaction.set_rollback(True)
+
+
+def test_bbl25_30_a_claim_that_appears_after_the_record_holds_the_attach(
+    pv, monkeypatch
+):
+    app = complete(pv, monkeypatch)
+    verified(pv, app)
+    other = verified_application(f"{HOLDER}@{DOMAIN}")
+    assert release_one(app) == "existing_mailbox_unresolved"
+    latest = holders.state(app)
+    assert latest.code == "existing_mailbox_claimed_elsewhere"
+    assert latest.event.data["other"] == str(other.public_ref)
+    assert not ProvisioningRequest.objects.exists()
+
+
+def test_bbl25_30_a_mailbox_suspended_at_release_holds_the_case(pv, monkeypatch):
+    app = complete(pv, monkeypatch)
+    verified(pv, app)
+    mailbox(suspended=True)
+    assert release_one(app) == "existing_mailbox_unresolved"
+    assert holders.state(app).code == "existing_mailbox_suspended"
+    assert not ProvisioningRequest.objects.exists() and held_items(app).count() == 1
+
+
+def test_bbl25_30_a_reason_never_carries_the_address(pv, monkeypatch):
+    app = complete(pv, monkeypatch)
+    mailbox()
+    before = app.events.count()
+    texts = (f"Proof for {HOLDER.upper()} seen", "Proof sent from ada@example.test")
+    for text in texts:
+        refused(
+            "reason_names_the_address",
+            holders.record_existing_mailbox,
+            app.pk,
+            pv.approver,
+            HOLDER,
+            "owner_determination",
+            REF,
+            text,
+        )
+    assert app.events.count() == before
+    assert record(pv, app) == "existing_mailbox_needs_confirmation"
+    other = second(pv)
+    for text in texts:
+        refused(
+            "reason_names_the_address",
+            holders.confirm_existing_mailbox,
+            app.pk,
+            other,
+            text,
+        )
+        refused(
+            "reason_names_the_address",
+            holders.clear_existing_mailbox,
+            app.pk,
+            pv.approver,
+            holders.NOT_A_HOLDER,
+            text,
+        )
+    assert holders.state(app).code == "existing_mailbox_needs_confirmation"
+
+
+def test_bbl25_30_a_collision_with_the_cases_own_reservation_is_not_anothers_claim(
+    pv, monkeypatch
+):
+    app = complete(pv, monkeypatch)
+    assert release_one(app) == "released"
+    request = ProvisioningRequest.objects.get(application=app)
+    # A superseded request whose reservation stays held, because a mailbox may exist.
+    ProvisioningRequest.objects.filter(pk=request.pk).update(status="superseded")
+    local = AddressReservation.objects.get(application=app).local_part
+    mailbox(local)
+    assert record(pv, app, local) == "existing_mailbox_inconsistent"
+
+
+def test_bbl25_30_a_restore_that_lost_a_detach_cannot_be_cleared(pv, monkeypatch):
+    app, _ = attached(pv, monkeypatch)
+    journaled(app, "detached")
+    assert replay()["items"] == 1
+    assert holders.state(app).name == "held"
+    refused(
+        "already_attached",
+        holders.clear_existing_mailbox,
+        app.pk,
+        pv.approver,
+        holders.NOT_A_HOLDER,
+        REASON,
+    )
 
 
 def test_bbl25_30_a_mailbox_gone_at_release_holds_the_case(pv, monkeypatch):

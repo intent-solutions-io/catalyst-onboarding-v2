@@ -21,7 +21,7 @@ from dataclasses import dataclass
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
-from django.db.models import Max
+from django.db.models import Max, Q
 from django.db.models.functions import Now
 
 from applications import members
@@ -223,6 +223,11 @@ def hold(application_pk: int, reservation_pk: int, code: str, who: str) -> str:
 # --- checks -------------------------------------------------------------------------------------------------------
 
 
+def _names_address(text: str, local_part: str) -> bool:
+    """Free text that goes into append-only events never carries an address or the mailbox's local part."""
+    return "@" in text or bool(local_part) and local_part.lower() in text.lower()
+
+
 def _eligible(application) -> None:
     if application.stage == Stage.ACTIVE or application.stage in TERMINAL_STAGES:
         raise services.Refused("stage_not_eligible")
@@ -395,8 +400,10 @@ def record_existing_mailbox(
         raise services.Refused("local_part_invalid")
     if evidence_kind not in EVIDENCE_KINDS:
         raise services.Refused("unknown_evidence_kind")
-    if "@" in (evidence_ref or "") or local in (evidence_ref or "").lower():
+    if _names_address(evidence_ref or "", local):
         raise services.Refused("evidence_ref_names_the_address")
+    if _names_address(note, local):
+        raise services.Refused("reason_names_the_address")
     try:
         ref = members.check_label(evidence_ref)
     except members.Refused:
@@ -457,9 +464,13 @@ def record_existing_mailbox(
                     reviewed_by=who,
                 )
         except IntegrityError:
-            return hold_locked(
-                application, PREFIX + "claimed_elsewhere", who, **evidence
+            own = AddressReservation.objects.filter(
+                Q(basis=HOLDER) | Q(local_part__iexact=local, domain__iexact=domain),
+                application=application,
+                released_at__isnull=True,
             )
+            code = "inconsistent" if own.exists() else "claimed_elsewhere"
+            return hold_locked(application, PREFIX + code, who, **evidence)
         evidence |= {
             "reservation": str(reservation.public_id),
             "identity": _binding(application),
@@ -489,6 +500,8 @@ def confirm_existing_mailbox(application_id: int, user, reason: str) -> str:
     shown = waiting(application)
     _eligible(application)
     local, domain = shown.reservation.local_part, shown.reservation.domain
+    if _names_address(note, local):
+        raise services.Refused("reason_names_the_address")
     seen = read_host(domain, local)  # outside any transaction
     with transaction.atomic():
         application, _ = core.lock(application_id)
@@ -525,10 +538,16 @@ def clear_existing_mailbox(
         application, _ = core.lock(application_id)
         services.require(user, "approve_provisioning")
         current = state(application)
-        if current.name == "attached":
+        holder = current.reservation
+        if current.name == "attached" or (
+            # A restore can leave an attached case held: only a detach may undo the attach.
+            holder is not None and holder.requests.exclude(status="superseded").exists()
+        ):
             raise services.Refused("already_attached")
         if current.name == "unmarked":
             raise services.Refused("not_marked")
+        if _names_address(note, holder.local_part if holder else ""):
+            raise services.Refused("reason_names_the_address")
         AddressReservation.objects.filter(
             application=application,
             basis=HOLDER,
@@ -554,6 +573,8 @@ def detach_wrong_holder(request_id: int, user, reason: str) -> None:
         services.require(user, "approve_provisioning")
         if request.reservation.basis != HOLDER or request.status != "active":
             raise services.Refused("not_an_attached_mailbox")
+        if _names_address(note, request.reservation.local_part):
+            raise services.Refused("reason_names_the_address")
         ProvisioningEvidence.objects.create(
             request=request,
             kind=ProvisioningEvidence.Kind.STAFF_CONFIRMED,

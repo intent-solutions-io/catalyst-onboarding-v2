@@ -115,9 +115,10 @@ EXPAND_SAFE: dict[str, str] = {
     "provisioning.0015_existing_holder": (
         "bbl.25.30: widens the reservation basis CHECK and the field's choices by one value (`existing_holder`), which "
         "every row the previous image writes still satisfies, and adds a partial unique index over that basis only, "
-        "which the previous image never writes. For a case that carries the mark, the previous image's inserts are "
-        "refused by 0016, so it fails closed instead of creating a second mailbox. Reversing 0015 needs no "
-        "`existing_holder` row; repair forward once one exists"
+        "which the previous image never writes. For a case that carries the mark, 0016 refuses the previous image's "
+        "inserts and its move of an existing request to `approved` or `create_pending`, so on both paths it fails closed "
+        "instead of creating a second mailbox. Reversing 0015 needs no `existing_holder` row; repair forward once one "
+        "exists"
     ),
     "workflow.0008_provider_retry_attempt_bound": (
         "t1x.4: adds a max_attempts ceiling of 64 that every existing row and every caller already meets (the "

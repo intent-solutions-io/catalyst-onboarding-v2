@@ -619,6 +619,10 @@ EXPECTED_TRIGGERS = {
     ("agreements_countersignclaim", "catalyst_countersign_identity"),
     ("provisioning_addressreservation", "catalyst_provisioning_holder_exclusive"),
     ("provisioning_provisioningrequest", "catalyst_provisioning_holder_exclusive"),
+    (
+        "provisioning_provisioningrequest",
+        "catalyst_provisioning_holder_exclusive_status",
+    ),
     ("provisioning_communityaccess", "catalyst_no_truncate"),
     ("provisioning_communityreceipt", "catalyst_no_truncate"),
     ("provisioning_communityreceipt", "catalyst_append_only"),

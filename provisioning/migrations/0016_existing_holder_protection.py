@@ -5,6 +5,11 @@
 # except the two that keep the mailbox, whoever writes: an earlier image, which knows nothing of the mark, would
 # otherwise create the person a second mailbox. The function first locks the application row, so two writers cannot
 # pass each other.
+#
+# It also refuses the move of an existing request of a marked case to `approved` or `create_pending`, which needs no
+# insert: an earlier image would approve a request made before the mark and then create the mailbox. A request already
+# in a creating status may still settle back (`create_pending` or `create_uncertain` to `approved`, after a read found
+# no mailbox): no create follows without one of the refused moves.
 from django.db import migrations
 
 REQUEST = "provisioning_provisioningrequest"
@@ -17,6 +22,12 @@ BODY = """
       holder bigint;
       marked boolean;
     BEGIN
+      IF TG_OP = 'UPDATE' THEN
+        IF NEW.status NOT IN ('approved', 'create_pending') OR NEW.status = OLD.status
+           OR OLD.status IN ('create_pending', 'create_uncertain') THEN
+          RETURN NEW;
+        END IF;
+      END IF;
       PERFORM 1 FROM public.applications_application WHERE id = NEW.application_id FOR UPDATE;
       SELECT kind INTO latest FROM public.applications_applicationevent
         WHERE application_id = NEW.application_id
@@ -26,7 +37,12 @@ BODY = """
         WHERE application_id = NEW.application_id AND basis = 'existing_holder' AND released_at IS NULL;
       marked := COALESCE(latest IN ('existing_mailbox_recorded', 'existing_mailbox_held'), false)
         OR holder IS NOT NULL;
-      IF TG_TABLE_NAME = 'provisioning_provisioningrequest' THEN
+      IF TG_OP = 'UPDATE' THEN
+        IF marked AND NEW.reservation_id IS DISTINCT FROM holder THEN
+          RAISE EXCEPTION 'provisioning request refused: the case keeps an existing mailbox'
+            USING ERRCODE = 'insufficient_privilege';
+        END IF;
+      ELSIF TG_TABLE_NAME = 'provisioning_provisioningrequest' THEN
         IF marked AND (
              latest IS DISTINCT FROM 'existing_mailbox_recorded'
              OR NEW.method <> 'checklist'
@@ -63,9 +79,14 @@ def protect(apps, schema_editor):
             f"CREATE TRIGGER {NAME} BEFORE INSERT ON public.{table} "
             f"FOR EACH ROW EXECUTE FUNCTION public.{NAME}()"
         )
+    schema_editor.execute(
+        f"CREATE TRIGGER {NAME}_status BEFORE UPDATE OF status ON public.{REQUEST} "
+        f"FOR EACH ROW EXECUTE FUNCTION public.{NAME}()"
+    )
 
 
 def unprotect(apps, schema_editor):
+    schema_editor.execute(f"DROP TRIGGER IF EXISTS {NAME}_status ON public.{REQUEST}")
     for table in (RESERVATION, REQUEST):
         schema_editor.execute(f"DROP TRIGGER IF EXISTS {NAME} ON public.{table}")
     schema_editor.execute(f"DROP FUNCTION IF EXISTS public.{NAME}()")

@@ -430,7 +430,12 @@ def _credited_holder(application, effect):
         return False
     from provisioning import holders
 
-    return holders.state(application).name == "verified"
+    current = holders.state(application)
+    # The record counts only for the identity it was made against: a later confirmed address change or retention
+    # brings addresses, and agreements on file under them, that nobody compared with this mailbox.
+    return current.name == "verified" and current.event.data.get(
+        "identity"
+    ) == holders._binding(application)
 
 
 def _member_problem(application, aliases, effect):
