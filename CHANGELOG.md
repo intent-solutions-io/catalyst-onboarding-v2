@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Production now supports password recovery through a verified agreement signer when a member lacks a confirmed private address. Four of eight people still need a company decision. New tests protect reply review and incomplete case history. All 76 unresolved mailbox links and 27 signed claims remain held. ([PR #397](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/397), [report 188](000-docs/000-aars/188-AA-AACR-production-release-and-member-support.md))
+
 - The membership review excludes nine test applications, distinguishes 127 verified members from estimated contacts and accounts for all 78 mailbox reviews and 27 signed claims. Four matching files were located. No membership or mailbox changed. ([PR #396](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/396), [report 187](000-docs/000-aars/187-AA-AACR-membership-and-identity-review.md))
 
 - Catalyst shows one current membership population. Seven independent checks protect case links. Discretionary mail requires verified ownership and permission for the exact audience. ([PR #395](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/395), [report 186](000-docs/000-aars/186-AA-AACR-one-membership-record.md))

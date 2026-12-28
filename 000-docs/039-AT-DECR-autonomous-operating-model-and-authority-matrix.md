@@ -361,19 +361,20 @@ when this version was written; the beads are the state.
 
 ## 11. Effective production profile
 
-> **Dated snapshot, 2026-12-25T10:19Z, for the release serving `58e0ba5`** (image `sha256:8496adfe…`, live since
-> 2026-12-25T09:13Z; the earlier snapshots are in this file's history). It is a read-only receipt of named, non-secret
-> settings, read in the running worker. Every value equals the reading of December 19 except the history mode, which has had
-> its new end date since December 24. The switch for the shorter times is new. This table is not live state and is no
-> evidence of any later release. **Refresh this section at each release** by repeating the named-setting receipt (never a
-> dump of settings by prefix) and replacing the values with their date and release.
+> **Dated snapshot, 2026-12-27T21:49Z, for the release serving `3d7b5d0`** (image `sha256:4e1b17a8…`).
+> The engineering agent read the named settings in the running worker after the guarded release.
+> The values match the December 25 profile. The worker used the application role. The intake and
+> existing transactional services stayed enabled. Community grants stayed off. The seven-source
+> commissioning and individual approval gates remain separate from this release.
+> **Refresh this section at each release** with a new dated read of named non-secret settings.
+> Never dump settings by prefix. See [report 188](000-aars/188-AA-AACR-production-release-and-member-support.md).
 
 | Setting | Value | Reading |
 |---|---|---|
 | `CATALYST_ASSESSMENT_LIVE_ACTIVATION` | 1 | The live model branch is enabled. Assessment output is advisory and never an authorization (D-04). |
 | `CATALYST_ASSESSMENT_MODEL` | `minimax:MiniMax-M3` | The model the live branch calls, under the model-use approvals of the December 9 decision. |
 | `CATALYST_REPLY_INTERPRETATION_ACTIVATION` | 1 | Advisory: readings are stored for staff and no reading is applied by this policy. |
-| `CATALYST_AGENT_CORRESPONDENCE_ACTIVATION` | 2 | Act: Bob sends checked answers from the approved knowledge base. The owner kept this level and recorded the two knowledge-answer approvals on 2026-12-19. Bob had read 25 letters and sent no such answer when this was read. See the conformance record in section 12.1. |
+| `CATALYST_AGENT_CORRESPONDENCE_ACTIVATION` | 2 | Bob can send checked answers from the approved knowledge base. The owner kept this level and recorded the two approvals on December 19. See the dated conformance record in section 12.1. |
 | `CATALYST_ROUTINE_ADVANCE_ACTIVATION` | 2 | Act: a routine admit and a checked clarification run. A decline is never automatic at any level. |
 | `CATALYST_AGREEMENT_COUNTERSIGN` | `automatic` | The company countersignature on approved agreements runs as slice K. |
 | `CATALYST_RELEASE_MODE` | `automatic` | Mailbox release and approval run as slice K. |
@@ -385,7 +386,7 @@ when this version was written; the beads are the state.
 | `CATALYST_INTAKE_MODE` | `open` | The public application form accepts applications. |
 | `CATALYST_HOLD_NOTICE_ENABLED` | off | The hold notice is not sent: its wording is not approved. |
 | `CATALYST_SHORTER_TIMES_FROM` | empty | The shorter reminder and closing times are in the code and nobody has them. The owner said yes on 2026-12-25 to switching them on about 2027-01-01 (`011` section 4.6). |
-| `CATALYST_ONBOARDING_HISTORY_MODE` | `v2_records`, until 2027-03-31 | The owner's dated decision: duplicate-onboarding checks rely on V2's own records until the first-generation exporters are commissioned. No automatic extension. On December 23 the owner decided to move the date once, to March 31, 2027. It is in force since 2026-12-24T03:39Z (`catalyst-v2-bbl.25.14`, `011`). |
+| `CATALYST_ONBOARDING_HISTORY_MODE` | `v2_records`, until 2027-03-31 | The owner's dated decision uses Catalyst records for ordinary duplicate checks. The deadline took effect at 03:39 UTC on December 24. There is no automatic extension. An attachment still requires seven independent findings (`catalyst-v2-bbl.25.14`, `011`). |
 
 What the snapshot shows for the classes of section 3: class 1 and 2 actions run in the live slices; class 3 runs at
 two acting levels (agent correspondence and routine advance) and two advisory ones (assessment and reply

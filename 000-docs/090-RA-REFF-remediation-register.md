@@ -88,19 +88,25 @@ Allowed status values are Not started, Authorized, In progress, Blocked, Awaitin
 
 ## Operational recovery integration
 
-[Report 185](000-aars/185-AA-AACR-mailbox-and-first-credential-evidence.md) records mailbox evidence (catalyst-v2-dy7.9.5). The seven sources have implementation paths. Commissioning and the later agreement link remain open.
+[Report 188](000-aars/188-AA-AACR-production-release-and-member-support.md) records the December 27 release of
+`3d7b5d0`, owner-authorized support, recipient checks and independent evidence for
+catalyst-v2-bbl.25.29 and catalyst-v2-dy7.11.15. All 76 ownership reviews and 27
+signed claims remain open. The register refused the frozen job report.
+[PR 397](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/397) records the verification tests, review and integration.
+Keep the operational work open through independent audit.
 
 [Report 187](000-aars/187-AA-AACR-membership-and-identity-review.md) continues catalyst-v2-bbl.25.29 and
 catalyst-v2-dy7.11.15 from `3d7b5d0`. The independent operational review distinguishes signer
 evidence, current control and membership authority. All 27 individual claims remain held.
-[PR 396](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/396) records the review,
-checks and integration status. Release, commissioning and verified outcomes remain separate.
+[PR 396 integrated as cb9142f](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/396#issuecomment-8129645827).
+Its receipt records 6,990 tests, 423 acceptance groups and the matching main tree.
 
 [Report 186](000-aars/186-AA-AACR-one-membership-record.md) records the membership and distribution incident
 (catalyst-v2-bbl.25.29 and catalyst-v2-dy7.11.15) from `d2b8471`.
-[PR 395](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/395) carries review and
-integration receipts. Production remains on `58e0ba5`. Keep adoption and discretionary delivery
-guarded until independent verification and the separate operational decisions.
+[PR 395 integrated as 3d7b5d0](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/395#issuecomment-8118432540).
+Production served `58e0ba5` then. Report 188 records the separately authorized rollout.
+
+[Report 185](000-aars/185-AA-AACR-mailbox-and-first-credential-evidence.md) records mailbox evidence (catalyst-v2-dy7.9.5). The seven sources have implementation paths. Commissioning and the later agreement link remain open.
 
 [Report 184](000-aars/184-AA-AACR-completed-import-and-membership.md) records the two history sources for the completed import and membership (catalyst-v2-dy7.9.1 and catalyst-v2-dy7.9.4). The retired system’s address list is withdrawn. Commissioning remains separate.
 

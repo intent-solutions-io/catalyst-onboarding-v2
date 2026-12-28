@@ -14,16 +14,19 @@ from types import SimpleNamespace
 
 import pytest
 from django.core import mail
+from django.core.exceptions import PermissionDenied
 from django.core.mail import EmailMessage, get_connection
 from django.core.management import CommandError, call_command
 
 from applications.models import Application
 from config import guards
-from correspondence import inbound
+from correspondence import inbound, processing
 from correspondence.models import (
     InboundMessage,
     InboundMessageLocation,
     MailboxCursor,
+    OutboundMessage,
+    QuestionReplyLink,
     StaffItem,
 )
 from provisioning import closure
@@ -498,6 +501,61 @@ def test_bgl6_no_match_or_no_resolver_keeps_the_unmatched_item_for_staff(
         mailbox.app.pk,
     )  # attached by sender (9kg.106), not by the resolver
     assert len(resolver.CALLS) == calls  # nothing was asked
+
+
+@pytest.mark.parametrize(
+    "subject,reason",
+    [
+        ("Re: [CAT-AB12-CD34] Follow-up", "reply_unverified"),
+        ("Re: Follow-up", "unmatched_known_applicant"),
+    ],
+)
+def test_p2_54_associating_a_reply_to_unregistered_mail_keeps_the_answer_for_review(
+    mailbox, runtime_agent, resolver, settings, subject, reason
+):
+    """Support used a separate mail client. A real question is open on the same case."""
+    settings.CATALYST_REPLY_TRUST = "sender_and_thread"
+    resolver.REFERENCES["CAT-AB12-CD34"] = mailbox.app.pk
+    question, _ = sent_question(mailbox)
+    question.refresh_from_db()
+    previous = question.status
+    case = Application.objects.filter(pk=mailbox.app.pk).values_list(
+        "email_key", "contact_verified_at", "stage"
+    )
+    before = case.get()
+    sent = OutboundMessage.objects.count()
+    parent = "<staff-note@synthetic.example.test>"
+    mailbox.imap.deliver(
+        reply(
+            None,
+            subject=subject,
+            in_reply_to=parent,
+            headers=[f"References: {parent}"],
+            auth=None,
+        )
+    )
+    collect()
+    message = only_inbound()
+    assert (message.exception_reason, message.status) == (reason, "exception")
+    assert message.application_id == mailbox.app.pk and not message.approved_message_id
+    item = StaffItem.objects.get(application=mailbox.app, reason_code=reason)
+    for user in (mailbox.operator, runtime_agent):
+        with pytest.raises(PermissionDenied):
+            processing.resolve_exception(item.pk, "associate", user)
+    processing.resolve_exception(item.pk, "associate", mailbox.decider)
+    run_worker()
+    message.refresh_from_db()
+    question.refresh_from_db()
+    assert message.trust_decision == "staff_associated"
+    assert StaffItem.objects.filter(
+        application=mailbox.app,
+        dedupe_key=f"inbound:{message.public_id}",
+        reason_code="reply_needs_review",
+        status="open",
+    ).exists()
+    assert not QuestionReplyLink.objects.filter(inbound_message=message).exists()
+    assert question.status == previous and case.get() == before
+    assert OutboundMessage.objects.count() == sent
 
 
 def test_bgl6_a_v2_message_id_wins_and_the_resolver_is_not_asked(mailbox, resolver):

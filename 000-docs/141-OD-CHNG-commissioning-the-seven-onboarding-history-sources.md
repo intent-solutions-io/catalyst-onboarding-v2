@@ -1216,6 +1216,20 @@ in both configurations. The publisher verifies the `register_sha256` binding com
 inventory, missing proof, future review or mismatched pin must block clearance. Withdraw
 any prior pins and verify a synthetic refusal before enabling the cycle.
 
+**If the inventory refuses**, withhold the digest and all dependent findings. Check
+the retained final report and earlier runs under the approved read-only role. Compare
+the counted job totals with the breakdown, the open or failed case work and the number
+queued in V2. Even when totals balance, a failed case projection prevents an inventory
+from being issued. A later successful projection can help investigate that case. It
+cannot replace a missing disposition or change the frozen report. Keep separate
+evidence of collection coverage for failed polls without a case. Check the folder,
+epoch, first and last observed positions and any gaps against the provider.
+
+Never edit the report, construct a substitute digest, replay jobs or reconnect a
+retired writer to make this check pass. The same refusal applies to the one-entry
+attachment procedure below. See [the register tests](../tests/test_onboarding_sources.py)
+and [report 188](000-aars/188-AA-AACR-production-release-and-member-support.md).
+
 For `membership-capture.json`, use dataset `membership-projection-2`. Set `inputs` and `inputs_uid` to the
 agreements supplier's directory and UID, and `mailhost_inputs` and `mailhost_uid` to the identity supplier's
 directory and UID. Match `provider_tenant_sha256` to the agreements listing in both configurations. Verify
