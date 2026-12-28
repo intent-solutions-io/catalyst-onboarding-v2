@@ -57,6 +57,11 @@ known duplicates. The upper one is the 187 estimate, which includes provisional 
   belong to people with an open or lapsed application. The rest have none. The difference is the July group and the
   individual creations in [189b](189b-RA-ANLY-timeline-and-root-causes.md).
 
+## Later finding
+
+Two of the mailboxes counted without a case match cases that already existed under another address or name.
+[Report 190](../000-aars/190-AA-AACR-membership-and-access-remediation.md) has the updated totals.
+
 ## Duplicates
 
 The full population was compared in both directions. Of 30 pairs reviewed, 5 are confirmed as the same person,

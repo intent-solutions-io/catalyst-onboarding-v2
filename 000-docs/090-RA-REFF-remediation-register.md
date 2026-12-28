@@ -88,6 +88,11 @@ Allowed status values are Not started, Authorized, In progress, Blocked, Awaitin
 
 ## Operational recovery integration
 
+[Report 190](000-aars/190-AA-AACR-membership-and-access-remediation.md) carries out the owner's decisions on the 81
+mailbox holders as far as the system allows (catalyst-v2-bbl.25.29, catalyst-v2-bbl.23). One applicant was admitted. A
+second-mailbox defect blocks agreements for existing holders (catalyst-v2-bbl.25.30), and one complete answer
+waits for a missing step (catalyst-v2-bbl.25.31). Production stays at `3d7b5d0`.
+
 [Report 189](000-aars/189-AA-AACR-company-mailbox-investigation.md) traces the origin of all 218 company mailboxes
 (catalyst-v2-bbl.25.29). An independent recount confirmed the main mailbox counts; some categories rely on report 187. The owner decides individually on the 81 held
 outside active membership. Permanent controls are tracked in catalyst-v2-bbl.23 and catalyst-v2-bbl.30 to
