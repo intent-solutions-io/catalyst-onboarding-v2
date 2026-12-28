@@ -409,6 +409,30 @@ def _new_mailbox(application, effect, input_ref):
     )
 
 
+# bbl.25.30: the effects for which an earlier agreement on file does not stop a verified existing mailbox holder, so
+# the missing agreement is issued and the release attaches their mailbox. Every other check stays.
+HOLDER_CREDIT = frozenset(
+    {
+        "issue_nda",
+        "create_agreement",
+        "distribute_agreement",
+        "send_signing_link",
+        "remind_signing",
+        "advance_agreements",
+        "countersign_agreement",
+        "provision",
+    }
+)
+
+
+def _credited_holder(application, effect):
+    if effect not in HOLDER_CREDIT:
+        return False
+    from provisioning import holders
+
+    return holders.state(application).name == "verified"
+
+
 def _member_problem(application, aliases, effect):
     """An existing member or a first-generation mailbox: a case with history this journey cannot cover."""
     if (
@@ -417,6 +441,7 @@ def _member_problem(application, aliases, effect):
             superseded_at__isnull=True,
             covers__has_key="user_agreement",
         ).exists()
+        and not _credited_holder(application, effect)
         or application.events.filter(kind="adopted_existing_member").exists()
         or application.stage == Stage.ACTIVE
         and effect != "initial_welcome"
@@ -430,7 +455,10 @@ def _member_problem(application, aliases, effect):
 
 
 def _mailbox_evidence(requests):
-    return requests.filter(
+    # A holder's request is superseded only by `holders.detach_wrong_holder`: that mailbox was never this person's.
+    return requests.exclude(
+        status="superseded", reservation__basis="existing_holder"
+    ).filter(
         Q(
             evidence__kind__in=(
                 "adapter_read",
@@ -568,7 +596,9 @@ def _v2_records_disposition(application, effect, scope, aliases, *, service_repl
         return HISTORY
     if unreconciled_repeat(application):
         return PRIOR_PARTICIPATION
-    if MemberAgreementOnFile.objects.filter(email_key__in=aliases).exists():
+    if MemberAgreementOnFile.objects.filter(
+        email_key__in=aliases
+    ).exists() and not _credited_holder(application, effect):
         # A native application does not show the person never took part: an agreement on file for any address holds
         # it, a corrected (superseded) record as well.
         return "onboarding_existing_member"

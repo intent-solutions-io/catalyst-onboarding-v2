@@ -99,6 +99,11 @@ def database_problem(
         return "paused"
     if request is not None and request.stop_requested_at is not None:
         return "stop_requested"
+    if request is not None and request.status != "active":
+        from .holders import marked
+
+        if marked(application):  # bbl.25.30: nothing is ever created for this case
+            return "existing_mailbox_holder"
     if identity_held(application):
         return STAFF_ITEM_OPEN
     if verified_address(application) is None:
@@ -154,6 +159,12 @@ def return_stage_if_idle(application, actor_ref: str) -> bool:
         )
     except StageConflict:
         return False  # withdrawn, closed or already back: no new hand-off
+    held_handoff(application)
+    return True
+
+
+def held_handoff(application) -> None:
+    """A new held `provision` hand-off for a case that returned to `agreements_complete`."""
     n = PendingAction.objects.filter(
         kind=HANDOFF, subject_id=application.public_ref
     ).count()
@@ -165,7 +176,6 @@ def return_stage_if_idle(application, actor_ref: str) -> bool:
         idempotency_key=f"{HANDOFF}:{application.public_ref}:{n}",
         status=PendingAction.Status.HELD,
     )
-    return True
 
 
 def enqueue(

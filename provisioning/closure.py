@@ -17,6 +17,8 @@ POL-12 for synthetic work). Synthetic only.
   Rotation never runs while a password set is pending, and repeats once after a settle delay (023 11.5).
 - A member's password reset (`provisioning.member_reset`, 023 section 18): closing the case ends every reset that has
   not reached the mail host, and revocation never rotates while one is `setting` (bounded).
+- A mailbox the person held before the case (`provisioning.holders`, bbl.25.30) is never revoked by the closure alone:
+  the round ends for staff, who decide through `services.confirm_found_mailbox`.
 - `accept_revocation_exception`: the owner accepts, with a reason, an obligation that cannot be completed.
 """
 
@@ -48,6 +50,7 @@ from .handlers import _Action
 from .models import (
     LIVE_REQUEST,
     AccessRevocation,
+    AddressReservation,
     CredentialSetup,
     ProvisioningRequest,
     WithdrawalConfirmation,
@@ -175,7 +178,7 @@ def _commit_closure(application, outcome, reason, actor_ref, actor_type):
         ):
             services._resolve(request, code, "application_closed", actor_ref)
         request.refresh_from_db()
-        if _may_hold_ours(request) or request.status in (
+        if may_hold_ours(request) or request.status in (
             "stopped",
             "stopping",
             "recovered_after_stop",
@@ -300,6 +303,9 @@ def unproven_present(request) -> bool:
 
     if ownership_unreviewed(request):
         return True
+    if request.reservation.basis == AddressReservation.Basis.EXISTING_HOLDER:
+        # bbl.25.30: the person had the mailbox before the case; nothing changes at the host until a person decides.
+        return not proven_ours(request) and not refused_as_foreign(request)
 
     seen = (
         request.attempts.filter(step="create", outcome="found_by_evidence").exists()
@@ -317,7 +323,7 @@ def unproven_present(request) -> bool:
     return seen and not proven_ours(request) and not refused_as_foreign(request)
 
 
-def _may_hold_ours(request) -> bool:
+def may_hold_ours(request) -> bool:
     from firstgen.mailboxes import settled_absent, transferred
 
     if transferred(request) or settled_absent(request):

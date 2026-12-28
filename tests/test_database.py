@@ -203,6 +203,8 @@ APPROVED_MIGRATIONS = {
     ),  # bbl.14.5: the partial index of the expired-but-sealed alarm
     ("provisioning", "0013_member_reset"),  # dy7.11.3: the member password reset
     ("provisioning", "0014_member_reset_protection"),
+    ("provisioning", "0015_existing_holder"),  # bbl.25.30: a mailbox already held
+    ("provisioning", "0016_existing_holder_protection"),
     ("agreements", "0014_one_current_template"),
     ("agreements", "0015_adopted_countersign_claim"),
     ("correspondence", "0027_hold_notice"),  # bgl.24: the hold_notice kind and template

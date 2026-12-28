@@ -218,6 +218,7 @@ PROVISIONING_IN_FLIGHT = ("create_uncertain", "verify_uncertain", "found_by_evid
 # out, a name to review, a prerequisite to fix) alert only once they are older than the backlog target (PR #64 re-check).
 PROVISIONING_PROBLEM_ITEMS = (
     "provisioning_conflict",
+    "provisioning_existing_mailbox",
     "provisioning_failed",
     "provisioning_late_mailbox",
     "provisioning_confirm_found",

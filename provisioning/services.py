@@ -2,7 +2,8 @@
 
 - `release` (the owner-run `activate_provisioning` command, step 1): a fresh Documenso read outside any transaction,
   then, under the application lock, the database checks, a reservation and one `ProvisioningRequest` awaiting
-  approval, and the stage `agreements_complete -> provisioning`.
+  approval, and the stage `agreements_complete -> provisioning`. For a case that keeps an existing mailbox
+  (`provisioning.holders`) it attaches that address instead, `agreements_complete -> active`, or leaves it held.
 - `reserve_exception`: a reviewed address for a name the rule cannot form (P5-D-1).
 - `approve`: the exact address, limits, method and prerequisite digest the approver saw (P5-D-3).
 - `record_checklist_creation` and `attest_checklist_verification`: the recorded checklist path, with a different named
@@ -26,7 +27,7 @@ from correspondence.staff_items import clean_note, resolve_item
 from workflow import onboarding_guard
 from workflow.models import PendingAction
 
-from . import adapter, core, naming
+from . import adapter, core, holders, naming
 from .models import (
     AddressReservation,
     ProvisioningAttempt,
@@ -177,8 +178,29 @@ def release(
     problem = fresh_read_problem(application)  # B1: outside any transaction (023 11.4)
     if problem:
         return problem  # an integrity hold has already opened its own staff item
+    holding = holders.state(application)
+    if holding.name == "held":
+        if not dry_run:
+            with transaction.atomic():
+                holders.ensure_item(core.lock(application.pk)[0])
+        return "existing_mailbox_unresolved"
+    if holding.name == "attached":
+        return "existing_mailbox_attached"
     proposed = None
-    if not AddressReservation.objects.filter(
+    if holding.name == "verified":  # no name is ever proposed for this case
+        held_at = holding.reservation
+        try:
+            mailbox = adapter.host().read(held_at.domain, held_at.local_part)
+        except adapter.AdapterError as exc:
+            return _refused(application, f"host_read_{exc.code}", dry_run, actor)
+        if mailbox is None or mailbox.suspended:
+            if dry_run:
+                return "existing_mailbox_unresolved"
+            gone = "absent" if mailbox is None else "suspended"
+            return holders.hold(
+                application.pk, held_at.pk, holders.PREFIX + gone, actor
+            )
+    elif not AddressReservation.objects.filter(
         application=application, released_at__isnull=True, requests__isnull=True
     ).exists():
         try:
@@ -230,6 +252,13 @@ def release(
                 {"handoff": action.input_ref.split(":", 1)[1], "now": digest},
                 actor,
             )
+        current = holders.state(application)
+        if (current.name, current.reservation) != (holding.name, holding.reservation):
+            return "existing_mailbox_changed_meanwhile"
+        if current.name == "verified":
+            if dry_run:
+                return "would_attach_existing_mailbox"
+            return holders.attach_locked(application, action, digest, actor)
         # Reuse only a reviewed exception not yet used by any request; otherwise propose a fresh address.
         reservation = AddressReservation.objects.filter(
             application=application, released_at__isnull=True, requests__isnull=True
@@ -327,6 +356,8 @@ def reserve_exception(
         )
         if application.stage != Stage.AGREEMENTS_COMPLETE:
             raise Refused("stage_not_agreements_complete")
+        if holders.marked(application):
+            raise Refused("existing_mailbox_case")
         if AddressReservation.objects.filter(
             application=application, released_at__isnull=True, requests__isnull=True
         ).exists():
@@ -559,7 +590,15 @@ def confirm_found_mailbox(request_id: int, user, decision: str, reason: str) -> 
             ).exists()
             and request.stop_requested_at is not None
         )
-        if request.status != "found_by_evidence" and not late:
+        from .closure import unproven_present
+
+        # A closed case whose mailbox it already held: a person decides whether it loses access (bbl.25.30).
+        held_before = (
+            request.reservation.basis == AddressReservation.Basis.EXISTING_HOLDER
+            and request.stop_requested_at is not None
+            and unproven_present(request)
+        )
+        if request.status != "found_by_evidence" and not late and not held_before:
             raise Refused("not_found_by_evidence")
         ProvisioningEvidence.objects.create(
             request=request,
@@ -723,6 +762,14 @@ def release_address(request_id: int, user, reason: str) -> None:
             )  # failed_needs_staff: e.g. a rejected create left on a closed application
         if core.watch_open(application):
             raise Refused("watch_open")
+        from .closure import revocation_complete
+
+        if (
+            request.reservation.basis == AddressReservation.Basis.EXISTING_HOLDER
+            and request.reservation.released_at is None
+            and not revocation_complete(request)
+        ):
+            raise Refused("revocation_incomplete")
         if not AddressReservation.objects.filter(
             pk=request.reservation_id, released_at__isnull=True
         ).update(released_at=Now(), released_by=actor(user)):

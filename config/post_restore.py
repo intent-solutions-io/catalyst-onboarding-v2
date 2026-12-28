@@ -339,7 +339,10 @@ def replay_journal(report: dict, hold_row) -> tuple[list, "EffectOpener"]:
             )
         ],
         "provisioning": [
-            e for e in entries if e.kind in ("application_closed", "access_revocation")
+            e
+            for e in entries
+            if e.kind
+            in ("application_closed", "access_revocation", "existing_mailbox_marked")
         ],
         "accounts": [e for e in entries if e.kind == "staff_role_changed"],
         "community": [

@@ -88,6 +88,8 @@ KINDS = {
     "community_restricted": {"revision", "roles", "phase"},
     "community_effect": {"revision", "operation", "role"},
     "access_revocation": {"state", "phase"},
+    # bbl.25.30 (provisioning.holders): a case's existing-mailbox mark, keyed `existing_mailbox:<public reference>`.
+    "existing_mailbox_marked": {"state", "reservation", "phase"},
     "automation_pause": {
         "state",
         "by",
@@ -202,6 +204,7 @@ RESTRICTIVE = (
     "community_revoked",
     "application_closed",
     "access_revocation",
+    "existing_mailbox_marked",
     "automation_pause",
     "question_withdrawn",
     "staff_role_changed",
