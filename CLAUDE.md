@@ -55,6 +55,23 @@ for the V2 preview and one-use dispatch decision. Attach a verified existing mem
 [035 §17](000-docs/035-AT-DSGN-first-generation-import-mapping.md#17-existing-members-outside-any-case-attachment-dy75)
 with individual authority and seven independent findings. Keep historical evidence out of routine lists.
 
+## Individual support evidence
+
+For an approved individual reply, recheck the current obligation and the last messages in the
+relevant role mailboxes. Match the recipient, thread and approved wording to the Sent copy.
+Record acceptance, a verified copy and the person's outcome separately. Investigate uncertain
+submission before retrying. A staff message outside the case ledger may support a human review.
+It cannot establish the missing thread in V2 or authorize an identity decision.
+
+Use the verified Catalyst Ops Desk (Grok) route for exception review under
+[039 §4](000-docs/039-AT-DECR-autonomous-operating-model-and-authority-matrix.md#4-escalation).
+Keep requests synthetic until the route and data scope are approved and verified. Preserve the
+hold when a case requires an authenticated human decision.
+
+Keep [independent recovery custody](deploy/production/production-restore.md#who-does-what)
+separate from permission to review cases. An invitation grants neither. The holder keeps
+the private key offline. Never ask for it, record it or observe its creation or use.
+
 ## Duplicate onboarding prevention
 
 Use one current V2 case reference in routine work. Describe people by their current status and obligations.

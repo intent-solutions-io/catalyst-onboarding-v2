@@ -600,6 +600,7 @@ P2_CASES = {
         "test_processing::test_p2_06_53_an_unmatched_message_is_resolved_without_ssh_and_leaves_a_record_without_an_application",
     ],
     "TEST-P2-54": [
+        "test_mailbox_takeover::test_p2_54_associating_a_reply_to_unregistered_mail_keeps_the_answer_for_review",
         "test_processing::test_c4_association_refuses_a_closed_target_or_an_automatic_message",
         "test_processing::test_c4_staff_association_records_prior_values_and_an_event",
         "test_processing::test_p2_54_associating_an_unverified_reply_needs_the_decision_maker_and_changes_no_identity",
@@ -5001,6 +5002,7 @@ P6_SUPPORTING = {
     ],
     "dy7.9.1 and dy7.9.4 the completed import and membership evidence": (
         "test_onboarding_sources::test_dy791_register_is_bound_to_coverage_and_actual_rows",
+        "test_onboarding_sources::test_dy791_job_accounting_precedes_register_approval",
         "test_onboarding_sources::test_dy791_incomplete_history_refuses_every_subject",
         "test_onboarding_sources::test_dy794_membership_distinguishes_prior_signatures_and_uncertainty",
         "test_onboarding_sources::test_dy794_historical_records_do_not_authorize_member_service",

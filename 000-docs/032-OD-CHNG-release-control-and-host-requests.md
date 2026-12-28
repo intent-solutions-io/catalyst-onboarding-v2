@@ -666,10 +666,18 @@ the person who keeps the independent key. The off-host journal copy, which the p
 real restore ran on December 25, 2026: the data matched the set, and the run stopped at the repeated erasures without a receipt
 ([report 176](000-aars/176-AA-AACR-release-live-and-recovery-closed.md)). Until both are done, each release needs its own exception.
 
-**Exceptions used.** Every release since December 19, 2026 used one of its own (reports 149 to 152 and 155). The last three are
+**Exceptions used.** Every release since December 19, 2026 used one of its own (reports 149 to 152 and 155). Earlier releases include
 `20261223T230800Z-c32bea1-r1`, on the owner's typed approval of December 23 at 22:54 UTC, `20261224T032000Z-52ef73f-r1`, on
 his typed approval of December 24 at 03:14 UTC, and `20261225T090000Z-58e0ba5-r1`, on his typed approval of December 25 at 08:15 UTC
 (`catalyst-v2-bbl.24`). Each was bound to its deployment, its commit and its image. All are used up, and the next release needs a new one or a receipt of a real restore.
+
+On December 27, 2026 at 21:35 UTC the owner approved `20261227T214000Z-3d7b5d0-r1`
+and its single-use exception for the missing restore receipt. The window ran from
+21:40 UTC to 01:10 UTC on December 28. The guarded release took a fresh backup and
+consumed the exception. The services passed the rollout checks at 21:47 UTC.
+[Report 188](000-aars/188-AA-AACR-production-release-and-member-support.md) records
+the serving revision, independent comparisons and remaining recovery conditions.
+The exception cannot be reused for another deployment or as evidence of a restore.
 
 ## 5. Production image identity for release approval
 

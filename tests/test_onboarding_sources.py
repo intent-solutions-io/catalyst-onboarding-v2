@@ -1128,7 +1128,7 @@ def test_dy7_21_8_a_key_of_the_users_own_must_be_closed_to_everybody_else(tmp_pa
 
 
 @pytest.fixture
-def imported(privileged_reset, settings):
+def imported(privileged_reset, settings, request):
     from applications.models import Application
     from psycopg.types.json import Jsonb
     from firstgen.models import ImportRun
@@ -1165,6 +1165,15 @@ def imported(privileged_reset, settings):
         },
         "created": {"firstgen.ImportedRecord": 4, "firstgen.ImportedCase": 1},
     }
+    # Insert the original counts once. The register reader cannot fix or replace a run.
+    if hasattr(request, "param"):
+        total, counts, unsettled, queued = request.param
+        tables["job"].update(read=total, skipped={"operational_not_imported": total})
+        report["jobs"].update(
+            by_kind_status=counts,
+            open_or_failed_for_cases=unsettled,
+            queued_in_v2=queued,
+        )
     owner = privileged_reset.connect("owner", autocommit=True)
     ref = owner.execute(
         "INSERT INTO firstgen_importrun (public_id, actor_ref, source_ref, report) VALUES (gen_random_uuid(), 'owner', %s, %s) RETURNING public_id",
@@ -1266,6 +1275,57 @@ def test_dy791_register_is_bound_to_coverage_and_actual_rows(imported, monkeypat
     ):
         with pytest.raises(history.Refusal):
             deriver.prepare({**config, **changed}, 101)
+
+
+@pytest.mark.parametrize(
+    "imported,blocked",
+    [
+        pytest.param(
+            (2, {"crm.project_case/succeeded": 1, "mailbox.poll/failed": 1}, {}, 0),
+            False,
+            id="unassigned-poll-still-needs-independent-coverage",
+        ),
+        pytest.param(
+            (
+                3,
+                {"crm.project_case/failed": 2, "mailbox.poll/failed": 1},
+                {"crm.project_case/failed": 2},
+                0,
+            ),
+            True,
+            id="balanced-counts-with-case-failures",
+        ),
+        pytest.param(
+            (1, {"agreement_sync/queued": 1}, {"agreement_sync/queued": 1}, 0),
+            True,
+            id="unfinished-work",
+        ),
+        pytest.param(
+            (1, {"crm.project_case/succeeded": 1}, {}, 1),
+            True,
+            id="queued-in-current-system",
+        ),
+        pytest.param(
+            (2, {"mailbox.poll/succeeded": 1}, {}, 0),
+            True,
+            id="incomplete-job-count",
+        ),
+    ],
+    indirect=["imported"],
+)
+def test_dy791_job_accounting_precedes_register_approval(imported, blocked):
+    from workflow import onboarding_history_capture as history
+
+    if blocked:
+        with pytest.raises(ValueError):
+            history.inventory()
+        return
+
+    # An inventory digest only describes the register. It cannot authorize coverage.
+    digest, _, _ = history.inventory()
+    config = {"inventory_sha256": digest, "reviewed_at": 100}
+    with pytest.raises(history.Refusal, match="input_untrusted"):
+        history.CaseRegister().prepare(config, 101)
 
 
 @pytest.mark.parametrize(
