@@ -614,7 +614,7 @@ after the initiative.
 | Step | Run by | What it writes |
 |---|---|---|
 | `record` | the recorder | A case at `contact_verified` with one version of origin `holder_record`, paused, and the mailbox record of 023 §19 waiting for confirmation |
-| `confirm` | a second account, in a separate run bound to the same input digest | The confirmation, the agreements on file, and the admission |
+| `confirm` | a second account, in a separate run that names its input digest | The confirmation, the agreements on file, and the admission |
 | `start` | per person or group | The end of the pause. From here the ordinary steps run |
 
 Every step is a dry run unless `--apply --approval-ref` is given. The output has counts and codes only.
@@ -627,15 +627,20 @@ Every step is a dry run unless `--apply --approval-ref` is given. The output has
   the case ledger cannot establish a contact.
 - That the mailbox belongs to this person is attested from the reconciled register and confirmed by the second
   account. Which agreement type an envelope is, is attested too.
-- An address, name or envelope that this system already knows refuses the entry. So does unsettled mail from the
-  contact, a repeated entry, a changed file and a case whose mailbox record a person cleared before.
+- For an entry that creates a case, an address, name or envelope that this system already knows refuses the entry;
+  a case with the same name that the work list names as already checked does not. Unsettled mail from the contact, a
+  repeated entry, a changed file and a case whose mailbox record a person cleared before refuse any entry.
+- An entry can instead name a case that already exists. `record` then creates no case and no version and only
+  records the mailbox; `confirm` records no agreement on file and admits nobody, and no verifier or version labels
+  are stored for it. The ordinary steps of that case go on after `start`.
 - The command cannot recognise an erased person, because an erased record matches nothing. The work list is
   therefore regenerated after an erasure check, and `erasure_checked` only attests that this was done.
 - The digest given at `confirm` identifies the file of that run. What binds `confirm` to the recorded entry is the
   comparison with the stored mailbox, evidence, envelopes, version labels and named verifier. The recorder cannot
   confirm an entry they recorded.
-- The verifier and the version labels are fixed when the entry is recorded. A later applied `record` of the same
-  entry answers "unchanged" even when the file now names other values; the dry run of `record` shows the mismatch,
+- The verifier and the version labels are fixed when the entry is recorded. Before `confirm`, a later applied
+  `record` of the same entry answers "unchanged" even when the file now names other values (after the admission
+  changed version labels are refused); the dry run of `record` shows the mismatch,
   because it also tries the confirm step. To change them, clear the record with the one-case command and record again.
 - When the person's verified identity changes between `record` and `confirm`, the entry is refused and the case
   stays unconfirmed. A new record is then made with the one-case command.
@@ -660,7 +665,8 @@ twice, and no second mailbox, credential or welcome is created.
    destroyed after use.
 3. The command works only while the V2-records mode is in force. Every case must be active before its last day.
 4. A wrong mailbox is corrected with `catalyst_existing_mailbox`. A case that should not exist is closed, then
-   cleared; never the other way round. A closed case keeps its address, so there is no second attempt for it.
+   "leave the mailbox as it is" is recorded on the provisioning screen, then the record is cleared; never in another
+   order. A closed case keeps its address, so there is no second attempt for it.
 5. These cases are not projected to the CRM.
 6. The second mail-host read of a step happens inside that entry's transaction. If it fails, the entry is rolled
    back and the journal can keep a restrictive entry for it; a later restore then holds that case, which is the

@@ -530,8 +530,7 @@ The owner gave two written directives that day. They are recorded here in public
 
 - **Who stays.** Authorized existing members keep their access. A valid signature is credited once it is independently verified and
   correctly associated. Nobody applies again because our records were incomplete, and nobody signs the same valid agreement twice.
-  Two family mailboxes and legal counsel are authorized exceptions; counsel stays under the existing NDA, outside the applicant
-  and certification workflow, and receives no further agreement automatically.
+  A small number of authorized exceptions are recorded in restricted custody and receive no agreement automatically.
 - **Suspension.** Reversible suspension is approved for an individually verified inactive or unauthorized account, with contents and
   recovery preserved. Inactivity alone is not enough. Identity, membership, business purpose, correspondence, agreements and
   dependencies are confirmed first. No person, mailbox, agreement or evidence is deleted.
@@ -539,7 +538,7 @@ The owner gave two written directives that day. They are recorded here in public
   reversible suspension on day 14. The clock starts only after a valid, actionable request has gone to a verified contact without a
   known delivery failure. It pauses while the company owes an answer, a defect prevents completion, identity is disputed, delivery
   is uncertain or a legal exception exists.
-- **Credentials.** Old training passwords are remedied by a controlled, staged plan with self-service creation and recovery. No
+- **Credentials.** Old first passwords are remedied by a controlled, staged plan with self-service creation and recovery. No
   mass reset, no test sign-in to a member's account, no exposure of a credential.
 - **One-time reconciliation.** The historical holders are a finite group. They are reconciled once, as a verified data migration
   from a temporary private work list, through a narrowly scoped, tested, idempotent command with a dry run, independent

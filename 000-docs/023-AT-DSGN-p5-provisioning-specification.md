@@ -1029,8 +1029,10 @@ verified contact. A name match never makes one. The evidence is one of three kin
 | `signed_record_names_address` | A person attests it; a second, different account confirms it |
 | `owner_determination` | A person records the owner's decision; a second, different account confirms it |
 
-The record stores the identity it was made for: the adopted version, the verification time and the confirmed
-address changes. If any of these differs at release, nothing is attached and the case is held.
+The record stores the identity it was made for: the verification time, the latest address-change and
+retained-address rows of the case (in any state) and the number of repeat submissions. If any of these differs at
+release, nothing is attached and the case is held. The adopted version is not stored; a new version alone does not
+hold the case.
 
 ### 19.2 What release does
 
@@ -1088,10 +1090,11 @@ The second account for attested evidence is a recorded procedure. A command cann
 people ran it. The mail host cannot show a creation date or a last sign-in, so "the mailbox is theirs" rests on
 the recorded evidence. The erasure wording for an attached mailbox is unchanged and has its own task.
 
-Three cases get no decision at the end of a case, and the open existing-mailbox item is then the only reminder:
-a record that was held before any address was reserved (for example because the mail host could not be read), a
-case that is declined instead of closed, and a case restored from a backup older than its record. Check the mail
-host before closing such an item. After a restore that lost a closure, the decision is asked again; read the
+Three cases get no decision at the end of a case: a record that was held before any address was reserved (for
+example because the mail host could not be read), a case that is declined instead of closed, and a case restored
+from a backup older than its record. For a held record the open existing-mailbox item is then the only reminder;
+check the mail host before closing such an item. A declined case with a verified record has neither a decision nor
+an open item: check the mail host and the private register for that person when the case is declined. After a restore that lost a closure, the decision is asked again; read the
 journal's earlier revocation entries for that case before answering.
 
 A contact that the one-time reconciliation set to the company mailbox itself was attested, never proved by a

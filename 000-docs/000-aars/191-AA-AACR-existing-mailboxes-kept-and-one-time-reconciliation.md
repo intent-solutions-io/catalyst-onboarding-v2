@@ -8,8 +8,8 @@ deployment, and that single decision is prepared. Until it is live nobody among 
 and no agreement went to an existing holder. The historical group is no longer a product feature. One temporary
 command brings the verified people in once, from the private register, and is removed afterwards. Individual work
 went on meanwhile: 18 uncertain holders were each asked to confirm, one applicant was admitted, one member set their
-password, and one open case was protected from a second mailbox. During the session a new applicant also went from
-application to active member in 20 minutes without any step on our side; they held no earlier mailbox.
+password, and one open case was protected from a second mailbox. During the session a new applicant also completed
+onboarding without any step on our side.
 
 | Measure | Start | End | Verified change |
 |---|---:|---:|---|
@@ -26,7 +26,7 @@ application to active member in 20 minutes without any step on our side; they he
 | Possible pairs still to settle | 11 | 11 | Covered by questions to the people concerned |
 | Open cases protected from a second mailbox | 0 | 1 | The one exposed case was paused; no other case is exposed |
 | Mailboxes suspended | 2 | 2 | None newly; no case met the approved conditions |
-| People moved forward in the workflow | 0 | 3 | One admission; one member set their password; one new applicant went from application to active member in 20 minutes with no company-side step |
+| People moved forward in the workflow | 0 | 3 | One admission; one member set their password; one new applicant completed onboarding with no company-side step |
 | Holders waiting for the company | 41 | 43 | Two moved here from "waiting for the person": each is blocked by a defect this change fixes |
 | Holders asked to confirm identity or participation | 28 | 28 | 18 of them have an individual request with a 14-day schedule |
 | Holders waiting for their own step | 7 | 5 | See the row above |
@@ -45,15 +45,16 @@ people; they must not be added together.
 - **One-time reconciliation (catalyst-v2-bbl.23.2).** A temporary command records, confirms and starts the verified
   holders from a private work list. The list of 41 people was built twice, by the lead and by an independent agent
   with its own code, and agrees on every field. The command has not run in production.
-- **Three unfinished imported cases (catalyst-v2-bbl.25.31).** They can finish once the owner names them. The switch
+- **Three unfinished imported cases (catalyst-v2-bbl.25.31).** The task began with one complete answer that could not
+  be credited and now covers all three imported cases with the same cause. They can finish once the owner names them. The switch
   ships empty and changes nothing by itself. The old waiting-reply item can now be closed, with a reason.
 - **Leaving (catalyst-v2-bbl.31, first gap).** When a case with a recorded existing mailbox ends, the provisioning
   screen asks whether access is removed or left. For a record nobody confirmed, only "left" can be recorded.
 - **Activation after a reissued link (catalyst-v2-bbl.25.32).** A member whose expired link was replaced on the staff
   screen now becomes active after setting the password. Found today on one person; checked read-only against
   production: the corrected check accepts that one history and changes no other answer.
-- **People.** 18 uncertain holders received one individual confirmation request each. One authorized exception was
-  asked about two forwarding addresses. One applicant with complete answers was admitted through the existing
+- **People.** 18 uncertain holders received one individual confirmation request each. One person was
+  asked about forwarding. One applicant with complete answers was admitted through the existing
   screens. One member received a new setup link and set their password. One open case was paused so that signing
   cannot create a second mailbox.
 - **Obsolete setup material** was removed or redacted. The details are private.
@@ -109,8 +110,8 @@ against the real history, and that the release itself frees no held step.
 | Release the reviewed change, with one single-use exception for the missing restore receipt | Approve | Every production release needs your approval for the exact deployment |
 | Let the three named imported cases finish on Catalyst's own records until March 31, 2027 | Approve | It changes your rule of December 18 and 23 for those three; one of them is then closed with its closing note |
 | One explanatory letter to 35 holders before their signing request | Approve | A repeated single send under the distribution hold; audience, exclusions and wording are in the private report |
-| Switch the unused training site's 52 old first passwords off, reversibly | Approve | It changes access for people |
-| Separate mail-host keys per tool | Approve | A provider and secret change |
+| One access clean-up outside Catalyst (details in the private report) | Approve | It changes access for people |
+| One provider access change (details in the private report) | Approve | A provider and secret change |
 
 Stated as the plan, not asked: the reconciliation's two runs use two separate agent accounts with permissions for
 that session only, under the owner's direction of December 28.
@@ -150,7 +151,7 @@ Catalyst V2 stays the only membership record. Three choices shaped the change.
   two workers, a restore and an earlier program version cannot create a second mailbox either.
 
 The price: the second confirmation is a recorded procedure with two accounts, which a command cannot prove; and the
-temporary command is about 750 lines that must be removed after the run (catalyst-v2-bbl.23.3).
+temporary command is about 860 lines plus its tests that must be removed after the run (catalyst-v2-bbl.23.3).
 
 ## 4. Verification evidence
 
@@ -160,9 +161,10 @@ temporary command is about 750 lines that must be removed after the run (catalys
   - corrections of the core: `1 failed, 194 passed, 59 warnings in 1005.46s (0:16:45)`; the failure was a new test,
     corrected and rerun: `2 passed, 58 deselected, 2 warnings in 62.03s (0:01:02)`
   - the reconciliation commands: `343 passed, 81 warnings in 1240.29s (0:20:40)`
-  - the journal entry in a rollout window: `86 passed in 117.87s (0:01:57)`
+  - the journal entry in a rollout window: `86 passed in 117.87s (0:01:57)`; this one run of the release tests also
+    served as the rerun for the next commit
   - the named imported cases: `2 failed, 559 passed, 78 warnings in 1507.97s (0:25:07)`; a register placement and an
-    unclassified journal writer, corrected and rerun with the release tests: `86 passed in 117.87s (0:01:57)`
+    unclassified journal writer, corrected and covered by the run of the release tests named in the line above
   - the decision for an unattached holder: `178 passed, 110 warnings in 1086.83s (0:18:06)`
   - activation after a screen reissue: `581 passed, 131 warnings in 1686.05s (0:28:06)`
   - corrections of the reconciliation: `2 failed, 214 passed, 79 warnings in 1323.52s (0:22:03)`; both in new tests,
@@ -175,13 +177,18 @@ temporary command is about 750 lines that must be removed after the run (catalys
   QA). Those three rounds filed 54 findings; 10 stayed blocking after verification, none was refuted outright, and one
   filed as blocking became advisory. Every blocking finding is corrected. Each correction commit was then confirmed
   against its named findings by reviewers who had not built it.
-- **Document tests and the final tree:** `156 passed in 452.41s (0:07:32)` for the five document modules; the runbook reader and the document scans on the final texts: `133 passed in 394.88s (0:06:34)`; the release and reconciliation modules on the final tree: `93 passed, 5 warnings in 278.23s (0:04:38)`
+- **One review of the documents.** Two reviewers read this report and the changed specifications at the first
+  published revision, one for accuracy against the code and one for disclosure. They found four blocking points: a
+  command written with an option it does not have, two statements in specification 023 that the code does not
+  support, and one sentence about authorized exceptions that described too small a group. All four are corrected,
+  and so are the advisory points that named an open weakness too precisely.
+- **Document tests and the final tree:** `156 passed in 452.41s (0:07:32)` for the five document modules; the runbook reader and the document scans on the final texts: `133 passed in 394.88s (0:06:34)`; the release and reconciliation modules on the final tree: `93 passed, 5 warnings in 278.23s (0:04:38)`; the document modules and the runbook reader after the review corrections: `209 passed in 425.36s (0:07:05)`
 - **Hosted checks on the final revision:** recorded in the pull request, as the merge guard requires them.
 - **Production, read-only:** no case other than the paused one is exposed to a second mailbox; the release frees no
   held step while the imported-case list is empty; the corrected activation check accepts the one waiting history and
   changes no other of 11 answers; none of the three imported cases meets a refusal that must remain.
 - **The work list:** 41 of 41 people agree between the lead's list and the independent one. A trial of the input
-  generator produced 39 valid entries and left out the one person whose NDA alone is on file.
+  generator produced 39 valid entries and left out any entry with an NDA alone on file.
 - **Mail:** each of the 19 letters has a provider acceptance and one matching Sent copy. No bounce by the end.
 
 ## 5. Issues and root causes
@@ -216,13 +223,16 @@ historical group; the one-case command remains for the rare later holder.
 ## 8. Rollback and validation
 
 - **Code.** The change adds two migrations to provisioning and one to applications. They only add a permitted value, a
-  trigger and constraints; no existing row changes. After migration the previous image is refused, so recovery is
-  forward only, as for every release with a migration.
-- **A wrong record.** `catalyst_existing_mailbox --step clear` removes a record that was never attached. `--step detach`
+  trigger and constraints; no existing row changes. The guarded deploy does not revert to the previous image after a
+  migration, so recovery of a failed deploy is forward. A later deliberate rollback has two conditions, recorded with
+  their reasons in `config/release.py`: live requests on cases that carry the mark are superseded first, and every open
+  revocation decision on an existing-mailbox reservation is decided first.
+- **A wrong record.** `catalyst_existing_mailbox clear` removes a record that was never attached. `catalyst_existing_mailbox detach`
   separates a wrong attach and leaves the mailbox, its contents and its password untouched at the host.
 - **The reconciliation.** Each step is a dry run unless `--apply` is given, and each run is preceded by a backup and a
-  recorded journal position. A case created by a wrong entry is closed through the ordinary screen and its record
-  cleared; nothing was sent before the start step. An agreement wrongly credited is corrected with the existing
+  recorded journal position. A case created by a wrong entry is closed through the ordinary screen; the decision "leave
+  the mailbox as it is" is recorded on the provisioning screen; then its record is cleared. Nothing was sent before the
+  start step. An agreement wrongly credited is corrected with the existing
   on-file command. No step writes at the mail host or the signing service.
 - **The imported-case list.** It ships empty. Emptying it again restores today's behaviour for a case that has not
   yet moved.
@@ -259,7 +269,7 @@ historical group; the one-case command remains for the rare later holder.
 
 Business acceptance: An existing holder who finishes onboarding keeps their one mailbox, and the historical group is reconciled once by command. Nothing in production changed for them yet.
 
-Verification: Focused local runs, four independent review rounds, hosted checks on the final revision and read-only production checks. The PR records the exact results.
+Verification: Focused local runs, four independent review rounds of the code and one of the documents, hosted checks on the final revision and read-only production checks. The PR records the exact results.
 
 Migration: Provisioning 0015 and 0016 and applications 0013 add a permitted value, constraints and a trigger. No existing row changes. Recovery after migration is forward only.
 
@@ -267,4 +277,4 @@ Privacy: Aggregates only. Names, addresses, case references, envelope numbers an
 
 Release prerequisites: The owner's approval for the exact deployment, a restore receipt or a new single-use exception, and the fence values and health allowances read with the target image.
 
-Rollback and external effects: A wrong record is cleared or detached by command and the mailbox stays untouched. The previous image cannot be started after the migration. The 19 letters and the admission stand.
+Rollback and external effects: A wrong record is cleared or detached by command and the mailbox stays untouched. The guarded deploy does not revert to the previous image after the migration, and a later deliberate rollback first needs the two conditions recorded in config/release.py. The 19 letters and the admission stand.
