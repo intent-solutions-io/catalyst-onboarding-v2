@@ -472,7 +472,13 @@ RESERVED_REASONS = (
     | frozenset(IDENTITY_HOLDS)
     | REPLY_REVIEW_REASONS
     | frozenset(
-        {"unmatched_known_applicant", "address_change_reply", OWNER_ACTION_REASON}
+        {
+            "unmatched_known_applicant",
+            "address_change_reply",
+            OWNER_ACTION_REASON,
+            # bbl.25.31: a first-generation reply still waiting on us holds the reminder and the lapse too.
+            "legacy_questions_waiting_existing_reply",
+        }
     )
 )
 HUMAN_REPLY_PENDING = "human_reply_pending"

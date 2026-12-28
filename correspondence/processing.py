@@ -1933,6 +1933,11 @@ def resolve_exception(
             if len(clean_note(note)) < HARD_BOUNCE_REASON_MIN:
                 raise Refused("reason_needed")
             note = clean_note(note)
+        elif item.reason_code == "legacy_questions_waiting_existing_reply":
+            # The only mark that a reply was waiting: say how it was settled.
+            if len(clean_note(note)) < HARD_BOUNCE_REASON_MIN:
+                raise Refused("reason_needed")
+            note = clean_note(note)
         elif code == "same_case_repeat_confirmed":
             if len(clean_note(note)) < HARD_BOUNCE_REASON_MIN:
                 raise Refused("reason_needed")

@@ -27,6 +27,7 @@ from correspondence.staff_items import open_item
 from tests.test_outbound import (  # noqa: F401
     ask,
     attempts,
+    awaiting_answers,
     p2,
     ready,
     run_worker,
@@ -2405,5 +2406,115 @@ def test_a_listed_case_with_the_open_item_waits_until_it_is_acknowledged(ready, 
         application=app,
     )
     assert ask_guard(app, "question") == guard.HISTORY
-    processing.resolve_exception(item.pk, "acknowledge", ready.decider)
+    processing.resolve_exception(
+        item.pk, "acknowledge", ready.decider, note="Reply settled by hand"
+    )
     assert ask_guard(app, "question") == ""
+
+
+def waiting_row(app, kind, input_ref):
+    return PendingAction.objects.create(
+        kind=kind,
+        subject_type="application",
+        subject_id=app.public_ref,
+        input_ref=input_ref,
+        idempotency_key=f"bbl2531:{kind}:{app.public_ref}",
+        max_attempts=3,
+    )
+
+
+def test_bbl25_31_the_open_item_holds_the_reminder_and_the_lapse(ready, mode):
+    from correspondence import processing
+    from correspondence.staff_items import hold_ended
+
+    question, _ = ask(ready)
+    awaiting_answers(ready)
+    app = imported_case(ready)
+    listed(mode, app)
+    item = open_item(
+        "legacy_questions_waiting_existing_reply",
+        "synthetic-legacy-reply",
+        application=app,
+    )
+    rows = [
+        waiting_row(app, "lapse", f"question:{question.public_id}"),
+        waiting_row(app, "remind", f"{question.public_id}:1"),
+    ]
+    for row in rows:
+        assert due_and_run(row.kind, pk=row.pk)
+        row.refresh_from_db()
+        assert (row.status, row.last_error) == ("queued", "reserved_item_open")
+    assert hold_ended(app) is None
+    processing.resolve_exception(
+        item.pk, "acknowledge", ready.decider, note="Reply settled by hand"
+    )
+    assert hold_ended(app) is not None  # the closing days start again from here
+    assert due_and_run("lapse", pk=rows[0].pk)
+    rows[0].refresh_from_db()
+    assert (rows[0].status, rows[0].last_error) == ("queued", "hold_ended")
+
+
+def test_bbl25_31_a_released_lapse_waits_for_a_reply_still_being_processed(
+    release_env, mode
+):
+    from correspondence.models import InboundMessage, Question
+    from tests.test_held_release import case, held, run, state
+
+    app = case()
+    imported(release_env, app, "onboarding_case")
+    listed(mode, app)
+    question = Question.objects.create(application=app, text="A synthetic question?")
+    release_env.committed.connect("owner", autocommit=True).execute(
+        "UPDATE applications_application SET stage = 'awaiting_answers' WHERE id = %s",
+        [app.pk],
+    )
+    row = held(app, kind="lapse", input_ref=f"question:{question.public_id}")
+    args = ("--action-id", str(row.pk), "--apply", "--approval-ref", "bbl2531-go")
+    assert run(*args)["outcomes"] == {"released": 1}
+    InboundMessage.objects.create(
+        application=app,
+        mailbox_ref="synthetic-mailbox",
+        message_id_header="<waiting@example.test>",
+        from_address=app.email,
+        from_normalized=app.email_key,
+        auto_markers={},
+        size=10,
+        original_sha256="a" * 64,
+        derived_text="Synthetic text.",
+        classification="human",
+        trust_decision="staff_associated",
+        status=InboundMessage.Status.AWAITING_PROCESSING,
+    )
+    assert due_and_run("lapse", pk=row.pk)
+    assert state(row) == ("queued", "human_reply_pending")
+    assert not app.approved_messages.exists()
+
+
+def test_bbl25_31_the_mode_releases_no_other_held_kind_of_a_records_case(
+    release_env, mode
+):
+    from tests.test_held_release import case, held, run, state
+
+    app = case()
+    imported(release_env, app, "onboarding_case")
+    listed(mode, app)
+    row = held(app, kind="remind_signing")
+    args = ("--action-id", str(row.pk), "--apply", "--approval-ref", "bbl2531-go")
+    assert run(*args)["outcomes"] == {"scope_unresolved": 1}
+    assert state(row) == ("held", ledger.SOURCE_WAIT_EXCEEDED)
+
+
+def test_bbl25_31_a_listed_case_the_sweep_cannot_release_gets_the_records_advice(
+    release_env, mode
+):
+    from tests.test_held_release import case, held, sweep
+
+    app = case()
+    imported(release_env, app, "onboarding_case")
+    listed(mode, app)
+    held(app, kind="lapse")
+    _on_file(release_env, app)
+    sweep()
+    event = ApplicationEvent.objects.get(application=app, kind="needs_staff_attention")
+    advice = json.dumps(event.data)
+    assert "needs no receipt for this case" in advice, advice

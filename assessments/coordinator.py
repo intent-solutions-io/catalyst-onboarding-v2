@@ -1460,7 +1460,7 @@ def _escalate_held_wait(application, rows, why: str):
                 if conditions
                 else "an unresolved case-level scope"
             )
-            + " (the temporary V2-records mode needs no receipt for a V2-native case). Resolve that; Bob releases "
+            + " (the temporary V2-records mode needs no receipt for this case). Resolve that; Bob releases "
             "the held row when it clears."
         )
     elif why == "history_source_unavailable":

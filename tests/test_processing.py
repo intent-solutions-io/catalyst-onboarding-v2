@@ -2605,6 +2605,11 @@ def test_the_first_generation_waiting_reply_item_is_acknowledged_once(mailbox):
     with pytest.raises(Refused, match="resolution_not_allowed_for_this_reason"):
         processing.resolve_exception(item.pk, "dismiss", mailbox.decider)
     before = list(PendingAction.objects.order_by("pk").values())
+    for short in ("", "  ok  "):
+        with pytest.raises(Refused, match="reason_needed"):
+            processing.resolve_exception(
+                item.pk, "acknowledge", mailbox.decider, note=short
+            )
     processing.resolve_exception(
         item.pk, "acknowledge", mailbox.decider, note="Reply settled by hand"
     )

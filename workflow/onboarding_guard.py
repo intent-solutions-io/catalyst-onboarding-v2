@@ -656,7 +656,7 @@ def _v2_records_disposition(application, effect, scope, aliases, *, service_repl
         return HISTORY
     listed = str(application.public_ref) in (
         settings.CATALYST_ONBOARDING_HISTORY_IMPORTED_CASES
-    )
+    ) and not v2_native(application)
     logger.info(
         "onboarding guard cleared on V2 records: effect=%s ref=%s",
         effect,

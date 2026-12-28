@@ -49,6 +49,7 @@ sender matches the verified address: {{ message.from_matches_verified_address|ye
 <label>Reason (at least 10 characters) <input name="note" maxlength="500" minlength="10" required></label>
 {% elif code == "same_message" %}<label>How the two originals compare (at least 10 characters) <input name="note" maxlength="500" minlength="10" required></label>
 {% elif code == "same_case_repeat_confirmed" %}<label>Why both are this same case (at least 10 characters) <input name="note" maxlength="500" minlength="10" required></label>
+{% elif item.reason_code == "legacy_questions_waiting_existing_reply" %}<label>How the waiting reply was settled (at least 10 characters) <input name="note" maxlength="500" minlength="10" required></label>
 {% else %}<label>Note <input name="note" maxlength="500"></label>{% endif %}
 <button>{{ label }}</button>{% if code == "mark_spoof" %} (records the message as spoofed; it changes no identity){% elif code == "associate" %} (links the message to the application; it changes no identity){% elif code == "acknowledge" and repeats %} (closes this alert only: the case stays held, and it can no longer be confirmed here){% endif %}</form>
 {% endfor %}
