@@ -17,7 +17,7 @@ import pytest
 from django.core import mail
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.db import connection
+from django.db import connection, transaction
 from django.db.models.functions import Now
 from django.test import Client
 from django.urls import reverse
@@ -25,7 +25,7 @@ from django.urls import reverse
 from applications.models import Application
 from config import authority, system_health
 from correspondence.models import StaffItem
-from correspondence.staff_items import open_item
+from correspondence.staff_items import open_item, resolve_item
 from provisioning import core, credentials, link_reissue, services
 from provisioning.models import CredentialSetup, ProvisioningRequest
 from provisioning.password_welcome import OUTAGE
@@ -1566,7 +1566,7 @@ def test_bbl145_activation_binds_only_the_proven_replacement(
     if staff_opened:
         from django.db import transaction
 
-        assert credentials._staff_reopened_cancelled_link(request, 0)
+        assert credentials._staff_reopened_link(request, 0)
         with transaction.atomic():
             core.record(
                 app,
@@ -1574,7 +1574,7 @@ def test_bbl145_activation_binds_only_the_proven_replacement(
                 {"request": ref, "series": 1, "mode": "one_time_link"},
                 "user:42",
             )
-            assert not credentials._staff_reopened_cancelled_link(request, 0)
+            assert not credentials._staff_reopened_link(request, 0)
             transaction.set_rollback(True)
         with transaction.atomic():
             core.record(
@@ -1594,7 +1594,7 @@ def test_bbl145_activation_binds_only_the_proven_replacement(
                 "user:42",
                 actor_type="staff",
             )
-            assert not credentials._staff_reopened_cancelled_link(request, 8)
+            assert not credentials._staff_reopened_link(request, 8)
             transaction.set_rollback(True)
     # A second recorded delivery cannot be explained away by the replacement.
     core.record(
@@ -1604,3 +1604,110 @@ def test_bbl145_activation_binds_only_the_proven_replacement(
         "synthetic",
     )
     assert scope_extra(app, ACTIVATE, ref)["history"] is None
+
+
+# --- bbl.25.32: activation after a staff reissue of an expired link -----------------------------------------------
+
+
+def staff_history(env, monkeypatch, opening="staff"):
+    """Two unopened expiries reissued by the supervised command, a third reissued from the screen, then opened by
+    the member: (application, request). `opening` varies how the third round was opened."""
+    app, request, token, password = expired(env, monkeypatch)
+    for _ in range(2):
+        report, _ = command("--apply", "--approval-ref", REF)
+        assert report["outcomes"] == {"reissued": 1}
+        token, password = reissued_series(env, request, token, password)
+        sweep_expiry(newest(request))
+    if opening == "item_closed_first":
+        for item in open_items(app):
+            resolve_item(item, code="reviewed", actor_ref="synthetic")
+    if opening == "not_a_staff_user":
+        with transaction.atomic():
+            _, locked = core.lock(request.application_id, request.pk)
+            assert credentials.open_setup(locked, "system:synthetic")
+            for item in open_items(app):
+                resolve_item(item, code="reissued", actor_ref="system:synthetic")
+    else:
+        credentials.reissue(request.pk, env.op1, "The member asked for a new link")
+    token, password = reissued_series(env, request, token, password)
+    assert reveal_post(token).status_code == 200
+    assert [r["series"] for r in credentials._setup_rows(app)] == [0, 1, 2, 3]
+    return app, request
+
+
+def proven(request):
+    return credentials.proven_link_replacement(request, newest(request))
+
+
+def test_bbl25_32_a_screen_reissue_of_an_expired_link_is_proven_and_activates(
+    link, runtime_agent, monkeypatch, settings
+):
+    from workflow import onboarding_guard
+    from workflow.onboarding_continuation import ACTIVATE, scope_extra
+
+    app, request = staff_history(link, monkeypatch)
+    # V2's records answer the history check from here, as in production.
+    settings.CATALYST_ONBOARDING_HISTORY_MODE = "v2_records"
+    settings.CATALYST_ONBOARDING_HISTORY_MODE_UNTIL = "2027-03-31"
+    settings.CATALYST_ONBOARDING_HISTORY_MODE_REF = REF
+    monkeypatch.setattr(onboarding_guard, "_isolated_recipient", lambda aliases: False)
+    assert app.events.filter(kind="provisioning_link_reissued").count() == 2
+    assert proven(request)
+    assert scope_extra(app, ACTIVATE, str(request.public_id))["credential"] == {
+        "setup": str(newest(request).public_id),
+        "series": 3,
+    }
+    run_worker()
+    assert Application.objects.get(pk=app.pk).stage == "active"
+
+
+@pytest.mark.parametrize("opening", ["item_closed_first", "not_a_staff_user"])
+def test_bbl25_32_an_opening_without_the_staff_evidence_proves_nothing(
+    link, runtime_agent, monkeypatch, opening
+):
+    app, request = staff_history(link, monkeypatch, opening)
+    assert not proven(request)
+
+
+@pytest.mark.parametrize(
+    "tamper", ["second_opening", "other_recipient", "revealed", "unmatched_event"]
+)
+def test_bbl25_32_a_history_that_does_not_add_up_is_still_refused(
+    link, runtime_agent, monkeypatch, tamper
+):
+    app, request = staff_history(link, monkeypatch)
+    ref = str(request.public_id)
+    assert proven(request)
+    if tamper == "second_opening":
+        core.record(
+            app,
+            "provisioning_setup_opened",
+            {"request": ref, "series": 3, "mode": "one_time_link"},
+            f"user:{link.op1.pk}",
+        )
+    elif tamper == "unmatched_event":
+        core.record(
+            app,
+            "provisioning_setup_expired",
+            {"request": ref, "series": 2},
+            "synthetic",
+        )
+    else:
+        real = credentials._setup_rows
+        earlier = request.setups.in_bulk()
+        if tamper == "revealed":
+            monkeypatch.setattr(
+                credentials,
+                "_setup_rows",
+                lambda application: [
+                    {**row, "revealed": row["revealed"] or row["series"] == 2}
+                    for row in real(application)
+                ],
+            )
+        else:
+            row = request.setups.get(series=2)
+            row.recipient = "someone.else@example.test"
+            earlier[row.pk] = row
+            manager = type(request.setups)
+            monkeypatch.setattr(manager, "in_bulk", lambda self, ids: earlier)
+    assert not proven(request)

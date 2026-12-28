@@ -4806,6 +4806,11 @@ P6_SUPPORTING = {
         "test_countersign_release::test_9kg789_a_native_release_waiting_on_new_mail_backs_off_and_then_runs",
         "test_countersign_release::test_9kg789_a_native_release_stopped_only_by_an_internal_item_ends_held_at_the_limit",
     ],
+    "catalyst-v2-bbl.25.32: a screen reissue of an expired setup link proves the replacement, every other gap still refuses": [
+        "test_link_reissue::test_bbl25_32_a_screen_reissue_of_an_expired_link_is_proven_and_activates",
+        "test_link_reissue::test_bbl25_32_an_opening_without_the_staff_evidence_proves_nothing",
+        "test_link_reissue::test_bbl25_32_a_history_that_does_not_add_up_is_still_refused",
+    ],
     "catalyst-v2-bbl.25.31: the imported cases the owner named pass the history check on V2 records, every refusal kept": [
         "test_v2_records_mode::test_a_listed_imported_case_passes_on_v2_records_and_an_unlisted_one_waits",
         "test_v2_records_mode::test_a_listed_case_still_refuses_a_mailbox_or_release_record_an_adoption_and_anything_on_file",
