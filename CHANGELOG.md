@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- A member who signed and set their password now becomes active when the mail host's login check failed once during setup and Catalyst opened a second setup round by itself. A round with a sent mail, a link, another closing reason or an unmatched record is refused as before ([#401](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/401)).
 - A person who already holds a company mailbox keeps that one mailbox when they finish onboarding: Catalyst attaches the case to it and creates no second mailbox, password or setup link. The holders outside active membership are reconciled once by a temporary command, with no permanent workflow. Three named imported cases can finish on an owner decision, a recorded holder who leaves gets an access decision, and a member becomes active after a link reissued on the staff screen. Not released. ([PR #400](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/400), [report 191](000-docs/000-aars/191-AA-AACR-existing-mailboxes-kept-and-one-time-reconciliation.md))
 
 - Each of the 81 mailbox holders outside active membership has a status, a next action and a responsible party. One waiting applicant was admitted. Agreements for existing holders are held, because V2 would normally create a second mailbox for them. The mailbox tool outside Catalyst also refuses a mailbox that already exists. ([report 190](000-docs/000-aars/190-AA-AACR-membership-and-access-remediation.md))
