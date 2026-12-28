@@ -1717,10 +1717,8 @@ def test_bbl25_32_a_history_that_does_not_add_up_is_still_refused(
 # --- bbl.25.35: activation after the login-host outage closed the first round ----------------------------------------
 
 
-def outage_then_opened(env, monkeypatch, failures=1, code="imap_unreachable"):
-    """The login check could not reach the mail host `failures` times, so the welcome step closed each of those rounds
-    (nothing sent, no link made) and opened the next one by itself; the member opened the link of the last round:
-    (application, request)."""
+def login_check_fails(monkeypatch, failures=1, code="imap_unreachable"):
+    """The next `failures` login checks cannot reach the mail host; the real check answers after that."""
     from provisioning import password_welcome
     from provisioning.adapter import AdapterError
 
@@ -1734,6 +1732,13 @@ def outage_then_opened(env, monkeypatch, failures=1, code="imap_unreachable"):
         return real(address, password)
 
     monkeypatch.setattr(password_welcome.mxroute, "login_check", unreachable_at_first)
+
+
+def outage_then_opened(env, monkeypatch, failures=1, code="imap_unreachable"):
+    """The login check could not reach the mail host `failures` times, so the welcome step closed each of those rounds
+    (nothing sent, no link made) and opened the next one by itself; the member opened the link of the last round:
+    (application, request)."""
+    login_check_fails(monkeypatch, failures, code)
     link_template(env)
     app, request = approved(env, monkeypatch)
     run_worker()
@@ -1825,9 +1830,9 @@ def test_bbl25_35_a_closed_round_the_record_does_not_prove_undelivered_is_still_
         core.record(
             app,
             "provisioning_setup_superseded",
-            {"request": ref, "series": 0, "code": "set_timed_out"},
+            {"request": ref, "series": 0, "code": "login_check_failed"},
             "synthetic",
-        )
+        )  # a code that also precedes any mail, so only "the outage alone" can refuse the round
     elif tamper == "second_event":
         core.record(
             app,
@@ -1849,6 +1854,50 @@ def test_bbl25_35_a_closed_round_the_record_does_not_prove_undelivered_is_still_
         monkeypatch.setattr(type(request.setups), "in_bulk", lambda self, ids: earlier)
     assert not proven(request)
     assert scope_extra(app, ACTIVATE, ref)["history"] is None
+
+
+@pytest.mark.parametrize("earlier", ["expired", "template"])
+def test_bbl25_35_an_outage_round_after_an_expiry_or_a_template_cancellation_is_proven_too(
+    link, runtime_agent, monkeypatch, settings, earlier
+):
+    """Accepted on purpose: the round before the opened one was closed only by the outage, and the round before that is
+    one the receipts already account for (an unopened expiry reissued by command, or a cancellation for the missing
+    template reissued by Bob). Each round is still matched exactly once."""
+    from workflow.onboarding_continuation import ACTIVATE, scope_extra
+
+    settings.CATALYST_SETUP_INVITE_MAX_SERIES = 4
+    if earlier == "expired":
+        app, request, token, password = expired(link, monkeypatch)
+        login_check_fails(monkeypatch)
+        report, _ = command("--apply", "--approval-ref", REF)
+        assert report["outcomes"] == {"reissued": 1}
+    else:
+        app, request = cancelled_for_no_template(link, monkeypatch)
+        link_template(link)
+        bob_settings(settings, ("provisioning_link_reissue",))
+        login_check_fails(monkeypatch)
+        assert dict(standing_backfill.sweep()) == {
+            "provisioning_link_reissue:reissued": 1
+        }
+    run_worker()
+    assert [row["state"] for row in credentials._setup_rows(app)] == [
+        "expired" if earlier == "expired" else "cancelled",
+        "superseded",
+        "invited",
+    ]
+    assert credentials._ended_only_by_login_outage(
+        request, request.setups.get(series=1)
+    )
+    ref = str(request.public_id)
+    assert scope_extra(app, ACTIVATE, ref)["history"] is None  # not opened yet
+    assert (
+        reveal_post(LINK_URL.search(mail.outbox[-1].body).group(1)).status_code == 200
+    )
+    assert proven(request)
+    assert scope_extra(app, ACTIVATE, ref)["credential"] == {
+        "setup": str(newest(request).public_id),
+        "series": 2,
+    }
 
 
 def test_bbl25_35_a_round_cancelled_for_want_of_a_template_and_opened_next_is_still_not_proven(
