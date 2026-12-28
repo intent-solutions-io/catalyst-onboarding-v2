@@ -525,6 +525,40 @@ approves the wording; it does not perform the in-application approval, a deploym
 
 ### 4.6 Controlling decisions and historical authority
 
+**Owner decisions of December 28, 2026: people who already hold a company mailbox (`catalyst-v2-bbl.25.30`, `catalyst-v2-bbl.23.2`).**
+The owner gave two written directives that day. They are recorded here in public form; names and evidence stay in restricted custody.
+
+- **Who stays.** Authorized existing members keep their access. A valid signature is credited once it is independently verified and
+  correctly associated. Nobody applies again because our records were incomplete, and nobody signs the same valid agreement twice.
+  Two family mailboxes and legal counsel are authorized exceptions; counsel stays under the existing NDA, outside the applicant
+  and certification workflow, and receives no further agreement automatically.
+- **Suspension.** Reversible suspension is approved for an individually verified inactive or unauthorized account, with contents and
+  recovery preserved. Inactivity alone is not enough. Identity, membership, business purpose, correspondence, agreements and
+  dependencies are confirmed first. No person, mailbox, agreement or evidence is deleted.
+- **Response policy, prospective only.** Request on day 0, reminders on days 3 and 7, final notice on day 10, supported closure or
+  reversible suspension on day 14. The clock starts only after a valid, actionable request has gone to a verified contact without a
+  known delivery failure. It pauses while the company owes an answer, a defect prevents completion, identity is disputed, delivery
+  is uncertain or a legal exception exists.
+- **Credentials.** Old training passwords are remedied by a controlled, staged plan with self-service creation and recovery. No
+  mass reset, no test sign-in to a member's account, no exposure of a credential.
+- **One-time reconciliation.** The historical holders are a finite group. They are reconciled once, as a verified data migration
+  from a temporary private work list, through a narrowly scoped, tested, idempotent command with a dry run, independent
+  verification and a recoverable procedure. No permanent administrative workflow, new interface, additional approval system,
+  parallel membership system or recurring manual process is built for them. Permanent engineering is kept only where a named
+  recurring scenario needs it: duplicate identity and mailbox prevention, the comparison of mailboxes with membership, offboarding
+  and access revocation, reply processing, prevention of unauthorized mailbox creation and correct onboarding of new applicants.
+  [023 §19](023-AT-DSGN-p5-provisioning-specification.md#19-a-person-who-already-holds-a-company-mailbox-bbl2530) and
+  [035 §19](035-AT-DSGN-first-generation-import-mapping.md#19-one-time-reconciliation-of-the-historical-mailbox-holders-bbl232)
+  describe the result. For this group they take the place of the seven findings of 035 §17, which stay the rule for every other
+  attachment of an earlier member.
+
+These decisions authorize no production release by themselves. A release still needs the owner's word for the exact deployment.
+
+**Open, not decided (`catalyst-v2-bbl.25.31`).** Imported cases keep the seven-source requirement under the decisions of December 18
+and 23. Since the first system was retired no source can publish that evidence, so three imported cases cannot receive an agreement
+or be closed. A switch that lets a short, named list of imported cases pass on this system's own records is built and ships empty.
+Filling the list changes the December rule and needs the owner's explicit decision.
+
 **Owner decision of December 27, 2026, catalyst-v2-bbl.25.29.** Catalyst V2 is the only
 operational membership and onboarding population, including every verified current member
 regardless of original intake, approved agreement version or mailbox origin. Keep provenance

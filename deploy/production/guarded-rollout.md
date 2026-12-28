@@ -217,6 +217,22 @@ latest, and none of its processes starts with a later one. So the order matters:
    recreate web and worker. `catalyst_health` must then report the new last day in both.
 3. Before an older image is started again for any reason, put the earlier profile and its digest back first.
 
+**Named imported cases (`catalyst-v2-bbl.25.31`).** While `v2_records` is in force,
+`CATALYST_ONBOARDING_HISTORY_IMPORTED_CASES` lets the listed imported cases pass the same check on V2's own records.
+It holds at most three distinct case references and is empty by default; `CATALYST_ONBOARDING_HISTORY_IMPORTED_REF`
+names the owner's approval and is required when the list is not empty. No process starts with an unusable list.
+A listed case that was adopted as an existing member, or whose import carries a mailbox or a release record, still
+does not pass. Filling the list changes the owner's rule of December 18 and 23 for those cases, so it needs his own
+decision, a profile change with a new digest and recreated web and worker, like the dates above. `catalyst_health`
+reports how many cases are listed. Release the new image first and add the names afterwards.
+Before an image from before this change is started again, put back a profile without either name, together with that
+profile's digest. The rollout check does not read the list. It is bound only through the profile digest in the host's
+compose definition, so compare the profile's list and the count in `catalyst_health` with the owner's approval after
+the change and before building evidence. Before a case is listed, settle its waiting reply and acknowledge its old
+waiting-reply item, and check the mail host and the records for a mailbox or membership of that person under another
+address: the list replaces that check for the named cases. Once a case is listed, the next sweep releases its held
+rows, and a held closing step then closes the case and sends its closing note.
+
 **Model-use approvals.** `catalyst_health` reports `model_use`: each purpose's recorded approval as `approved`,
 `stale`, `revoked` or `never` against the terms the target image computes. The pre-fence health read with the target
 image therefore names `model_use.model_use_approval_stale` or `model_use.model_use_not_approved` when an activation in
