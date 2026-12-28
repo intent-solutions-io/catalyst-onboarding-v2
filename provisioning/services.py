@@ -567,6 +567,16 @@ def attest_checklist_verification(request_id: int, user, note: str) -> None:
 # --- found by evidence, conflicts and supersession -----------------------------------------------------------------
 
 
+def unverified_holder(application, request) -> bool:
+    """A closed case's existing-holder request whose record a second person never stood behind: it was never approved
+    (no attached member) and the record does not read verified. It does not establish whose mailbox this is."""
+    return (
+        request.reservation.basis == AddressReservation.Basis.EXISTING_HOLDER
+        and not request.approved_by
+        and holders.state(application).name != "verified"
+    )
+
+
 def confirm_found_mailbox(request_id: int, user, decision: str, reason: str) -> None:
     """023 11.3: after an unknown create, a mailbox read as present is ours only when staff confirm it. Also for a
     mailbox found under a stop or by a watch (5B.3): confirming it ours lets its revocation proceed; refusing it means
@@ -600,6 +610,9 @@ def confirm_found_mailbox(request_id: int, user, decision: str, reason: str) -> 
         )
         if request.status != "found_by_evidence" and not late and not held_before:
             raise Refused("not_found_by_evidence")
+        if decision == "ours" and unverified_holder(application, request):
+            # "Ours" rotates the password and removes forwarders at the host (bbl.25.30).
+            raise Refused("mailbox_record_not_verified")
         ProvisioningEvidence.objects.create(
             request=request,
             kind=ProvisioningEvidence.Kind.STAFF_CONFIRMED,

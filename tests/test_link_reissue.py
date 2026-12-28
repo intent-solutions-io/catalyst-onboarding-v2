@@ -1620,7 +1620,8 @@ def staff_history(env, monkeypatch, opening="staff"):
         sweep_expiry(newest(request))
     if opening == "item_closed_first":
         for item in open_items(app):
-            resolve_item(item, code="reviewed", actor_ref="synthetic")
+            # The same user and resolution as the screen's, in a transaction of its own.
+            resolve_item(item, code="reissued", actor_ref=f"user:{env.op1.pk}")
     if opening == "not_a_staff_user":
         with transaction.atomic():
             _, locked = core.lock(request.application_id, request.pk)

@@ -1372,6 +1372,9 @@ P5_SUPPORTING = {
         "test_existing_holder::test_bbl25_30_a_hold_with_no_address_clears_with_an_ordinary_sentence",
         "test_existing_holder::test_bbl25_30_a_detach_reason_never_carries_the_mailbox_name",
         "test_existing_holder::test_bbl25_30_a_held_record_is_a_provisioning_problem_in_health",
+        "test_existing_holder::test_bbl25_30_a_held_closed_attached_member_is_never_cleared",
+        "test_existing_holder::test_bbl25_30_the_database_keeps_each_condition_of_a_stopped_holder_request",
+        "test_existing_holder::test_bbl25_30_closing_a_hold_with_no_reservation_leaves_the_item_open",
     ],
     "P5 records are append-only for every role": [
         "test_provisioning::test_p5_records_are_fixed_for_every_role",

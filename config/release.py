@@ -123,7 +123,9 @@ EXPAND_SAFE: dict[str, str] = {
         "which the previous image never writes. For a case that carries the mark, 0016 refuses the previous image's "
         "inserts and its move of an existing request to `approved` or `create_pending`, so on both paths it fails closed "
         "instead of creating a second mailbox. A marked case that still has a live request must have it superseded "
-        "before a rollback: the previous image would go on with that request. Reversing 0015 needs no `existing_holder` row; repair forward once one "
+        "before a rollback: the previous image would go on with that request. Every open revocation decision on an existing-holder "
+        "reservation, attached or not, must also be decided first: an image from before this change would mark its "
+        "obligations not applicable without a decision. Reversing 0015 needs no `existing_holder` row; repair forward once one "
         "exists"
     ),
     "workflow.0008_provider_retry_attempt_bound": (

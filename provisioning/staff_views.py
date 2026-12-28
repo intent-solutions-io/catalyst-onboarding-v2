@@ -365,6 +365,7 @@ def _context(request, application, *, error="", form=None):
                 "phase": _phase(r.status),
                 "status": LABELS.get(r.status, r.status),
                 "offered": offered,
+                "unverified_holder": services.unverified_holder(application, r),
                 "operate": bool(offered - {"confirm_found"}),
                 "blocker": core.database_problem(application, r) if live else "",
                 "items": [
