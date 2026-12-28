@@ -22,7 +22,8 @@ the others, how they got them, what risk that creates and how to stop it.
 ## Evidence rules
 
 - **Dates** are labelled *event*, *no later than* or *unknown*. A discovery date never replaces an event date.
-- **Duplicates** are confirmed only by the same verified contact or a confirmed address change. Names,
+- **Duplicates** are confirmed only by the same verified contact, matching administrator or directory
+  records, or a confirmed address change. Names,
   similar spellings and forwarding produce candidates. Nothing was merged.
 - **Earlier rules** are judged by what applied at the time. A mailbox created before agreements existed
   did not break the later rule.
@@ -30,8 +31,7 @@ the others, how they got them, what risk that creates and how to stop it.
 
 ## Limits
 
-- The mail host's interface gives no creation date, creator, sign-in history or mailbox-level rules.
-  "No sign of use" means none in the available evidence.
+- The mail host's interface does not cover the full history of an account. "No sign of use" means none in the available evidence.
 - Local session logs for late July to mid-August are incomplete. Many individual creations from that
   period have no recorded creator or approver.
 - An agreement on paper or with another provider would not appear.

@@ -30,6 +30,9 @@ different things and must not be added together. Counts below five are withheld.
 | Both | 6 |
 | **Total** | **81** |
 
+These counts follow the recorded holder. One attribution is unconfirmed, and a person can have signed under
+another address.
+
 All 127 active members have both agreements executed. The signing service holds completed NDAs from 159
 signer addresses and User Agreements from 155. Of these, 133 addresses completed both. Another 20 signers
 have no mailbox. All of them signed only the NDA, so none is owed one yet.
@@ -58,4 +61,4 @@ known duplicates. The upper one is the 187 estimate, which includes provisional 
 
 The full population was compared in both directions. Of 30 pairs reviewed, 5 are confirmed as the same person,
 11 are candidates and 14 are different people. The confirmed pairs include applications as well as mailboxes.
-No record was merged.
+Some records lack a personal contact, so other duplicates may remain. No record was merged.

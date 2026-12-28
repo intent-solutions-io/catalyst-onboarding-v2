@@ -4,11 +4,10 @@
 
 **What happened.** The company has 218 mailboxes. Of these, 127 belong to verified active members and 10 are
 functional. The other 81 are held outside active membership. For 75 of them, at least one of the two agreements
-is missing.
+is missing for the recorded holder. One attribution is unconfirmed, and signatures under another address can exist.
 
 **How and when.** 74 of the 81 were created before September 28, 2026, when the first NDA was issued. One roster
-run on July 28 moved 47 of them from the earlier mail platform. Another 27 were made one at a time in August and
-September. No agreement existed that these people could have signed first.
+run on July 28 moved 47 of them from the earlier mail platform. Another 27 were created later, up to September. No agreement existed that these people could have signed first.
 
 **The current route works.** Every active member's mailbox was created after both agreements were completed.
 All 20 mailboxes added since December 18 came through Catalyst V2.
@@ -20,13 +19,13 @@ have no recorded approver.
 **People.** We estimate 285 to 292 people associated with the company. About 205 hold a mailbox.
 
 **Exposure.** People without both agreements can use a company address. Some company mail can leave the domain
-through forwarding. We found no misuse. The mail host has no sign-in history, so we can't rule it out.
+through forwarding. We found no misuse. The available evidence cannot rule it out.
 
-**What changed.** Every one of the 81 now has a holder, stated with its certainty, and a recommended outcome. A
-departed holder's mailbox got a new password, confirmed by the provider. A second lock was stopped because
-the departure label was wrong. No member was contacted, merged or attached. Membership stays at 127.
+**What changed.** Every one of the 81 now has a holder, stated with its certainty, and a recommended outcome.
+Departure records were checked, corrected where needed and backed by a provider receipt where access was
+restricted. No member was contacted, merged or attached. Membership stays at 127.
 
-**What did not run.** We asked the mail provider for nothing, by owner decision. We did not sign in to any
+**What did not run.** We requested no logs or support from the mail provider, by owner decision. We did not sign in to any
 mailbox or examine the content of reassigned ones. The two access outcomes left open in
 [188](188-AA-AACR-production-release-and-member-support.md) remain unconfirmed.
 
@@ -34,11 +33,10 @@ mailbox or examine the content of reassigned ones. The two access outcomes left 
 
 | Decision | Recommendation | Action |
 |---|---|---|
-| Keep or remove each of the 81 | 54 keep, 25 remove, 2 for the owner alone to decide | Mark the private sheet |
+| Keep or remove each of the 81 | Keep 54. Remove the rest or decide individually | Mark the private sheet |
 | Restrict the mailbox tool | Approve now. Nobody uses it for a person until then | Approve the first part of catalyst-v2-bbl.23 |
 | Unsigned requests that expire soon | Let them lapse. Issue both agreements in order to those who are kept | Confirm, or name who should get a reminder |
 | Forwarding and extra mailboxes | Keep only those with a purpose and an approver | Mark the private sheet |
-| Old setup files containing passwords | Delete them | Confirm the deletion |
 
 The private companion holds the names, the sheet, one dossier per mailbox, the 22 answers and the evidence manifest.
 [Folder 189](../189-mailbox-security-investigation/189a-RA-ANLY-scope-method-and-limits.md) holds the public analysis.
@@ -63,33 +61,33 @@ group, because the group includes team members and people who signed everything 
 
 ## 4. Verification evidence
 
-- Sixteen source files were frozen with SHA-256. An independent recount confirmed the hashes and all totals.
+- Sixteen source files were frozen with SHA-256. An independent recount confirmed the hashes and the main mailbox
+  counts. The split of accounts outside active membership relies on report 187. People counts are estimates.
 - The recount corrected five of eleven conclusions before publication. The most important: 36 mailboxes
   first described as hand-made came from the first-generation system after both signatures.
-- A separate read of the locked account matched the receipt. Such a read shows that the account exists. It cannot prove
-  the password change, which rests on the provider's confirmation.
-- The PR records the document checks, the disclosure comparison and the independent review.
+- Restricted access was read again separately. The restriction itself rests on the provider's confirmation.
+- The document lint and index check passed. A comparison with 1,318 private identifiers and 331 names found no match.
+- An independent review of the first commit requested changes to seven passages. All were made. The
+  [pull request](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/398) records the test results, the final review and the hosted checks.
 
 ## 5. Issues and root causes
 
 The six causes are in [189b](../189-mailbox-security-investigation/189b-RA-ANLY-timeline-and-root-causes.md). During the
-work, a departure label in the earlier register proved wrong. An earlier lock had been recorded without a
-receipt, so its technical state could not be shown. Both now have evidence.
+work, departure evidence in the earlier register needed correction and is now supported.
 
 ## 6. Lessons learned
 
 - Date the accounts first. The dates explained most of the gap within an hour.
 - A label such as "departed" needs the person's own statement or a recorded removal, and no later contrary act.
-- A lock without a receipt has to be done again.
+- An access change counts only with a receipt.
 
 ## 7. Operational impact and cost
 
-One mailbox password changed. No message went to a member, and no agreement, credential or membership changed.
+No message went to a member, and no agreement or membership changed. The private record lists access changes.
 
 ## 8. Rollback and validation
 
-Reverting this record changes no mailbox. The replaced password can't be restored. If the holder returns, normal
-onboarding gives a new one.
+Reverting this record changes no mailbox. If a former holder returns, normal onboarding gives access again.
 
 ## 9. Next steps
 
@@ -118,4 +116,4 @@ Privacy: Aggregates only. Names, addresses, case references and dossiers stay in
 
 Release prerequisites: None. No application code changed.
 
-Rollback and external effects: Reverting the documents does not undo the password replacement.
+Rollback and external effects: Reverting the documents does not undo an access restriction.

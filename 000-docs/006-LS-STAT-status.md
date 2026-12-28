@@ -17,8 +17,8 @@ tables) is in git history at `579255f`.
 ## December 28 mailbox investigation
 
 The 218 mailboxes are 127 of active members, 81 held outside active membership and 10 functional ones. Of the 81,
-74 predate the first NDA of September 28. Every active member's mailbox followed both signatures. A departed holder's
-password was replaced again. Membership stays at 127. Nobody uses the mailbox tool outside Catalyst for a person
+74 predate the first NDA of September 28. Every active member's mailbox followed both signatures. Membership stays
+at 127. Nobody uses the mailbox tool outside Catalyst for a person
 until it checks membership and agreements (catalyst-v2-bbl.23). See
 [189](000-aars/189-AA-AACR-company-mailbox-investigation.md). Stop for the owner's audit.
 

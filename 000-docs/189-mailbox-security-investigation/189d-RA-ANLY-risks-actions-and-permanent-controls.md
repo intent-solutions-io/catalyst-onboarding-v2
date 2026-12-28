@@ -5,20 +5,18 @@
 | Risk | Rating | State |
 |---|---|---|
 | People can use a company address without both agreements | High | Open. Individual owner decisions are prepared |
-| Access may outlast a departure | High | Known cases are closed. The automatic step is missing |
-| Company mail can leave the domain through forwarding | Medium | Every forwarding path is listed for a decision |
-| Earlier mail may reach a new holder of a reused address | Medium | Known reuse is recorded. Mail content was not examined |
+| Access may outlast a departure | High | Known cases are restricted or held for a decision. The automatic step is missing |
+| Forwarding needs regular review | Medium | Every path is listed for a decision |
+| An address can change its holder | Medium | Known changes are recorded. Mail content was not examined |
 | A mailbox can be created outside Catalyst | High | Open. The tool must not be used for a person until it is fixed |
 
-No misuse was found. The mail host offers no sign-in history, so this is not proof that none occurred.
+No misuse was found. The available evidence cannot rule it out.
 
 ## Done in this investigation
 
 - All 218 mailboxes have a category, an origin and a disposition.
 - Each of the 81 has a named or explicitly uncertain holder, an evidence grade and a recommended outcome.
-- A departed holder's mailbox, recorded as locked earlier, received a new random password. The provider confirmed it.
-  Existing sessions and mailbox-level rules may survive.
-- An incorrect departure label was found before it led to a lock.
+- Departure records were checked and corrected where needed. Full closure is not verified in every case.
 
 ## Needs the owner
 
