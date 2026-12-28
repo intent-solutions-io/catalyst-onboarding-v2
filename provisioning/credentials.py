@@ -274,7 +274,8 @@ def proven_link_replacement(request, setup) -> bool:
     """Activation evidence only. Never authorizes delivery or another reveal.
 
     Accept only a contiguous history on this same request, ending in one revealed
-    replacement after an unopened expiry. Match every receipt exactly once.
+    replacement after an unopened expiry or after a round closed only by the login-host
+    outage (bbl.25.35). Match every receipt exactly once.
     """
     app = request.application
     ref = str(request.public_id)
@@ -356,7 +357,15 @@ def _replacement_receipts(request, setup, rows, events):
     unresolved, orphan = history.unresolved_series(
         rows, events, recovered, current=(setup.pk, ref, setup.series)
     )
-    if unresolved or orphan or not recovered or rows[-2]["state"] != "expired":
+    if unresolved or orphan:
+        return False
+    before = request.setups.filter(pk=rows[-2]["pk"]).first()
+    if not (
+        (recovered and rows[-2]["state"] == "expired")
+        or (before is not None and _ended_only_by_login_outage(request, before))
+    ):
+        # bbl.25.35: the round before the completed one either expired unopened, or was closed only because the login
+        # host did not answer (nothing was sent for it, and the welcome step opened this round by itself).
         return False
     expected = Counter([(history.SENT, setup.series), (reveal, setup.series)])
     previous = request.setups.in_bulk([row["pk"] for row in rows[:-1]])

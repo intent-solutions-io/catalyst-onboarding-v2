@@ -4836,6 +4836,11 @@ P6_SUPPORTING = {
         "test_link_reissue::test_bbl25_32_an_opening_without_the_staff_evidence_proves_nothing",
         "test_link_reissue::test_bbl25_32_a_history_that_does_not_add_up_is_still_refused",
     ],
+    "catalyst-v2-bbl.25.35: a setup round closed only by the login-host outage proves the round the member opened, every other gap still refuses": [
+        "test_link_reissue::test_bbl25_35_a_round_closed_only_by_the_login_outage_is_proven_and_activates",
+        "test_link_reissue::test_bbl25_35_a_closed_round_the_record_does_not_prove_undelivered_is_still_refused",
+        "test_link_reissue::test_bbl25_35_a_round_cancelled_for_want_of_a_template_and_opened_next_is_still_not_proven",
+    ],
     "catalyst-v2-bbl.25.31: the imported cases the owner named pass the history check on V2 records, every refusal kept": [
         "test_v2_records_mode::test_a_listed_imported_case_passes_on_v2_records_and_an_unlisted_one_waits",
         "test_v2_records_mode::test_a_listed_case_still_refuses_a_mailbox_or_release_record_an_adoption_and_anything_on_file",

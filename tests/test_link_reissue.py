@@ -1712,3 +1712,159 @@ def test_bbl25_32_a_history_that_does_not_add_up_is_still_refused(
             manager = type(request.setups)
             monkeypatch.setattr(manager, "in_bulk", lambda self, ids: earlier)
     assert not proven(request)
+
+
+# --- bbl.25.35: activation after the login-host outage closed the first round ----------------------------------------
+
+
+def outage_then_opened(env, monkeypatch, failures=1, code="imap_unreachable"):
+    """The login check could not reach the mail host `failures` times, so the welcome step closed each of those rounds
+    (nothing sent, no link made) and opened the next one by itself; the member opened the link of the last round:
+    (application, request)."""
+    from provisioning import password_welcome
+    from provisioning.adapter import AdapterError
+
+    real = password_welcome.mxroute.login_check
+    left = [failures]
+
+    def unreachable_at_first(address, password):
+        if left[0]:
+            left[0] -= 1
+            raise AdapterError(code, sent=False)
+        return real(address, password)
+
+    monkeypatch.setattr(password_welcome.mxroute, "login_check", unreachable_at_first)
+    link_template(env)
+    app, request = approved(env, monkeypatch)
+    run_worker()
+    assert [(row["series"], row["state"]) for row in credentials._setup_rows(app)] == [
+        (series, "superseded") for series in range(failures)
+    ] + [(failures, "invited")]
+    assert all(
+        credentials._ended_only_by_login_outage(request, row)
+        == (code == "imap_unreachable")
+        for row in request.setups.filter(state="superseded")
+    )
+    assert len(LINK_URL.findall("".join(m.body for m in mail.outbox))) == 1
+    assert (
+        reveal_post(LINK_URL.search(mail.outbox[-1].body).group(1)).status_code == 200
+    )
+    return app, request
+
+
+@pytest.mark.parametrize("failures", [1, 2])
+def test_bbl25_35_a_round_closed_only_by_the_login_outage_is_proven_and_activates(
+    link, runtime_agent, monkeypatch, settings, failures
+):
+    from workflow import onboarding_guard
+    from workflow.onboarding_continuation import ACTIVATE, scope_extra
+
+    settings.CATALYST_SETUP_INVITE_MAX_SERIES = 3
+    app, request = outage_then_opened(link, monkeypatch, failures)
+    # V2's records answer the history check from here, as in production.
+    settings.CATALYST_ONBOARDING_HISTORY_MODE = "v2_records"
+    settings.CATALYST_ONBOARDING_HISTORY_MODE_UNTIL = "2027-03-31"
+    settings.CATALYST_ONBOARDING_HISTORY_MODE_REF = REF
+    monkeypatch.setattr(onboarding_guard, "_isolated_recipient", lambda aliases: False)
+    assert not app.events.filter(kind="provisioning_link_reissued").exists()
+    assert proven(request)
+    assert scope_extra(app, ACTIVATE, str(request.public_id))["credential"] == {
+        "setup": str(newest(request).public_id),
+        "series": failures,
+    }
+    run_worker()
+    assert Application.objects.get(pk=app.pk).stage == "active"
+
+
+@pytest.mark.parametrize(
+    "tamper",
+    [
+        "sent",
+        "invited",
+        "token",
+        "other_code",
+        "mixed_codes",
+        "second_event",
+        "unmatched_event",
+        "other_recipient",
+    ],
+)
+def test_bbl25_35_a_closed_round_the_record_does_not_prove_undelivered_is_still_refused(
+    link, runtime_agent, monkeypatch, settings, tamper
+):
+    from workflow.onboarding_continuation import ACTIVATE, scope_extra
+
+    settings.CATALYST_SETUP_INVITE_MAX_SERIES = 3
+    if tamper == "other_code":
+        # The mail host answered and refused the secure connection: not the outage, so the round is not proven closed.
+        app, request = outage_then_opened(link, monkeypatch, code="imap_tls_refused")
+        assert app.events.get(kind="provisioning_setup_superseded").data["code"] == (
+            "login_check_imap_tls_refused"
+        )
+    else:
+        app, request = outage_then_opened(link, monkeypatch)
+        assert proven(request)
+    ref = str(request.public_id)
+    first = request.setups.get(series=0)
+    if tamper in ("sent", "invited"):
+        kind = {
+            "sent": "provisioning_welcome_password_sent",
+            "invited": "provisioning_setup_invited",
+        }[tamper]
+        core.record(
+            app,
+            kind,
+            {"request": ref, "series": 0, "delivery": "link", "armed": True},
+            "synthetic",
+        )
+    elif tamper == "token":
+        CredentialSetup.objects.filter(pk=first.pk).update(token_sha256="ab" * 32)
+    elif tamper == "other_code":
+        pass
+    elif tamper == "mixed_codes":
+        core.record(
+            app,
+            "provisioning_setup_superseded",
+            {"request": ref, "series": 0, "code": "set_timed_out"},
+            "synthetic",
+        )
+    elif tamper == "second_event":
+        core.record(
+            app,
+            "provisioning_setup_superseded",
+            {"request": ref, "series": 0, "code": OUTAGE},
+            "synthetic",
+        )
+    elif tamper == "unmatched_event":
+        core.record(
+            app,
+            "provisioning_setup_expired",
+            {"request": ref, "series": 0},
+            "synthetic",
+        )
+    else:
+        earlier = request.setups.in_bulk()
+        first.recipient = "someone.else@example.test"
+        earlier[first.pk] = first
+        monkeypatch.setattr(type(request.setups), "in_bulk", lambda self, ids: earlier)
+    assert not proven(request)
+    assert scope_extra(app, ACTIVATE, ref)["history"] is None
+
+
+def test_bbl25_35_a_round_cancelled_for_want_of_a_template_and_opened_next_is_still_not_proven(
+    link, runtime_agent, monkeypatch, settings
+):
+    """Out of scope on purpose: only the expiry and the login-host outage may stand directly before the opened round."""
+    app, request = cancelled_for_no_template(link, monkeypatch)
+    link_template(link)
+    bob_settings(settings, ("provisioning_link_reissue",))
+    assert dict(standing_backfill.sweep()) == {"provisioning_link_reissue:reissued": 1}
+    run_worker()
+    assert (
+        reveal_post(LINK_URL.search(mail.outbox[-1].body).group(1)).status_code == 200
+    )
+    assert [row["state"] for row in credentials._setup_rows(app)] == [
+        "cancelled",
+        "completed",
+    ]
+    assert not proven(request)
