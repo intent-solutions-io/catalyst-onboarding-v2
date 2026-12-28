@@ -97,6 +97,11 @@ on an owner decision (catalyst-v2-bbl.25.31), opens the access decision when a r
 the mail host (catalyst-v2-bbl.30), removal of the temporary command (catalyst-v2-bbl.23.3), and the follow-ups
 catalyst-v2-bbl.23.4 to 23.6, catalyst-v2-bbl.25.33, catalyst-v2-bbl.25.34 and catalyst-v2-bbl.33.
 
+[Report 192](000-aars/192-AA-AACR-activation-after-a-login-host-outage.md) lets a member become active when the
+mail host's login check failed once during setup and Catalyst opened a second setup round by itself
+(catalyst-v2-bbl.25.35). Found by the closing read of session 191. Merged and not released; it goes out with the
+release of report 191's change.
+
 [Report 190](000-aars/190-AA-AACR-membership-and-access-remediation.md) carries out the owner's decisions on the 81
 mailbox holders as far as the system allows (catalyst-v2-bbl.25.29, catalyst-v2-bbl.23). One applicant was admitted. A
 second-mailbox defect blocks agreements for existing holders (catalyst-v2-bbl.25.30), and one complete answer
