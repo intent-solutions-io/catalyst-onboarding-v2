@@ -112,6 +112,11 @@ SERVING_LEAVES: dict[str, str] = {
 }
 # Later migrations that contracting() flags but a reviewer found safe for the previous image, with the reason.
 EXPAND_SAFE: dict[str, str] = {
+    "applications.0013_version_origin_holder_record": (
+        "bbl.23.2: widens the submission-version origin CHECK and the field's choices by one value (`holder_record`), "
+        "which every row the previous image writes still satisfies; the previous image never writes the new value. It "
+        "would project such a case to the CRM, which the new image does not. Reversing needs no `holder_record` row"
+    ),
     "provisioning.0015_existing_holder": (
         "bbl.25.30: widens the reservation basis CHECK and the field's choices by one value (`existing_holder`), which "
         "every row the previous image writes still satisfies, and adds a partial unique index over that basis only, "

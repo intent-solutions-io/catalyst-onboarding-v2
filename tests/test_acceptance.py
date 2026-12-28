@@ -940,6 +940,7 @@ def test_every_p5_test_is_mapped():
         "test_provisioning_screen",
         "test_p5_journey",
         "test_existing_holder",
+        "test_holder_reconcile",
     ):
         found |= {
             f"{module}::{n}"

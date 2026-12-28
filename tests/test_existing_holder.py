@@ -5,20 +5,27 @@ Real release, closure, guard and restore paths against the fake mail host. Synth
 holder's mailbox is named apart from the naming rule's candidates unless a test is about that collision.
 """
 
+import io
 import json
+import os
+import sys
 import threading
 import uuid
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
+from django.conf import settings as django_settings
 from django.core.exceptions import PermissionDenied
-from django.db import transaction
+from django.core.management import call_command
+from django.core.management.base import CommandError
+from django.db import connection, transaction
 from django.utils import timezone
 
 from agreements import completion
 from applications.models import Application, Stage
-from config import post_restore
+from config import post_restore, runtime
 from correspondence.models import AddressChange, AddressRetention
 from correspondence.staff_items import open_item, resolve_item
 from provisioning import (
@@ -164,6 +171,38 @@ def refused(code, call, *args):
     with pytest.raises(services.Refused) as caught:
         call(*args)
     assert str(caught.value) == code
+
+
+@contextmanager
+def as_owner():
+    """This process's database connection as the migration owner, as an owner-run command has it."""
+    saved = {key: connection.settings_dict[key] for key in ("USER", "PASSWORD")}
+    kind = runtime.process_kind()
+    connection.close()
+    runtime.declare_process("management")
+    connection.settings_dict.update(
+        USER=django_settings.CATALYST_DB_ROLES["owner"],
+        PASSWORD=os.environ["CATALYST_DB_OWNER_PASSWORD"],
+    )
+    try:
+        yield
+    finally:
+        connection.close()
+        connection.settings_dict.update(saved)
+        runtime.declare_process(kind)
+
+
+def owner_command(name, *args, stdin=""):
+    """(report or None, the refusal or "")."""
+    out, failure = io.StringIO(), ""
+    with as_owner(), pytest.MonkeyPatch.context() as patch:
+        patch.setattr(sys, "stdin", io.StringIO(stdin))
+        try:
+            call_command(name, *args, stdout=out)
+        except CommandError as error:
+            failure = str(error)
+    text = out.getvalue()
+    return (json.loads(text) if text else None), failure
 
 
 # --- recording ----------------------------------------------------------------------------------------------------
@@ -1191,3 +1230,114 @@ def test_bbl25_30_an_attached_member_counts_as_activated_and_a_detached_one_does
     assert reviewed()
     holders.detach_wrong_holder(request.pk, pv.approver, REASON)
     assert not reviewed()
+
+
+# --- the permanent command ----------------------------------------------------------------------------------------
+
+
+def command(env, action, app, user=None, apply=True, local=HOLDER):
+    args = [action, "--case", str(app.public_ref), "--reason", REASON]
+    args += ["--username", (user or env.approver).username]
+    if apply:
+        args += ["--apply", "--approval-ref", "owner-2026-test"]
+    given = ""
+    if action == "record":
+        given = json.dumps(
+            {
+                "mailbox_local_part": local,
+                "mailbox_evidence_kind": "owner_determination",
+                "mailbox_evidence_ref": REF,
+            }
+        )
+    report, failure = owner_command("catalyst_existing_mailbox", *args, stdin=given)
+    assert local not in json.dumps(report) + failure
+    assert str(app.public_ref) not in json.dumps(report) + failure
+    return report.get("code") if failure else report["outcome"]
+
+
+def test_bbl25_30_the_command_corrects_a_wrong_mailbox_and_closes_then_clears(
+    pv, monkeypatch
+):
+    app = complete(pv, monkeypatch)
+    other = second(pv)
+    mailbox("ada.wrong")
+    mailbox()
+
+    def twice(action, outcome, **kwargs):
+        before = app.events.count(), PendingAction.objects.count()
+        kwargs.setdefault("local", "ada.wrong")
+        dry = command(pv, action, app, apply=False, **kwargs)
+        assert dry == outcome
+        assert (app.events.count(), PendingAction.objects.count()) == before
+        assert command(pv, action, app, **kwargs) == outcome
+        after = app.events.count()
+        assert command(pv, action, app, **kwargs) == "unchanged"
+        assert app.events.count() == after
+
+    twice("record", "existing_mailbox_needs_confirmation")
+    assert command(pv, "confirm", app) == (
+        "core_refused_confirmer_must_differ_from_recorder"
+    )
+    twice("confirm", "recorded", user=other)
+    assert release_one(app) == "attached_existing_mailbox"
+    twice("detach", "detached")
+    twice("record", "existing_mailbox_needs_confirmation", local=HOLDER)
+    twice("confirm", "recorded", user=other)
+    assert release_one(app) == "attached_existing_mailbox"
+    assert (
+        ProvisioningRequest.objects.get(status="active").reservation.local_part
+        == HOLDER
+    )
+    marks = app.events.filter(kind="existing_mailbox_command")
+    assert {e.data["approval_ref"] for e in marks} == {"owner-2026-test"}
+    # A case that should never have existed: closed, then cleared. Never cleared first.
+    stray = verified_application("grace@example.test")
+    mailbox("grace.holder")
+    assert (
+        command(pv, "record", stray, local="grace.holder")
+        == "existing_mailbox_needs_confirmation"
+    )
+    closer = grant(pv, staff(pv, "application-closer"), "close_application")
+    closure.close_application(
+        stray.pk, closer, "closed", "Recorded against the wrong person"
+    )
+    assert command(pv, "clear", stray) == "cleared"
+    assert holders.state(stray).name == "unmarked"
+    assert not AddressReservation.objects.filter(
+        application=stray, released_at__isnull=True
+    ).exists()
+    no_credential(app)
+    only_reads()
+
+
+def test_bbl25_30_the_command_needs_the_owner_an_approval_and_a_known_case(
+    pv, monkeypatch
+):
+    app = complete(pv, monkeypatch)
+    before = app.events.count()
+    with pytest.raises(CommandError, match="not_the_owner"):
+        call_command(
+            "catalyst_existing_mailbox",
+            "clear",
+            "--case",
+            str(app.public_ref),
+            "--username",
+            pv.approver.username,
+            "--reason",
+            REASON,
+        )
+    args = ["clear", "--username", pv.approver.username, "--reason", REASON]
+    report, _ = owner_command(
+        "catalyst_existing_mailbox",
+        *args,
+        "--case",
+        str(app.public_ref),
+        "--apply",
+    )
+    assert report["code"] == "approval_ref_invalid"
+    report, _ = owner_command(
+        "catalyst_existing_mailbox", *args, "--case", "not-a-reference"
+    )
+    assert report["code"] == "case_not_found"
+    assert command(pv, "record", app, user=pv.op1) == "actor_not_permitted"
+    assert app.events.count() == before

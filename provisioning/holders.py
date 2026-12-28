@@ -17,6 +17,7 @@ Migration 0016 refuses every other request or reservation for a marked case. Eac
 references and actors, never an address or a digest of one.
 """
 
+import re
 from dataclasses import dataclass
 
 from django.conf import settings
@@ -228,6 +229,13 @@ def _names_address(text: str, local_part: str) -> bool:
     return "@" in text or bool(local_part) and local_part.lower() in text.lower()
 
 
+def _reason_names_address(text: str, local_part: str) -> bool:
+    """A reason is a sentence: the local part counts as a whole word, or a short one ("al") would be found in
+    ordinary words and no reason could be given."""
+    words = re.split(r"[^a-z0-9._-]+", text.lower())
+    return "@" in text or local_part.lower() in (w.strip("._-") for w in words)
+
+
 def _eligible(application) -> None:
     if application.stage == Stage.ACTIVE or application.stage in TERMINAL_STAGES:
         raise services.Refused("stage_not_eligible")
@@ -402,7 +410,7 @@ def record_existing_mailbox(
         raise services.Refused("unknown_evidence_kind")
     if _names_address(evidence_ref or "", local):
         raise services.Refused("evidence_ref_names_the_address")
-    if _names_address(note, local):
+    if _reason_names_address(note, local):
         raise services.Refused("reason_names_the_address")
     try:
         ref = members.check_label(evidence_ref)
@@ -500,7 +508,7 @@ def confirm_existing_mailbox(application_id: int, user, reason: str) -> str:
     shown = waiting(application)
     _eligible(application)
     local, domain = shown.reservation.local_part, shown.reservation.domain
-    if _names_address(note, local):
+    if _reason_names_address(note, local):
         raise services.Refused("reason_names_the_address")
     seen = read_host(domain, local)  # outside any transaction
     with transaction.atomic():
@@ -546,7 +554,7 @@ def clear_existing_mailbox(
             raise services.Refused("already_attached")
         if current.name == "unmarked":
             raise services.Refused("not_marked")
-        if _names_address(note, holder.local_part if holder else ""):
+        if _reason_names_address(note, holder.local_part if holder else ""):
             raise services.Refused("reason_names_the_address")
         AddressReservation.objects.filter(
             application=application,
@@ -573,7 +581,7 @@ def detach_wrong_holder(request_id: int, user, reason: str) -> None:
         services.require(user, "approve_provisioning")
         if request.reservation.basis != HOLDER or request.status != "active":
             raise services.Refused("not_an_attached_mailbox")
-        if _names_address(note, request.reservation.local_part):
+        if _reason_names_address(note, request.reservation.local_part):
             raise services.Refused("reason_names_the_address")
         ProvisioningEvidence.objects.create(
             request=request,

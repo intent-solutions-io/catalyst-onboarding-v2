@@ -131,6 +131,11 @@ def describe(application) -> str:
     # The fixed system recorder isn't a personal attestation. Keep the original audit row private.
     if row.recorded_by == "first-generation import":
         evidence = "Completion recorded. Check custody separately. Recorded"
+    elif row.recorded_by.startswith("holder reconciliation"):
+        evidence = (
+            "Completion checked by a provider read at reconciliation. Check custody separately."
+            f" Recorded by {row.recorded_by}"
+        )
     else:
         evidence = (
             "Completion verified by the owner off-system by attestation."

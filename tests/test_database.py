@@ -155,6 +155,7 @@ APPROVED_MIGRATIONS = {
     # bgl.5: the CAT- reference on every application, the subject-reference flag on a template version, the receipt templates
     ("applications", "0011_application_reference"),
     ("applications", "0012_event_agent_actor"),
+    ("applications", "0013_version_origin_holder_record"),  # bbl.23.2
     ("correspondence", "0025_subject_reference"),
     ("correspondence", "0026_intake_receipt_templates"),
     # bgl.16 (035): the first-generation import's provenance tables, their protection and the reinstalled erasure functions
