@@ -192,6 +192,8 @@ AGREEMENT_SCREEN_ITEMS = {
     "agreement_orphan_watch_ended",
 }  # duplicate envelopes: no screen action yet (9kg.53)
 ACKNOWLEDGE_ONLY = {
+    # bbl.25.31: a first-generation item with no v2 action of its own: a person settles the reply, then closes it
+    "legacy_questions_waiting_existing_reply",
     "processing_error",
     "mailbox_uidvalidity_changed",
     "collector_stale",
@@ -1928,6 +1930,11 @@ def resolve_exception(
                 _associate_by_staff(message, item, target_application_id, actor)
             )
         elif code == "agreement_decided":
+            if len(clean_note(note)) < HARD_BOUNCE_REASON_MIN:
+                raise Refused("reason_needed")
+            note = clean_note(note)
+        elif item.reason_code == "legacy_questions_waiting_existing_reply":
+            # The only mark that a reply was waiting: say how it was settled.
             if len(clean_note(note)) < HARD_BOUNCE_REASON_MIN:
                 raise Refused("reason_needed")
             note = clean_note(note)

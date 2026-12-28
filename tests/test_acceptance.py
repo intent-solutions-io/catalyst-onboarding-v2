@@ -520,6 +520,7 @@ DATABASE_CONSTRAINTS = {
     "agreement_replacement_consistent",  # D-43
     # P5 5B.1 (023 section 4)
     "reservation_live_address_unique",
+    "reservation_one_live_holder",  # bbl.25.30
     "reservation_basis_valid",
     "reservation_exception_reviewed",
     "reservation_local_part_safe",
@@ -938,6 +939,8 @@ def test_every_p5_test_is_mapped():
         "test_closure",
         "test_provisioning_screen",
         "test_p5_journey",
+        "test_existing_holder",
+        "test_holder_reconcile",
     ):
         found |= {
             f"{module}::{n}"

@@ -96,8 +96,8 @@ BASELINE: dict[str, str] = {
 # reverses a migrated database to exactly these and requires the schema, grants, triggers and function bodies to equal
 # a database migrated from scratch to them. UPDATE THIS DICTIONARY IN THE SAME CHANGE THAT RECORDS A NEW SERVING
 # RELEASE (each deploy): set every app to its newest migration in the image now serving. Release serving at the time of
-# writing: 58e0ba560a2d (deploy 20261225T090000Z-58e0ba5-r1; leaves read back from production
-# django_migrations on 2026-12-25).
+# writing: 3d7b5d0 (deploy 20261227T214000Z-3d7b5d0-r1, verified 2026-12-27; status page 006; leaves are the newest
+# migration of each app in that commit's tree).
 SERVING_LEAVES: dict[str, str] = {
     "accounts": "0008_runtime_principal",
     "agreements": "0015_adopted_countersign_claim",
@@ -105,13 +105,29 @@ SERVING_LEAVES: dict[str, str] = {
     "assessments": "0015_agent_approval_purposes",
     "correspondence": "0034_signed_copy_templates",
     "crm": "0002_grants",
-    "erasure": "0012_address_retention",
+    "erasure": "0013_later_mail",
     "firstgen": "0002_protection",
     "provisioning": "0014_member_reset_protection",
-    "workflow": "0017_address_retention_source_grant",
+    "workflow": "0020_mailbox_grants",
 }
 # Later migrations that contracting() flags but a reviewer found safe for the previous image, with the reason.
 EXPAND_SAFE: dict[str, str] = {
+    "applications.0013_version_origin_holder_record": (
+        "bbl.23.2: widens the submission-version origin CHECK and the field's choices by one value (`holder_record`), "
+        "which every row the previous image writes still satisfies; the previous image never writes the new value. It "
+        "would project such a case to the CRM, which the new image does not. Reversing needs no `holder_record` row"
+    ),
+    "provisioning.0015_existing_holder": (
+        "bbl.25.30: widens the reservation basis CHECK and the field's choices by one value (`existing_holder`), which "
+        "every row the previous image writes still satisfies, and adds a partial unique index over that basis only, "
+        "which the previous image never writes. For a case that carries the mark, 0016 refuses the previous image's "
+        "inserts and its move of an existing request to `approved` or `create_pending`, so on both paths it fails closed "
+        "instead of creating a second mailbox. A marked case that still has a live request must have it superseded "
+        "before a rollback: the previous image would go on with that request. Every open revocation decision on an existing-holder "
+        "reservation, attached or not, must also be decided first: an image from before this change would mark its "
+        "obligations not applicable without a decision. Reversing 0015 needs no `existing_holder` row; repair forward once one "
+        "exists"
+    ),
     "workflow.0008_provider_retry_attempt_bound": (
         "t1x.4: adds a max_attempts ceiling of 64 that every existing row and every caller already meets (the "
         "largest configured bound is 8) and grants the application role UPDATE on max_attempts only; the previous "

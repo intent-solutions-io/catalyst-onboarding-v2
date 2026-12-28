@@ -1162,6 +1162,8 @@ STAFF_WEB_WRITERS = {
     "correspondence.staff_actions",
     "correspondence.staff_items",
     "provisioning.community",
+    # bbl.25.30: owner commands and the automatic release record the existing-mailbox mark; no provider call.
+    "provisioning.holders",
     # An owner-run erasure (it only removes): its intent, completion and handoff records may fall in the window.
     "erasure.record",
 }

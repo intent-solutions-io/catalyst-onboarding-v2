@@ -1440,7 +1440,7 @@ def _escalate_held_wait(application, rows, why: str):
     if existing:
         return item
     conditions = []
-    if onboarding_guard.v2_records_in_force() and onboarding_guard.v2_native(
+    if onboarding_guard.v2_records_in_force() and onboarding_guard.records_answer(
         application
     ):
         # Under the owner's V2-records mode a native case has no receipt to wait for: what holds it is a condition on
@@ -1460,7 +1460,7 @@ def _escalate_held_wait(application, rows, why: str):
                 if conditions
                 else "an unresolved case-level scope"
             )
-            + " (the temporary V2-records mode needs no receipt for a V2-native case). Resolve that; Bob releases "
+            + " (the temporary V2-records mode needs no receipt for this case). Resolve that; Bob releases "
             "the held row when it clears."
         )
     elif why == "history_source_unavailable":

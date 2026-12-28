@@ -1181,6 +1181,11 @@ CATALYST_RELEASE_RECHECK_SECONDS = 600
 CATALYST_ONBOARDING_HISTORY_MODE = "seven_sources"
 CATALYST_ONBOARDING_HISTORY_MODE_UNTIL = ""
 CATALYST_ONBOARDING_HISTORY_MODE_REF = ""
+# bbl.25.31: the imported cases, by public reference, that the owner has named to pass the same check on V2's records
+# while that mode is in force (at most three), and the reference of that approval. Empty is nobody. Fixed like the three
+# above (config.guards.history_mode_problems); onboarding_guard.records_answer keeps the refusals.
+CATALYST_ONBOARDING_HISTORY_IMPORTED_CASES: list[str] = []
+CATALYST_ONBOARDING_HISTORY_IMPORTED_REF = ""
 # dy7.10.1 (acting-CTO decision, 2026-12-10): an action that waits for source evidence it was not given (the
 # onboarding guard's `onboarding_history_unverified`) backs off in the one ledger: min(BASE * 2**waits, CAP) seconds
 # between looks, and once LIMIT seconds (six hours; owner decision 2026-12-18, it was 72 hours) have passed since its first

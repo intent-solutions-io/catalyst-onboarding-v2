@@ -301,8 +301,8 @@ def proven_link_replacement(request, setup) -> bool:
     return _replacement_receipts(request, setup, rows, events)
 
 
-def _staff_reopened_cancelled_link(request, series):
-    """The staff reissue path records opening and resolution in one transaction."""
+def _staff_reopened_link(request, series):
+    """The staff reissue path records opening and resolution in one transaction, and no REISSUED event."""
     from correspondence.models import StaffItem
 
     events = request.application.events
@@ -368,15 +368,11 @@ def _replacement_receipts(request, setup, rows, events):
         if row["revealed"]:
             return False
         if row["state"] == "expired" and (ref, series) in recovered:
-            expected.update(
-                [
-                    (history.SENT, series),
-                    (history.EXPIRED, series),
-                    (history.REISSUED, series),
-                ]
-            )
+            expected.update([(history.SENT, series), (history.EXPIRED, series)])
+            if not _staff_reopened_link(request, series):
+                expected[history.REISSUED, series] += 1
         elif cancelled_for_missing_template(request, prior):
-            if not _staff_reopened_cancelled_link(request, series):
+            if not _staff_reopened_link(request, series):
                 expected[history.REISSUED, series] += 1
         elif _ended_only_by_login_outage(request, prior):
             expected[history.SUPERSEDED, series] += 1

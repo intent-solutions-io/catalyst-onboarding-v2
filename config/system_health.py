@@ -218,6 +218,7 @@ PROVISIONING_IN_FLIGHT = ("create_uncertain", "verify_uncertain", "found_by_evid
 # out, a name to review, a prerequisite to fix) alert only once they are older than the backlog target (PR #64 re-check).
 PROVISIONING_PROBLEM_ITEMS = (
     "provisioning_conflict",
+    "provisioning_existing_mailbox",
     "provisioning_failed",
     "provisioning_late_mailbox",
     "provisioning_confirm_found",
@@ -1163,6 +1164,12 @@ def onboarding_mode_health(now=None) -> dict:
         "in_force": in_force,
         "days_remaining": remaining,
         "ref_set": guards.history_mode_ref_valid(settings),
+        # bbl.25.31: how many imported cases are named, only when any are; never which.
+        **(
+            {"imported_cases": len(listed)}
+            if (listed := settings.CATALYST_ONBOARDING_HISTORY_IMPORTED_CASES)
+            else {}
+        ),
         "anomalies": anomalies,
     }
 

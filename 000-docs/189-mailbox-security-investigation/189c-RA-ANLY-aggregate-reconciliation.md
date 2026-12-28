@@ -62,6 +62,15 @@ known duplicates. The upper one is the 187 estimate, which includes provisional 
 Two of the mailboxes counted without a case match cases that already existed under another address or name.
 [Report 190](../000-aars/190-AA-AACR-membership-and-access-remediation.md) has the updated totals.
 
+## State after December 28
+
+[Report 191](../000-aars/191-AA-AACR-existing-mailboxes-kept-and-one-time-reconciliation.md) built the correction and
+changed nothing in the group: 81 mailboxes outside active membership, of which 43 wait for the company, 28 for a
+confirmation of identity or participation, 5 for the person and 5 are exceptions, closed or suspended. Of the 43,
+40 are ready for the one-time run and a few are handled separately. These totals move when the change is released
+and the run is done. New members have completed ordinary onboarding since the snapshot above, so the company-wide
+totals are now 220 mailboxes and 129 active members.
+
 ## Duplicates
 
 The full population was compared in both directions. Of 30 pairs reviewed, 5 are confirmed as the same person,

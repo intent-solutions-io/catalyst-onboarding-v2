@@ -8,10 +8,28 @@ from django.test import Client
 from django.urls import reverse
 
 from applications.models import Application
-from provisioning import staff_views
-from provisioning.models import AccessRevocation, ProvisioningRequest
+from provisioning import closure, holders, staff_views
+from provisioning.models import (
+    AccessRevocation,
+    ProvisioningEvidence,
+    ProvisioningRequest,
+)
 from tests.mxroute_fake import FakeMailHost
 from tests.test_closure import active_member, cl  # noqa: F401  (fixture chain)
+from tests.test_existing_holder import (
+    DOMAIN,
+    HOLDER,
+    REASON,
+    attached,
+    closed_member,
+    mailbox,
+    only_reads,
+    record,
+    release_one,
+    stage,
+    states,
+    verified,
+)
 from tests.test_outbound import staff
 from tests.test_provisioning import (  # noqa: F401  (fixture chain and helpers)
     a,
@@ -352,7 +370,9 @@ def _stub(status, method="api", stop=False, released=False, conflict=False):
         status=status,
         method=method,
         stop_requested_at="now" if stop else None,
-        reservation=SimpleNamespace(released_at="then" if released else None),
+        reservation=SimpleNamespace(
+            released_at="then" if released else None, basis="naming_rule"
+        ),
         attempts=_Attempts(conflict),
     )
 
@@ -622,3 +642,104 @@ def test_review_a_refused_exception_keeps_its_note(cl, monkeypatch):
     )
     assert refused.status_code == 409 and "reason_needed" in refused.content.decode()
     assert 'value="short"' in refused.content.decode()
+
+
+# --- bbl.25.30: a mailbox the person already held ---------------------------------------------------------------------
+
+LEAVE = "leave the mailbox as it is"
+
+
+def decide(app, request, decision):
+    return {
+        "action": "confirm_found",
+        "request": str(request.public_id),
+        "decision": decision,
+        "note": REASON,
+    }
+
+
+@pytest.mark.parametrize("decision", ["ours", "conflict"])
+def test_bbl25_30_the_screen_offers_the_decision_for_a_closed_members_existing_mailbox(
+    pv, monkeypatch, decision
+):
+    FakeMailHost.forwarders[(DOMAIN, HOLDER)] = ("grace@example.test",)
+    app, request = closed_member(pv, monkeypatch)
+    client = client_for(pv.op1)
+    body = client.get(page(app)).content.decode()
+    assert "Record the decision" in body and LEAVE in body
+    assert "Not ours: leave it untouched" not in body and " checked" not in body
+    assert client.post(act(app), decide(app, request, decision)).status_code == 302
+    run_worker()
+    after = states(request)
+    calls = {c[0] for c in FakeMailHost.calls}
+    if decision == "ours":
+        assert after["password_rotation"] == "applied_unverified"
+        assert after["owned_forwarders"] == "verified"
+        assert {"set_password", "delete_forwarder"} <= calls
+    else:
+        assert {after[k] for k in (*closure.MAILBOX_KINDS, *closure.DOMAIN_KINDS)} == {
+            "not_applicable"
+        }
+        assert not calls & {"set_password", "delete_forwarder", "create"}
+        assert (DOMAIN, HOLDER) in FakeMailHost.mailboxes
+    assert (
+        ProvisioningEvidence.objects.get(request=request, kind="staff_confirmed").facts[
+            "decision"
+        ]
+        == decision
+    )
+    assert "Record the decision" not in client.get(page(app)).content.decode()
+
+
+def test_bbl25_30_an_active_existing_mailbox_is_not_offered_for_decision(
+    pv, monkeypatch
+):
+    app, request = attached(pv, monkeypatch)
+    client = client_for(pv.op1)
+    assert "Record the decision" not in client.get(page(app)).content.decode()
+    for decision in ("ours", "conflict"):
+        response = client.post(act(app), decide(app, request, decision))
+        assert response.status_code == 409
+        assert "not_found_by_evidence" in response.content.decode()
+    request.refresh_from_db()
+    assert request.status == "active" and stage(app) == "active"
+    assert not request.evidence.filter(kind="staff_confirmed").exists()
+    assert not AccessRevocation.objects.filter(request=request).exists()
+    only_reads()
+    # The same screen offers it once the closure has requested the stop.
+    closer = grant(pv, staff(pv, "application-closer"), "close_application")
+    closure.close_application(app.pk, closer, "closed", REASON)
+    assert "Record the decision" in client.get(page(app)).content.decode()
+
+
+def test_bbl25_30_the_screen_shows_the_existing_mailbox_item_and_the_latest_next_step(
+    pv, monkeypatch
+):
+    app = complete(pv, monkeypatch)
+    client = client_for(pv.approver)
+    assert record(pv, app) == "existing_mailbox_absent"
+    body = client.get(page(app)).content.decode()
+    assert staff_views.ITEM_TEXT[holders.ITEM] in body
+    assert holders.HOLD_TEXT["existing_mailbox_absent"] in body
+    mailbox(suspended=True)
+    assert record(pv, app) == "existing_mailbox_suspended"
+    body = client.get(page(app)).content.decode()
+    assert holders.HOLD_TEXT["existing_mailbox_suspended"] in body
+    assert holders.HOLD_TEXT["existing_mailbox_absent"] not in body
+
+
+def test_bbl25_30_the_next_action_says_the_case_keeps_its_existing_mailbox(
+    pv, monkeypatch
+):
+    app = complete(pv, monkeypatch)
+    verified(pv, app)
+    client = client_for(pv.approver)
+    assert (
+        "keeps existing mailbox (owner: owner)"
+        in client.get(page(app)).content.decode()
+    )
+    assert release_one(app) == "attached_existing_mailbox"
+    assert (
+        "keeps existing mailbox (owner: nobody)"
+        in client.get(page(app)).content.decode()
+    )

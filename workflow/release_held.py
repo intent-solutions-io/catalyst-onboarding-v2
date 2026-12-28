@@ -207,8 +207,21 @@ def _authority_action(row, application) -> str:
 def _scope_refusal(row, application) -> Outcome | None:
     """None when the guard's read-only lookup finds a current receipt for this row's own scope, or, while the owner's
     V2-records mode is in force, when the guard's own answer for a V2-native case's eligible effect now clears."""
+    from correspondence import scheduling
     from workflow.management.commands import catalyst_onboarding_cycle as cycle
 
+    # bbl.25.31: no receipt is ever published for a lapse (the cycle does not discover it), so where V2's records
+    # answer for the case a held lapse is asked of the guard itself, as the worker asks it.
+    if (
+        row.kind == scheduling.LAPSE
+        and guard.v2_records_in_force()
+        and guard.records_answer(application)
+    ):
+        return _held_by(
+            guard.mode_disposition(
+                application, row.kind, input_ref=row.input_ref, claim=row
+            )
+        )
     if row.kind not in cycle.DUE_KINDS:
         return Outcome("scope_unresolved")
     try:
@@ -226,7 +239,7 @@ def _scope_refusal(row, application) -> Outcome | None:
     if (
         guard.v2_records_in_force()
         and request["effect"] in V2_RECORDS_ELIGIBLE
-        and guard.v2_native(application)
+        and guard.records_answer(application)
     ):
         # No receipt exists in this mode: the same question the worker's guard asks at dispatch, answered the same way.
         state = guard.mode_disposition(
@@ -237,6 +250,11 @@ def _scope_refusal(row, application) -> Outcome | None:
         )
     else:
         state = guard.receipt_disposition(request["scope"], request["effect"])
+    return _held_by(state)
+
+
+def _held_by(state: str) -> Outcome | None:
+    """The guard's answer as a release outcome: None releases."""
     if state == guard.HISTORY:
         return Outcome("receipt_still_absent")
     return Outcome("guard_refused", state) if state else None

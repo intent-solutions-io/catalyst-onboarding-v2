@@ -298,10 +298,10 @@ def own_provider_action(instance, effect, action_id):
     if first_provider_action(instance, effect, action_id):
         return True
     # Imported here: the guard imports this module.
-    from workflow.onboarding_guard import v2_native, v2_records_in_force
+    from workflow.onboarding_guard import records_answer, v2_records_in_force
 
     case = instance.application
-    if not action_id or not v2_records_in_force() or not v2_native(case):
+    if not action_id or not v2_records_in_force() or not records_answer(case):
         return False
     ref = str(instance.public_id)
     rows = PendingAction.objects.filter(

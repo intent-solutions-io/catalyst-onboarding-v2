@@ -409,6 +409,35 @@ def _new_mailbox(application, effect, input_ref):
     )
 
 
+# bbl.25.30: the effects for which an earlier agreement on file does not stop a verified existing mailbox holder, so
+# the missing agreement is issued and the release attaches their mailbox. Every other check stays.
+HOLDER_CREDIT = frozenset(
+    {
+        "issue_nda",
+        "create_agreement",
+        "distribute_agreement",
+        "send_signing_link",
+        "remind_signing",
+        "advance_agreements",
+        "countersign_agreement",
+        "provision",
+    }
+)
+
+
+def _credited_holder(application, effect):
+    if effect not in HOLDER_CREDIT:
+        return False
+    from provisioning import holders
+
+    current = holders.state(application)
+    # The record counts only for the identity it was made against: a later confirmed address change or retention
+    # brings addresses, and agreements on file under them, that nobody compared with this mailbox.
+    return current.name == "verified" and current.event.data.get(
+        "identity"
+    ) == holders._binding(application)
+
+
 def _member_problem(application, aliases, effect):
     """An existing member or a first-generation mailbox: a case with history this journey cannot cover."""
     if (
@@ -417,6 +446,7 @@ def _member_problem(application, aliases, effect):
             superseded_at__isnull=True,
             covers__has_key="user_agreement",
         ).exists()
+        and not _credited_holder(application, effect)
         or application.events.filter(kind="adopted_existing_member").exists()
         or application.stage == Stage.ACTIVE
         and effect != "initial_welcome"
@@ -430,7 +460,10 @@ def _member_problem(application, aliases, effect):
 
 
 def _mailbox_evidence(requests):
-    return requests.filter(
+    # A holder's request is superseded only by `holders.detach_wrong_holder`: that mailbox was never this person's.
+    return requests.exclude(
+        status="superseded", reservation__basis="existing_holder"
+    ).filter(
         Q(
             evidence__kind__in=(
                 "adapter_read",
@@ -470,6 +503,22 @@ def v2_native(application):
         ImportedRecord.objects.filter(application=application).exists()
         or ImportedCase.objects.filter(application=application).exists()
         or application.events.filter(kind="adopted_existing_member").exists()
+    )
+
+
+def records_answer(application):
+    """Whether V2's own records may answer the history check for this case, while the mode is in force: a V2-native
+    case, or (bbl.25.31) an imported case the owner named, unless it was adopted as an existing member or the import
+    carries a mailbox or release record for it. Every case-level refusal of the mode still applies to both."""
+    if v2_native(application):
+        return True
+    return (
+        str(application.public_ref)
+        in settings.CATALYST_ONBOARDING_HISTORY_IMPORTED_CASES
+        and not application.events.filter(kind="adopted_existing_member").exists()
+        and not ImportedRecord.objects.filter(
+            application=application, v1_table__in=("mailbox_account", "case_release")
+        ).exists()
     )
 
 
@@ -541,7 +590,7 @@ def _v2_records_disposition(application, effect, scope, aliases, *, service_repl
         if _restore_hold():
             return HISTORY
         return INVALID if hold_active() else ""
-    if effect not in V2_RECORDS_ELIGIBLE or not v2_native(application):
+    if effect not in V2_RECORDS_ELIGIBLE or not records_answer(application):
         return None
     # The case's end and the operator's hold decide before anything may wait: a caller that tolerates a wait
     # (`staff_intent`) must not turn either into success.
@@ -568,7 +617,9 @@ def _v2_records_disposition(application, effect, scope, aliases, *, service_repl
         return HISTORY
     if unreconciled_repeat(application):
         return PRIOR_PARTICIPATION
-    if MemberAgreementOnFile.objects.filter(email_key__in=aliases).exists():
+    if MemberAgreementOnFile.objects.filter(
+        email_key__in=aliases
+    ).exists() and not _credited_holder(application, effect):
         # A native application does not show the person never took part: an agreement on file for any address holds
         # it, a corrected (superseded) record as well.
         return "onboarding_existing_member"
@@ -603,10 +654,15 @@ def _v2_records_disposition(application, effect, scope, aliases, *, service_repl
         or (effect == QUESTION and holding_items(application).exists())
     ):
         return HISTORY
+    listed = str(application.public_ref) in (
+        settings.CATALYST_ONBOARDING_HISTORY_IMPORTED_CASES
+    ) and not v2_native(application)
     logger.info(
         "onboarding guard cleared on V2 records: effect=%s ref=%s",
         effect,
-        getattr(settings, "CATALYST_ONBOARDING_HISTORY_MODE_REF", ""),
+        settings.CATALYST_ONBOARDING_HISTORY_IMPORTED_REF
+        if listed
+        else settings.CATALYST_ONBOARDING_HISTORY_MODE_REF,
     )
     return ""
 
@@ -812,7 +868,7 @@ def wait_cause(application, effect, *, input_ref="", action_id=None) -> str:
     if application is not None and v2_records_in_force():
         if effect in ROUTED and _restore_hold():
             return ledger.CONDITION
-        if effect in V2_RECORDS_ELIGIBLE and v2_native(application):
+        if effect in V2_RECORDS_ELIGIBLE and records_answer(application):
             try:
                 scope = obligation_scope(
                     application,

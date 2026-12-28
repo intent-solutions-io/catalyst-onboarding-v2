@@ -38,7 +38,10 @@ SELECT a.public_ref, a.stage, a.contact_verified_at,
             AND NOT EXISTS (SELECT 1 FROM applications_application b WHERE b.email_key=a.email_key AND b.id<>a.id))),
        f.challenge_used,
        (SELECT max(e.occurred_at) FROM applications_applicationevent e WHERE e.application_id=a.id
-         AND e.kind='provisioning_activated' AND e.data->>'to'='active') AS activated_at,
+         AND e.data->>'to'='active' AND (e.kind='provisioning_activated'
+           OR e.kind='provisioning_existing_mailbox_attached' AND NOT EXISTS (
+             SELECT 1 FROM applications_applicationevent d WHERE d.application_id=a.id AND d.id > e.id
+               AND d.kind='provisioning_existing_mailbox_detached'))) AS activated_at,
        EXISTS (SELECT 1 FROM applications_memberagreementonfile m WHERE m.email_key=a.email_key
                AND m.completion_verified AND m.superseded_at IS NULL) AS historical_agreement,
        EXISTS (SELECT 1 FROM firstgen_importedcase c WHERE c.application_id=a.id) AS imported,

@@ -88,6 +88,15 @@ Allowed status values are Not started, Authorized, In progress, Blocked, Awaitin
 
 ## Operational recovery integration
 
+[Report 191](000-aars/191-AA-AACR-existing-mailboxes-kept-and-one-time-reconciliation.md) fixes the second-mailbox defect
+(catalyst-v2-bbl.25.30) and builds the one-time reconciliation of the mailbox holders outside active membership
+(catalyst-v2-bbl.23.2), without a permanent workflow for that group. It also lets three named imported cases finish
+on an owner decision (catalyst-v2-bbl.25.31), opens the access decision when a recorded holder leaves before the attach
+(catalyst-v2-bbl.31, first gap) and repairs activation after a link reissued on the staff screen
+(catalyst-v2-bbl.25.32). Merged and not released. Open after it: the release and the run, the daily comparison with
+the mail host (catalyst-v2-bbl.30), removal of the temporary command (catalyst-v2-bbl.23.3), and the follow-ups
+catalyst-v2-bbl.23.4 to 23.6, catalyst-v2-bbl.25.33, catalyst-v2-bbl.25.34 and catalyst-v2-bbl.33.
+
 [Report 190](000-aars/190-AA-AACR-membership-and-access-remediation.md) carries out the owner's decisions on the 81
 mailbox holders as far as the system allows (catalyst-v2-bbl.25.29, catalyst-v2-bbl.23). One applicant was admitted. A
 second-mailbox defect blocks agreements for existing holders (catalyst-v2-bbl.25.30), and one complete answer

@@ -521,6 +521,8 @@ in 011 §4.6. The import preserved standalone completed User Agreements in unown
 `ua_details_capture` records, without personal columns. A capture proves that an
 instrument existed. It cannot establish identity or authorize attachment by itself.
 
+The historical mailbox holders are not attached this way. Section 19 describes their one-time reconciliation.
+
 Use the owner database role and a private file with a single `members` array. Each entry
 has `email`, `display_name`, `user_agreement_envelope_id` and `user_agreement_version`.
 Supply `nda_envelope_id` and `nda_version` together when applicable. Use
@@ -595,3 +597,86 @@ The November 3 import is a bounded snapshot. The Flask writers had stopped befor
 For one isolated synthetic obligation, run the existing compiler with the exact scope digest and effect. Use each publisher's restricted, bounded regular export at its designated source path. Demonstrate that a complete current bundle permits that obligation on both applicable runtime roles. Remove a source, let the observation expire, and change the input in separate trials. Each trial must withhold clearance. Confirm the service roles cannot publish, substitute or extend the observations. Recheck after configuration rendering, service recreation and restore. Retain aggregate findings and restricted evidence digests with observation times and responsible operators. Use a verified, scoped producer and atomic publication for each source. A correctly shaped fixture exercises the software only. Production activation needs actual authoritative coverage and a separate release decision.
 
 For every fresh operational member adoption, including on a restored database with no local adoption events, bind the independent review to the exact input digest, proving historical instrument and current suppression evidence. All seven findings must authorize the historical adoption purpose. Establish an existing member, unclaimed historical instruments and exclusion of a previously erased adoption. An ordinary new-onboarding clearance or an invitation cannot authorize reconstructing erased information. If the evidence cannot exclude the prior subject or instrument, keep the dossier uncreated. A retained provisioning digest that still proves previous instrument ownership refuses a new claim even with an affirmative receipt. The global restore hold prevents a fresh adoption and historical snapshot import. Remove stale decision files before restoring and obtain fresh evidence after reconciliation. Historical import preserves existing source-case mappings to erased dossiers and withholds late rows for those identities. A restore lift alone supplies no authority to replay a bulk historical import or to reconstruct absent source history. No additional identity lookup archive is required.
+
+## 19. One-time reconciliation of the historical mailbox holders (bbl.23.2)
+
+**Owner direction, December 28, 2026** (011 §4.6). People who held a company mailbox before this system kept its
+membership record are a finite group. They are brought in once, as a verified data migration. No permanent
+workflow, screen or approval system is built for them. Section 17 and its seven findings stay the rule for any
+other attachment of an earlier member.
+
+### 19.1 What it is
+
+`catalyst_holder_reconcile` is a temporary owner-run command. It reads a private work list from standard input
+and writes, for each verified person, the records the ordinary automation needs to finish the case. It is removed
+after the initiative.
+
+| Step | Run by | What it writes |
+|---|---|---|
+| `record` | the recorder | A case at `contact_verified` with one version of origin `holder_record`, paused, and the mailbox record of 023 §19 waiting for confirmation |
+| `confirm` | a second account, in a separate run that names its input digest | The confirmation, the agreements on file, and the admission |
+| `start` | per person or group | The end of the pause. From here the ordinary steps run |
+
+Every step is a dry run unless `--apply --approval-ref` is given. The output has counts and codes only.
+
+### 19.2 What the code checks, and what a person attests
+
+- Each signed agreement is read at the signing service. It must be complete, with a signer whose address is the
+  contact or the company mailbox.
+- The contact is either that proven signer address or the company mailbox itself. A letter exchanged outside
+  the case ledger cannot establish a contact.
+- That the mailbox belongs to this person is attested from the reconciled register and confirmed by the second
+  account. Which agreement type an envelope is, is attested too.
+- For an entry that creates a case, an address, name or envelope that this system already knows refuses the entry;
+  a case with the same name that the work list names as already checked does not. Unsettled mail from the contact, a
+  repeated entry, a changed file and a case whose mailbox record a person cleared before refuse any entry.
+- An entry can instead name a case that already exists. `record` then creates no case and no version; it pauses the
+  case, if it is not already paused, and records the mailbox; `confirm` records no agreement on file and admits nobody, and no verifier or version labels
+  are stored for it. The ordinary steps of that case go on after `start`.
+- The command cannot recognise an erased person, because an erased record matches nothing. The work list is
+  therefore regenerated after an erasure check, and `erasure_checked` only attests that this was done.
+- The digest given at `confirm` identifies the file of that run. What binds `confirm` to the recorded entry is the
+  comparison with the stored mailbox, evidence, envelopes, version labels and named verifier. The recorder cannot
+  confirm an entry they recorded.
+- The verifier and the version labels are fixed when the entry is recorded. Before `confirm`, a later applied
+  `record` of the same entry answers "unchanged" even when the file now names other values (after the admission
+  changed version labels are refused); the dry run of `record` shows the mismatch,
+  because it also tries the confirm step. To change them, clear the record with the one-case command and record again.
+- When the person's verified identity changes between `record` and `confirm`, the entry is refused and the case
+  stays unconfirmed. A new record is then made with the one-case command.
+
+### 19.3 What follows the start
+
+| On file | The ordinary automation then |
+|---|---|
+| Nothing | sends the NDA, then the User Agreement, then attaches the existing mailbox |
+| User Agreement | sends the NDA only, then attaches |
+| Both | attaches, with no envelope and no mail |
+| NDA only | is refused; a person decides |
+
+No application, questionnaire or assessment happens, and no report may say these people were assessed. The
+admission records that an existing holder was verified from recorded evidence. Nobody signs a valid agreement
+twice, and no second mailbox, credential or welcome is created.
+
+### 19.4 Before, during and after a run
+
+1. A current backup and the journal head are recorded before the first `--apply`.
+2. The work list is regenerated from the private register after an erasure check, verified independently, and
+   destroyed after use.
+3. The command works only while the V2-records mode is in force. Every case must be active before its last day.
+4. A wrong mailbox is corrected with `catalyst_existing_mailbox`. A case that should not exist is closed, then
+   "leave the mailbox as it is" is recorded on the provisioning screen, then the record is cleared; never in another
+   order. A closed case keeps its address, so there is no second attempt for it.
+5. These cases are not projected to the CRM.
+6. The second mail-host read of a step happens inside that entry's transaction. If it fails, the entry is rolled
+   back and the journal can keep a restrictive entry for it; a later restore then holds that case, which is the
+   safe side.
+7. If a run stops with `journal_append_failed`, repair the journal, take a fresh backup and record the journal
+   head before going on. The entries after the failed one are reported as not run.
+8. `start` reads neither the signing service nor the mail host. It relies on the release step, which reads the
+   host again and holds the case if the mailbox has gone or is suspended.
+9. When `start` reports `admission_held` for an entry, the NDA step of that case is still held from the time the
+   case was paused. Run `activate_agreements` once more after the batch (dry run first); it skips paused cases, so
+   it could not release the step earlier.
+10. The signed envelopes of these people are named only in case events and in the private register. The register
+   stays in restricted custody until the erasure question for them is decided (catalyst-v2-bbl.23.4).

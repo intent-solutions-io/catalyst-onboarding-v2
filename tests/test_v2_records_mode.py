@@ -27,6 +27,7 @@ from correspondence.staff_items import open_item
 from tests.test_outbound import (  # noqa: F401
     ask,
     attempts,
+    awaiting_answers,
     p2,
     ready,
     run_worker,
@@ -846,13 +847,14 @@ def owner_insert(env, statement, *args):
     env.committed.connect("owner", autocommit=True).execute(statement, list(args))
 
 
-def imported(env, app, table):
+def imported(env, app, table, v1_id="fixture"):
     owner_insert(
         env,
         """INSERT INTO firstgen_importedrecord
         (v1_table, v1_id, kind, message_id, target, data, run_ref, application_id)
-        VALUES (%s, 'fixture', 'synthetic', '', '', '{}', %s, %s)""",
+        VALUES (%s, %s, 'synthetic', '', '', '{}', %s, %s)""",
         table,
+        v1_id,
         app.public_ref,
         app.pk,
     )
@@ -2111,3 +2113,408 @@ def test_9kg789_a_second_distribution_row_with_no_recorded_decision_waits(
         == guard.HISTORY
     )
     assert not otp.fake.calls("POST", "/envelope/distribute")
+
+
+# --- bbl.25.31: the imported cases the owner named ----------------------------------------------------------------
+
+LISTED_REF = "owner-synthetic-listed-cases"
+
+
+def listed(settings, *apps):
+    settings.CATALYST_ONBOARDING_HISTORY_IMPORTED_CASES = [
+        str(app.public_ref) for app in apps
+    ]
+    settings.CATALYST_ONBOARDING_HISTORY_IMPORTED_REF = LISTED_REF
+
+
+def imported_case(env):
+    imported(env, env.app, "onboarding_case")
+    assert not guard.v2_native(env.app)
+    return env.app
+
+
+def test_a_listed_imported_case_passes_on_v2_records_and_an_unlisted_one_waits(
+    ready, mode, caplog
+):
+    app = imported_case(ready)
+    for effect in ("question", "reminder", "run_assessment"):
+        assert ask_guard(app, effect) == guard.HISTORY
+    other = Application.objects.create(
+        email="other.imported@example.test",
+        email_key=email_key("other.imported@example.test"),
+        display_name="Synthetic Imported",
+        stage="contact_verified",
+    )
+    imported(ready, other, "onboarding_case", "second-fixture")
+    listed(mode, app)
+    with caplog.at_level("INFO", logger=guard.logger.name):
+        for effect in ("question", "reminder", "run_assessment"):
+            assert ask_guard(app, effect) == ""
+            assert ask_guard(other, effect) == guard.HISTORY
+    assert f"ref={LISTED_REF}" in caplog.text
+    # A wait of a listed case is a condition on the case, not a wait for a receipt.
+    AutomationPause.objects.create(
+        subject_type="application",
+        subject_id=app.public_ref,
+        reason="synthetic",
+        actor_ref="test",
+    )
+    assert guard.wait_cause(app, "question", input_ref="x") == ledger.CONDITION
+    assert guard.wait_cause(other, "question", input_ref="x") != ledger.CONDITION
+
+
+def _adopted(env, app):
+    ApplicationEvent.objects.create(
+        application=app,
+        kind="adopted_existing_member",
+        actor_type="system",
+        actor_ref="test",
+        data={},
+    )
+
+
+def _on_file(env, app):
+    from tests.support import on_file
+
+    on_file(app.email, "--nda", "Synthetic NDA label")
+
+
+def _identity(env, app):
+    Application.objects.create(
+        email=app.email,
+        email_key=app.email_key,
+        display_name="Synthetic Again",
+        stage=Stage.WITHDRAWN,  # one open case per address: the earlier one has ended
+    )
+
+
+def _repeat(env, app):
+    ApplicationEvent.objects.create(
+        application=app,
+        kind="repeat_submission",
+        actor_type="applicant",
+        actor_ref="applicant",
+        data={},
+    )
+
+
+def _paused(env, app):
+    AutomationPause.objects.create(
+        subject_type="application",
+        subject_id=app.public_ref,
+        reason="synthetic",
+        actor_ref="test",
+    )
+
+
+def _restore(env, app):
+    owner_insert(env, RESTORE_HOLD_ROW)
+
+
+def _withdrawn(env, app):
+    app.stage = Stage.WITHDRAWN  # handed to the guard as the other stage tests do
+
+
+# name: (what stands in the way, the guard's answer for the listed case, whether the predicate itself refuses)
+LISTED_REFUSALS = {
+    "mailbox_record": (
+        lambda env, app: imported(env, app, "mailbox_account"),
+        "onboarding_prior_mailbox",
+        True,
+    ),
+    "release_record": (
+        lambda env, app: imported(env, app, "case_release"),
+        None,
+        True,
+    ),
+    "adoption": (_adopted, None, True),
+    "on_file": (_on_file, "onboarding_existing_member", False),
+    "identity_conflict": (_identity, guard.AMBIGUOUS, False),
+    "repeat_submission": (_repeat, guard.PRIOR_PARTICIPATION, False),
+    "paused": (_paused, guard.HISTORY, False),
+    "restore_hold": (_restore, guard.HISTORY, False),
+    "case_ended": (_withdrawn, guard.CASE_ENDED, False),
+}
+
+
+@pytest.mark.parametrize("name", LISTED_REFUSALS)
+def test_a_listed_case_still_refuses_a_mailbox_or_release_record_an_adoption_and_anything_on_file(
+    ready, mode, name
+):
+    app = imported_case(ready)
+    listed(mode, app)
+    assert guard.records_answer(app) and ask_guard(app, "question") == ""
+    stand, answer, predicate = LISTED_REFUSALS[name]
+    stand(ready, app)
+    assert guard.records_answer(app) is not predicate
+    refused = ask_guard(app, "question")
+    assert refused != "" and (answer is None or refused == answer)
+
+
+def test_a_listed_case_still_refuses_under_the_operators_hold(ready, mode, monkeypatch):
+    app = imported_case(ready)
+    listed(mode, app)
+    assert ask_guard(app, "question") == ""
+    monkeypatch.setattr(guard, "hold_active", lambda: True)
+    assert ask_guard(app, "question") == guard.INVALID
+
+
+def test_a_listed_case_takes_its_nda_through_create_distribute_and_link(
+    otp, mode, settings, monkeypatch
+):
+    from tests.test_agreements import nda
+    from workflow import onboarding_nda
+
+    app = admitted_for_the_first_nda(otp, settings, monkeypatch)
+    imported(otp, app, "onboarding_case")
+    listed(mode, app)
+    run_guarded(app, *PROVIDER_STEPS)
+    instance = nda(app)
+    assert len(otp.fake.calls("POST", "/envelope/distribute")) == 1
+    # A later step V2 itself recorded for the same envelope: the listing answers it, and only the listing.
+    again = PendingAction.objects.get(
+        kind="distribute_agreement", subject_id=app.public_ref
+    )
+    again.pk, again.id = None, None
+    again.idempotency_key = f"distribute_agreement:{instance.public_id}:1"
+    again.status = "queued"
+    again.save()
+    ApplicationEvent.objects.create(
+        application=app,
+        kind="agreement_distribute_decided",
+        actor_type="staff",
+        actor_ref="user:1",
+        data={"instance": str(instance.public_id), "choice": "redistribute"},
+    )
+    args = (instance, "distribute_agreement", again.pk)
+    assert onboarding_nda.own_provider_action(*args)
+    listed(mode)
+    assert not onboarding_nda.own_provider_action(*args)
+
+
+def test_the_list_is_nothing_without_the_mode_or_after_its_last_day(ready, mode, clock):
+    app = imported_case(ready)
+    listed(mode, app)
+    assert ask_guard(app, "question") == ""
+    clock.at = datetime(2027, 1, 16, 0, 0, tzinfo=utc_zone.utc)
+    assert ask_guard(app, "question") == guard.HISTORY
+    clock.at = NOON
+    seven_sources(mode)
+    assert ask_guard(app, "question") == guard.HISTORY
+
+
+CASE = "00000000-0000-4000-8000-00000000000a"
+
+
+def with_list(cases, ref=LISTED_REF):
+    made = configured()
+    made.CATALYST_ONBOARDING_HISTORY_IMPORTED_CASES = cases
+    made.CATALYST_ONBOARDING_HISTORY_IMPORTED_REF = ref
+    return made
+
+
+def test_start_up_refuses_a_malformed_list_or_a_missing_reference(settings):
+    from config import parity
+
+    assert settings.CATALYST_ONBOARDING_HISTORY_IMPORTED_CASES == []
+    assert settings.CATALYST_ONBOARDING_HISTORY_IMPORTED_REF == ""
+    three = [CASE[:-1] + letter for letter in "abc"]
+    assert guards.history_mode_problems(with_list([], ""), {}) == []
+    assert guards.history_mode_problems(with_list(three), {}) == []
+    for bad in (
+        CASE,
+        (CASE,),
+        three + [CASE[:-1] + "d"],
+        [CASE, CASE],
+        [CASE.upper()],
+        [CASE.replace("-", "")],
+        ["not-a-reference"],
+        [7],
+    ):
+        (problem,) = guards.history_mode_problems(with_list(bad), {})
+        assert "IMPORTED_CASES must be a list" in problem, bad
+    for ref in ("", "has spaces and ;", None):
+        (problem,) = guards.history_mode_problems(with_list([CASE], ref), {})
+        assert "IMPORTED_REF must name" in problem, ref
+    for name in guards.HISTORY_IMPORTED_FIXED:
+        (problem,) = guards.history_mode_problems(with_list([CASE]), {name: "x"})
+        assert problem == f"{name} may not be set from the environment"
+    assert "ONBOARDING_HISTORY_IMPORTED_REF" in parity.STRINGS
+    assert "ONBOARDING_HISTORY_IMPORTED_CASES" in parity.LISTS
+    # Health says how many cases are named, never which.
+    assert "imported_cases" not in health_of(settings, "2027-01-15")
+    settings.CATALYST_ONBOARDING_HISTORY_IMPORTED_CASES = [CASE]
+    health = health_of(settings, "2027-01-15")
+    assert health["imported_cases"] == 1 and CASE not in json.dumps(health)
+
+
+def test_a_held_lapse_is_released_for_a_listed_case_and_stays_held_otherwise(
+    release_env, mode
+):
+    from tests.test_held_release import case, held, run, state
+
+    app = case()
+    row = held(app, kind="lapse")
+    args = ("--action-id", str(row.pk), "--apply", "--approval-ref", "bbl2531-go")
+    waiting = ("held", ledger.SOURCE_WAIT_EXCEEDED)
+    imported(release_env, app, "onboarding_case")
+    # An imported case the owner did not name: no receipt will ever be published for a lapse.
+    assert run(*args)["outcomes"] == {"scope_unresolved": 1}
+    listed(mode, app)
+    seven_sources(mode)
+    assert run(*args)["outcomes"] == {"scope_unresolved": 1}
+    mode.CATALYST_ONBOARDING_HISTORY_MODE = "v2_records"
+    owner_insert(release_env, RESTORE_HOLD_ROW)
+    assert run(*args)["outcomes"] == {"receipt_still_absent": 1}
+    owner_insert(
+        release_env,
+        "DELETE FROM workflow_automationpause WHERE reason = 'synthetic restore hold'",
+    )
+    _on_file(release_env, app)
+    assert run(*args)["outcomes"] == {"guard_refused:onboarding_existing_member": 1}
+    assert state(row) == waiting
+    other = case("native.lapse@example.test")
+    native_row = held(other, kind="lapse")
+    assert run("--action-id", str(native_row.pk), *args[2:])["outcomes"] == {
+        "released": 1
+    }
+    assert state(native_row) == ("queued", "")
+
+
+def test_a_held_lapse_of_a_listed_case_with_nothing_in_the_way_is_released(
+    release_env, mode
+):
+    from tests.test_held_release import case, held, run, state
+
+    app = case()
+    imported(release_env, app, "onboarding_case")
+    listed(mode, app)
+    row = held(app, kind="lapse")
+    args = ("--action-id", str(row.pk), "--apply", "--approval-ref", "bbl2531-go")
+    assert run(*args)["outcomes"] == {"released": 1}
+    assert state(row) == ("queued", "")
+
+
+def test_a_listed_case_with_the_open_item_waits_until_it_is_acknowledged(ready, mode):
+    from correspondence import processing
+
+    app = imported_case(ready)
+    listed(mode, app)
+    item = open_item(
+        "legacy_questions_waiting_existing_reply",
+        "synthetic-legacy-reply",
+        application=app,
+    )
+    assert ask_guard(app, "question") == guard.HISTORY
+    processing.resolve_exception(
+        item.pk, "acknowledge", ready.decider, note="Reply settled by hand"
+    )
+    assert ask_guard(app, "question") == ""
+
+
+def waiting_row(app, kind, input_ref):
+    return PendingAction.objects.create(
+        kind=kind,
+        subject_type="application",
+        subject_id=app.public_ref,
+        input_ref=input_ref,
+        idempotency_key=f"bbl2531:{kind}:{app.public_ref}",
+        max_attempts=3,
+    )
+
+
+def test_bbl25_31_the_open_item_holds_the_reminder_and_the_lapse(ready, mode):
+    from correspondence import processing
+    from correspondence.staff_items import hold_ended
+
+    question, _ = ask(ready)
+    awaiting_answers(ready)
+    app = imported_case(ready)
+    listed(mode, app)
+    item = open_item(
+        "legacy_questions_waiting_existing_reply",
+        "synthetic-legacy-reply",
+        application=app,
+    )
+    rows = [
+        waiting_row(app, "lapse", f"question:{question.public_id}"),
+        waiting_row(app, "remind", f"{question.public_id}:1"),
+    ]
+    for row in rows:
+        assert due_and_run(row.kind, pk=row.pk)
+        row.refresh_from_db()
+        assert (row.status, row.last_error) == ("queued", "reserved_item_open")
+    assert hold_ended(app) is None
+    processing.resolve_exception(
+        item.pk, "acknowledge", ready.decider, note="Reply settled by hand"
+    )
+    assert hold_ended(app) is not None  # the closing days start again from here
+    assert due_and_run("lapse", pk=rows[0].pk)
+    rows[0].refresh_from_db()
+    assert (rows[0].status, rows[0].last_error) == ("queued", "hold_ended")
+
+
+def test_bbl25_31_a_released_lapse_waits_for_a_reply_still_being_processed(
+    release_env, mode
+):
+    from correspondence.models import InboundMessage, Question
+    from tests.test_held_release import case, held, run, state
+
+    app = case()
+    imported(release_env, app, "onboarding_case")
+    listed(mode, app)
+    question = Question.objects.create(application=app, text="A synthetic question?")
+    release_env.committed.connect("owner", autocommit=True).execute(
+        "UPDATE applications_application SET stage = 'awaiting_answers' WHERE id = %s",
+        [app.pk],
+    )
+    row = held(app, kind="lapse", input_ref=f"question:{question.public_id}")
+    args = ("--action-id", str(row.pk), "--apply", "--approval-ref", "bbl2531-go")
+    assert run(*args)["outcomes"] == {"released": 1}
+    InboundMessage.objects.create(
+        application=app,
+        mailbox_ref="synthetic-mailbox",
+        message_id_header="<waiting@example.test>",
+        from_address=app.email,
+        from_normalized=app.email_key,
+        auto_markers={},
+        size=10,
+        original_sha256="a" * 64,
+        derived_text="Synthetic text.",
+        classification="human",
+        trust_decision="staff_associated",
+        status=InboundMessage.Status.AWAITING_PROCESSING,
+    )
+    assert due_and_run("lapse", pk=row.pk)
+    assert state(row) == ("queued", "human_reply_pending")
+    assert not app.approved_messages.exists()
+
+
+def test_bbl25_31_the_mode_releases_no_other_held_kind_of_a_records_case(
+    release_env, mode
+):
+    from tests.test_held_release import case, held, run, state
+
+    app = case()
+    imported(release_env, app, "onboarding_case")
+    listed(mode, app)
+    row = held(app, kind="remind_signing")
+    args = ("--action-id", str(row.pk), "--apply", "--approval-ref", "bbl2531-go")
+    assert run(*args)["outcomes"] == {"scope_unresolved": 1}
+    assert state(row) == ("held", ledger.SOURCE_WAIT_EXCEEDED)
+
+
+def test_bbl25_31_a_listed_case_the_sweep_cannot_release_gets_the_records_advice(
+    release_env, mode
+):
+    from tests.test_held_release import case, held, sweep
+
+    app = case()
+    imported(release_env, app, "onboarding_case")
+    listed(mode, app)
+    held(app, kind="lapse")
+    _on_file(release_env, app)
+    sweep()
+    event = ApplicationEvent.objects.get(application=app, kind="needs_staff_attention")
+    advice = json.dumps(event.data)
+    assert "needs no receipt for this case" in advice, advice

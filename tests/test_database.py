@@ -155,6 +155,7 @@ APPROVED_MIGRATIONS = {
     # bgl.5: the CAT- reference on every application, the subject-reference flag on a template version, the receipt templates
     ("applications", "0011_application_reference"),
     ("applications", "0012_event_agent_actor"),
+    ("applications", "0013_version_origin_holder_record"),  # bbl.23.2
     ("correspondence", "0025_subject_reference"),
     ("correspondence", "0026_intake_receipt_templates"),
     # bgl.16 (035): the first-generation import's provenance tables, their protection and the reinstalled erasure functions
@@ -203,6 +204,8 @@ APPROVED_MIGRATIONS = {
     ),  # bbl.14.5: the partial index of the expired-but-sealed alarm
     ("provisioning", "0013_member_reset"),  # dy7.11.3: the member password reset
     ("provisioning", "0014_member_reset_protection"),
+    ("provisioning", "0015_existing_holder"),  # bbl.25.30: a mailbox already held
+    ("provisioning", "0016_existing_holder_protection"),
     ("agreements", "0014_one_current_template"),
     ("agreements", "0015_adopted_countersign_claim"),
     ("correspondence", "0027_hold_notice"),  # bgl.24: the hold_notice kind and template

@@ -2,7 +2,9 @@
 exists, and every address is in a configured `.test` domain.
 
 - `AddressReservation`: one live reservation per normalized address. System and role addresses are refused by the
-  naming rules before a row is written.
+  naming rules before a row is written. Basis `existing_holder` (provisioning.holders) is a mailbox the case's person
+  already holds: at most one live one per application, and migration 0016 lets nothing else name an address for a case
+  marked that way.
 - `ProvisioningRequest`: one live request per application. Its identity, method, limits and the prerequisite digest
   are fixed at insert; approval is written once, against the digest of what the approver saw. A changed prerequisite
   supersedes the request; it never mutates it.
@@ -47,6 +49,7 @@ class AddressReservation(models.Model):
     class Basis(models.TextChoices):
         NAMING_RULE = "naming_rule"
         REVIEWED_EXCEPTION = "reviewed_exception"
+        EXISTING_HOLDER = "existing_holder"
 
     public_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     application = models.ForeignKey(
@@ -70,8 +73,15 @@ class AddressReservation(models.Model):
                 condition=Q(released_at__isnull=True),
                 name="reservation_live_address_unique",
             ),
+            models.UniqueConstraint(
+                fields=["application"],
+                condition=Q(basis="existing_holder", released_at__isnull=True),
+                name="reservation_one_live_holder",
+            ),
             models.CheckConstraint(
-                condition=Q(basis__in=["naming_rule", "reviewed_exception"]),
+                condition=Q(
+                    basis__in=["naming_rule", "reviewed_exception", "existing_holder"]
+                ),
                 name="reservation_basis_valid",
             ),
             models.CheckConstraint(

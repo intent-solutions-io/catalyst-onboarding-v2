@@ -17,6 +17,9 @@ It runs without a person:
 4. The existing chain then creates the mailbox, verifies it and opens the credential setup, which queues the welcome
    (the set-your-own-password invitation by default, or the one-time-password welcome under PR #152's credential mode).
 
+A case that keeps an existing mailbox (`provisioning.holders`) gets no new one: step 2 attaches it and ends the action,
+and a held record is checked again later under its own staff item, never under a refusal item.
+
 A refusal is recorded once (one `provisioning_auto_release_refused` item and one event per case and reason) and checked
 again after CATALYST_RELEASE_RECHECK_SECONDS, so a resolved condition releases without anyone re-running a command. A
 closed case is never checked again. The action is not `automated`: it runs while a case is paused, so the pause is
@@ -36,7 +39,7 @@ from correspondence.staff_items import event, open_item, resolve_item
 from workflow import ledger, onboarding_guard
 from workflow.models import PendingAction
 
-from . import core, mail_holds, services
+from . import core, holders, mail_holds, services
 from .models import ProvisioningRequest
 
 AUTO_RELEASE = "auto_release"
@@ -90,6 +93,8 @@ def blocking_reason(application) -> str:
         return "paused"
     if verified_address(application) is None:
         return "address_not_verified"
+    if holders.state(application).name == "held":  # before the mail holds: its own item
+        return "existing_mailbox_unresolved"
     hold = mail_holds.problem(application)
     if hold:
         return hold
@@ -163,6 +168,18 @@ class AutoRelease:
 
     def _recheck(self, claim, application, reason: str) -> None:
         """A refusal: recorded once, then checked again later (or never again for a closed case)."""
+        if reason.startswith(holders.PREFIX):
+            # bbl.25.30: the case's own item says why; it is opened again if something else closed it.
+            ledger.finish(
+                claim,
+                self,
+                status=Status.QUEUED,
+                error=reason,
+                refund_attempt=True,
+                due_in=timedelta(seconds=settings.CATALYST_RELEASE_RECHECK_SECONDS),
+                write=lambda: holders.ensure_item(application),
+            )
+            return
         if reason == onboarding_guard.HISTORY:
             # dy7.10.1: absent source evidence backs off in the one ledger and ends HELD, never failed or done.
             ledger.source_wait(
@@ -240,6 +257,15 @@ class AutoRelease:
                     error=outcome,
                     refund_attempt=True,
                     due_in=timedelta(seconds=settings.CATALYST_RELEASE_RECHECK_SECONDS),
+                )
+                return
+            if outcome == "attached_existing_mailbox":
+                ledger.finish(
+                    claim,
+                    self,
+                    status=Status.DONE,
+                    error=outcome,
+                    write=lambda: _resolve_refusals(application, "released"),
                 )
                 return
             if outcome != "released":

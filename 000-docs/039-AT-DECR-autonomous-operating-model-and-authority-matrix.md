@@ -386,7 +386,7 @@ when this version was written; the beads are the state.
 | `CATALYST_INTAKE_MODE` | `open` | The public application form accepts applications. |
 | `CATALYST_HOLD_NOTICE_ENABLED` | off | The hold notice is not sent: its wording is not approved. |
 | `CATALYST_SHORTER_TIMES_FROM` | empty | The shorter reminder and closing times are in the code and nobody has them. The owner said yes on 2026-12-25 to switching them on about 2027-01-01 (`011` section 4.6). |
-| `CATALYST_ONBOARDING_HISTORY_MODE` | `v2_records`, until 2027-03-31 | The owner's dated decision uses Catalyst records for ordinary duplicate checks. The deadline took effect at 03:39 UTC on December 24. There is no automatic extension. An attachment still requires seven independent findings (`catalyst-v2-bbl.25.14`, `011`). |
+| `CATALYST_ONBOARDING_HISTORY_MODE` | `v2_records`, until 2027-03-31 | The owner's dated decision uses Catalyst records for ordinary duplicate checks. The deadline took effect at 03:39 UTC on December 24. There is no automatic extension. An attachment still requires seven independent findings (`catalyst-v2-bbl.25.14`, `011`). A list of at most three named imported cases can pass the same check; it is empty and needs the owner's decision to fill (`catalyst-v2-bbl.25.31`). |
 
 What the snapshot shows for the classes of section 3: class 1 and 2 actions run in the live slices; class 3 runs at
 two acting levels (agent correspondence and routine advance) and two advisory ones (assessment and reply

@@ -420,7 +420,9 @@ Access-log redaction of the setup path is a P6 item (`024` row 5).
   item opens. The sweep never opens a new series on its own. The owner command `provisioning_link_reissue` (or staff,
   through `credentials.reissue`) opens the next series with a new password and a new token; `delivery_history_problem`
   exempts exactly an unopened expiry, a reveal whose response was lost (recorded by the owner command on the member's
-  request) and a series closed because its password could not be opened. Health reports outstanding links, an unopened
+  request) and a series closed because its password could not be opened. Activation accepts either way of opening the
+  next series after an unopened expiry as its evidence: the command's reissue event, or the staff reopening recorded
+  in one transaction with the resolved setup item (catalyst-v2-bbl.25.32). Health reports outstanding links, an unopened
   expiry, an unavailable custody key and an expired series that is still sealed.
 
 **The invitation recipient** is re-checked at send time and at redemption: still the current verified contact, no
@@ -1008,3 +1010,94 @@ in the mail panel no longer removes access, because an active member can ask for
 pausing the case, or suspending the mailbox. A pause placed in the moment between the last check and the mail host call
 does not stop that one change, so whoever sets a password in the mail panel to remove access must check a minute later
 that this password still works. Nothing does this automatically.
+
+## 19. A person who already holds a company mailbox (bbl.25.30)
+
+Before this section the release step treated an occupied address as taken by somebody else. It proposed the next
+free name and created a second mailbox with a first credential. For a person who already held a company mailbox
+that was wrong. This section is the rule since December 28, 2026.
+
+### 19.1 The record
+
+A case can carry one record that names the person's existing mailbox. The record is a reservation with the basis
+`existing_holder`. It is made only for a case that is native to this system, not active and not ended, with a
+verified contact. A name match never makes one. The evidence is one of three kinds:
+
+| Kind | Who checks it |
+|---|---|
+| `address_proved_on_case` | The code: the company address is the case's verified address, or a confirmed address change or retained address of the same case |
+| `signed_record_names_address` | A person attests it; a second, different account confirms it |
+| `owner_determination` | A person records the owner's decision; a second, different account confirms it |
+
+The record stores the identity it was made for: the verification time, the latest address-change and
+retained-address rows of the case (in any state) and the number of repeat submissions. If any of these differs at
+release, nothing is attached and the case is held. The adopted version itself is not stored; a new
+submission is a repeat, and a repeat holds the case.
+
+### 19.2 What release does
+
+For a case with a verified record the release reads the mail host once. If the mailbox exists and is not
+suspended, the case is attached to it: one request with the method `checklist`, one evidence row of the read, and
+the move to `active`. Nothing is created at the host. No credential, setup link or welcome is sent. Password,
+forwarding and contents are not touched.
+
+A case with no record is released as before. A new applicant whose name resembles a holder's gets the next free
+address, as before.
+
+### 19.3 Holds
+
+Each conflict opens one staff item, `provisioning_existing_mailbox`, with one closed code. Repeated runs keep one
+item.
+
+| Code | Meaning |
+|---|---|
+| `absent`, `suspended`, `host_unreadable` | The host does not show a usable mailbox, or could not be read |
+| `reserved_address`, `claimed_elsewhere`, `open_request` | The address or the case already has another claim |
+| `identity_unsettled`, `identity_changed` | An address change is pending, or the identity differs from the record |
+| `needs_confirmation` | Attested evidence waits for the second account |
+| `wrong_holder`, `changed_since_backup`, `restore_hold`, `inconsistent` | A recorded correction, a restore, or rows that disagree |
+
+A held case creates nothing. The database refuses a second request or reservation for a case with a record, and
+refuses to approve one that existed before, so an earlier program version cannot create a mailbox for it either.
+
+### 19.4 Paperwork
+
+A verified holder whose User Agreement is on file and whose NDA is missing receives the NDA only. An agreement on
+file is never issued again. An NDA on file without a User Agreement is not handled automatically; a person
+decides.
+
+### 19.5 Leaving
+
+When an attached member withdraws or the case is closed, nothing changes at the host by itself. The existing
+provisioning screen asks one question. "Ours" runs the ordinary revocation. "Leave the mailbox as it is" records
+that decision. Until one is recorded the address is not released.
+
+A case whose record was made and never attached is treated the same way when it is withdrawn or closed. The person
+may still hold the mailbox, so closure opens the same item. For a record that was verified, both answers are
+possible. For a record that was never confirmed, or that is held, only "leave the mailbox as it is" can be recorded:
+such a record does not establish whose mailbox it is, and "ours" would reset a password at the mail host. Removing
+access there is then a separate act after individual verification.
+
+### 19.6 Entry points
+
+No screen records, confirms, clears or detaches a record. The owner-run command `catalyst_existing_mailbox` does
+it for one case, with a dry run by default. It exists for three cases that recur: a wrong attach, a record held
+after a restore, and a later verified person who already holds a mailbox.
+
+### 19.7 Limits
+
+The second account for attested evidence is a recorded procedure. A command cannot prove that two different
+people ran it. The mail host cannot show a creation date or a last sign-in, so "the mailbox is theirs" rests on
+the recorded evidence. The erasure wording for an attached mailbox is unchanged and has its own task.
+
+Three cases get no decision at the end of a case: a record that was held before any address was reserved (for
+example because the mail host could not be read), a case that is declined instead of closed, and a case restored
+from a backup older than its record. For a held record the open existing-mailbox item is then the only reminder;
+check the mail host before closing such an item. A declined case with a verified record has neither a decision nor
+an open item: check the mail host and the private register for that person when the case is declined. After a restore that lost a closure, the decision is asked again; read the
+journal's earlier revocation entries for that case before answering.
+
+A contact that the one-time reconciliation set to the company mailbox itself was attested, never proved by a
+reply. It cannot serve as "address proved on the case" for a later record. An attached member has no self-service
+password reset: the mailbox was not created by this system, so the reset page stays silent and opens the
+existing staff item. That is expected for these members.

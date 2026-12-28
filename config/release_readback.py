@@ -233,6 +233,8 @@ EXPECTED_JOURNAL_KINDS = frozenset(
         "community_effect",
         "application_closed",
         "access_revocation",
+        # bbl.25.30: an existing-mailbox record changed by an owner command or the automatic release
+        "existing_mailbox_marked",
         # an owner-run erasure (erasure.record)
         "erasure_intent",
         "erasure_complete",

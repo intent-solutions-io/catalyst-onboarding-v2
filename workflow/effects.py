@@ -402,6 +402,13 @@ REGISTRY = {
     # Closure, revocation and mailboxes (provisioning): the outcomes are restrictive, prepared before the commit. The
     # revocation's host calls come before that commit, so the journal entry does not cover them: a round whose outcome
     # the journal lacks is queued again by the post-restore review. The mailbox facts are read at the host.
+    "provisioning.holders:_journal": {
+        "journal": Site(
+            JOURNALED_BEFORE,
+            "an existing-mailbox mark, prepared then recorded; a restore that lost it holds the case",
+            ("existing_mailbox_marked",),
+        )
+    },
     "provisioning.community:revoke_locked": {
         "journal": Site(
             JOURNALED_BEFORE,

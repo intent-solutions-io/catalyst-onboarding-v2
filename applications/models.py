@@ -118,6 +118,9 @@ class SubmissionVersion(models.Model):
     class Origin(models.TextChoices):
         FORM = "form"
         REPEAT_AFTER_VERIFICATION = "repeat_after_verification"
+        # catalyst-v2-bbl.23.2: a person who already held a company mailbox, recorded from verified evidence by the
+        # one-time reconciliation. No form was submitted, so neither other value would be true.
+        HOLDER_RECORD = "holder_record"
 
     application = models.ForeignKey(
         Application, on_delete=models.PROTECT, related_name="versions"
@@ -138,7 +141,9 @@ class SubmissionVersion(models.Model):
                 condition=Q(version_number__gte=1), name="version_number_positive"
             ),
             models.CheckConstraint(
-                condition=Q(origin__in=["form", "repeat_after_verification"]),
+                condition=Q(
+                    origin__in=["form", "repeat_after_verification", "holder_record"]
+                ),
                 name="version_origin_valid",
             ),
             # Target of the composite foreign key from VersionAdoption (same application).

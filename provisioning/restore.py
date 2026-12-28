@@ -9,6 +9,9 @@ From the effect journal, inside the post-restore transaction:
   lacks (the host calls come before the entry's transaction) stays open, and the round the review queues for it
   repeats the removal and reads the provider.
 
+- `existing_mailbox_marked` (bbl.25.30): the last entry of each case is compared with the restored record
+  (`provisioning.holders.view`). A disagreement holds the case with one item; nothing is recreated or attached here.
+
 From the mail host, outside the transaction (`read_mailboxes`): every restored request under which a mailbox may
 exist is read by address. A mailbox the restored record does not account for, or a mailbox the restored record
 relies on that is gone, opens one `restore_effect_mailbox` item per request. An adapter error means the evidence
@@ -25,8 +28,13 @@ from django.db.models import Q
 from applications.models import TERMINAL_STAGES, Application, ApplicationEvent
 from correspondence.staff_items import event
 
-from . import adapter, closure
-from .models import LIVE_REQUEST, AccessRevocation, ProvisioningRequest
+from . import adapter, closure, holders
+from .models import (
+    LIVE_REQUEST,
+    AccessRevocation,
+    AddressReservation,
+    ProvisioningRequest,
+)
 
 ACTOR = "catalyst_post_restore"
 
@@ -44,8 +52,11 @@ MAY_HOLD = (*LIVE_REQUEST, "active", "stopping", "stopped", "recovered_after_sto
 
 def replay(entries, opener) -> dict:
     report = {"replayed": 0, "reflected": 0, "items": 0, "target_missing": 0}
+    marks = {}  # the last existing-mailbox entry of each case
     for entry in entries:
-        if entry.kind == "application_closed":
+        if entry.kind == "existing_mailbox_marked":
+            marks[entry.key] = entry
+        elif entry.kind == "application_closed":
             application = (
                 Application.objects.select_for_update(of=("self",))
                 .filter(public_ref=_uuid(entry.key.removeprefix("application:")))
@@ -116,7 +127,46 @@ def replay(entries, opener) -> dict:
                 actor_ref=ACTOR,
             )
             report["replayed"] += 1
+    for entry in marks.values():
+        _replay_mark(entry, report)
     return report
+
+
+def _replay_mark(entry, report: dict) -> None:
+    """bbl.25.30, after the closures: a record that disagrees with the journal holds the case for a person. Nothing is
+    recreated, attached or cleared here; an attach the restore lost on the same record is repeated by the release,
+    which writes nothing at the host."""
+    application = (
+        Application.objects.select_for_update(of=("self",))
+        .filter(public_ref=_uuid(entry.key.removeprefix("existing_mailbox:")))
+        .first()
+    )
+    if application is None:
+        report["target_missing"] += 1
+        return
+    then = (entry.data.get("state"), entry.data.get("reservation", ""))
+    now = holders.view(application)
+    lost_attach = (
+        then == ("attached", now[1])
+        and now[0] == "recorded"
+        and application.stage not in TERMINAL_STAGES
+    )
+    if (
+        now == then
+        or lost_attach
+        or holders.state(application).code == holders.PREFIX + "changed_since_backup"
+    ):
+        report["reflected"] += 1
+        return
+    holders.hold_locked(application, holders.PREFIX + "changed_since_backup", ACTOR)
+    event(
+        application,
+        "restore_effect_replayed",
+        {"kind": entry.kind, "seq": entry.seq},
+        actor_ref=ACTOR,
+    )
+    report["replayed"] += 1
+    report["items"] += 1
 
 
 def read_mailboxes(opener) -> dict:
@@ -159,12 +209,17 @@ def read_mailboxes(opener) -> dict:
                 "items": items,
             }
         present = mailbox is not None
-        expected = closure.proven_ours(request) or request.status in (
-            "found_by_evidence",
-            "created",
-            "verify_uncertain",
-            "verified",
-            "active",
+        expected = (
+            request.reservation.basis == AddressReservation.Basis.EXISTING_HOLDER
+            or closure.proven_ours(request)
+            or request.status
+            in (
+                "found_by_evidence",
+                "created",
+                "verify_uncertain",
+                "verified",
+                "active",
+            )
         )
         if present != expected:
             with transaction.atomic():
