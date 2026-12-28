@@ -8,6 +8,9 @@ settled and a later holder is recorded. Run as the migration owner.
 `record` reads `{"mailbox_local_part": ..., "mailbox_evidence_kind": ..., "mailbox_evidence_ref": ...}` from standard
 input. `confirm` is the second named person of an attested record. A dry run by default, which writes, journals and
 sends nothing; a second `--apply` changes nothing. Nothing is written at the mail host. Output is codes only.
+
+Put no personal name in the reason or the evidence reference: both are kept. The mail host is read inside the case's
+transaction; a failure there rolls back and can leave a restrictive "prepare" entry in the journal.
 """
 
 import json

@@ -46,6 +46,8 @@ RECORDED = "existing_mailbox_recorded"
 HELD = "existing_mailbox_held"
 CLEARED = "existing_mailbox_cleared"
 MARKS = (RECORDED, HELD, CLEARED)
+# The one-time reconciliation's event on a case it made (temporary code writes it; it stays on the record).
+RECONCILED = "holder_reconciled"
 ATTACHED = "provisioning_existing_mailbox_attached"
 DETACHED = "provisioning_existing_mailbox_detached"
 ITEM = "provisioning_existing_mailbox"
@@ -235,7 +237,9 @@ def _reason_names_address(text: str, local_part: str) -> bool:
     """A reason is a sentence: the local part counts as a whole word, or a short one ("al") would be found in
     ordinary words and no reason could be given."""
     words = re.split(r"[^a-z0-9._-]+", text.lower())
-    return "@" in text or local_part.lower() in (w.strip("._-") for w in words)
+    return "@" in text or (
+        bool(local_part) and local_part.lower() in (w.strip("._-") for w in words)
+    )
 
 
 def _eligible(application) -> None:
@@ -456,7 +460,13 @@ def record_existing_mailbox(
         code, data = _conflict(application, local, domain, seen)
         if code:
             return hold_locked(application, code, who, **evidence, **data)
-        if evidence_kind == PROVED and f"{local}@{domain}" not in _proved(application):
+        # The reconciliation's company-mailbox contact was attested: nobody ever proved they receive it.
+        unproved = application.events.filter(
+            kind=RECONCILED, data__contact_evidence="company_mailbox"
+        ).exists()
+        if evidence_kind == PROVED and (
+            unproved or f"{local}@{domain}" not in _proved(application)
+        ):
             raise services.Refused("address_not_proved_on_case")
         AddressReservation.objects.filter(
             application=application,
@@ -524,6 +534,9 @@ def confirm_existing_mailbox(application_id: int, user, reason: str) -> str:
             key: current.event.data.get(key)
             for key in ("evidence_kind", "evidence_ref", "reason", "recorded_by")
         }
+        if current.event.data.get("identity") != _binding(application):
+            # Never rebind: what the recorder compared has changed. Record it again.
+            return hold_locked(application, PREFIX + "identity_changed", who, **data)
         data |= {"confirmed_by": who, "confirmation_reason": note}
         code, extra = _conflict(application, local, domain, seen)
         if code:

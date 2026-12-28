@@ -10,7 +10,7 @@
 # It also refuses the move of an existing request of a marked case to `approved` or `create_pending`, which needs no
 # insert: an earlier image would approve a request made before the mark and then create the mailbox. A request already
 # in a creating status may still settle back (`create_pending` or `create_uncertain` to `approved`, after a read found
-# no mailbox): no create follows without one of the refused moves.
+# no mailbox) and do nothing else: a move to `create_pending` is refused from every other status.
 from django.db import migrations
 
 REQUEST = "provisioning_provisioningrequest"
@@ -25,7 +25,7 @@ BODY = """
     BEGIN
       IF TG_OP = 'UPDATE' THEN
         IF NEW.status NOT IN ('approved', 'create_pending') OR NEW.status = OLD.status
-           OR OLD.status IN ('create_pending', 'create_uncertain') THEN
+           OR (NEW.status = 'approved' AND OLD.status IN ('create_pending', 'create_uncertain')) THEN
           RETURN NEW;
         END IF;
       END IF;

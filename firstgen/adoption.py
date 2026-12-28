@@ -62,6 +62,8 @@ from .models import ImportedRecord
 
 ACTOR = "system:adopt:existing-member"  # a system pause: resuming it needs the decision-maker review and a reason
 EVENT = "adopted_existing_member"
+# An envelope the holder reconciliation credited to a case (`provisioning.holders.RECONCILED`).
+RECONCILED = "holder_reconciled"
 PAUSE_REASON = (
     "Existing membership recorded by the owner. Automation stays off. Catalyst sends nothing and"
     " changes no mailbox or agreement for them until staff have reviewed the case"
@@ -216,7 +218,7 @@ def reserved_in_history(envelope):
     _lock_envelopes(envelope)
     return (
         _records(envelope).exists()
-        or ApplicationEvent.objects.filter(kind=EVENT)
+        or ApplicationEvent.objects.filter(kind__in=(EVENT, RECONCILED))
         .filter(Q(data__ua_envelope_id=envelope) | Q(data__nda_envelope_id=envelope))
         .exists()
     )
@@ -247,7 +249,7 @@ def proof(envelope: str, *, lock=True) -> ImportedRecord:
     if _native_claim(envelope):
         raise Refused("envelope_owned_by_a_v2_case")
     if (
-        ApplicationEvent.objects.filter(kind=EVENT)
+        ApplicationEvent.objects.filter(kind__in=(EVENT, RECONCILED))
         .filter(
             Q(data__ua_record=found.pk)
             | Q(data__ua_envelope_id=envelope)
@@ -269,7 +271,7 @@ def nda_record(envelope: str):
     if _native_claim(envelope):
         raise Refused("nda_envelope_owned_by_a_v2_case")
     if (
-        ApplicationEvent.objects.filter(kind=EVENT)
+        ApplicationEvent.objects.filter(kind__in=(EVENT, RECONCILED))
         .filter(Q(data__nda_envelope_id=envelope) | Q(data__ua_envelope_id=envelope))
         .exists()
     ):

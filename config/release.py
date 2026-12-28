@@ -122,7 +122,8 @@ EXPAND_SAFE: dict[str, str] = {
         "every row the previous image writes still satisfies, and adds a partial unique index over that basis only, "
         "which the previous image never writes. For a case that carries the mark, 0016 refuses the previous image's "
         "inserts and its move of an existing request to `approved` or `create_pending`, so on both paths it fails closed "
-        "instead of creating a second mailbox. Reversing 0015 needs no `existing_holder` row; repair forward once one "
+        "instead of creating a second mailbox. A marked case that still has a live request must have it superseded "
+        "before a rollback: the previous image would go on with that request. Reversing 0015 needs no `existing_holder` row; repair forward once one "
         "exists"
     ),
     "workflow.0008_provider_retry_attempt_bound": (

@@ -25,7 +25,7 @@ from django.utils import timezone
 
 from agreements import completion
 from applications.models import Application, Stage
-from config import post_restore, runtime
+from config import post_restore, runtime, system_health
 from correspondence.models import AddressChange, AddressRetention
 from correspondence.staff_items import open_item, resolve_item
 from provisioning import (
@@ -784,6 +784,8 @@ def test_bbl25_30_the_database_refuses_to_approve_or_create_an_older_request_of_
         move("create_uncertain")
         move("approved")
         refuses("create_pending")
+        move("create_uncertain")
+        refuses("create_pending")  # not even directly from a creating status
         transaction.set_rollback(True)
     assert requests.get().status == "awaiting_approval"
 
@@ -1265,11 +1267,15 @@ def test_bbl25_30_the_command_corrects_a_wrong_mailbox_and_closes_then_clears(
     mailbox()
 
     def twice(action, outcome, **kwargs):
-        before = app.events.count(), PendingAction.objects.count()
+        def counts():
+            actions = PendingAction.objects.count()
+            return app.events.count(), actions, len(journal.read())
+
+        before = counts()
         kwargs.setdefault("local", "ada.wrong")
         dry = command(pv, action, app, apply=False, **kwargs)
         assert dry == outcome
-        assert (app.events.count(), PendingAction.objects.count()) == before
+        assert counts() == before  # a dry run journals nothing either
         assert command(pv, action, app, **kwargs) == outcome
         after = app.events.count()
         assert command(pv, action, app, **kwargs) == "unchanged"
@@ -1474,3 +1480,48 @@ def test_bbl25_30_the_database_takes_a_stopped_holder_request_only_for_an_ended_
             with transaction.atomic():
                 insert()
         transaction.set_rollback(True)
+
+
+def test_bbl25_30_a_confirmation_never_rebinds_a_changed_identity(pv, monkeypatch):
+    app = complete(pv, monkeypatch)
+    mailbox()
+    assert record(pv, app) == "existing_mailbox_needs_confirmation"
+    Application.objects.filter(pk=app.pk).update(contact_verified_at=timezone.now())
+    confirm = holders.confirm_existing_mailbox
+    assert confirm(app.pk, second(pv), REASON) == "existing_mailbox_identity_changed"
+    assert holders.state(app).code == "existing_mailbox_identity_changed"
+    assert record(pv, app) == "existing_mailbox_needs_confirmation"
+    assert confirm(app.pk, second(pv), REASON) == "recorded"
+
+
+def test_bbl25_30_a_hold_with_no_address_clears_with_an_ordinary_sentence(
+    pv, monkeypatch
+):
+    app = complete(pv, monkeypatch)
+    assert record(pv, app) == "existing_mailbox_absent"
+    assert holders.state(app).reservation is None
+    holders.clear_existing_mailbox(
+        app.pk, pv.approver, holders.NOT_A_HOLDER, "Checked - not theirs!"
+    )
+    assert holders.state(app).name == "unmarked"
+
+
+def test_bbl25_30_a_detach_reason_never_carries_the_mailbox_name(pv, monkeypatch):
+    app, request = attached(pv, monkeypatch)
+    refused(
+        "reason_names_the_address",
+        holders.detach_wrong_holder,
+        request.pk,
+        pv.approver,
+        f"Not {HOLDER}",
+    )
+    assert stage(app) == Stage.ACTIVE
+
+
+def test_bbl25_30_a_held_record_is_a_provisioning_problem_in_health(pv, monkeypatch):
+    app = complete(pv, monkeypatch)
+    before = system_health.provisioning_health()["problem_items"]
+    assert record(pv, app) == "existing_mailbox_absent"
+    health = system_health.provisioning_health()
+    assert health["problem_items"] == before + 1
+    assert "provisioning_problem" in health["anomalies"]

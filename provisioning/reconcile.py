@@ -9,6 +9,10 @@ verifier: the record, the agreements on file and the admission) and `start` (the
 checked before the first journaled write; a dry run runs inside a rolled-back transaction that journals nothing.
 Nothing here writes at the mail host or the signing service: both are only read. No output carries a name, an
 address, a mailbox name, an envelope id or a case reference.
+
+The mail host is read before an entry's transaction and, inside it, again by the record and confirm functions of
+`holders`. A host failure there rolls the entry back and can leave a restrictive "prepare" entry in the journal.
+No personal name belongs in the evidence reference or a version label.
 """
 
 import hashlib
@@ -55,7 +59,7 @@ from . import auto_release, core, holders, naming, services
 
 RECORD, CONFIRM, START = "record", "confirm", "start"
 STEPS = (RECORD, CONFIRM, START)
-EVENT = "holder_reconciled"
+EVENT = holders.RECONCILED
 ORIGIN = "holder_record"
 ADMISSION = "existing_holder"
 # The reason on the record and its confirmation (`holders` compares it). Short, so that no mailbox name is a word of it.
@@ -321,7 +325,8 @@ def _envelope_claims(entry, application) -> None:
         )
         if application is not None:
             events = events.exclude(application=application)
-        if adoption._native_claim(envelope_id) or events.exists():
+        imported = adoption._records(envelope_id).filter(application__isnull=False)
+        if adoption._native_claim(envelope_id) or events.exists() or imported.exists():
             raise Refused("envelope_already_claimed")
 
 
@@ -393,6 +398,8 @@ def compare(entry, application) -> holders.State:
     current = holders.state(application)
     reservation = current.reservation
     data = current.event.data if current.event else {}
+    if current.name == "held" and "evidence_kind" not in data:
+        raise Refused(current.code)  # a hold that carries no evidence: its own code
     same = (
         reservation is not None
         and reservation.local_part == entry.local
@@ -484,6 +491,7 @@ def _new_case(entry, user, verifier, approval_ref, seen):
             "contact_evidence": entry.contact_evidence,
             "mailbox_evidence_kind": entry.kind,
             "verifier": services.actor(verifier),
+            "covers": entry.covers,
             **{EVENT_KEYS[key]: entry.envelopes.get(key, "") for key in ENVELOPES},
         },
         services.actor(user),
@@ -511,6 +519,9 @@ def record(entry, user, verifier, approval_ref, seen) -> tuple[str, list, object
         _identity(entry, application)
         compare(entry, application)
         return "unchanged", [], application
+    if application.events.filter(kind=holders.CLEARED).exists():
+        # A person decided this is not their mailbox: a rerun of the file never undoes that.
+        raise Refused("changed_since_recorded")
     holders._eligible(application)
     _identity(entry, application)
     if _unsettled_mail(application.email_key, application):
@@ -558,6 +569,21 @@ def _admit(entry, application, user, approval_ref) -> None:
     )
 
 
+def _as_recorded(entry, application, current, user) -> None:
+    """The second person is never the recorder, and confirms what was recorded."""
+    made = application.events.filter(kind=EVENT).order_by("-id").first()
+    recorder = made.actor_ref if made else current.event.data.get("recorded_by")
+    actor = services.actor(user)
+    if recorder == actor:
+        raise Refused("actor_not_permitted")
+    if made and (
+        made.data.get("covers"),
+        made.data.get("contact_evidence"),
+        made.data.get("verifier"),
+    ) != (entry.covers, entry.contact_evidence, actor):
+        raise Refused("changed_since_recorded")
+
+
 def confirm(entry, user, approval_ref, seen) -> tuple[str, list, object]:
     application = find(entry)
     if application is None:
@@ -569,6 +595,7 @@ def confirm(entry, user, approval_ref, seen) -> tuple[str, list, object]:
     if not entry.new:
         _identity(entry, application)
     current = compare(entry, application)
+    _as_recorded(entry, application, current, user)
     changed = False
     if current.code == holders.PREFIX + "needs_confirmation":
         _hold_free(application, entry, seen)
@@ -664,6 +691,8 @@ def _one(step, entry, user, approval_ref, apply):
     recorded = application is not None and holders.state(application).name != "unmarked"
     if step == RECORD and recorded:
         _alive(application)
+        if not entry.new:
+            _identity(entry, application)
         compare(entry, application)
         if apply:
             return "unchanged", []
@@ -754,5 +783,9 @@ def _entries(step, people, user, approval_ref, apply) -> list:
         done.append(row)
         if apply and journal.failures() > failures:
             row["code"] = "journal_append_failed"
+            done += [
+                {"index": i, "outcome": "not_run", "flags": []}
+                for i in range(index + 1, len(people))
+            ]
             break
     return done

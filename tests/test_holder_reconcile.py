@@ -6,6 +6,7 @@ release run as the application role. Synthetic people and addresses only.
 """
 
 import hashlib
+import itertools
 import json
 from datetime import timedelta
 
@@ -13,7 +14,7 @@ import pytest
 from django.core import mail
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
 from django.db.models.functions import Now
 
 from applications import members
@@ -36,8 +37,10 @@ from correspondence.models import (
     MessageTemplateVersion,
     StaffItem,
 )
+from correspondence.roles import DECISION_MAKER
 from correspondence.staff_items import open_item
-from provisioning import holders, reconcile
+from firstgen import adoption
+from provisioning import holders, reconcile, services
 from provisioning.models import AddressReservation
 from tests.mxroute_fake import FakeMailHost
 from tests.test_existing_holder import (  # noqa: F401  (fixture chain and helpers)
@@ -68,6 +71,7 @@ from tests.test_existing_holder import (  # noqa: F401  (fixture chain and helpe
     pv,
     release_one,
     run_worker,
+    second,
     sign_and_settle,
     staff,
     stage,
@@ -248,7 +252,12 @@ def rows():
 
 
 def quiet(env):
-    return len(env.server.messages), len(env.fake.emails), len(env.fake.envelopes)
+    return (
+        len(env.server.messages),
+        len(env.fake.emails),
+        len(env.fake.envelopes),
+        len(mail.outbox),
+    )
 
 
 # --- the dry run and the record -----------------------------------------------------------------------------------
@@ -344,9 +353,15 @@ def test_bbl25_30_reconcile_rerun_is_unchanged_and_changed_is_refused(env):
         {"mailbox_evidence_ref": "signed record 8"},
         {"user_agreement_version": "Version 2"},
         {"display_name": "Grace Example"},
+        {"mailbox_local_part": "grace.holder"},
+        {"mailbox_evidence_kind": "signed_record_names_address"},
+        {"user_agreement_envelope_id": "envelope_other"},
     ):
         other = document(entry | change)
         ran(env, "record", other, "changed_since_recorded")
+    other = document(entry | {"mailbox_local_part": "grace.holder"})
+    for step in ("confirm", "start"):
+        ran(env, step, other, "changed_since_recorded")
     assert rows() == before
     Application.objects.filter(pk=case().pk).update(stage=Stage.CLOSED)
     for step in ("record", "confirm", "start"):
@@ -663,3 +678,307 @@ def test_bbl25_30_reconcile_output_names_no_person(env, monkeypatch, caplog):
     for text in texts:
         for value in secrets:
             assert value.lower() not in text.lower()
+
+
+# --- corrections from the independent review ----------------------------------------------------------------------
+
+
+def one_case(env, action, app, user=None):
+    report, _ = owner_command(
+        "catalyst_existing_mailbox",
+        action,
+        "--case",
+        str(app.public_ref),
+        "--username",
+        (user or env.recorder).username,
+        "--reason",
+        "Checked against the signed record",
+        "--apply",
+        "--approval-ref",
+        "owner-2026-test",
+    )
+    return report["code"] if report["outcome"] == "refused" else report["outcome"]
+
+
+def another_person(env):
+    """A second valid new-person entry, sharing nothing with `person`."""
+    mailbox("grace.holder")
+    return person(env, "user_agreement") | {
+        "email": "grace@example.test",
+        "display_name": "Grace Example",
+        "mailbox_local_part": "grace.holder",
+        "user_agreement_envelope_id": envelope(env, "grace@example.test"),
+    }
+
+
+def test_bbl25_30_reconcile_a_rerun_never_undoes_a_clear(env, monkeypatch):
+    app = complete(env, monkeypatch)
+    in_mode(env)
+    raw = document(existing(env, app))
+    through(env, raw, "record", "confirm")
+    assert one_case(env, "clear", app) == "cleared"
+    before = rows()
+    ran(env, "record", raw, "changed_since_recorded")
+    assert rows() == before and holders.state(app).name == "unmarked"
+
+
+def test_bbl25_30_reconcile_apply_checks_the_identity_of_a_recorded_case(
+    env, monkeypatch
+):
+    app = complete(env, monkeypatch)
+    in_mode(env)
+    through(env, document(existing(env, app)), "record")
+    other = document(existing(env, app, email="grace@example.test"))
+    for apply in (False, True):
+        report, _ = reconcile_step(env, "record", other, apply=apply)
+        assert outcomes(report) == ["case_identity_mismatch"], report
+
+
+def test_bbl25_30_reconcile_a_hold_without_evidence_reports_its_own_code(env):
+    in_mode(env)
+    raw = document(person(env, "user_agreement"))
+    through(env, raw, "record", "confirm")
+    app = case()
+    reservation = holders.state(app).reservation
+    holders.hold(app.pk, reservation.pk, "existing_mailbox_absent", "system:synthetic")
+    ran(env, "confirm", raw, "existing_mailbox_absent")
+    ran(env, "start", raw, "existing_mailbox_absent")
+
+
+def test_bbl25_30_reconcile_a_journal_failure_stops_the_run_and_lists_the_rest(
+    env, monkeypatch
+):
+    in_mode(env)
+    first, second = person(env, "user_agreement"), another_person(env)
+    count = itertools.count()
+    monkeypatch.setattr(journal, "failures", lambda: next(count))
+    report, failure = reconcile_step(env, "record", document(first, second))
+    assert failure and outcomes(report) == ["journal_append_failed", "not_run"]
+    assert not Application.objects.filter(display_name="Grace Example").exists()
+
+
+def test_bbl25_30_reconcile_a_second_run_at_the_same_time_is_refused(env):
+    in_mode(env)
+    raw = document(person(env, "user_agreement"))
+    lock = "(hashtextextended('catalyst.holder_reconcile', 0))"
+    other = env.committed.connect("owner", autocommit=True)
+    other.execute("SELECT pg_advisory_lock" + lock)
+    try:
+        before = rows()
+        report, failure = reconcile_step(env, "record", raw)
+        assert failure and report["code"] == "another_run"
+        assert rows() == before
+    finally:
+        other.execute("SELECT pg_advisory_unlock" + lock)
+
+
+def test_bbl25_30_reconcile_confirm_binds_to_what_was_recorded(env):
+    in_mode(env)
+    entry = person(env, "user_agreement")
+    through(env, document(entry), "record")
+    third = staff(env, "third-verifier", DECISION_MAKER)
+    for codename in ("approve_provisioning", "record_qualification_decision"):
+        third = grant(env, third, codename)
+    before = rows()
+    # A changed label, and a verifier the record does not name, under the file's own digest.
+    changed = document(entry | {"user_agreement_version": "Version 2"})
+    ran(env, "confirm", changed, "changed_since_recorded")
+    renamed = document(entry | {"verified_by": third.username})
+    report, _ = reconcile_step(env, "confirm", renamed, user=third)
+    assert outcomes(report) == ["changed_since_recorded"]
+    # A fully granted account the file does not name.
+    report, _ = reconcile_step(env, "confirm", document(entry), user=third)
+    assert outcomes(report) == ["actor_not_permitted"]
+    assert rows() == before
+
+
+def test_bbl25_30_reconcile_the_recorder_never_confirms_their_own_entry(env):
+    in_mode(env)
+    entry = person(env, "user_agreement")
+    through(env, document(entry), "record")
+    assert one_case(env, "confirm", case(), user=env.verifier) == "recorded"
+    grant(env, env.recorder, "record_qualification_decision")
+    own = document(entry | {"verified_by": env.recorder.username})
+    report, _ = reconcile_step(env, "confirm", own, user=env.recorder)
+    assert outcomes(report) == ["actor_not_permitted"], report
+    assert case().stage == Stage.CONTACT_VERIFIED
+
+
+def test_bbl25_30_reconcile_needs_a_verifier_who_may_decide(env):
+    in_mode(env)
+    only_approver = second(env)
+    entry = person(env, "user_agreement") | {"verified_by": only_approver.username}
+    ran_refused(env, entry, "actor_not_permitted")
+    report, failure = reconcile_step(
+        env, "confirm", document(entry), user=only_approver
+    )
+    assert report["code"] == "actor_not_permitted" and failure
+
+
+def test_bbl25_30_reconcile_the_contact_must_have_signed(env):
+    in_mode(env)
+    entry = person(env, "user_agreement")
+    only_mailbox = {"user_agreement_envelope_id": envelope(env, MAILBOX)}
+    before = rows()
+    ran_refused(env, entry | only_mailbox, "contact_evidence_failed")
+    half = envelope(env, CONTACT, "grace@example.test", signed=False)
+    env.fake.sign(half, 0, complete=False)
+    ran_refused(
+        env, entry | {"user_agreement_envelope_id": half}, "envelope_not_proven"
+    )
+    assert rows() == before
+
+
+@pytest.mark.parametrize("contact", ["system", "company_domain"])
+def test_bbl25_30_reconcile_refuses_a_contact_that_is_not_the_persons_own(env, contact):
+    in_mode(env)
+    address = (
+        env.settings.DEFAULT_FROM_EMAIL.lower()
+        if contact == "system"
+        else f"grace@{DOMAIN}"
+    )
+    entry = person(env, "user_agreement", email=address)
+    before = rows()
+    ran_refused(env, entry, "contact_evidence_failed")
+    assert rows() == before
+
+
+def test_bbl25_30_reconcile_an_envelope_that_stopped_being_complete_is_not_credited(
+    env,
+):
+    in_mode(env)
+    entry = person(env, "user_agreement")
+    raw = document(entry)
+    through(env, raw, "record")
+    env.fake.envelopes[entry["user_agreement_envelope_id"]]["status"] = "PENDING"
+    ran(env, "confirm", raw, "envelope_not_proven")
+    assert not MemberAgreementOnFile.objects.exists()
+
+
+def test_bbl25_30_reconcile_an_unverified_case_on_the_mailbox_address_is_known(env):
+    in_mode(env)
+    entry = person(env, "user_agreement")
+    Application.objects.create(
+        email=MAILBOX, email_key=MAILBOX, display_name="Grace Example"
+    )
+    ran_refused(env, entry, "address_already_known")
+
+
+@pytest.mark.parametrize(
+    "holder", ["reconciled_event", "v2_agreement", "import_record"]
+)
+def test_bbl25_30_reconcile_an_envelope_another_case_holds_is_claimed(
+    env, monkeypatch, holder
+):
+    if holder == "v2_agreement":
+        other = complete(env, monkeypatch)
+        in_mode(env)
+        claimed = of(other, "user_agreement").get().envelope_id
+        for recipient in env.fake.envelopes[claimed]["recipients"]:
+            recipient["email"] = CONTACT
+        entry = person(env, "user_agreement") | {"user_agreement_envelope_id": claimed}
+    else:
+        in_mode(env)
+        entry = person(env, "user_agreement")
+        claimed = entry["user_agreement_envelope_id"]
+        other = verified_application("grace@example.test")
+        if holder == "reconciled_event":
+            ApplicationEvent.objects.create(
+                application=other,
+                kind=reconcile.EVENT,
+                actor_type="system",
+                data={"ua_envelope_id": claimed},
+            )
+        else:
+            imported_record(env, claimed, other)
+    before = rows()
+    ran_refused(env, entry, "envelope_already_claimed")
+    assert rows() == before
+
+
+def imported_record(env, envelope_id, application=None):
+    env.committed.connect("owner", autocommit=True).execute(
+        """INSERT INTO firstgen_importedrecord
+        (v1_table, v1_id, kind, message_id, target, data, run_ref, application_id)
+        VALUES ('ua_details_capture', %s, 'synthetic', '', '', %s, gen_random_uuid(), %s)""",
+        [
+            envelope_id,
+            json.dumps({"envelope_id": envelope_id}),
+            application.pk if application else None,
+        ],
+    )
+
+
+def test_bbl25_30_a_reconciled_envelope_is_never_adopted_for_another_case(env):
+    in_mode(env)
+    entry = person(env, "user_agreement")
+    claimed = entry["user_agreement_envelope_id"]
+    imported_record(env, claimed)
+    through(env, document(entry), "record")
+    with transaction.atomic():
+        assert adoption.reserved_in_history(claimed)
+        with pytest.raises(adoption.Refused, match="envelope_already_adopted"):
+            adoption.proof(claimed, lock=False)
+    with transaction.atomic():
+        with pytest.raises(adoption.Refused, match="nda_envelope_already_adopted"):
+            adoption.nda_record(claimed)
+
+
+def test_bbl25_30_reconcile_no_address_proof_for_a_contact_nobody_proved(env):
+    in_mode(env)
+    through(env, document(person(env)), "record")
+    app = case()
+    assert one_case(env, "clear", app) == "cleared"
+    with pytest.raises(services.Refused, match="address_not_proved_on_case"):
+        holders.record_existing_mailbox(
+            app.pk,
+            env.recorder,
+            HOLDER,
+            holders.PROVED,
+            "signed record 7",
+            "Checked against the signed record",
+        )
+
+
+def test_bbl25_30_reconcile_a_dry_record_reports_what_confirm_would_refuse(
+    env, monkeypatch
+):
+    in_mode(env)
+    raw = document(person(env, "user_agreement"))
+
+    def refuse(*args, **kwargs):
+        raise members.Refused("synthetic_refusal")
+
+    monkeypatch.setattr(members, "record", refuse)
+    report, failure = reconcile_step(env, "record", raw, apply=False)
+    assert failure and outcomes(report) == ["core_refused_synthetic_refusal"]
+
+
+def test_bbl25_30_reconcile_start_waits_for_admission_and_for_settled_mail(env):
+    in_mode(env)
+    entry = person(env, "user_agreement")
+    raw = document(entry)
+    through(env, raw, "record")
+    assert one_case(env, "confirm", case(), user=env.verifier) == "recorded"
+    ran(env, "start", raw, "not_confirmed")
+    through(env, raw, "confirm")
+    mail_waiting(env, entry)
+    ran(env, "start", raw, "unsettled_mail")
+    assert AutomationPause.objects.exists()
+
+
+def test_bbl25_30_reconcile_nothing_fires_between_confirm_and_start(env):
+    in_mode(env)
+    service_signing(env, env.settings)
+    raw = document(person(env, "user_agreement"))
+    through(env, raw, "record", "confirm")
+    sent = quiet(env)
+    activate()
+    run_worker()
+    assert quiet(env) == sent and not case().approved_messages.exists()
+    assert not of(case(), "nda").exists()
+    # The release skips a paused case, so it is run again once the pause is lifted.
+    assert ran(env, "start", raw, "started")["flags"] == ["admission_held"]
+    activate()
+    run_worker()
+    assert of(case(), "nda").exists()

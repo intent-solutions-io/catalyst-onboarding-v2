@@ -8,6 +8,7 @@ checkout: `{"people": [entry, ...]}`.
 A dry run by default, which writes and sends nothing. `confirm` is a separate run by a different named person, whose
 username every entry names, against the digest the record step printed. The command cannot prove that two different
 people sat at the shell: the second run is a recorded procedure. Output is counts and codes; exit 1 on any refusal.
+No personal name belongs in a reason, an evidence reference or a version label.
 """
 
 import json
