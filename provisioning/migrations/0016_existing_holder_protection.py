@@ -2,7 +2,8 @@
 #
 # A case is marked as an existing mailbox holder by its latest `existing_mailbox_*` event, or by a live holder
 # reservation (provisioning.holders.state). For a marked case the database refuses every new request and reservation
-# except the two that keep the mailbox, whoever writes: an earlier image, which knows nothing of the mark, would
+# except those that keep the mailbox (and, once the case has ended, the stopped request on which a person decides
+# about it), whoever writes: an earlier image, which knows nothing of the mark, would
 # otherwise create the person a second mailbox. The function first locks the application row, so two writers cannot
 # pass each other.
 #
@@ -44,12 +45,15 @@ BODY = """
         END IF;
       ELSIF TG_TABLE_NAME = 'provisioning_provisioningrequest' THEN
         IF marked AND (
-             latest IS DISTINCT FROM 'existing_mailbox_recorded'
-             OR NEW.method <> 'checklist'
-             OR NEW.status <> 'active'
+             NEW.method <> 'checklist'
              OR NEW.reservation_id IS DISTINCT FROM holder
              OR EXISTS (SELECT 1 FROM public.provisioning_provisioningrequest r
-                        WHERE r.application_id = NEW.application_id AND r.status <> 'superseded')) THEN
+                        WHERE r.application_id = NEW.application_id AND r.status <> 'superseded')
+             OR NOT (
+               (latest IS NOT DISTINCT FROM 'existing_mailbox_recorded' AND NEW.status = 'active')
+               OR (NEW.status = 'stopped' AND NEW.stop_requested_at IS NOT NULL AND NEW.approved_by = ''
+                   AND EXISTS (SELECT 1 FROM public.applications_application a
+                               WHERE a.id = NEW.application_id AND a.stage IN ('withdrawn', 'closed'))))) THEN
           RAISE EXCEPTION 'provisioning request refused: the case keeps an existing mailbox'
             USING ERRCODE = 'insufficient_privilege';
         END IF;

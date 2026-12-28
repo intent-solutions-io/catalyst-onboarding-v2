@@ -121,9 +121,11 @@ def state(application) -> State:
     if latest is not None and latest.kind == HELD:
         return State("held", latest.data.get("code", ""), latest, holder)
     if latest is not None and latest.kind == RECORDED and holder is not None:
-        if holder.requests.exclude(status="superseded").exists():
+        # The request a closure opens for a decision (`stop_unattached_locked`) attached nothing.
+        own = holder.requests.exclude(status="stopped", approved_by="")
+        if own.exclude(status="superseded").exists():
             return State("attached", "", latest, holder)
-        if not holder.requests.exists():
+        if not own.exists():
             return State("verified", "", latest, holder)
     elif (latest is None or latest.kind == CLEARED) and holder is None:
         return State("unmarked", "", latest)
@@ -537,6 +539,8 @@ def clear_existing_mailbox(
     application_id: int, user, disposition: str, reason: str
 ) -> None:
     """A decision that this is not an existing holder: ordinary naming applies again."""
+    from .closure import refused_as_foreign
+
     services.require(user, "approve_provisioning")
     note = services._reason(reason)
     if disposition != NOT_A_HOLDER:
@@ -547,24 +551,63 @@ def clear_existing_mailbox(
         services.require(user, "approve_provisioning")
         current = state(application)
         holder = current.reservation
-        if current.name == "attached" or (
+        live = list(holder.requests.exclude(status="superseded")) if holder else []
+        if current.name == "attached" or any(
             # A restore can leave an attached case held: only a detach may undo the attach.
-            holder is not None and holder.requests.exclude(status="superseded").exists()
+            r.status != "stopped" or r.approved_by
+            for r in live
         ):
             raise services.Refused("already_attached")
+        if not all(refused_as_foreign(r) for r in live):
+            # Closed before the attach: first a person says what happens to the mailbox.
+            raise services.Refused("mailbox_decision_needed")
         if current.name == "unmarked":
             raise services.Refused("not_marked")
         if _reason_names_address(note, holder.local_part if holder else ""):
             raise services.Refused("reason_names_the_address")
         AddressReservation.objects.filter(
+            Q(requests__isnull=True)
+            | Q(requests__status="stopped", requests__approved_by=""),
             application=application,
             basis=HOLDER,
             released_at__isnull=True,
-            requests__isnull=True,
         ).update(released_at=Now(), released_by=who)
         _event(application, CLEARED, {"disposition": disposition, "reason": note}, who)
         _resolve_item(application, NOT_A_HOLDER, who, note)
         _journal(application)
+
+
+def stop_unattached_locked(application, who: str) -> None:
+    """A case closed or withdrawn with a mailbox recorded and not attached (bbl.31) ends like a closed member: a
+    stopped request for the reservation, the revocation obligations and the one decision whether the person keeps the
+    mailbox. Nothing is changed at the mail host, and the address is not released before that decision. The caller
+    holds the application lock and has ended the case."""
+    from .closure import ensure_revocations
+
+    current = state(application)
+    holder = current.reservation
+    if (
+        current.name not in ("verified", "held")
+        or holder is None
+        or application.provisioning_requests.exclude(status="superseded").exists()
+    ):
+        return
+    method = ProvisioningRequest.Method.CHECKLIST
+    quota, limit = (
+        settings.CATALYST_PROVISIONING_QUOTA_MB,
+        settings.CATALYST_PROVISIONING_SEND_LIMIT,
+    )
+    request = ProvisioningRequest.objects.create(
+        application=application,
+        reservation=holder,
+        method=method,
+        quota_mb=quota,
+        send_limit=limit,
+        approval_digest=core.approval_digest(holder.address, quota, limit, method, ""),
+        status="stopped",
+        stop_requested_at=Now(),
+    )
+    ensure_revocations(request, who)
 
 
 def detach_wrong_holder(request_id: int, user, reason: str) -> None:

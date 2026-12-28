@@ -1346,6 +1346,10 @@ P5_SUPPORTING = {
         "test_provisioning_screen::test_bbl25_30_an_active_existing_mailbox_is_not_offered_for_decision",
         "test_provisioning_screen::test_bbl25_30_the_screen_shows_the_existing_mailbox_item_and_the_latest_next_step",
         "test_provisioning_screen::test_bbl25_30_the_next_action_says_the_case_keeps_its_existing_mailbox",
+        "test_existing_holder::test_bbl25_30_closing_a_recorded_unattached_holder_opens_one_decision",
+        "test_existing_holder::test_bbl25_30_a_closed_unattached_holder_clears_only_after_leaving_the_mailbox",
+        "test_existing_holder::test_bbl25_30_a_case_with_no_holder_record_closes_as_before",
+        "test_existing_holder::test_bbl25_30_the_database_takes_a_stopped_holder_request_only_for_an_ended_case",
     ],
     "P5 records are append-only for every role": [
         "test_provisioning::test_p5_records_are_fixed_for_every_role",

@@ -236,6 +236,10 @@ def _commit_closure(application, outcome, reason, actor_ref, actor_type):
         actor_type=actor_type,
         actor_ref=actor_ref,
     )
+    from .holders import stop_unattached_locked
+
+    stop_unattached_locked(application, actor_ref)  # after the stage move: the database
+    # takes this request only for an ended case
     # 9kg.33: a closure after a backup must survive the restore (the effect journal; replayed by provisioning.restore).
     journal.record(
         "application_closed",

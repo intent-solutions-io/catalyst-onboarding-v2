@@ -36,6 +36,7 @@ from provisioning import (
     member_reset,
     restore,
     services,
+    staff_views,
 )
 from provisioning.adapter import Mailbox
 from provisioning.models import (
@@ -1301,6 +1302,10 @@ def test_bbl25_30_the_command_corrects_a_wrong_mailbox_and_closes_then_clears(
     closure.close_application(
         stray.pk, closer, "closed", "Recorded against the wrong person"
     )
+    run_worker()
+    opened = ProvisioningRequest.objects.get(application=stray)
+    services.confirm_found_mailbox(opened.pk, pv.op1, "conflict", REASON)
+    run_worker()
     assert command(pv, "clear", stray) == "cleared"
     assert holders.state(stray).name == "unmarked"
     assert not AddressReservation.objects.filter(
@@ -1341,3 +1346,131 @@ def test_bbl25_30_the_command_needs_the_owner_an_approval_and_a_known_case(
     assert report["code"] == "case_not_found"
     assert command(pv, "record", app, user=pv.op1) == "actor_not_permitted"
     assert app.events.count() == before
+
+
+# --- closed before the attach (bbl.31) ----------------------------------------------------------------------------
+
+
+def close_case_of(env, app, outcome="closed"):
+    closer = grant(env, staff(env, "unattached-closer"), "close_application")
+    closure.close_application(app.pk, closer, outcome, "Programme ended")
+    run_worker()
+
+
+@pytest.mark.parametrize(
+    "record_state, outcome, decision",
+    [
+        ("verified", "closed", "conflict"),
+        ("verified", "withdrawn", "ours"),
+        ("held", "closed", "conflict"),
+        ("held", "closed", "ours"),
+    ],
+)
+def test_bbl25_30_closing_a_recorded_unattached_holder_opens_one_decision(
+    pv, monkeypatch, record_state, outcome, decision
+):
+    app = complete(pv, monkeypatch)
+    if record_state == "verified":
+        verified(pv, app)
+    else:  # recorded and waiting for its second person
+        mailbox()
+        assert record(pv, app) == "existing_mailbox_needs_confirmation"
+    close_case_of(pv, app, outcome)
+    request = ProvisioningRequest.objects.select_related("reservation").get(
+        application=app
+    )
+    assert (request.status, request.method, request.approved_by) == (
+        "stopped",
+        "checklist",
+        "",
+    )
+    assert request.stop_requested_at is not None
+    assert holders.state(app).name == record_state  # nothing was attached
+    before = states(request)
+    assert before["password_rotation"] == "requested"
+    assert items(app, closure.ITEM_REVOCATION).count() == 1
+    assert staff_views._decidable(request, set())
+    only_reads()
+    refused(
+        "revocation_incomplete", services.release_address, request.pk, pv.op1, REASON
+    )
+    # The closure path again adds nothing.
+    with transaction.atomic():
+        holders.stop_unattached_locked(core.lock(app.pk)[0], "system:test")
+    assert ProvisioningRequest.objects.count() == 1
+    assert states(request) == before
+    services.confirm_found_mailbox(request.pk, pv.op1, decision, REASON)
+    run_worker()
+    after = states(request)
+    calls = {c[0] for c in FakeMailHost.calls}
+    if decision == "ours":
+        assert after["password_rotation"] == "applied_unverified"
+        assert "set_password" in calls
+    else:
+        assert {after[k] for k in (*closure.MAILBOX_KINDS, *closure.DOMAIN_KINDS)} == {
+            "not_applicable"
+        }
+        assert not calls & {"set_password", "delete_forwarder", "create"}
+        services.release_address(request.pk, pv.op1, REASON)
+
+
+def test_bbl25_30_a_closed_unattached_holder_clears_only_after_leaving_the_mailbox(
+    pv, monkeypatch
+):
+    app = complete(pv, monkeypatch)
+    verified(pv, app)
+    close_case_of(pv, app)
+    request = ProvisioningRequest.objects.get(application=app)
+    clear = (app.pk, pv.approver, holders.NOT_A_HOLDER, REASON)
+    refused("mailbox_decision_needed", holders.clear_existing_mailbox, *clear)
+    services.confirm_found_mailbox(request.pk, pv.op1, "conflict", REASON)
+    run_worker()
+    holders.clear_existing_mailbox(*clear)
+    assert holders.state(app).name == "unmarked"
+    assert not AddressReservation.objects.filter(
+        application=app, released_at__isnull=True
+    ).exists()
+    only_reads()
+
+
+def test_bbl25_30_a_case_with_no_holder_record_closes_as_before(pv, monkeypatch):
+    app = complete(pv, monkeypatch)
+    close_case_of(pv, app)
+    assert stage(app) == "closed"
+    assert not ProvisioningRequest.objects.exists()
+    assert not AccessRevocation.objects.exists()
+    assert not items(app, closure.ITEM_REVOCATION).exists()
+
+
+def test_bbl25_30_the_database_takes_a_stopped_holder_request_only_for_an_ended_case(
+    pv, monkeypatch
+):
+    app = complete(pv, monkeypatch)
+    verified(pv, app)
+    holder = holders.state(app).reservation
+
+    def insert(**fields):
+        ProvisioningRequest.objects.create(
+            application=app,
+            reservation=holder,
+            method="checklist",
+            quota_mb=1,
+            send_limit=1,
+            approval_digest="0" * 64,
+            status="stopped",
+            stop_requested_at=timezone.now(),
+            **fields,
+        )
+
+    for fields in ({}, {"approved_by": "user:1", "approved_at": timezone.now()}):
+        with (
+            pytest.raises(Exception, match="keeps an existing mailbox"),
+            transaction.atomic(),
+        ):
+            insert(**fields)
+    with transaction.atomic():
+        Application.objects.filter(pk=app.pk).update(stage=Stage.ON_HOLD)
+        with pytest.raises(Exception, match="keeps an existing mailbox"):
+            with transaction.atomic():
+                insert()
+        transaction.set_rollback(True)
