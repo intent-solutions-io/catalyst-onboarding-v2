@@ -1153,6 +1153,11 @@ class Scripted:
 
     def __init__(self, answer, status="OK"):
         self.answer, self.status, self.asked = answer, status, []
+        self.untagged_responses = {
+            "UIDVALIDITY": [b"7"],
+            "UIDNEXT": [b"2"],
+            "EXISTS": [b"0"],
+        }
 
     def uid(self, command, *args):
         self.asked.append((command, *args))
@@ -1221,6 +1226,51 @@ def test_dy7918_search_needs_one_complete_response_with_distinct_uids(answer):
     assert client_with([b"9 1 4294967295"])._listing_search() == [1, 9, 4294967295]
     with pytest.raises(MailboxError):
         client_with(answer)._listing_search()
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        {"EXISTS": [b"1", b"2"]},
+        {"EXISTS": [b"1", b"0"]},
+        {"EXISTS": [b"1", b"2", b"1"]},
+        {"EXPUNGE": [b"1"]},
+        {"VANISHED": [b"1"]},
+        {"UIDVALIDITY": [b"7", b"8"]},
+        {"UIDNEXT": [b"2", b"1"]},
+    ],
+)
+def test_dy7918_search_must_agree_with_unsolicited_folder_updates(update):
+    client = client_with([b"1"])
+    client.imap.untagged_responses.update(update)
+    with pytest.raises(MailboxError, match="listing_incomplete"):
+        client._listing_search()
+    grown = client_with([b"1 2"])
+    grown.imap.untagged_responses["EXISTS"] = [b"1", b"2"]
+    assert grown._listing_search() == [1, 2]
+
+
+@pytest.mark.parametrize("line", [b"bad", b"", b"Subject: unexpected"])
+def test_dy7918_ambiguous_header_literal_preserves_previous_file(
+    est, monkeypatch, line
+):
+    put(est, mail("first@example.test"))
+    supplier.supply(est.conf)
+    assert listing(est)["count"] == 1
+    raw = (
+        b"Message-ID: <q@example.test>\r\n"
+        + line
+        + b"\r\nTo: hidden@example.test\r\n\r\n"
+    )
+    prefix = (
+        b'1 (UID 1 INTERNALDATE "13-Oct-2026 10:00:00 +0000" BODY[HEADER.FIELDS (MESSAGE-ID TO)] {%d}'
+        % len(raw)
+    )
+    scripted = client_with([(prefix, raw), b")"]).fetch_listing
+    monkeypatch.setattr(
+        MailboxClient, "fetch_listing", lambda self, uids: scripted(uids)
+    )
+    refused(est, "unreadable_entry")
 
 
 @pytest.mark.parametrize(
@@ -1681,6 +1731,9 @@ def test_dy7913_a_folder_count_the_server_does_not_report_is_a_protocol_error():
         ([[1, 4], [1, 4, 5], [1, 5]], (7, 6, 2)),  # retry lost an old message
         ([[1, 4], [1, 4, 5], [1, 4]], (7, 6, 2)),  # retry lost the arrival
         ([[1, 4, 5], [1, 4, 5, 6]], (7, 6, 3)),  # more growth on the second pass
+        # An old UID missing from the first inventory or another arrival before reselect.
+        ([[1, 4, 5], [1, 2, 4, 5], [1, 2, 4, 5]], (7, 6, 4)),
+        ([[1, 4, 5], [1, 4, 5, 6], [1, 4, 5, 6]], (7, 7, 4)),
     ],
 )
 def test_dy7918_a_partial_or_changing_inventory_cannot_publish(

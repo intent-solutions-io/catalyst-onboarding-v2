@@ -224,11 +224,28 @@ class MailboxClient:
             or not isinstance(data[0], bytes)
         ):
             raise MailboxError("protocol_error")
-        if not data[0]:
-            return []
-        result = [_listing_number(raw) for raw in data[0].split(b" ")]
+        result = (
+            [_listing_number(raw) for raw in data[0].split(b" ")] if data[0] else []
+        )
         if len(set(result)) != len(result):
             raise MailboxError("listing_incomplete")
+        # imaplib retains unsolicited updates across SEARCH and FETCH until reselect.
+        # Only increasing EXISTS counts covered by this search can accompany an arrival.
+        updates = self.imap.untagged_responses
+        if (
+            "EXPUNGE" in updates
+            or "VANISHED" in updates
+            or len(updates.get("UIDVALIDITY", ())) != 1
+            or len(updates.get("UIDNEXT", ())) != 1
+            or not updates.get("EXISTS")
+        ):
+            raise MailboxError("listing_incomplete")
+        previous = 0
+        for value in updates["EXISTS"]:
+            count = _listing_number(value, allow_zero=True)
+            if not previous <= count <= len(result):
+                raise MailboxError("listing_incomplete")
+            previous = count
         return sorted(result)
 
     def uids_after(self, last_uid: int) -> list[int]:

@@ -5,7 +5,9 @@
 A mail server could list one message twice in successive searches while reporting two in the
 folder. The reader used to publish that partial history as complete. It now stops publication.
 The reader can recover from a new arrival once, without another login or a fresh time allowance.
-An old file must pass through a new read before the evidence cycle can use it.
+Old files are ineligible until a new read replaces them. Independent review also caught two
+ways mail could go missing during a repeat and a malformed header that could hide the recipient.
+The revised reader stops on those inconsistencies.
 
 Three kinds of messages still need a provider trial. A setup invitation, a credential link
 and a withdrawal link generated in isolation each stopped the independent check when a matching
@@ -59,6 +61,14 @@ or missing literal. One negative test first exposed a mixed empty and populated 
 The final reader rejects both ambiguity and partial success. A malformed response cannot become
 an empty inventory. The six-second deadline is checked again after encoding, before the atomic write.
 
+Both independent reviewers blocked the first candidate. A second change between the new arrival
+and the next selection could restore an old UID or add another. Retained server responses could
+contradict the inventory, and a misplaced line could put a recipient outside the parsed headers.
+Eight synthetic examples reproduced those findings on the first revision. The repeated count now
+has to match the previously seen set exactly. Expunges, namespace updates and contradictory counts
+stop the read. Structural defects, unexpected fields and nonempty payloads refuse the listing.
+The existing treatment of malformed addresses within a readable To field is unchanged.
+
 ## 6. Mission acceptance
 
 This qualifies the synthetic reader. Actual mailbox ownership, folder identity and permissions,
@@ -91,7 +101,8 @@ in 145 seconds of pytest time. Selections overlap. Two stable searches and 40 ba
 for 20,000 synthetic messages. The first deployment rehearsal was repeated after the file change.
 The second startup, smoke and receipt trial passed in 125 seconds alongside the final selection.
 The full failure ladder was not repeated. Selection reached 182 of 193 modules. Hosted CI owns the
-complete suite. The PR records revision-specific checks and independent acceptance.
+complete suite. The superseded run was cancelled after review. The PR records verification of
+the correction and independent acceptance against the revised head, tree and base.
 
 ## PR handoff
 

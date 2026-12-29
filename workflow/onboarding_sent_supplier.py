@@ -356,11 +356,19 @@ def mail_entries(raw, validity, uid):
     """`(message digest, [recipient digests], keyed)` of one mail's Message-ID and To header fields. No body is ever here."""
     try:
         headers = _RAW.parsestr(raw.decode("utf-8", errors="replace"), headersonly=True)
+        # A malformed line or early separator can hide a later To in the payload.
+        # Only the two requested fields and their continuations belong here.
+        if (
+            headers.defects
+            or headers.get_payload()
+            or headers.get_unixfrom()
+            or any(name.lower() not in ("message-id", "to") for name in headers.keys())
+        ):
+            raise ValueError("invalid header fields")
         ids = headers.get_all("Message-ID", [])
         recipients = to_recipients(headers.get_all("To", []))
     except Exception:
-        # The parsers record a defect rather than raise, so this is not expected; a mail that cannot be read at all would be
-        # a gap in a listing that claims to be whole, so it refuses the pass instead (naming the message, never its text).
+        # Name only the unreadable message, never its text.
         raise Refused("unreadable_entry", uid) from None
     message, keyed = _unkeyed(validity, uid), False
     if len(ids) == 1:
@@ -459,7 +467,7 @@ def read_listing(folder, deadline=None):
                     break
                 previous = current
                 again, uidnext, exists = mailbox.examine(folder)
-                if again != validity:
+                if again != validity or exists != len(previous):
                     raise Refused("listing_incomplete")
     except Refused:
         raise

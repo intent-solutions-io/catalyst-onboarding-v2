@@ -3573,6 +3573,8 @@ P6_SUPPORTING = {
     ],
     "dy7.9.18 a Sent inventory is complete within one deadline or refused, an unexplained provider copy stays unmatched and a sustained failure alerts once": [
         "test_correspondence_capture::test_dy7918_an_uncounted_listing_withdraws_the_pin_until_a_new_complete_read",
+        "test_sent_supplier::test_dy7918_search_must_agree_with_unsolicited_folder_updates",
+        "test_sent_supplier::test_dy7918_ambiguous_header_literal_preserves_previous_file",
         "test_sent_supplier::test_dy7918_search_needs_one_complete_response_with_distinct_uids",
         "test_sent_supplier::test_dy7918_examine_requires_one_valid_count_and_uid_namespace",
         "test_sent_supplier::test_dy7918_fetch_refuses_ambiguous_headers_metadata_and_other_batches",
