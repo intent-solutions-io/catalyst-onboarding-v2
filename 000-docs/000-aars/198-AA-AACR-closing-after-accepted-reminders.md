@@ -15,7 +15,10 @@ No new signing link, replacement clock after a reply or automatic reopening is a
 
 Zero live cases changed and zero live messages were sent. The initial tests exposed obsolete
 assumptions about queueing and one attempt to alter a protected test field. The revised tests
-use the accepted message and leave its recipient intact. No production deployment, live trial
+use the accepted message and leave its recipient intact. Two reviewers then found that a
+lower reminder limit could hide a later failed copy. They also found that a delayed closing
+could rely on an old collection pass or send during quiet hours. Both checks now use current
+evidence and the sender checks quiet hours again. No production deployment, live trial
 or seven-source activation was attempted. A restricted operational companion exists.
 Keep the live hold and reconcile earlier timers and notes before release. No new business
 decision is needed for this engineering correction.
@@ -78,6 +81,17 @@ The replacements use the worker, an accepted synthetic copy and explicit passage
 or assert the refusal. The database refused a test update to immutable recipient history.
 The test now varies the current comparison instead. Permissions are unchanged.
 
+Independent review blocked `5c6eaad`. Four isolated probes reproduced the findings.
+A decrease from two reminders to one let an older accepted link stand in for a second,
+permanently held copy. A redated timer closed on a collection pass older than the actual
+signing deadline. A prepared note went out with stale collection and in a separate trial
+during quiet hours. The corrected checks consider later actions and receipts, require
+current collection within the normal poll tolerance at both boundaries, and check quiet
+hours again at dispatch. The zero-send test now asserts the exact send-count exception.
+A second synthetic collection pass initially used an upsert. PostgreSQL refused its
+attempt to rewrite the cursor creation time. The corrected fixture advances only the
+watermark, as verified against the application role's column privileges.
+
 ## 6. Mission acceptance
 
 This establishes local eligibility for closing and its final send. Independent discovery
@@ -113,6 +127,9 @@ Local selections cover the worker, address trust, adoption, recovery, effect and
 inventories, acceptance register and test selection. The staged deployment trial runs
 alongside the worker checks. Verification times and review dispositions belong to the
 candidate PR and Beads. No migration, role or deployment script changed.
+The superseded CI run 52506624480 was cancelled after 98 seconds. The corrected worker
+and timing checks, repeat deployment trial and mapping verification overlap. Both
+independent reviewers must examine the changed candidate again.
 
 ## PR handoff
 

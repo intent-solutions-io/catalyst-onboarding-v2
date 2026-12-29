@@ -24,8 +24,8 @@ applicant since the action was scheduled; no person owes the applicant an answer
 a reserved open item defers the note, as for a pause; a reply since the action was scheduled still cancels it); the ten
 quiet days have passed since the last such hold or pause ended (nobody is closed for a silence we caused); for a signing
 wait, no link can still leave and the ten quiet days have passed since the last one left (9kg.78.9: a reminder's link can
-leave long after the lapse was scheduled); it is not quiet hours; and the completed-collection watermark is past the due
-time (016 4.1), so an uncollected reply cannot be mistaken for silence. Then, in that transaction, the stage moves
+leave long after the lapse was scheduled); it is not quiet hours; and collection is current at decision and dispatch
+(016 4.1), so an uncollected reply cannot be mistaken for silence. Then, in that transaction, the stage moves
 to `lapsed` (applications.stages.transition records the stage it came from), the closing note is frozen from the
 approved `lapse_note` template and its send queued (016 A2, A3). No approved version, or no verified address, defers the
 lapse and opens one `lapse_note_refused` staff item: nothing applicant-facing goes out until the owner approves wording.
@@ -179,6 +179,15 @@ def closing_note_stop(application, message):
         delay = business_days.after(ended, window.days) - now
         if delay > timedelta():
             return Stop(Status.QUEUED, "hold_ended", delay.total_seconds())
+    quiet = quiet_until(now)
+    if quiet:
+        return Stop(Status.QUEUED, "quiet_hours", (quiet - now).total_seconds())
+    if collection_stale(now, now):
+        return Stop(
+            Status.QUEUED,
+            "watermark_stale",
+            settings.CATALYST_REMINDER_STALE_RETRY_SECONDS,
+        )
     return None
 
 
@@ -400,7 +409,9 @@ class Lapse:
             return Decision(
                 Status.QUEUED, "quiet_hours", due_in=quiet - now, refund=True
             )
-        if collection_stale(timer.due_at, now):
+        # An overdue row may predate both the real acceptance deadline and
+        # the end of a company hold. Require a currently healthy pass (016 §4.1).
+        if collection_stale(now, now):
             retry = timedelta(seconds=settings.CATALYST_REMINDER_STALE_RETRY_SECONDS)
             if not claim.final:
                 return Decision(

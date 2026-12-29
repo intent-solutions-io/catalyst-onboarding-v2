@@ -579,6 +579,7 @@ def after_ten_quiet_days(monkeypatch):
     """The handler's clock, sixteen days on: at least ten business days, whatever today is."""
     later = timezone.now() + timedelta(days=16)
     monkeypatch.setattr(reminders, "db_now", lambda: later)
+    MailboxCursor.objects.update(complete_through_at=later)
 
 
 def test_bbl18_5_lapse_holds_for_reply_older_than_anchor(service, monkeypatch):
@@ -1661,7 +1662,9 @@ def test_bbl25_9_only_a_fenced_final_acceptance_starts_the_clock(
         during_send.setattr(ledger, "finish", interleave)
         if boundary == "unknown":
             during_send.setattr(
-                signing_mail.EmailMultiAlternatives, "send", lambda self: 0
+                signing_mail.EmailMultiAlternatives,
+                "send",
+                lambda self, *, fail_silently: 0,
             )
         run_only(signing_mail.KIND)
     action = link(instance, 1)
@@ -1675,6 +1678,9 @@ def test_bbl25_9_only_a_fenced_final_acceptance_starts_the_clock(
     if boundary in ("unknown", "interrupted", "reservation_changed"):
         assert action.status == "uncertain"
         assert len(events(app, "agreement_link_sent")) == 1
+        if boundary == "unknown":
+            [failure] = events(app, "agreement_link_send_failed")
+            assert failure.data["error"] == "SendCountMismatch"
         assert not lapses()
     elif boundary == "signature":
         assert (
@@ -1796,6 +1802,7 @@ def test_bbl25_33_settled_human_history_can_only_stop_closing(
     "change,expected",
     [
         ("missing", ("held", "lapse_clock_unproven")),
+        ("later_receipt", ("held", "lapse_clock_unproven")),
         ("early", ("queued", "signing_link_recent")),
         ("cancelling", ("cancelled", "agreement_moved")),
     ],
@@ -1814,6 +1821,15 @@ def test_bbl25_9_a_frozen_note_still_needs_the_original_signing_clock(
     assert note.disposition == "active"
     if change == "cancelling":
         type(instance).objects.filter(pk=instance.pk).update(cancel_requested_at=Now())
+    elif change == "later_receipt":
+        from correspondence.staff_items import event
+
+        event(
+            app,
+            "agreement_link_sent",
+            {"instance": str(instance.public_id), "series": 3},
+            actor_ref="pending_action:unknown",
+        )
     else:
         app.outbound_messages.filter(pending_action=link(instance, 1)).update(
             sent_at=None if change == "missing" else Now()
@@ -1822,3 +1838,54 @@ def test_bbl25_9_a_frozen_note_still_needs_the_original_signing_clock(
     action = PendingAction.objects.get(input_ref=note.send_ref)
     assert (action.status, action.last_error) == expected
     assert not note.attempts.exists()
+
+
+@pytest.mark.parametrize("later", ["failed", "held", "timer"])
+def test_bbl25_9_lowering_the_limit_cannot_hide_a_later_copy(
+    service, settings, monkeypatch, later
+):
+    settings.CATALYST_SIGNING_REMINDER_MAX = 2
+    app = issued(service, monkeypatch)
+    instance = nda(app)
+    approve_lapse_wording(service)
+    collection_complete()
+    due_now("remind_signing")
+    thirty_days_pass(service, app)
+    if later in ("failed", "held"):
+        run_only("remind_signing")
+        second = link(instance, 2)
+        PendingAction.objects.filter(pk=second.pk).update(
+            status=later, last_error="onboarding_source_evidence_invalid"
+        )
+    # The previous worker started the clock on queueing. With a lower
+    # limit the first acceptance now looks final, but it never was.
+    assert not lapses()
+    signing_reminder.schedule_lapse(instance)
+    settings.CATALYST_SIGNING_REMINDER_MAX = 1
+    due_now("lapse")
+    assert_unproven_closing(app)
+
+
+def test_bbl25_9_a_stale_pass_at_the_old_deadline_cannot_authorize_closure(
+    service, monkeypatch
+):
+    app = issued(service, monkeypatch)
+    approve_lapse_wording(service)
+    collection_complete()
+    due_now("remind_signing")
+    app.outbound_messages.update(sent_at=Now() - timedelta(days=16))
+    MailboxCursor.objects.update(complete_through_at=Now() - timedelta(days=10))
+    PendingAction.objects.filter(kind="lapse").update(due_at=Now() - timedelta(days=14))
+    run_worker()
+    assert step("lapse")[:2] == ("queued", "watermark_stale")
+    assert Application.objects.get(pk=app.pk).stage == "agreements"
+    # Advance only the watermark. An upsert also tries to update the protected creation time.
+    assert MailboxCursor.objects.update(complete_through_at=Now()) == 1
+    due_now("lapse")
+    assert Application.objects.get(pk=app.pk).stage == "lapsed"
+    assert (
+        ApprovedMessage.objects.filter(
+            application=app, kind="lapse_note", disposition="accepted_by_server"
+        ).count()
+        == 1
+    )

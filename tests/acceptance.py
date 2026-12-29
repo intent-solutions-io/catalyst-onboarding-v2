@@ -2994,6 +2994,8 @@ P6_SUPPORTING = {
         "test_signing_reminder::test_bbl25_9_an_existing_timer_requires_the_same_accepted_final_copy",
         "test_legacy_signing_cadence::test_transferred_closing_requires_its_reviewed_spent_allowance",
         "test_signing_reminder::test_bbl25_9_a_frozen_note_still_needs_the_original_signing_clock",
+        "test_signing_reminder::test_bbl25_9_lowering_the_limit_cannot_hide_a_later_copy",
+        "test_signing_reminder::test_bbl25_9_a_stale_pass_at_the_old_deadline_cannot_authorize_closure",
         "test_signing_reminder::test_bbl25_33_settled_human_history_can_only_stop_closing",
         "test_reminders::test_bbl25_33_association_is_a_reply_for_closing_only",
         "test_reminders::test_bbl25_33_staff_association_stops_the_frozen_note_before_dispatch",

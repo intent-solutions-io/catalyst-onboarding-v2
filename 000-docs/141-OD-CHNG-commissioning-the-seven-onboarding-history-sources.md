@@ -1358,6 +1358,9 @@ Stop after reservation or make the result uncertain. An overdue timer must leave
 With an accepted final copy, move the timer early and check the whole promised interval from acceptance.
 Associate a human reply before the timer and again in a separate trial between closing and dispatch.
 Neither trial may send a note. Check that ending a company hold restarts the interval.
+Stop collection before the corrected deadline and require a new pass. Enter quiet hours
+after a note is prepared and check that it waits. A lower reminder limit must never hide
+a later failed attempt.
 Keep independent discovery of the lapse and note held pending `dy7.11.5`. Before any later deployment,
 reconcile pending notes and earlier clocks under hold. Retain the original send evidence and never
 replay an uncertain exchange to create an acceptance.

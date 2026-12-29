@@ -147,10 +147,14 @@ def states(question):
     ]
 
 
-def fire(kind=None):
+def fire(kind=None, *, collected_at=None):
     """Complete a collection pass, make every queued reminder due exactly at the new watermark, run the worker."""
     collect()
     watermark = MailboxCursor.objects.get().complete_through_at
+    if collected_at:
+        # Simulate a completed collection on the advanced clock. Use the
+        # database clock for queue eligibility.
+        MailboxCursor.objects.update(complete_through_at=collected_at)
     PendingAction.objects.filter(
         kind__in=[kind] if kind else scheduling.REMINDER_KINDS, status="queued"
     ).update(due_at=watermark)
@@ -1647,7 +1651,7 @@ def test_bgl7_a_pause_holds_the_lapse_and_a_resume_starts_the_ten_quiet_days_aga
         and not ApprovedMessage.objects.filter(kind="lapse_note").exists()
     )
     clock.now = resumed + timedelta(days=16)
-    fire(kind="lapse")
+    fire(kind="lapse", collected_at=clock.now)
     assert (
         stage(parity) == "lapsed"
         and ApprovedMessage.objects.filter(kind="lapse_note").count() == 1
@@ -2134,7 +2138,7 @@ def test_bbl25_10_a_question_asked_after_the_switch_has_the_shorter_times(
     assert (lapse.status, lapse.last_error) == ("queued", "hold_ended")
     assert abs(lapse.due_at - business_days.after(resumed, 5)) < timedelta(minutes=1)
     clock.now = resumed + timedelta(days=9)
-    fire(kind="lapse")
+    fire(kind="lapse", collected_at=clock.now)
     assert stage(parity) == "lapsed"
 
 
@@ -2159,7 +2163,7 @@ def test_bbl25_10_a_question_asked_before_the_switch_keeps_its_times_to_the_end(
     assert (lapse.status, lapse.last_error) == ("queued", "hold_ended")
     assert stage(parity) == "awaiting_answers"
     clock.now = resumed + timedelta(days=16)
-    fire(kind="lapse")
+    fire(kind="lapse", collected_at=clock.now)
     assert stage(parity) == "lapsed"
 
 
@@ -2361,7 +2365,7 @@ def test_bbl25_33_staff_association_stops_the_frozen_note_before_dispatch(
 
 
 def test_bbl25_33_a_late_company_hold_restarts_the_frozen_closing_interval(
-    parity, monkeypatch
+    parity, monkeypatch, settings
 ):
     from correspondence.staff_items import open_item, resolve_item
     from tests.test_signing_reminder import after_ten_quiet_days
@@ -2387,7 +2391,23 @@ def test_bbl25_33_a_late_company_hold_restarts_the_frozen_closing_interval(
         < timedelta(minutes=1)
     )
     assert not note.attempts.exists()
+    previous = MailboxCursor.objects.get().complete_through_at
     after_ten_quiet_days(monkeypatch)
-    PendingAction.objects.filter(pk=send.pk).update(due_at=Now())
-    run_one_kind("send_message")
+    MailboxCursor.objects.update(complete_through_at=previous)
+
+    def retry():
+        PendingAction.objects.filter(pk=send.pk).update(due_at=Now())
+        run_one_kind("send_message")
+        send.refresh_from_db()
+        return send.status, send.last_error, send.attempts
+
+    assert retry() == ("queued", "watermark_stale", 0)
+    now = reminders.db_now()
+    MailboxCursor.objects.update(complete_through_at=now)
+    settings.CATALYST_REMINDER_QUIET_START_HOUR = now.hour
+    settings.CATALYST_REMINDER_QUIET_END_HOUR = (now.hour + 1) % 24
+    assert retry() == ("queued", "quiet_hours", 0)
+    assert not note.attempts.exists()
+    settings.CATALYST_REMINDER_QUIET_END_HOUR = now.hour
+    assert retry()[0] == "done"
     assert note.attempts.filter(status="accepted_by_server").count() == 1

@@ -239,9 +239,30 @@ def _receipt(application, action, kind, match):
     return {}
 
 
+def _later_copy(instance, number):
+    """Lowering the configured maximum cannot erase a later handoff, even one that failed."""
+    ref = str(instance.public_id)
+    actions = PendingAction.objects.filter(
+        Q(kind=REMIND_SIGNING, input_ref__startswith=f"{ref}:")
+        | Q(kind=signing_mail.KIND, input_ref=ref)
+    )
+    for kind, key in actions.values_list("kind", "idempotency_key"):
+        prefix, _, suffix = key.rpartition(":")
+        if prefix != f"{kind}:{ref}" or not suffix.isdecimal() or int(suffix) > number:
+            return True
+    return instance.application.events.filter(
+        Q(
+            kind__in=("signing_reminder_queued", "signing_reminder_withheld"),
+            data__n__gt=number,
+        )
+        | Q(kind="agreement_link_sent", data__series__gt=number),
+        data__instance=ref,
+    ).exists()
+
+
 def _accepted_copy(instance, n, *, action_id=None):
     """Prove the final native handoff and acceptance, including for an already queued closing."""
-    if n < 1:
+    if n < 1 or _later_copy(instance, n):
         return None
     app, ref = instance.application, str(instance.public_id)
     timer = _timer(instance, n)
@@ -341,6 +362,7 @@ def closing_evidence(instance, closing):
             and timer
             and timer.status == Status.CANCELLED
             and timer.last_error == "withdrawal_stated"
+            and not _later_copy(instance, number)
             and not PendingAction.objects.filter(
                 idempotency_key=signing_mail.action_key(instance, number)
             ).exists()
@@ -350,7 +372,7 @@ def closing_evidence(instance, closing):
         from firstgen.signing_cadence import transferred_closing
 
         anchor = transferred_closing(instance, closing.pk)
-        if anchor:
+        if anchor and not _later_copy(instance, 0):
             return anchor, anchor
     return _accepted_copy(instance, last_number(instance))
 
