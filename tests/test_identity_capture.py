@@ -68,7 +68,7 @@ DANGLING = 2_000_000_000  # an id no row has: foreign keys are deferred, and the
 UNITS = ROOT / "deploy" / "production"
 # A frozen value: the producer's own query identity. It changes only when what the projection reads, or a rule that
 # changes what a capture says, changes, and then this line is the review that says so.
-QUERY_SHA256_FROZEN = "20b6f3cac720c70704e1a958f2c4565079652d4d5a229cc1e0c9d299c11ba415"
+QUERY_SHA256_FROZEN = "f62aed16978eab6914a1e067a2025a5f549d71e277d91d30ea85b0d73494316e"
 # The canary every custodian document carries: the digest of one fixed synthetic address, normalized as the producer
 # compares addresses (fullwidth capital, case, a sharp s and an IDN domain). Frozen here and in the module docstring.
 CANARY_ADDRESS_FROZEN = "Ｃanary.Ünï+ß@Exämple.TEST"
@@ -555,6 +555,26 @@ def put_raw(name, data):
 
 
 INPUT_FAULTS = {
+    "boolean_version": (
+        lambda cap: cap.write_inputs(provider={"version": True}),
+        "input_malformed",
+    ),
+    "decimal_version": (
+        lambda cap: cap.write_inputs(provider={"version": 1.0}),
+        "input_malformed",
+    ),
+    "boolean_count": (
+        lambda cap: cap.write_inputs(
+            provider={"counts": {"mailboxes": True, "forwarders": 1}}
+        ),
+        "input_malformed",
+    ),
+    "decimal_count": (
+        lambda cap: cap.write_inputs(
+            provider={"counts": {"mailboxes": 1, "forwarders": 1.0}}
+        ),
+        "input_malformed",
+    ),
     "provider_canary_missing": (
         lambda cap: cap.write_inputs(provider={"canary": DROP}),
         "input_malformed",
@@ -1771,8 +1791,8 @@ def test_dy793_a_cases_own_change_in_any_state_holds_that_case(
 
 
 def test_dy793_the_query_identity_changed_with_the_rule_it_changed():
-    assert identity.RULES == 5
-    for earlier in (1, 2, 3, 4):
+    assert identity.RULES == 6
+    for earlier in (1, 2, 3, 4, 5):
         assert (
             receipts.digest(
                 {"dataset": identity.DATASET, "reads": identity.READS, "rules": earlier}

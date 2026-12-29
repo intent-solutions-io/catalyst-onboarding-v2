@@ -7,6 +7,7 @@ import os
 import stat
 import struct
 import time
+from contextlib import contextmanager
 
 import pytest
 
@@ -1137,6 +1138,15 @@ def test_dy7_21_8_a_key_of_the_users_own_must_be_closed_to_everybody_else(tmp_pa
 
 @pytest.fixture
 def imported(privileged_reset, settings, request):
+    with imported_register(
+        privileged_reset, settings, jobs=getattr(request, "param", None)
+    ) as state:
+        yield state
+
+
+@contextmanager
+def imported_register(privileged_reset, settings, *, jobs=None, mailbox_history=None):
+    """Seed the reviewed register before switching to the restricted capture login."""
     from applications.models import Application
     from psycopg.types.json import Jsonb
     from firstgen.models import ImportRun
@@ -1174,8 +1184,8 @@ def imported(privileged_reset, settings, request):
         "created": {"firstgen.ImportedRecord": 4, "firstgen.ImportedCase": 1},
     }
     # Insert the original counts once. The register reader cannot fix or replace a run.
-    if hasattr(request, "param"):
-        total, counts, unsettled, queued = request.param
+    if jobs is not None:
+        total, counts, unsettled, queued = jobs
         tables["job"].update(read=total, skipped={"operational_not_imported": total})
         report["jobs"].update(
             by_kind_status=counts,
@@ -1205,11 +1215,23 @@ def imported(privileged_reset, settings, request):
         ("signing_history", "signed:" + TENANT),
         ("mailbox_history", "old:" + TENANT),
     ):
+        data = (
+            mailbox_history
+            if table == "mailbox_history" and mailbox_history is not None
+            else {}
+        )
         owner.execute(
             """INSERT INTO firstgen_importedrecord
             (application_id, run_ref, v1_table, v1_id, kind, data, message_id, target)
-            VALUES (%s, %s, %s, %s, %s, '{}', '', '')""",
-            [app.pk, ref, table, key, table],
+            VALUES (%s, %s, %s, %s, %s, %s, '', '')""",
+            [
+                app.pk,
+                ref,
+                table,
+                key,
+                table,
+                Jsonb(data),
+            ],
         )
     from tests.test_source_role import as_source
     from workflow.management.commands.catalyst_onboarding_capture import declare_capture

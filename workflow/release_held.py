@@ -64,7 +64,7 @@ from correspondence.staff_items import HELD_WAIT_REASON, identity_held, resolve_
 from . import ledger
 from . import onboarding_guard as guard
 from .models import AutomationPause, PendingAction
-from .onboarding_sources import V2_RECORDS_ELIGIBLE
+from .onboarding_sources import V2_RECORDS_ELIGIBLE, VERIFY
 from .standing_backfill import _lock_timeout
 
 Status = PendingAction.Status
@@ -250,6 +250,12 @@ def _scope_refusal(row, application) -> Outcome | None:
         )
     else:
         state = guard.receipt_disposition(request["scope"], request["effect"])
+        if (
+            not state
+            and request["effect"] == VERIFY
+            and guard.verification_held(application)
+        ):
+            state = guard.HISTORY
     return _held_by(state)
 
 

@@ -37,6 +37,11 @@ under `dy7.9.14` remain open. [Report 197](000-aars/197-AA-AACR-clarification-re
 [Report 198](000-aars/198-AA-AACR-closing-after-accepted-reminders.md) covers `bbl.25.9` and `bbl.25.33`. Check the accepted final
 signing reminder and any subsequent reply again before sending the closing note. The independent
 evidence cycle for lapse and note remains open under `dy7.11.5`.
+[PR #408](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/408) integrated the local checks at
+`2779f5d3e2f9634c7c62032c567d3ef92bf0008d`. [Report 199](000-aars/199-AA-AACR-first-verification-evidence.md)
+covers the first engineering child of `dy7.14.1`, `dy7.9.24` and `dy7.14.2`. The synthetic verification worker
+waits on missing evidence and checks new holds after publication. Four source query identities change.
+Follow [141 step 9](141-OD-CHNG-commissioning-the-seven-onboarding-history-sources.md#step-9-the-first-all-seven-cycle-under-hold-a-sandboxed-synthetic-positive-and-the-trials) before commissioning.
 The repository release `v0.3.0` at `4b20ba1` follows the serving revision `cab5bee` by documentation and version changes.
 The independent cycle is disabled. [The PRD crosswalk](002-PP-PROD-product-requirements.md#operating-evidence-update-december-29-2026-utc)
 tracks remaining acceptance. Operational dates and exceptions remain separate from engineering.
