@@ -88,8 +88,14 @@ Allowed status values are Not started, Authorized, In progress, Blocked, Awaitin
 
 ## Operational recovery integration
 
-[Report 194](000-aars/194-AA-AACR-later-signing-links.md) resumes Milestone 2 (`catalyst-v2-dy7.9.17`).
-The correspondence producer checks earlier completion before a later signing link. Candidate only.
+[Report 195](000-aars/195-AA-AACR-signing-reminder-evidence.md) covers `catalyst-v2-dy7.11.7.1`, the signing
+timer and its separately guarded link. Candidate pending exact revision review, hosted checks and guarded
+integration. The parent retains production qualification. The clock for a closing notice is separate (`bbl.25.9`).
+
+[Report 194](000-aars/194-AA-AACR-later-signing-links.md) resumed Milestone 2 (`catalyst-v2-dy7.9.17`).
+[PR #404](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/404) integrated
+`f6a2f5d9e297df08cce5819c21c06d18ae70766a` into main at `02bf437bd46f3e3cc9298cee466b313bf2306b5b`.
+The reviewed and integrated tree was `bfb68c8a37156bdfd3e9cd1d2c4333ca6e8ec3c0`. No deployment.
 See 002 §7 for the mission crosswalk and 141 for the independent trial. Recovery stays with `catalyst-v2-9kg.127`.
 
 [Report 193](000-aars/193-AA-AACR-release-live-and-holders-attached.md) records the release of `cab5bee` on December 28, 2026 and the one-time

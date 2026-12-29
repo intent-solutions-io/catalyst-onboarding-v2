@@ -23,7 +23,10 @@ VERIFY = "send_verification"
 CREDENTIALS = {"provision_invite", "provision_welcome_password"}
 QUESTION = "question"
 NDA = "issue_nda"
-NDA_STEPS = {"create_agreement", "distribute_agreement", "send_signing_link"}
+REMIND_SIGNING = "remind_signing"
+SIGNING_STEPS = {"send_signing_link", REMIND_SIGNING}
+PROVIDER_STEPS = {"create_agreement", "distribute_agreement", "send_signing_link"}
+NDA_STEPS = {*PROVIDER_STEPS, REMIND_SIGNING}
 # The continuation chain of a case already in progress. Each request carries the case's
 # own digest-only history; custodians attest exactly that history and nothing else. The
 # provider steps of a later agreement reuse NDA_STEPS with a native kind and history.
@@ -177,7 +180,6 @@ HELD = {
     "hold_notice": "a message after a hold decision; no first-time journey to discover",
     "agent_answer": "an agent reply to an applicant already in correspondence",
     "lapse": "closes a case already in correspondence or signing",
-    "remind_signing": "a later message to an applicant with an issued agreement",
     "provision_set_password": "web redemption; awaits the owner decision on its evidence",
     MEMBER_SERVICE_REPLY: "needs a membership and mailbox custodian contract first",
 }
@@ -480,8 +482,12 @@ def qualify(
     elif source == "correspondence" and effect == SERVICE_REPLY:
         # The one frozen, human-approved reply; nothing else for this purpose or subject.
         records["frozen"] = [_message(request, "staff_message")]
-    elif source == "correspondence" and effect == "send_signing_link":
+    elif source == "correspondence" and effect in SIGNING_STEPS:
         native = request["provider"]
+        series = native.get("series", 0)
+        require(
+            type(series) is int and series >= (1 if effect == REMIND_SIGNING else 0)
+        )
         wording = native["wording"]
         require(
             isinstance(wording, dict)
@@ -499,7 +505,7 @@ def qualify(
                 "participants": native["participants"],
                 "wording": wording["sha256"],
                 "signing_origin": native["signing_origin"],
-                "series": 0,
+                "series": series,
             }
         ]
     elif source == "agreements" and effect in CONTINUATION:

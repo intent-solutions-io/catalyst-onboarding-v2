@@ -419,6 +419,7 @@ def step(cap, instance, effect="create_agreement", **provider_changes):
             "create_agreement": "create_pending",
             "distribute_agreement": "distribute_pending",
             "send_signing_link": "issued",
+            sources.REMIND_SIGNING: "issued",
         }[effect],
         "envelope": ""
         if effect == "create_agreement"
@@ -1404,6 +1405,36 @@ def test_dy796_case18_a_listing_that_says_completed_while_the_application_has_no
     nda = instance_of(cap)
     streams = held(cap, sources.VERIFY, [done(nda)])
     assert reasons(streams) == ["custody_unproven", "status_conflict"]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "fault", ["", "signed", "expired", "cancelled", "foreign", "replaced", "missing"]
+)
+def test_dy7117_an_unsigned_current_envelope_is_required_for_both_reminder_steps(
+    cap, fault
+):
+    instance = instance_of(cap)
+    options = {
+        "expired": {"expired": True},
+        "signed": {"signed": (True, False)},
+        "cancelled": {"status": "CANCELLED"},
+        "foreign": {"external": receipts.digest("foreign")},
+    }
+    if fault == "replaced":
+        AgreementInstance.objects.filter(pk=instance.pk).update(
+            replaced_at=_now(), replacement_reason="integrity_replaced"
+        )
+    entries = (
+        [] if fault == "missing" else [entry_of(instance, **options.get(fault, {}))]
+    )
+    for effect in (sources.REMIND_SIGNING, "send_signing_link"):
+        request = step(cap, instance, effect, series=1)
+        if fault:
+            assert held_ask(cap, request, entries)["exceptions"]
+        else:
+            streams = clear_ask(cap, request, entries)
+            assert streams["envelopes"][0]["all_slots_unsigned"] is True
 
 
 @pytest.mark.django_db

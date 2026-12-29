@@ -704,8 +704,9 @@ def test_cycle_observes_only_first_credential_for_its_verified_new_mailbox(
         cycle.native(expected)
 
 
+@pytest.mark.parametrize("signed_late", [False, True])
 def test_original_nda_published_created_distributed_and_mailed_once(
-    otp, settings, monkeypatch, publisher_estate, tmp_path
+    otp, settings, monkeypatch, publisher_estate, tmp_path, signed_late
 ):
     import hashlib
     from tests.test_countersign_release import PDF
@@ -721,6 +722,10 @@ def test_original_nda_published_created_distributed_and_mailed_once(
     from workflow import onboarding_receipts as receipts, onboarding_sources as sources
     from workflow.management.commands import catalyst_onboarding_cycle as cycle
 
+    settings.CATALYST_SIGNING_REMINDER_MAX = 1
+    settings.CATALYST_SIGNING_REMINDER_BUSINESS_DAYS = 5
+    settings.CATALYST_REMINDER_QUIET_START_HOUR = 0
+    settings.CATALYST_REMINDER_QUIET_END_HOUR = 0
     settings.CATALYST_AGREEMENT_DISTRIBUTION = "service"
     settings.CATALYST_AGREEMENT_SIGNING_BASE_URL = "https://sign.example.test"
     settings.CATALYST_AGREEMENT_COMPANY_EMAIL = COMPANY
@@ -737,6 +742,16 @@ def test_original_nda_published_created_distributed_and_mailed_once(
         2,
         "Hello $display_name, please sign at $link.",
     )
+    if signed_late:
+        from tests.test_intake_notice import template_owner
+
+        real_version(
+            otp.committed,
+            "agreement_link_user_agreement",
+            2,
+            "Hello $display_name, please sign the next agreement at $link.",
+            owner=template_owner(otp.committed, "later-link-owner"),
+        )
     app = admitted(otp, monkeypatch)
     activate_nda()
     # Exercise exactly the deployed history boundary while preserving the loopback-only transports.
@@ -753,8 +768,27 @@ def test_original_nda_published_created_distributed_and_mailed_once(
         "create_agreement",
         "distribute_agreement",
         "send_signing_link",
+        "remind_signing",
+        "send_signing_link",
     )
     for kind in steps:
+        if kind == "remind_signing":
+            # Nothing before the timer is due. The original send is already accepted.
+            assert cycle.discover(discovery)["requested"] == 0
+            assert not ledger.run_one({kind: ledger.handlers()[kind]})
+            assert (
+                PendingAction.objects.filter(kind=kind, status="queued").update(
+                    due_at=timezone.now()
+                )
+                == 1
+            )
+            # A restored timer may have the wrong due date. Neither the timer nor
+            # its later copy may shorten the prior acceptance's business days.
+            assert cycle.discover(discovery)["requested"] == 0
+            prior = OutboundMessage.objects.filter(
+                application=app, template_key="agreement_link_nda"
+            )
+            assert prior.update(sent_at=timezone.now() - timedelta(days=8)) == 1
         estate.reader[0] = estate.owner
         assert cycle.discover(discovery)["requested"] == 1
         (request,) = sources.load_batch(discovery)["requests"]
@@ -762,7 +796,7 @@ def test_original_nda_published_created_distributed_and_mailed_once(
         app.refresh_from_db()
         action = PendingAction.objects.get(pk=request["action"])
         with pytest.raises(ledger.AwaitingSourceEvidence):
-            guard.before_dispatch(app, kind, input_ref=action.input_ref, claim=action)
+            guard.before_dispatch(app, kind, input_ref=request["input"], claim=action)
         for role in sources.STREAMS:
             rows = _streams(role, request)
             if role == "agreements" and kind in sources.NDA_STEPS:
@@ -798,16 +832,24 @@ def test_original_nda_published_created_distributed_and_mailed_once(
                             ),
                         }
                     )
-            if role == "correspondence" and kind == "send_signing_link":
+            if role == "correspondence" and kind in sources.SIGNING_STEPS:
                 # dy7.9.12: the correspondence source's own producer derives this link's evidence from the agreement
                 # and notice records, with its own configuration of the signing origin, and is compared with the
                 # binding the guard built; nothing is staged for this role.
-                from tests.test_correspondence_capture import build
+                from tests.test_correspondence_capture import build, listing_entry
 
                 instance = nda(app)
-                producer = build(estate, tmp_path, None, app=app, request=request)
-                producer.config["signing_base_url"] = "https://sign.example.test"
-                producer.write_listing()
+                directory = tmp_path / str(action.pk)
+                directory.mkdir()
+                producer = build(estate, directory, None, app=app, request=request)
+                earlier = list(
+                    OutboundMessage.objects.filter(
+                        application=app, template_key="agreement_link_nda"
+                    )
+                )
+                producer.write_listing(
+                    [listing_entry(m.message_id, m.recipient) for m in earlier]
+                )
                 result = producer.run()
                 assert (result["captured"], result["refused"]) == (1, 0), result
                 (frozen,) = producer.captured()[1]["streams"]["frozen"]
@@ -820,9 +862,9 @@ def test_original_nda_published_created_distributed_and_mailed_once(
                 assert frozen["signing_origin"] == receipts.digest(
                     "https://sign.example.test"
                 )
-                assert not OutboundMessage.objects.filter(
-                    application=app, template_key="agreement_link_nda"
-                ).exists()
+                series = 0 if action.idempotency_key.endswith(":0") else 1
+                assert len(earlier) == frozen["series"] == series
+                assert request["input"] == str(instance.public_id)
                 continue
             estate.capture(role, request, rows, int(time.time()))
         for role, uid in estate.uids.items():
@@ -833,9 +875,78 @@ def test_original_nda_published_created_distributed_and_mailed_once(
         estate.reader[0] = estate.owner
         assert sources.run_role("assemble", estate.assembler)["held"] == 0
         assert (
-            guard.before_dispatch(app, kind, input_ref=action.input_ref, claim=action)
+            guard.before_dispatch(app, kind, input_ref=request["input"], claim=action)
             == ""
         )
+        if request.get("provider", {}).get("series") == 1:
+            # Intervene after publication, then roll each synthetic change back
+            # before testing the original, still-current obligation.
+            from agreements.models import AgreementInstance
+            from workflow.models import AutomationPause
+
+            def waiting():
+                with pytest.raises(ledger.AwaitingSourceEvidence):
+                    guard.before_dispatch(
+                        app, kind, input_ref=request["input"], claim=action
+                    )
+
+            with transaction.atomic():
+                assert prior.update(sent_at=timezone.now()) == 1
+                waiting()
+                with pytest.raises(ValueError):
+                    cycle._request(action)
+                transaction.set_rollback(True)
+            with transaction.atomic():
+                AutomationPause.objects.create(
+                    subject_type="application",
+                    subject_id=app.public_ref,
+                    reason="synthetic hold",
+                    actor_ref="system",
+                )
+                waiting()
+                transaction.set_rollback(True)
+            with transaction.atomic():
+                AgreementInstance.objects.filter(pk=instance.pk).update(
+                    cancel_requested_at=timezone.now()
+                )
+                waiting()
+                transaction.set_rollback(True)
+            with transaction.atomic():
+                # The worker cannot edit a ledger key. A separately restored
+                # noncanonical row must neither qualify nor reuse the receipt.
+                other = PendingAction.objects.create(
+                    kind=kind,
+                    subject_type="application",
+                    subject_id=app.public_ref,
+                    input_ref=action.input_ref,
+                    idempotency_key=f"{kind}:{instance.public_id}:01",
+                )
+                with pytest.raises(ValueError):
+                    cycle._request(other)
+                with pytest.raises(ledger.AwaitingSourceEvidence):
+                    guard.before_dispatch(
+                        app, kind, input_ref=request["input"], claim=other
+                    )
+                transaction.set_rollback(True)
+            if signed_late and kind == "send_signing_link":
+                # The provider can move before a local completion read. The real
+                # send must cancel and never reserve SMTP when it has signed.
+                claim = ledger.claim_next({kind: ledger.handlers()[kind]})
+                assert claim.id == action.pk
+                assert ledger.claim_next({kind: ledger.handlers()[kind]}) is None
+                otp.fake.sign(instance.envelope_id, 0)
+                ledger.handlers()[kind].run(claim)
+                action.refresh_from_db()
+                assert (action.status, action.last_error) == (
+                    "cancelled",
+                    "onboarding_signer_already_signed",
+                )
+                assert not OutboundMessage.objects.filter(
+                    pending_action=action
+                ).exists()
+                assert len([m for m in mail.outbox if "/sign/" in m.body]) == 1
+                _after_signed_late(otp, app, instance, estate, tmp_path)
+                return
         assert ledger.run_one({kind: ledger.handlers()[kind]})
         action.refresh_from_db()
         assert (action.status, action.attempts) == ("done", 1), action.last_error
@@ -846,15 +957,106 @@ def test_original_nda_published_created_distributed_and_mailed_once(
     instance = nda(app)
     assert otp.fake.envelopes[instance.envelope_id]["status"] == "PENDING"
     assert otp.fake.emails == []
-    outbound = OutboundMessage.objects.get(
+    first, copy = OutboundMessage.objects.filter(
         application=app, template_key="agreement_link_nda"
+    ).order_by("pk")
+    assert all(
+        outbound.status == "accepted" and outbound.recipient == app.email
+        for outbound in (first, copy)
     )
-    assert outbound.status == "accepted" and outbound.recipient == app.email
+    assert first.message_id != copy.message_id
+    assert list(
+        app.events.filter(kind="agreement_link_sent")
+        .order_by("pk")
+        .values_list("data__series", flat=True)
+    ) == [0, 1]
+    # A replayed accepted row is neither discoverable nor a second SMTP dispatch.
+    assert (
+        PendingAction.objects.filter(pk=copy.pending_action_id).update(
+            status="queued", due_at=timezone.now()
+        )
+        == 1
+    )
+    assert cycle.discover(discovery)["requested"] == 0
+    assert ledger.run_one({kind: ledger.handlers()[kind]})
+    copy.pending_action.refresh_from_db()
+    assert copy.pending_action.status == "done"
     assert (
         sum(
             message.to == [app.email] and "/sign/" in message.body
             for message in mail.outbox
         )
+        == 2
+    )
+
+
+def _after_signed_late(otp, app, instance, estate, tmp_path):
+    """A pre-SMTP cancellation cannot strand the following User Agreement."""
+    from correspondence.models import OutboundMessage
+    from tests.test_correspondence_capture import build, listing_entry
+    from workflow import ledger
+
+    otp.fake.sign(instance.envelope_id, 1)
+    discovery = _continuation_estate(estate, otp)
+    for kind in (
+        "read_agreement",
+        "store_agreement",
+        "advance_agreements",
+        "create_agreement",
+        "distribute_agreement",
+        "send_signing_link",
+    ):
+        if kind == "read_agreement":
+            PendingAction.objects.filter(kind=kind, status="queued").update(
+                due_at=timezone.now()
+            )
+        elif kind != "store_agreement":
+            chosen, held = _publish(
+                estate, discovery, select=lambda r: r["effect"] == kind
+            )
+            assert len(chosen) == 1 and not any(held.values()), (
+                kind,
+                held,
+                list(
+                    PendingAction.objects.exclude(status="done").values_list(
+                        "kind", "status", "last_error"
+                    )
+                ),
+            )
+            if kind == "send_signing_link":
+                # Re-derive the actual mail history, including the skipped NDA
+                # copy, under the correspondence projection and republish.
+                from workflow import onboarding_sources as sources
+                from workflow.management.commands import (
+                    catalyst_onboarding_cycle as cycle,
+                )
+
+                request = chosen[0]
+                assert request["provider"]["kind"] == "user_agreement"
+                producer = build(estate, tmp_path, None, app=app, request=request)
+                prior = OutboundMessage.objects.get(
+                    application=app, template_key="agreement_link_nda"
+                )
+                producer.write_listing(
+                    [listing_entry(prior.message_id, prior.recipient)]
+                )
+                assert producer.run()["captured"] == 1
+                estate.reader[0] = estate.uids["correspondence"]
+                assert (
+                    sources.run_role(
+                        "correspondence", estate.configs["correspondence"], cycle.native
+                    )["held"]
+                    == 0
+                )
+                estate.reader[0] = estate.owner
+                assert sources.run_role("assemble", estate.assembler)["held"] == 0
+        assert ledger.run_one({kind: ledger.handlers()[kind]}), kind
+    assert (
+        OutboundMessage.objects.filter(
+            application=app,
+            template_key="agreement_link_user_agreement",
+            status="accepted",
+        ).count()
         == 1
     )
 

@@ -34,6 +34,8 @@ from .onboarding_sources import (
     CONTINUATION,
     MEMBER_SERVICE_REPLY,
     NDA_STEPS,
+    PROVIDER_STEPS,
+    REMIND_SIGNING,
     QUESTION,
     MEMBER_RESET,
     REVEAL,
@@ -610,7 +612,7 @@ def _v2_records_disposition(application, effect, scope, aliases, *, service_repl
             effect in CONTINUATION
             and (scope.get("held") is not False or scope.get("history") is None)
         )
-        or (effect in NDA_STEPS and "provider" not in scope)
+        or (effect in PROVIDER_STEPS and "provider" not in scope)
     ):
         return HISTORY
     if stage == Stage.ON_HOLD and effect != CLOSING_NOTICE[stage]:
@@ -825,7 +827,7 @@ def _unowned_cause(application, effect, scope) -> bool:
     change (the causes of its `held` flag that are not an owned condition)."""
     from correspondence.models import InboundMessage
 
-    if scope.get("blocked") or (effect in NDA_STEPS and "provider" not in scope):
+    if scope.get("blocked") or (effect in PROVIDER_STEPS and "provider" not in scope):
         return True
     if effect not in CONTINUATION:
         return False
@@ -1072,7 +1074,13 @@ def obligation_scope(application, effect, *, input_ref, aliases, action_id):
         extra["template"] = nda_template()
         if protected(application):
             extra["blocked"] = True
-    elif effect in ("create_agreement", "distribute_agreement", "send_signing_link"):
+    elif effect in NDA_STEPS and not (
+        effect == REMIND_SIGNING
+        and v2_records_in_force()
+        and records_answer(application)
+    ):
+        # A V2-records timer keeps its original local checks, including the
+        # provider-distribution path that records a withheld reminder.
         from django.core.exceptions import ObjectDoesNotExist, ValidationError
         from workflow.onboarding_nda import provider_binding
 

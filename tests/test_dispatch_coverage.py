@@ -522,7 +522,8 @@ def test_dy7112_held_on_policy_names_the_onboarding_registrys_held_effects_that_
     ledger_kinds = {
         kind for kind in sources.HELD if kind in settings.CATALYST_ACTION_HANDLERS
     }
-    assert {"lapse", "remind_signing"} <= ledger_kinds
+    assert "lapse" in ledger_kinds
+    assert "remind_signing" in sources.DISCOVERED
     for kind in ledger_kinds:
         assert sources.HELD[kind] in staff.HELD_ON_POLICY[kind]
         held = PendingAction(kind=kind, status=PendingAction.Status.HELD)

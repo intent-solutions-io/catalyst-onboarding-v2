@@ -58,6 +58,7 @@ def _request(effect):
                 "create_agreement": "create_pending",
                 "distribute_agreement": "distribute_pending",
                 "send_signing_link": "issued",
+                sources.REMIND_SIGNING: "issued",
             }[effect],
             "envelope": ""
             if effect == "create_agreement"
@@ -69,6 +70,8 @@ def _request(effect):
                 "sha256": receipts.digest("notice"),
             },
         }
+    if effect == sources.REMIND_SIGNING:
+        r["provider"]["series"] = 1
     return r
 
 
@@ -231,7 +234,7 @@ def _streams(source, r):
                     "kind": "welcome",
                 }
             ]
-    if source == "correspondence" and r["effect"] == "send_signing_link":
+    if source == "correspondence" and r["effect"] in sources.SIGNING_STEPS:
         provider = r["provider"]
         rows["frozen"] = [
             {
@@ -242,7 +245,7 @@ def _streams(source, r):
                 "participants": provider["participants"],
                 "wording": provider["wording"]["sha256"],
                 "signing_origin": provider["signing_origin"],
-                "series": 0,
+                "series": provider.get("series", 0),
             }
         ]
     if source == "agreements" and r["effect"] in sources.CREDENTIALS:
