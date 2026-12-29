@@ -32,7 +32,7 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
-from django.db.models import F
+from django.db.models import F, Q
 from django.db.models.functions import Coalesce, Now
 
 from applications.models import Application, Stage
@@ -82,9 +82,13 @@ def _settled(instance) -> bool:
         instance=instance, state__in=(State.SIGNED, State.HANDED_OFF)
     ).exists():
         return True
-    # Older restores may have only an uncertain action, without a claim or an instance-specific item.
+    # A concurrent reader can observe both signatures while another worker owns the
+    # reservation. Its fenced outcome vetoes the owner's next write without taking its claim.
+    # Older restores may have only an uncertain action, without a claim or a review item.
     if PendingAction.objects.filter(
-        kind=COUNTERSIGN, input_ref=str(instance.public_id), status=Status.UNCERTAIN
+        Q(status=Status.UNCERTAIN) | Q(status=Status.DONE, last_error="already_signed"),
+        kind=COUNTERSIGN,
+        input_ref=str(instance.public_id),
     ).exists():
         return True
     # Disposing a restore review never grants permission to repeat an outward action.
@@ -300,7 +304,19 @@ def take_claim(instance, action_id: int) -> str:
 
 
 def _refuse(claim, instance, code: str) -> None:
-    """One staff item and one event per agreement and reason; the claim, if any, records the code."""
+    """An earlier read must not interrupt a sibling's reservation or its read-only recovery."""
+    row = CountersignClaim.objects.filter(instance=instance).first()
+    if row is not None and (
+        row.state in (State.SIGNED, State.HANDED_OFF)
+        or (
+            row.action_id != claim.id
+            and (
+                _other_writer(row, claim.id)
+                or unresolved_claims().filter(pk=row.pk).exists()
+            )
+        )
+    ):
+        return
     key = f"{_key(instance)}:{code}"
     if not StaffItem.objects.filter(
         reason_code=REFUSED, dedupe_key=key, status=StaffItem.Status.OPEN
@@ -733,7 +749,10 @@ class CountersignAgreement:
                 or row.instance_id != instance.pk
                 or row.external_key != instance.external_key
                 or row.state in (State.SIGNED, State.HANDED_OFF)
-                or _other_writer(row, claim.id)
+                or (
+                    _other_writer(row, claim.id)
+                    and not (row.state == State.FAILED and row.last_code == NO_WRITE)
+                )
             ):
                 return
             CountersignClaim.objects.filter(pk=row.pk).update(

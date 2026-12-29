@@ -3989,6 +3989,8 @@ P6_SUPPORTING = {
         "test_countersign_recovery::test_already_signed_is_observation_without_system_authorship",
         "test_countersign_recovery::test_sweep_never_replaces_a_held_or_uncertain_obligation",
         "test_countersign_recovery::test_unreadable_field_reply_stops_before_completion",
+        "test_countersign_recovery::test_sibling_observation_prevents_retry_after_a_definite_denial",
+        "test_countersign_recovery::test_overlapping_read_cannot_lose_a_signature_or_mask_a_possible_effect",
         "test_countersign_recovery::test_completed_alone_never_proves_both_signatures",
         "test_countersign_recovery::test_restore_anchor_prevents_repeated_countersign_even_after_resolution",
     ],

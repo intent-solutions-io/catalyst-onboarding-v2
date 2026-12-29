@@ -907,7 +907,7 @@ def countersign(
         raise CountersignRefused("identity_mismatch")
     if raw.get("externalId") != external_key:
         raise CountersignRefused("not_a_v2_envelope")
-    if raw.get("status") != "PENDING":
+    if raw.get("status") not in ("PENDING", "COMPLETED"):
         raise CountersignRefused("envelope_not_pending")
     current = envelope(raw)
     if (
@@ -933,8 +933,15 @@ def countersign(
         raise CountersignRefused("rejected")
     if applicant.get("signingStatus") != "SIGNED":
         raise CountersignRefused("applicant_not_signed")
+    if (
+        not current.document_number
+        or current.document_number != expected.document_number
+    ):
+        raise CountersignRefused("document_number_mismatch")
     if company.get("signingStatus") == "SIGNED":
         return "ALREADY_SIGNED"
+    if current.status != "PENDING":
+        raise CountersignRefused("signatures_inconsistent")
     if company.get("signingStatus") != "NOT_SIGNED" or company.get("expired"):
         raise CountersignRefused("company_recipient_not_signable")
     token = company.get("token")
@@ -944,11 +951,6 @@ def countersign(
         or token == applicant.get("token")
     ):
         raise CountersignRefused("recipient_token_missing")
-    if (
-        not current.document_number
-        or current.document_number != expected.document_number
-    ):
-        raise CountersignRefused("document_number_mismatch")
     for field_id in _company_fields(raw, applicant["id"], company["id"]):
         body = json.dumps(
             {

@@ -68,6 +68,16 @@ A stale worker could record failure outside its lease. A completed envelope with
 the wrong parties could be treated as signed. A repeated company field could produce
 two writes, and an invalid later field was discovered after signing the first one.
 A provider report that somebody had already signed could be attributed to the system.
+Independent reviews found two additional races on the first candidate. The second
+read could see a completed instrument and refuse it before checking both signers.
+A duplicate action could observe both signatures while a definite denial waited
+to retry. The older action then wrote against a stale view. Both failures reproduced
+on isolated PostgreSQL.
+
+The corrected adapter verifies the document and both parties even on completion.
+A verified observation can close a proven no-write claim. During an active exchange
+the sibling's recorded observation blocks the next write without taking the lease.
+A stale refusal cannot interrupt recovery of an earlier possible effect.
 The new tests distinguish a definite first denial from each ambiguous outcome.
 The earlier retry tests now use a rate limit for a definite denial. Server errors
 remain covered as uncertain outcomes.
@@ -111,7 +121,9 @@ source and permission checks took 139 seconds. The first 40 acceptance and selec
 checks took 212 seconds. These runs overlap. The 21 additional boundary checks took
 218 seconds and the 47 final checks took 232 seconds. These ran alongside seven
 isolated first-release assertions in 154 seconds and report preparation.
-The PR and Beads record final results, reviews and hosted timing. Local logs do not
+We cancelled the first hosted run on the agreement finding. The revised boundary,
+overlapping workers, mapped acceptance, source grants and staging received targeted
+checks. The PR and Beads record final results, reviews and hosted timing. Local logs do not
 measure billed time.
 
 ## PR handoff

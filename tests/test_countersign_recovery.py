@@ -34,6 +34,7 @@ from tests.test_countersign_release import (  # noqa: F401 (fixture chain)
     trpc,
 )
 from workflow import journal, ledger
+from workflow.models import PendingAction
 
 FIELD = "envelope.field.sign"
 COMPLETE = "recipient.completeDocumentWithToken"
@@ -279,6 +280,19 @@ def test_entire_final_view_must_match_before_any_field_is_sent(cs, monkeypatch):
         {"templateId": 9999},
         {"secondaryId": "document_99999"},
         {"type": "TEMPLATE"},
+        {"status": "COMPLETED"},
+        {
+            "status": "COMPLETED",
+            "recipients": [
+                dict(applicant, email="other@example.test"),
+                dict(staff, signingStatus="SIGNED"),
+            ],
+        },
+        {
+            "status": "COMPLETED",
+            "secondaryId": "document_99999",
+            "recipients": [applicant, dict(staff, signingStatus="SIGNED")],
+        },
     ]
     conflicts.extend(
         {"recipients": [dict(applicant, **change), staff]}
@@ -334,7 +348,7 @@ def test_entire_final_view_must_match_before_any_field_is_sent(cs, monkeypatch):
     assert not app.events.filter(kind="agreement_countersigned").exists()
 
 
-@pytest.mark.parametrize("phase", ["first", "read", "reply"])
+@pytest.mark.parametrize("phase", ["first", "read", "completed", "reply"])
 def test_already_signed_is_observation_without_system_authorship(
     cs, monkeypatch, phase
 ):
@@ -342,6 +356,13 @@ def test_already_signed_is_observation_without_system_authorship(
     exchange = provider.exchange
 
     def race(method, path, **kwargs):
+        if (
+            phase == "completed"
+            and method == "GET"
+            and journal_entries()
+            and cs.fake.envelopes[instance.envelope_id]["status"] == "PENDING"
+        ):
+            cs.fake.sign(instance.envelope_id, 1)
         if (
             method == "GET"
             and (phase == "first" or (phase == "read" and journal_entries()))
@@ -356,6 +377,7 @@ def test_already_signed_is_observation_without_system_authorship(
     assert writes(cs) == ((1, 1) if phase == "reply" else (0, 0))
     row = CountersignClaim.objects.get()
     assert (row.state, row.last_code) == ("signed", "observed_signed")
+    assert not StaffItem.objects.filter(reason_code=countersign.REFUSED).exists()
     assert not app.events.filter(kind="agreement_countersigned").exists()
     assert journal_entries() == (
         [] if phase == "first" else [(countersign._key(instance), "begun")]
@@ -474,3 +496,92 @@ def test_restore_anchor_prevents_repeated_countersign_even_after_resolution(
             assert countersign.enqueue(instance) is None
     assert not countersign_actions().exclude(status="uncertain").exists()
     assert writes(cs) == (0, 0)
+
+
+def sibling(app, instance):
+    return PendingAction.objects.create(
+        kind=countersign.COUNTERSIGN,
+        subject_type="application",
+        subject_id=app.public_ref,
+        input_ref=str(instance.public_id),
+        idempotency_key="synthetic-sibling",
+    )
+
+
+def test_sibling_observation_prevents_retry_after_a_definite_denial(cs, monkeypatch):
+    app, instance, original = start(cs, monkeypatch)
+    cs.fake.trpc_fault(FIELD, ("status", 429))
+    assert step().status == "queued"
+    newer = sibling(app, instance)
+    cs.fake.sign(instance.envelope_id, 1)
+    registry = {countersign.COUNTERSIGN: countersign.CountersignAgreement()}
+    assert ledger.run_one(registry)
+    newer.refresh_from_db()
+    assert (newer.status, newer.last_error) == ("done", "already_signed")
+    assert CountersignClaim.objects.get().state == "signed"
+    env = cs.fake.envelopes[instance.envelope_id]
+    env["status"] = "PENDING"
+    env["recipients"][1]["signingStatus"] = "NOT_SIGNED"
+    due_now(countersign.COUNTERSIGN)
+    assert ledger.run_one(registry)
+    original.refresh_from_db()
+    assert original.status == "done"
+    assert writes(cs) == (1, 0)
+    assert not app.events.filter(kind="agreement_countersigned").exists()
+
+
+@pytest.mark.parametrize("signed", [True, False])
+def test_overlapping_read_cannot_lose_a_signature_or_mask_a_possible_effect(
+    cs, monkeypatch, signed
+):
+    app, instance, older = start(cs, monkeypatch, attempts=2)
+    owner = sibling(app, instance)
+    handler = countersign.CountersignAgreement()
+    registry = {countersign.COUNTERSIGN: handler}
+    first = ledger.claim_next(registry)
+    assert first.id == older.id
+    view = provider.read(instance.envelope_id)
+    applicant, company = view.recipients
+    if signed:
+        view = replace(
+            view,
+            status="COMPLETED",
+            recipients=(applicant, replace(company, signing_status="SIGNED")),
+        )
+    else:
+        view = replace(view, external_id="other")
+    old_read = provider.read
+
+    def late(*args):
+        # The sibling has taken a reservation since the first reader started.
+        monkeypatch.setattr(provider, "read", old_read)
+        if signed:
+            current = ledger.claim_next(registry)
+            assert current.id == owner.id
+            with transaction.atomic():
+                assert countersign.take_claim(instance, current.id) == "taken"
+            late.claim = current
+        else:
+            cs.fake.trpc_fault(FIELD, ("status", 500))
+            assert ledger.run_one(registry)
+        return view
+
+    monkeypatch.setattr(provider, "read", late)
+    handler.run(first)
+    assert not StaffItem.objects.filter(reason_code=countersign.REFUSED).exists()
+    if signed:
+        assert CountersignClaim.objects.get().state == "signing"
+        with pytest.raises(countersign._DispatchHeld):
+            handler._check_before_write(
+                late.claim, expected=old_read(instance.envelope_id), undispatched=True
+            )
+        assert writes(cs) == (0, 0)
+    else:
+        owner.refresh_from_db()
+        assert owner.status == "queued"
+        countersign_actions().filter(pk=owner.pk).update(max_attempts=2)
+        due_now(countersign.COUNTERSIGN)
+        assert ledger.run_one(registry)
+        owner.refresh_from_db()
+        assert owner.status == "uncertain"
+        assert writes(cs) == (1, 0)
