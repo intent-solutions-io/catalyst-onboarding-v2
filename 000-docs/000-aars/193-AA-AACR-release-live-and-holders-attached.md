@@ -1,13 +1,16 @@
-# 193. The release is live and the mailbox holders are attached to their cases
+# 193. The release is live and the mailbox holders are recorded on their cases
 
 ## Owner report
 
 **Result.** The combined release you approved is live and verified. The one-time reconciliation ran the same
-evening. 41 people who held a company mailbox outside Catalyst now each have one case attached to the mailbox they
-already hold: the 40 entries of the work list and one more holder who confirmed their identity during the session. Five of them are active members. 25 have received their NDA to sign. 11 start on December 30, when
-their old unsigned User Agreement requests lapse as you decided. No holder was given a second mailbox, sent a
-new password or asked to apply again, and nobody was asked to sign a valid agreement twice. Names, case details
-and the findings held privately are in the private companion for you.
+evening. 41 people who held a company mailbox outside Catalyst now each have one case that carries the mailbox they
+already hold: the 40 entries of the work list and one more holder who confirmed their identity during the session.
+"Recorded" is the code's term: the verified mailbox is recorded and confirmed on the case, so release can create no
+second one. The attach event itself is written at activation. Five of the 41 are active members and have it. 25 have
+received their NDA to sign. 11 start on December 30, when their old unsigned User Agreement requests lapse as you
+decided. No holder was given a second mailbox, sent a new password or asked to apply again, and nobody was asked to
+sign a valid agreement twice. Names, case details and the findings held privately are in the private companion for
+you.
 
 **Before and after.** "Before" is the live read at 22:05 UTC on December 28, shortly before your directive.
 "After" is the closing read at 00:07 UTC on December 29. The 81 are the mailbox holders outside active membership from
@@ -22,7 +25,7 @@ and the findings held privately are in the private companion for you.
 | Original 81 with a final outcome | 7 | 14 | Private register, state column: active, closed, suspended or excepted |
 | Original 81 with a status | 81 | 81 | Private register |
 | Original 81 with a dated next action | 78 | 71; the other 10 are final and need none | Private register |
-| Existing mailboxes attached to a case | 0 | 41 | Output of the one-time run, read-only check |
+| Existing mailboxes recorded and confirmed on a case | 0 | 41; for the 5 active members the attach event is written too | Case events: 41 record events, 5 attach events |
 | Existing agreements credited | 0 | 30 documents of 25 people | On-file records: 40 before, 65 after |
 | Signed User Agreements not yet credited | 27 | 2 | Private register |
 | NDAs issued by the steps of this report | 0 | 26, all 26 links sent: 25 holders, one listed case | Case events |
@@ -96,7 +99,7 @@ you.
    the letter and then the NDA. Four of the 15 with nothing signed got the letter and the NDA. The second agent
    found 11 old unsigned User Agreement requests among those 15, two more than my own match; all 11 are held.
 4. One more holder confirmed their identity during the session. The second agent checked the evidence. They were
-   attached and received their NDA the same hour.
+   recorded, confirmed and started, and received their NDA the same hour.
 
 **One case handled individually.** For one case a User Agreement was issued and sent by the existing manual procedure,
 because Catalyst has no operation that issues a User Agreement alone (catalyst-v2-bbl.23.6). The valid NDA is kept.
@@ -132,8 +135,9 @@ never used.
 | When it is signed | Your approval of the one manual User Agreement | You |
 | When convenient | One provider setting | You |
 
-None of the dated steps runs by itself. Each needs a session on that day; catalyst-v2-bbl.23.8 and the checkpoint
-carry the procedure. I did not build a scheduler for a finite group.
+None of the dated steps runs by itself. Each needs a session on that day. Timers set in the working session start
+them while that session stays open; catalyst-v2-bbl.23.8 and the checkpoint carry the procedure for a new one. I
+did not build a scheduler for a finite group.
 
 **Milestone 2.** It can resume with catalyst-v2-dy7.9.17 after your audit of this session. The dated steps above are
 short operations and do not need the development slot.
@@ -185,7 +189,7 @@ Catalyst refers to an earlier NDA needs counsel's approval of the wording.
 | Production serves `cab5bee` | Image digest on all four services, health read after the release | PASS |
 | No pending migration | Migration listing in the release record | PASS |
 | Work list is right | Independent rebuild by the second agent: 40 of 40 entries agree | PASS |
-| 41 mailboxes attached | 41 `existing_mailbox_recorded` events, 41 confirmations by the second account | PASS |
+| 41 mailboxes recorded and confirmed | 41 `existing_mailbox_recorded` events, 41 confirmations by the second account; 5 attach events, one per active member | PASS |
 | No second mailbox | Read-only check after each step: 0 credential setups, 0 provisioning attempts for the 41; mail host count unchanged at 226 | PASS |
 | 26 NDAs issued and sent | 26 issue events and 26 link-sent events | PASS |
 | Letters | 24 receipts: accepted, one Sent copy, exact recipient, exact text | PASS |

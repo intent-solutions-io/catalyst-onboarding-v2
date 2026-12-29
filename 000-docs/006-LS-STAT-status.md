@@ -11,7 +11,7 @@ tables) is in git history at `579255f`.
 | Classification | Public; aggregate counts only |
 | Latest operational review | [188](000-aars/188-AA-AACR-production-release-and-member-support.md) covers individual support and the release verified on December 27 at 21:47 UTC. |
 | Production | `cab5bee` (#401), deployment `20261228T190000Z-cab5bee-r1`, verified 2026-12-28T22:39Z ([193](000-aars/193-AA-AACR-release-live-and-holders-attached.md)). |
-| Release and reconciliation | [193](000-aars/193-AA-AACR-release-live-and-holders-attached.md) records the release and the one-time reconciliation of December 28: 41 holders attached to one case each, 5 active, 25 with an NDA to sign, 11 dated December 30. |
+| Release and reconciliation | [193](000-aars/193-AA-AACR-release-live-and-holders-attached.md) records the release and the one-time reconciliation of December 28: 41 holders recorded on one case each, 5 active, 25 with an NDA to sign, 11 dated December 30. |
 | Mailbox investigation | [189](000-aars/189-AA-AACR-company-mailbox-investigation.md) covers all 218 company mailboxes. |
 | Existing mailbox recovery | [191](000-aars/191-AA-AACR-existing-mailboxes-kept-and-one-time-reconciliation.md) fixes the second-mailbox defect and builds the one-time reconciliation of the holders outside active membership. Released December 28; the run is reported in 193. |
 | Activation after an outage | [192](000-aars/192-AA-AACR-activation-after-a-login-host-outage.md) lets a member become active after a login-host outage closed the first setup round. Released December 28; the member who waited is active. |
@@ -21,8 +21,8 @@ tables) is in git history at `579255f`.
 
 ## December 28 release and reconciliation
 
-Production runs `cab5bee` since December 28, 22:39 UTC. The one-time reconciliation attached 41 holders of existing
-company mailboxes to one case each: 5 are active, 25 have an NDA to sign, 11 are recorded and start on December 30
+Production runs `cab5bee` since December 28, 22:39 UTC. The one-time reconciliation recorded 41 holders of existing
+company mailboxes on one case each: 5 are active, 25 have an NDA to sign, 11 are recorded and start on December 30
 when their old User Agreement requests lapse (catalyst-v2-bbl.23.8). No holder received a second mailbox, a new
 password or a request to apply again. Three listed cases finish under an allowance that ends March 31, 2027.
 Obsolete training-site accounts are deactivated, reversibly. Work on separate mail credentials is tracked
@@ -47,7 +47,7 @@ See [191](000-aars/191-AA-AACR-existing-mailboxes-kept-and-one-time-reconciliati
 All 81 holders outside active membership have a status, a next action and a responsible party. Two of their mailboxes
 match existing cases, so 76 lack one. One waiting applicant was admitted and received the NDA. V2 would normally
 create a second mailbox for an existing holder who finishes onboarding (catalyst-v2-bbl.25.30). Superseded on December 28 at 22:39 UTC: the fix is live, and a holder whose mailbox is recorded on
-their case receives agreements ([193](000-aars/193-AA-AACR-release-live-and-holders-attached.md)). A holder who is not recorded yet receives none through Catalyst's ordinary path. See [190](000-aars/190-AA-AACR-membership-and-access-remediation.md).
+their case receives agreements ([193](000-aars/193-AA-AACR-release-live-and-holders-attached.md)). For a holder who is not recorded yet the rule stays: record and confirm the mailbox on the case first. That is an operating rule, since Catalyst protects only a mailbox it has on record. See [190](000-aars/190-AA-AACR-membership-and-access-remediation.md).
 
 ## December 28 mailbox investigation
 

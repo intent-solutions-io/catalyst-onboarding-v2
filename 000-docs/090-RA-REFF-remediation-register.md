@@ -90,7 +90,7 @@ Allowed status values are Not started, Authorized, In progress, Blocked, Awaitin
 
 [Report 193](000-aars/193-AA-AACR-release-live-and-holders-attached.md) records the release of `cab5bee` on December 28, 2026 and the one-time
 reconciliation that followed (catalyst-v2-bbl.25.29, catalyst-v2-bbl.23.2): 41 holders of existing mailboxes are
-attached to one case each, 5 are active, 25 have an NDA to sign and 11 start on December 30 (catalyst-v2-bbl.23.8).
+recorded on one case each, 5 are active, 25 have an NDA to sign and 11 start on December 30 (catalyst-v2-bbl.23.8).
 Three listed cases finish under the allowance of catalyst-v2-bbl.25.31, which ends March 31, 2027. Open after it:
 the dated steps to January 13, removal of the temporary command and of the setting entries added for the run
 (catalyst-v2-bbl.23.3, catalyst-v2-bbl.23.7), the User Agreement alone (catalyst-v2-bbl.23.6) and separate mail
