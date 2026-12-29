@@ -2,6 +2,10 @@
 
 ## Owner report
 
+**Update, December 28, 22:39 UTC.** The owner approved the deployment and it is live and verified. The one-time run
+followed the same evening. [Report 193](193-AA-AACR-release-live-and-holders-attached.md) has the result. The text
+below is the report as written before the release.
+
 **Result.** The defect that would have given an existing mailbox holder a second mailbox is fixed in the
 code and independently reviewed. It is not released: a production release needs the owner's own approval for the exact
 deployment, and that single decision is prepared. Until it is live nobody among the 81 holders moved to a new stage,
