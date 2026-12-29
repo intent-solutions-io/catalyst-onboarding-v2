@@ -1321,7 +1321,7 @@ when its system event matches the case, instance, kind, action and attempt, temp
 Sent entry, uncertain attempt or another case's link still holds. The agreements source independently verifies
 provider signatures and custody. An authorized reissue remains a separate obligation.
 
-For `dy7.11.7.1` use correspondence rules 10 and the matching publisher digest. No additional grants.
+For `dy7.11.7.1` use correspondence rules 11 and the matching publisher digest. No additional grants.
 Keep the cycle under hold. In the isolated trial, advance a synthetic unsigned instrument to its due timer.
 Require fresh evidence once for `remind_signing` and again for the numbered `send_signing_link`.
 Prove the timer cannot substitute for the send. Withhold a prior acceptance, corrupt the queue reference,

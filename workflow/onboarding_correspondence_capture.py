@@ -395,7 +395,7 @@ OPEN_WITHDRAWAL = (
     OPEN_WITHDRAWAL_STATES  # one set with the send handler (correspondence.common)
 )
 # Bumped whenever a rule below changes what a capture says, so a pin from before the change is never accepted after it.
-RULES = 10
+RULES = 11
 QUERY_SHA256 = receipts.digest(
     {
         "dataset": DATASET,
@@ -768,7 +768,7 @@ class CorrespondenceDeriver:
         kinds = {item["instance"]: item["kind"] for item in native.get("history", [])}
         kinds[request["input"]] = native.get("kind", NDA_KIND)
         try:
-            sent, _ = prior_links(
+            sent, _, skipped = prior_links(
                 app_id,
                 kinds,
                 request["input"],
@@ -781,9 +781,12 @@ class CorrespondenceDeriver:
         expected = {
             actor: (kinds[ref], number) for (ref, _), (actor, number) in sent.items()
         }
+        cancelled = {actor for actor, _, _ in skipped.values()}
         used = set()
         for attempt in attempts:
             actor = f"pending_action:{attempt['action']}"
+            if actor in cancelled:
+                raise Refusal("not_derivable")
             if actor not in expected:
                 continue
             kind, number = expected[actor]

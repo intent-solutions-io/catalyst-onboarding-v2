@@ -339,6 +339,67 @@ def _numbered_action(instance, effect, action_id):
     return n if first_provider_action(instance, "send_signing_link", first) else None
 
 
+def _due_round(instance, series, sent_at):
+    """Do not let a re-dated timer or a restored copy shorten the promised interval."""
+    from agreements.signing_reminder import returns
+    from correspondence.cadence import signing_reminder_days
+    from workflow import business_days
+
+    days = signing_reminder_days(instance)
+    now = business_days.db_now()
+    if sent_at > now:
+        raise ValueError("future signing delivery")
+    # A recorded return after a closing note requests an immediate link.
+    returned = returns(instance).first()
+    if returned and returned.data.get("n") == series:
+        message = returned.data.get("message")
+        if (
+            type(returned.data["n"]) is not int
+            or returned.actor_type != "system"
+            or not isinstance(message, str)
+            or returned.actor_ref != f"inbound:{message}"
+            or not sent_at <= returned.occurred_at <= now
+            or not instance.application.inbound_messages.filter(
+                public_id=message
+            ).exists()
+        ):
+            raise ValueError("unverified signing return")
+        return ("return", returned.pk)
+    if days <= 0 or business_days.after(sent_at, days) > now:
+        raise ValueError("signing reminder not due")
+    return ("business_days", days)
+
+
+def _cancelled_copies(app, skipped, history):
+    """A skip only accounts for a prior, completed instrument's exact pre-SMTP cancellation."""
+    if not skipped:
+        return []
+    completed = {item["instance"] for item in history if item["status"] == "completed"}
+    proof = []
+    for (ref, series), (actor, attempt, reason) in sorted(skipped.items()):
+        rows = PendingAction.objects.filter(
+            subject_type="application",
+            subject_id=app.public_ref,
+            status="cancelled",
+            kind="send_signing_link",
+            input_ref=ref,
+            idempotency_key=f"send_signing_link:{ref}:{series}",
+            attempts=attempt,
+            last_error=reason,
+            completed_at__isnull=False,
+        )
+        pk = rows.values_list("pk", flat=True).first()
+        if (
+            ref not in completed
+            or not pk
+            or actor != f"pending_action:{pk}"
+            or OutboundMessage.objects.filter(pending_action_id=pk).exists()
+        ):
+            raise ValueError("unverified signing cancellation")
+        proof.append((ref, series, actor, attempt, reason))
+    return proof
+
+
 def _signing_history(app, instance, effect, series, history):
     """Reconcile system events with exact completed ledger rows and native accepted sends.
 
@@ -348,7 +409,7 @@ def _signing_history(app, instance, effect, series, history):
     ref = str(instance.public_id)
     kinds = {item["instance"]: item["kind"] for item in history}
     kinds[ref] = instance.agreement_type.key
-    sent, queued = prior_links(app.pk, kinds, ref, effect, series)
+    sent, queued, skipped = prior_links(app.pk, kinds, ref, effect, series)
     expected = {
         actor: ("send_signing_link", instrument, f"send_signing_link:{instrument}:{n}")
         for (instrument, n), (actor, _) in sent.items()
@@ -397,8 +458,14 @@ def _signing_history(app, instance, effect, series, history):
             raise ValueError("unplaced signing delivery")
     if accepted:
         raise ValueError("missing signing delivery")
+    timing = None
+    if series:
+        by_actor = {f"pending_action:{pk}": at for pk, _, _, at in deliveries}
+        timing = _due_round(instance, series, by_actor[sent[ref, series - 1][0]])
     return digest(
         [
+            timing,
+            _cancelled_copies(app, skipped, history),
             sorted(
                 (instrument, n, actor, attempt)
                 for (instrument, n), (actor, attempt) in sent.items()

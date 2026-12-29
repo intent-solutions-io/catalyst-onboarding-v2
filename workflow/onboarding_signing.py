@@ -1,5 +1,7 @@
 """Match native signing events by instrument and delivery series, independently of retry counts."""
 
+from django.db.models import Q
+
 from applications.models import ApplicationEvent
 from workflow.onboarding_sources import REMIND_SIGNING
 
@@ -8,17 +10,26 @@ def prior_links(application_id, kinds, target, effect, series, *, limit=500):
     """Return the dispatch and timer actors to prove against the ledger and mail separately.
 
     Series zero has no timer. Each later success needs its own queued copy. Only
-    the numbered send currently being considered may have a timer without a success.
-    Count the observed rows before comparing numbers to avoid trusting a stored bound.
+    the current send and a provably cancelled copy on a completed earlier
+    instrument may have a timer without a success. Count observed rows
+    before comparing numbers to avoid trusting a stored bound.
     """
     if type(series) is not int or series < (1 if effect == REMIND_SIGNING else 0):
         raise ValueError("invalid signing series")
     events = ApplicationEvent.objects.filter(
+        Q(kind__in=("agreement_link_sent", "signing_reminder_queued"))
+        | Q(
+            kind="agreement_link_send_skipped",
+            data__reason__in=(
+                "onboarding_signer_already_signed",
+                "already_signed_or_closed",
+            ),
+        ),
         application_id=application_id,
-        kind__in=("agreement_link_sent", "signing_reminder_queued"),
     ).values_list("kind", "actor_type", "actor_ref", "data")[: limit + 1]
     sent = {}
     queued = {}
+    cancelled = {}
     actors = set()
     for kind, actor_type, actor, data in events:
         if (
@@ -45,6 +56,16 @@ def prior_links(application_id, kinds, target, effect, series, *, limit=500):
             ):
                 raise ValueError("unplaced signing success")
             sent[ref, n] = (actor, attempt)
+        elif kind == "agreement_link_send_skipped":
+            attempt = data.get("attempt")
+            if (
+                ref == target
+                or ref in cancelled
+                or type(attempt) is not int
+                or attempt < 1
+            ):
+                raise ValueError("unplaced signing cancellation")
+            cancelled[ref] = (actor, attempt, data["reason"])
         else:
             n = data.get("n")
             if (
@@ -57,6 +78,12 @@ def prior_links(application_id, kinds, target, effect, series, *, limit=500):
             queued[ref, n] = actor
 
     expected = {(ref, n) for ref, n in sent if n}
+    # A skip names the instance and actor. Only the next contiguous round
+    # could have been cancelled. The native reader must prove its exact key.
+    skipped = {
+        (ref, sum(r == ref for r, _ in sent)): value for ref, value in cancelled.items()
+    }
+    expected.update((ref, n) for ref, n in skipped if n)
     if series and effect == "send_signing_link":
         expected.add((target, series))
     if (
@@ -65,4 +92,4 @@ def prior_links(application_id, kinds, target, effect, series, *, limit=500):
         or sum(ref == target for ref, _ in sent) != series
     ):
         raise ValueError("incomplete signing history")
-    return sent, queued
+    return sent, queued, skipped

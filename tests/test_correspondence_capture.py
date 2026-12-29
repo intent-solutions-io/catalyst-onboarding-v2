@@ -109,7 +109,7 @@ UNITS = ROOT / "deploy" / "production"
 # A frozen value: the producer's own query identity. It changes only when what the projection reads, or a rule that
 # changes what a capture says (including the table of what each effect holds on), changes, and then this line is the
 # review that says so.
-QUERY_SHA256_FROZEN = "3ff5dd68d6c5c73bbc7f2b4011f56973abee7ae76d4de3738d625471f8e1e9dc"
+QUERY_SHA256_FROZEN = "1154f70edd9b0efe766300d9b609e52ee6fcb6171373d291c61dc93c82b8f577"
 # The message canary every supplier document carries: the digest of the key of one fixed Message-ID.
 CANARY_MESSAGE_ID_FROZEN = "  <Canary.Msg+1.Id@Example.TEST>  "
 CANARY_MESSAGE_KEY_FROZEN = "Canary.Msg+1.Id@Example.TEST"
@@ -1123,6 +1123,111 @@ def test_dy7117_a_verified_nda_with_a_reminder_does_not_block_the_user_agreement
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize(
+    "fault", ["", "timer", "actor", "reason", "attempt", "delivery", "receipt", "event"]
+)
+def test_dy7117_only_a_proven_unused_reminder_can_follow_a_completed_nda(cap, fault):
+    from workflow.onboarding_nda import _signing_history
+
+    later, _, extra = later_link(cap)
+    history = extra["provider"]["history"]
+    ref = history[0]["instance"]
+    key = f"send_signing_link:{ref}:1"
+    reason = "onboarding_signer_already_signed"
+    if fault != "timer":
+        timer = PendingAction.objects.create(
+            kind="remind_signing",
+            subject_type="application",
+            subject_id=cap.app.public_ref,
+            input_ref=f"{ref}:1",
+            idempotency_key=f"remind_signing:{ref}:1",
+            status="done",
+        )
+        ApplicationEvent.objects.create(
+            application=cap.app,
+            kind="signing_reminder_queued",
+            actor_type="system",
+            actor_ref=f"pending_action:{timer.pk}",
+            data={"instance": ref, "n": 1, "send_ref": key},
+        )
+    action = PendingAction.objects.create(
+        kind="send_signing_link",
+        subject_type="application",
+        subject_id=cap.app.public_ref,
+        input_ref=ref,
+        idempotency_key=key,
+        status="cancelled",
+        attempts=1,
+        last_error=reason,
+        completed_at=None if fault == "receipt" else _now(),
+    )
+    if fault != "event":
+        ApplicationEvent.objects.create(
+            application=cap.app,
+            kind="agreement_link_send_skipped",
+            actor_type="system",
+            actor_ref=f"pending_action:{action.pk + (fault == 'actor')}",
+            data={
+                "instance": ref,
+                "attempt": 1 + (fault == "attempt"),
+                "reason": "unresolved" if fault == "reason" else reason,
+            },
+        )
+    if fault == "delivery":
+        sent(
+            cap,
+            ledger=action,
+            message_id="<unexpected@example.test>",
+            template=LINK_NOTICE,
+        )
+    cap.write_listing([listing_entry(NOW_MESSAGE, cap.address)])
+    if not fault:
+        assert _signing_history(cap.app, later, "send_signing_link", 0, history)
+        assert clear(cap, "send_signing_link", **extra)["frozen"]
+        return
+    with pytest.raises(ValueError):
+        _signing_history(cap.app, later, "send_signing_link", 0, history)
+    if fault in ("timer", "reason", "delivery", "event"):
+        refused_link(cap, ask(cap, "send_signing_link", **extra), "not_derivable")
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("fault", ["", "missing", "actor", "future", "boolean"])
+def test_dy7117_an_immediate_return_must_match_the_round_and_inbound_record(
+    cap, monkeypatch, fault
+):
+    from datetime import timedelta
+
+    from agreements.signing_reminder import RETURNED
+    from workflow import business_days
+    from workflow.onboarding_nda import _due_round
+
+    instance, _ = ready(cap)
+    message = str(uuid.uuid4() if fault == "missing" else inbound(cap).public_id)
+    returned = ApplicationEvent.objects.create(
+        application=cap.app,
+        kind=RETURNED,
+        actor_type="system",
+        actor_ref="other" if fault == "actor" else f"inbound:{message}",
+        data={
+            "instance": str(instance.public_id),
+            "n": True if fault == "boolean" else 1,
+            "message": message,
+        },
+    )
+    now = _now() + timedelta(seconds=5)
+    monkeypatch.setattr(business_days, "db_now", lambda: now)
+    sent_at = (
+        now + timedelta(seconds=1) if fault == "future" else now - timedelta(minutes=1)
+    )
+    if fault:
+        with pytest.raises(ValueError):
+            _due_round(instance, 1, sent_at)
+    else:
+        assert _due_round(instance, 1, sent_at) == ("return", returned.pk)
+
+
+@pytest.mark.django_db
 def test_dy7917_later_link_follows_verified_nda(cap, settings):
     from agreements.signing_mail import enqueue_signing_link
     from workflow.onboarding_nda import provider_binding
@@ -1916,7 +2021,7 @@ def test_dy7915_a_refusal_next_to_an_unknown_attempt_holds_on_the_unknown_one(ca
 
 @pytest.mark.django_db
 def test_dy7915_the_rules_and_the_query_identity_moved_with_the_refusal_rule():
-    assert corr.RULES == 10  # dy7.11.7 places each signing round and its timer
+    assert corr.RULES == 11  # dy7.11.7 places each signing round and its timer
     assert (
         "protocol_phase_reached" in corr.READS["correspondence_outboundmessage"]
     )  # granted by workflow 0015

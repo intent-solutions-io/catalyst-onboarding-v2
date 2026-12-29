@@ -6,6 +6,9 @@ No applicant changed stage and no real mail went out. In the isolated trial one 
 one initial link and one reminder. Replaying the accepted action delivered zero additional copies.
 After an executed NDA, the earlier pair of messages no longer blocks the first User Agreement link.
 A missing acceptance or unexplained message still stops the next step.
+Independent review caught two more cases. Moving the timer forward cannot shorten the interval
+since delivery. If the applicant signs between the timer and the send, a proven cancellation
+can now clear the way for the next agreement without mailing another copy.
 
 The application previously asked for a receipt that the independent cycle never prepared for this timer.
 The timer and its email now each need a separate current receipt. The case's existing agreement, signing
@@ -63,6 +66,13 @@ an additional unexplained success. Every earlier series now needs its own eviden
 closing clock may start before delivery is confirmed. `catalyst-v2-bbl.25.9` owns that correction
 before lapse qualification. No promised interval changes here.
 
+Both specialists blocked the first revision. It trusted a re-dated timer and could strand a completed
+NDA if the worker cancelled a pending copy after signature. The revised proof measures the interval
+from the preceding accepted delivery, including when a queued copy is recovered. The existing immediate
+return requires its numbered system event and an inbound record on that case. A skipped send on a
+completed earlier instrument requires the matching action, reason, attempt, completion and absence of
+outbound mail. A skip never counts as a delivery. The next revision requires fresh review.
+
 ## 6. Mission acceptance
 
 The strict path remains unavailable without all current sources. The separate clarification journey,
@@ -77,7 +87,7 @@ The operational trial still needs installed cycle timing, real provider qualific
 
 ## 8. Rollback and validation
 
-Keep dispatch held. Verify correspondence rules 10 and the matching publisher digest using 141.
+Keep dispatch held. Verify correspondence rules 11 and the matching publisher digest using 141.
 Withdraw the pins and receipts on mismatch. Restore the previous image and publisher configuration
 together. Verify that reminders wait again. Keep 0021 installed and never replay mail.
 
@@ -96,6 +106,9 @@ and cost one extra staging build. Set ordinary source modes inside the private e
 The staging trial covered first deployment, smoke and receipt readback. The full failure ladder was
 not repeated. Test time overlapped provider analysis, preparation of clarification coverage and the
 review of closing clocks. Selection reached 179 of 192 modules. Hosted CI owns the full suite.
+After review, three revised checks passed including a timer moved early, recovery of the copy and
+the actual transition to the User Agreement after late cancellation. A further 26 selected tests passed
+including altered cancellation records, immediate returns and the earlier instrument series.
 The PR records timed verification and independent review against the published revision.
 
 ## PR handoff
@@ -104,7 +117,7 @@ Business acceptance: An eligible unsigned agreement gets one numbered reminder. 
 
 Verification: Synthetic PostgreSQL, restricted readers, Documenso fake, ledger recovery and first-stage deployment rehearsal.
 
-Migration: No schema or permission change. Keep workflow 0021 and pair correspondence rules 10 with its publisher digest.
+Migration: No schema or permission change. Keep workflow 0021 and pair correspondence rules 11 with its publisher digest.
 
 Privacy: The existing projections use case metadata and digests. All published examples and trial recipients are synthetic.
 
