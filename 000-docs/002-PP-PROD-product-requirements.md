@@ -251,6 +251,21 @@ community admission within bounded policy. Section 9 of 039 identifies the effec
 remaining enforcement gaps and Tier 3 reservations. Documents 009 and 090 control engineering
 evidence and remediation acceptance (PRs #238–240). None of these later scopes creates a second ledger.
 
+### Operating evidence update, December 29, 2026 UTC
+
+The original matrix above maps every requirement to its specification and checks. These later dispositions
+use the serving revision `cab5bee`, status 006 and [report 194](000-aars/194-AA-AACR-later-signing-links.md).
+The J-01 through J-16 journey remains tracked in `catalyst-v2-bbl.10`.
+
+| Requirements | Implementation and field evidence | Remaining acceptance |
+|---|---|---|
+| 001–008, 024, 026–027, 033 | Intake, POST confirmation, adopted submissions and the case register are deployed. Reports 184–187 cover historical evidence and claim suppression. | Commission all seven sources and prove duplicate suppression at discovery, dispatch and recovery. |
+| 009–010, 012–015, 029, 034 | Assessment, correspondence and staff services run under 039 §§9–12. Later delegated routine decisions qualify the original human-only language. Reports 178–181 and 188 explain reply and exception paths. | Prove the question journey with no routine operator actions, including adopted answers. A technical retry or advisory reading does not settle an answer. |
+| 011, 030–032 | Agreement issuance, completion and custody are deployed. Reports 177 and 193 cover independent custody software and operating outcomes. Report 194 adds a synthetic later-link check to correspondence. | Prove provider coverage and custody independently, exercise reminders, then observe a complete cycle under hold before any activation. |
+| 016–018, 028 | Provisioning, link redemption, withdrawal and erasure services exist. Reports 189–193 distinguish reservations, attachment, activation and recovery. | Verify access separately, finish dated exceptions, preserve withdrawal and restore suppression. |
+| 019–023, 025 | PostgreSQL, per-role access, local fakes, protected releases and encrypted backup jobs exist. The December 18 production decision temporarily accepted recovery risk. | Independent custody, replicated journal, erasure replay, real restore and release receipt remain separate obligations. |
+| 035–039 | Evidence, decisions and a partial read-only scorecard exist. See 018 §15 and 019 §§8–14. | Delivery validity is unknown. Professional qualification stays deferred. |
+
 ## 8. Dependencies
 
 Existing services: Documenso (installed version NEEDS VERIFICATION), MXroute (provisioning interface

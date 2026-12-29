@@ -690,7 +690,7 @@ The correspondence source has its own capture producer too (dy7.9.7), built on t
 with the identity producer, so the pair costs one 20-second slot, not two: 12 + 20 + 7 x 12 + 12 = 128 of the cycle's 135
 seconds) runs `manage.py catalyst_onboarding_capture correspondence` as `catalyst-cust-correspondence` and as the
 SELECT-only `catalyst_capture_correspondence` login (provisioned from `capture_correspondence_password`; workflow
-migrations 0013, 0014 and 0015 grant it exactly the columns its projection reads, never a message body, and fails if the role is
+migrations 0013, 0014, 0015 and 0021 grant it exactly the columns its projection reads, never a message body, and fails if the role is
 missing; its read of the event `data` column is a recorded, bounded exception). It writes only `/srv/catalyst/onboarding-capture/correspondence/{pins,captures}`, sends and resends nothing, opens
 no mailbox connection and marks nothing; an erased subject is refused and a withdrawn one, or one with a response
 outstanding, is captured as suppression. It reads one supplier document in
@@ -709,9 +709,11 @@ producer refuses and the correspondence publisher holds every obligation. Its co
 (`correspondence-projection-1`), `signing_base_url` and optionally `sent_max_age_seconds` (an integer that can only
 shorten the default). `signing_base_url` is the origin the agreement service signs at (https, a host and nothing else),
 the same value as `CATALYST_AGREEMENT_SIGNING_BASE_URL`; the producer digests it itself and never reads the application's
-settings. The first NDA signing link is derived from the agreement and notice records. A link of any other agreement kind
-is not attested here yet: the capture says `link_not_covered` and the case is held on purpose. Without `signing_base_url` the
-NDA's link is refused (`signing_origin_unconfigured`), which is a fault, and every other obligation is unaffected.
+settings. The first link for a later agreement needs the case's verified NDA and complete earlier instruments.
+Only accepted attempts matching those earlier instruments and their send events count as prior steps.
+An unresolved link still holds. Without `signing_base_url` the link is refused (`signing_origin_unconfigured`).
+After migration 0021 verify the correspondence query digest against the installed producer before enabling the cycle.
+For rollback stop the cycle, reverse the grant to 0020 and restore the matching producer and publisher configuration.
 
 The correspondence source's supplier is in the repository too (dy7.9.13): `workflow.onboarding_sent_supplier`, run as
 `catalyst-onboarding-supply@correspondence.service` (the template `catalyst-onboarding-supply@.service`, the drop-in

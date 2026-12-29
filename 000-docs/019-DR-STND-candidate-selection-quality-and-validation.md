@@ -321,3 +321,70 @@ Still open (each needs a name or an input the approval did not give):
 3. The private location, access and retention rules for real evaluation material (section 12).
 4. The scorecard's minimum counts (section 9).
 5. What clears a capped assessment snapshot (`018` section 14).
+
+## 14. Deferred capability research, December 29, 2026 UTC
+
+**Existing.** The community standard remains a work example, the person's contribution and a technical development
+goal. Community participation (L1), supervised work (L2) and independent delivery (L3) are different decisions.
+`assessments/models.py` records evidence sources, items, captures, assessment runs and qualification decisions.
+`assessments/scorecard.py` counts decision and assessment outcomes. It explicitly leaves unavailable measures,
+including delivery, unknown. Neither a signature nor an account establishes delivery ability or availability.
+No representative capability baseline can be inferred from these records. No member content was scored for this review.
+
+**Proposed, after onboarding acceptance.** Keep the three admission criteria intact. Start with a voluntary,
+purpose-specific inventory using a few synthetic examples and a reviewable matrix. Each assertion needs a capability,
+context, source, reviewer where applicable, date, evidence strength and next review. Distinguish self-report,
+verified credentials, demonstrated work, reviewed samples, production experience, observed delivery, leadership and
+client communication. Capacity is a separate opt-in time window and can expire before the evidence. Report coverage,
+age and unknowns with denominators. Suppress small groups and combinations that could identify someone.
+Provide an accessible correction, appeal, withdrawal and expiry path. No retrospective ranking, automatic reassessment,
+loss of membership or external model processing. Agree purpose, notice, retention, access and legal basis before a pilot.
+
+### Models considered
+
+| Primary source reviewed December 29, 2026 UTC | Proposed use and cost |
+|---|---|
+| [SFIA responsibility levels](https://sfia-online.org/en/sfia-9/responsibilities) | Use autonomy, influence and complexity as discussion prompts. A full mapping would impose maintenance and licensing review. |
+| [O*NET content model](https://www.onetcenter.org/content.html) | Use activities and work context to find missing tasks. Importing the occupational hierarchy would require continuous mapping of overlapping roles. |
+| [NIST NICE](https://www.nist.gov/itl/applied-cybersecurity/nice/nice-framework-resource-center) | Use task, knowledge and skill distinctions in security. Limit specialist mapping to relevant practices. |
+| [GitLab engineering careers](https://handbook.gitlab.com/handbook/engineering/careers/) | Keep senior technical contribution and people management separate. Avoid copying titles, promotion schedules or compensation bands. |
+| [OPM structured interviews](https://www.opm.gov/policy-data-oversight/assessment-and-selection/structured-interviews/) and [work samples](https://www.opm.gov/policy-data-oversight/assessment-and-selection/other-assessment-methods/work-samples-and-simulations/) | Standardize prompts and anchored ratings. Samples show real tasks but cost applicant and reviewer time. Offer equivalent reviewed evidence. |
+| [EEOC selection guidance](https://www.eeoc.gov/laws/guidance/employment-tests-and-selection-procedures) | Ask counsel about applicability, validation, accommodation and less exclusionary alternatives before consequential use. |
+
+### One small pilot
+
+1. Define one engagement, its deliverables and responsibility boundaries. A frontend contributor might repair keyboard
+   navigation and explain the test. A database specialist might plan a reversible migration. A systems engineer might
+   diagnose a concurrency problem. Offer a redacted portfolio walkthrough or equivalent accessible simulation.
+   An interview uses the same anchors for the role. Require AI expertise only where the work calls for it.
+2. Record what a supervisor would still need to review. Evaluate architecture through design tradeoffs, technical leads
+   through review and coaching, managers through staffing and feedback, and advisory work through client communication.
+   Require evidence of the particular responsibility regardless of title, years or certificates. Verify credentials
+   at the source with permission only when relevant.
+3. Two reviewers independently rate synthetic examples including missing and conflicting evidence. Compare time,
+   disagreement, alternatives and corrections. Before any real evaluation obtain the decisions in sections 8–13.
+   Retain human review of consequential decisions. Exclude protected characteristics and unsupported proxies.
+4. Compare observed quality, rework, safety and handoff with predictions for equivalent work and supervision.
+   Track selection bias, small samples and unavailable outcomes. Use the held-out set and a versioned comparison
+   before proposing changes. Keep the existing standard if evidence is inconclusive. No moving rejection threshold.
+
+### Organizations, practices and staffing
+
+Reuse the person, confirmed contacts, agreement custody, evidence review, ledger and revocation controls.
+Keep the December 24 person-first sequence. A possible firm record would separately verify the entity, authority of
+each representative, several contacts, agreements, insurance where required, certifications, locations and capacity.
+Date each relationship, change in authority, sponsorship and exit. Recheck authority before a firm signature.
+Ending one affiliation preserves independent identity, other affiliations and authorized history. A firm decision gives
+no individual delivery clearance. Counsel and the owner decide instrument requirements before implementation.
+
+Use editable labels and dated many-to-many assignments across practices, departments, specialties, industries and
+project teams. Start with a manual demand matrix. Compare committed hours and supervision needs against current
+available hours once per person across roles. Two simultaneous half-time requests exhaust one full-time allocation.
+Report unknowns separately from shortages. Flag missing leads and single-person dependencies. Compare training,
+partner capacity and hiring for demand that recurs. Review demand quarterly and after deliveries as a pilot assumption.
+A manual matrix costs review time but avoids maintaining integrations before repeatable demand exists.
+
+Catalyst would own qualification evidence. Project systems would own allocation and delivery observations, CRM demand,
+training providers credentials, and partner records representation. Use consented, revocable references with freshness
+and source ownership. Limit any future Bob's Brain, Intent OS or context-layer summaries to approved aggregates.
+No integration, new applicant step or schema is authorized. Deferred work uses `f1u.2`–`f1u.12`, `q95`, `s1y` and `kai`.

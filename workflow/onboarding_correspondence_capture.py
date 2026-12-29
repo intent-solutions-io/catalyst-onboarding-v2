@@ -3,7 +3,7 @@
 The correspondence source of the seven-source onboarding cycle attests, for one obligation, that no earlier equivalent
 message was frozen, sent, accepted, copied, filed or left uncertain, and that nobody owes the applicant a reply.
 `workflow.onboarding_capture` is the producer; this module is its deriver for the `correspondence` dataset. It reads a
-read-only projection of V2's own records (`READS`; workflow migrations 0013, 0014 and 0015 grant its role exactly those
+read-only projection of V2's own records (`READS`; workflow migrations 0013–0015 and 0021 grant its role exactly those
 columns) and one supplier document, the service mailbox's Sent-folder listing, and it sends nothing, resends nothing and
 marks nothing: its only writes are its own capture and pin. A message body is never read: the content of a frozen message is its stored
 digest (`content_sha256`), which the request carries as well.
@@ -15,7 +15,7 @@ What `onboarding_sources.qualify` requires of the capture, and so what is derive
 - The first clarification question and a staff service reply: `frozen` exactly one `{case, input, content, kind}` and every
   other stream empty.
 - Every other discovered effect: every stream empty.
-- The first NDA signing link (`send_signing_link`, series 0; dy7.9.12): `frozen` exactly one `{case, input, envelope,
+- The first signing link per instrument (`send_signing_link`, series 0; dy7.9.12): `frozen` exactly one `{case, input, envelope,
   identities, participants, wording, signing_origin, series: 0}` and every other stream empty. See "The signing link" below.
 
 An earlier equivalent send is found, for each effect, by the one table `PASSED`: the purposes of mail that mean the
@@ -44,7 +44,7 @@ reads and compares, and a difference is refused (`binding_mismatch`, no pin), ne
   address: a link is never attested for a signer who is not the case. Another address the case itself holds (one it asked to
   change to) is a `suppression` row `{kind: "other_address", state: "signer"}`; anybody else's is refused
   (`identity_mismatch`).
-- `wording`: the stored digest of the newest approved-or-retired version of the `agreement_link_nda` notice, which must be
+- `wording`: the stored digest of the newest approved-or-retired version of the instrument’s `agreement_link_<kind>` notice, which must be
   approved and not synthetic (`wording_unapproved`: a draft, a missing, a retired or a placeholder wording is refused).
 - `signing_origin`: not read from application settings. The producer's own configuration carries `signing_base_url` (the
   origin the agreement service signs at, as `CATALYST_AGREEMENT_SIGNING_BASE_URL`), digested as the binding digests it
@@ -57,13 +57,12 @@ reads and compares, and a difference is refused (`binding_mismatch`, no pin), ne
   or one that moved), which `qualify` holds, with the reason recorded rather than a refusal.
 - Series: here only the first send (series 0) has a binding. `own_provider_action` gives a series above 0 (a signing
   reminder) a `provider` binding only in the owner's V2-records mode, where no receipt is asked for; otherwise it and a
-  reissue carry none and are refused (`binding_mismatch`); and a link already sent to the case, on whatever instance (a
-  replaced one included), is a prior link and holds.
-Only an NDA's link is derived: for any other agreement kind a `suppression` row `{kind: "link_not_covered", state:
-<kind>}` says so, so no User Agreement link is attested here and the NDA is always the first signing link a case is sent. A
-signing link, a credential or a welcome already sent to the case or to one of its addresses is an earlier equivalent send
-(`PASSED` below, the same set a clarification question holds on), so the capture reports it and the guard holds; the link is
-never resent from here.
+  reissue carry none and are refused (`binding_mismatch`).
+For a later link the earlier instruments must start with this case's verified NDA. Compare the request's history
+with the case's own issued, unreplaced, completed agreements and their custody gates. Only an accepted attempt
+matched to the earlier instrument's system send event is ordinary history. Other links, uncertain attempts,
+unmatched Sent entries, credentials and welcomes still hold. The agreements source separately proves the
+provider signatures, template versions and stored documents. No message is sent here.
 
 Streams (every row is digests, codes and counts, plus the case and the input, which are opaque public UUIDs; no address, no
 message id, no text):
@@ -178,6 +177,7 @@ from correspondence.models import (
     MessageTemplateVersion,
     OutboundMessage,
     Question,
+    StaffItem,
 )
 from correspondence.common import OPEN_WITHDRAWAL_STATES
 from correspondence.transport import refused_attempt
@@ -205,7 +205,7 @@ DATASET = "correspondence-projection-1"
 SENT_FILE = "sent_listing.json"
 SENT_MAX_AGE = 180
 MAX_ROWS = 500  # outbound attempts examined for one case and its addresses; more is refused, never truncated
-# The one list of what the projection reads. Workflow migrations 0013's, 0014's and 0015's COLUMNS together are the grant, and a
+# The one list of what the projection reads. Workflow migrations 0013–0015 and 0021's COLUMNS together are the grant, and a
 # test holds the two equal.
 READS = {
     "applications_application": ("email_key", "id", "public_ref", "stage"),
@@ -220,9 +220,14 @@ READS = {
     "agreements_agreementinstance": (
         "agreement_type_id",
         "application_id",
+        "cancel_requested_at",
+        "custody_status",
         "envelope_id",
         "id",
+        "issue_status",
         "public_id",
+        "replaced_at",
+        "signing_status",
     ),
     "agreements_agreementrecipient": (
         "email",
@@ -233,7 +238,8 @@ READS = {
         "signing_order",
         "who",
     ),
-    "agreements_agreementtype": ("id", "key"),
+    "agreements_agreementtype": ("gate", "id", "key", "order"),
+    "correspondence_staffitem": ("application_id", "reason_code", "status"),
     "correspondence_approvedmessage": (
         "application_id",
         "authority",
@@ -260,6 +266,7 @@ READS = {
     "correspondence_outboundmessage": (
         "application_id",
         "approved_message_id",
+        "attempt_number",
         "filed_copy_state",
         "message_id",
         "pending_action_id",
@@ -268,6 +275,7 @@ READS = {
         "rendered_sha256",
         "server_accepted_at",
         "status",
+        "template_key",
     ),
     "correspondence_messagetemplate": ("id", "key"),
     "correspondence_messagetemplateversion": (
@@ -322,7 +330,7 @@ PASSED = {
     sources.RECEIPT: AFTER_RECEIPT | {RECEIPT},
     sources.QUESTION: AFTER_RECEIPT,
     sources.NDA: AFTER_QUESTION,
-    # The first NDA link: an earlier link, credential or welcome means a link was sent or the journey is past it.
+    # A first link: an equivalent link, credential or welcome means a link was sent or the journey is past it.
     SIGNING_LINK: AFTER_QUESTION,
     "create_agreement": AFTER_SIGNING,
     "distribute_agreement": AFTER_SIGNING,
@@ -385,7 +393,7 @@ OPEN_WITHDRAWAL = (
     OPEN_WITHDRAWAL_STATES  # one set with the send handler (correspondence.common)
 )
 # Bumped whenever a rule below changes what a capture says, so a pin from before the change is never accepted after it.
-RULES = 7
+RULES = 8
 QUERY_SHA256 = receipts.digest(
     {
         "dataset": DATASET,
@@ -598,6 +606,10 @@ class CorrespondenceDeriver:
             app, key, keys, request, state, identities
         )
         attempts = self._attempts(app["id"], typed, keys, digests, frozen=message)
+        if effect == SIGNING_LINK and frozen and "history" in request["provider"]:
+            self._place_previous_links(
+                app["id"], key, request["provider"]["history"], attempts
+            )
         # A Sent entry is accounted for by a (message, recipient) pair, never by the message alone: the same mail copied to
         # another of the person's addresses is a send nothing recorded.
         # An attempt whose stored id is not a message id (blank, or text the supplier cannot key) is digested by the unkeyed
@@ -691,8 +703,99 @@ class CorrespondenceDeriver:
             raise Refusal("identity_mismatch")
         return to == key
 
+    @staticmethod
+    def _previous_complete(app_id, target, history):
+        """Compare rather than trust the binding. Migration agreements 0004 requires a matching provider
+        read in the verifying transaction. A later integrity hold can invalidate reliance on that fact."""
+        if not isinstance(history, list) or not history or len(history) > MAX_ROWS:
+            return False
+        if StaffItem.objects.filter(
+            application_id=app_id, reason_code="agreement_integrity_hold", status="open"
+        ).exists():
+            return False
+        previous = list(
+            AgreementInstance.objects.filter(application_id=app_id)
+            .exclude(id=target["id"])
+            .order_by("id")
+            .values(
+                "public_id",
+                "envelope_id",
+                "issue_status",
+                "signing_status",
+                "custody_status",
+                "cancel_requested_at",
+                "replaced_at",
+                "agreement_type__key",
+                "agreement_type__gate",
+                "agreement_type__order",
+            )[: MAX_ROWS + 1]
+        )
+        if (
+            len(previous) != len(history)
+            or previous[0]["agreement_type__key"] != NDA_KIND
+        ):
+            return False
+        last_order = -1
+        envelopes = {target["envelope_id"]}
+        for row, bound in zip(previous, history, strict=True):
+            order = row["agreement_type__order"]
+            stored = row["custody_status"] == "stored_verified"
+            if not (
+                last_order < order < target["agreement_type__order"]
+                and row["issue_status"] == "issued"
+                and row["signing_status"] == "signing_complete_verified"
+                and (stored or row["agreement_type__gate"] == "signing")
+                and not row["cancel_requested_at"]
+                and not row["replaced_at"]
+                and row["envelope_id"]
+                and row["envelope_id"] not in envelopes
+                and isinstance(bound, dict)
+                and bound.get("instance") == str(row["public_id"])
+                and bound.get("kind") == row["agreement_type__key"]
+                and bound.get("envelope") == receipts.digest(row["envelope_id"])
+                and bound.get("status") == "completed"
+                and bound.get("custody") == ("document_verified" if stored else "")
+            ):
+                return False
+            last_order = order
+            envelopes.add(row["envelope_id"])
+        return True
+
+    @staticmethod
+    def _place_previous_links(app_id, key, history, attempts):
+        """Keep earlier deliveries in Sent accounting. Only the exact successful attempt is exempt."""
+        kinds = {item["instance"]: item["kind"] for item in history}
+        events = list(
+            ApplicationEvent.objects.filter(
+                application_id=app_id, kind="agreement_link_sent", actor_type="system"
+            ).values_list("actor_ref", "data")[: MAX_ROWS + 1]
+        )
+        if len(events) > MAX_ROWS:
+            raise Refusal("capture_too_large")
+        sent = {}
+        for actor, data in events:
+            if not isinstance(data, dict) or actor in sent:
+                raise Refusal("not_derivable")
+            sent[actor] = data
+        for attempt in attempts:
+            event = sent.get(f"pending_action:{attempt['action']}", {})
+            kind = kinds.get(str(event.get("instance")))
+            if (
+                kind
+                and event.get("type") == kind
+                and type(event.get("attempt")) is int
+                and event["attempt"] == attempt["number"]
+                and attempt["purpose"] == SIGNING
+                and attempt["template"] == SIGNING_NOTICE + kind
+                and attempt["own"]
+                and attempt["status"] in ACCEPTED
+                and attempt["recipient"] == _address(key)
+                and attempt["keyed"]
+            ):
+                attempt["purpose"] = ONGOING
+
     def _signing_link(self, app, key, keys, request, state, identities):
-        """The one frozen record of an NDA's first signing link, derived from the agreement and notice records, and what
+        """The one frozen record of an instrument's first signing link, derived from the agreement and notice records, and what
         stops this person's link for good, as `(kind, state)` for `suppression`; never both.
 
         Each bound value is read here and compared with the request's binding: a difference refuses, it never clears.
@@ -703,13 +806,37 @@ class CorrespondenceDeriver:
             raise Refusal("not_derivable") from None
         instance = (
             AgreementInstance.objects.filter(public_id=ref, application_id=app["id"])
-            .values("id", "envelope_id", "agreement_type__key")
+            .values(
+                "id",
+                "envelope_id",
+                "agreement_type__key",
+                "agreement_type__order",
+                "issue_status",
+                "signing_status",
+                "custody_status",
+                "cancel_requested_at",
+                "replaced_at",
+            )
             .first()
         )
         if instance is None or not instance["envelope_id"]:
             raise Refusal("not_derivable")
-        if instance["agreement_type__key"] != NDA_KIND:
-            return [], [("link_not_covered", instance["agreement_type__key"])]
+        kind = instance["agreement_type__key"]
+        native = request.get("provider")
+        if not isinstance(native, dict) or native.get("kind", NDA_KIND) != kind:
+            raise Refusal("binding_mismatch")
+        if kind == NDA_KIND:
+            if "kind" in native or "history" in native:
+                raise Refusal("binding_mismatch")
+        elif (
+            instance["issue_status"] != "issued"
+            or instance["signing_status"] != "not_started"
+            or instance["custody_status"] != "not_due"
+            or instance["cancel_requested_at"]
+            or instance["replaced_at"]
+            or not self._previous_complete(app["id"], instance, native.get("history"))
+        ):
+            return [], [("agreement_history", "unverified")]
         rows = list(
             AgreementRecipient.objects.filter(instance_id=instance["id"])
             .order_by("signing_order")
@@ -722,7 +849,7 @@ class CorrespondenceDeriver:
             return [], [("other_address", "signer")]
         version = (
             MessageTemplateVersion.objects.filter(
-                template__key=SIGNING_NOTICE + NDA_KIND,
+                template__key=SIGNING_NOTICE + kind,
                 status__in=(
                     MessageTemplateVersion.Status.APPROVED,
                     MessageTemplateVersion.Status.RETIRED,
@@ -741,8 +868,7 @@ class CorrespondenceDeriver:
             raise Refusal("wording_unapproved")
         if state["origin"] is None:
             raise Refusal(state["origin_problem"])
-        native = request.get("provider")
-        wording = native.get("wording") if isinstance(native, dict) else None
+        wording = native.get("wording")
         own = {
             "envelope": receipts.digest(instance["envelope_id"]),
             "participants": receipts.digest(rows),
@@ -885,6 +1011,9 @@ class CorrespondenceDeriver:
                 "filed_copy_state",
                 "rendered_sha256",
                 "pending_action__kind",
+                "pending_action_id",
+                "attempt_number",
+                "template_key",
                 "approved_message_id",
                 "approved_message__kind",
                 "approved_message__content_sha256",
@@ -904,6 +1033,9 @@ class CorrespondenceDeriver:
             filing,
             rendered,
             pending_kind,
+            action_id,
+            number,
+            template,
             approved_id,
             approved_kind,
             approved_content,
@@ -944,6 +1076,9 @@ class CorrespondenceDeriver:
             )
             attempts.append(
                 {
+                    "action": action_id,
+                    "number": number,
+                    "template": template,
                     "recipient": to,
                     "message": _message(message_id),
                     "keyed": keyed,

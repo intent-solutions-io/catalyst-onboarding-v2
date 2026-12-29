@@ -262,6 +262,7 @@ APPROVED_MIGRATIONS = {
     ("workflow", "0017_address_retention_source_grant"),
     ("workflow", "0019_history_membership_grants"),
     ("workflow", "0020_mailbox_grants"),
+    ("workflow", "0021_later_link_grants"),
     (
         "workflow",
         "0018_capture_agreements_custody_grants",

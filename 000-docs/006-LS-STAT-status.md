@@ -19,6 +19,14 @@ tables) is in git history at `579255f`.
 | Membership review | [187](000-aars/187-AA-AACR-membership-and-identity-review.md) supplies the baseline. The restricted register holds individual evidence. Discretionary distributions and unverified attachments remain suspended. |
 | Milestone reports | [185](000-aars/185-AA-AACR-mailbox-and-first-credential-evidence.md), [184](000-aars/184-AA-AACR-completed-import-and-membership.md), [183](000-aars/183-AA-AACR-the-alarm-tells-known-people-from-a-fault.md), [182](000-aars/182-AA-AACR-two-lists-that-show-who-is-already-known.md), [181](000-aars/181-AA-AACR-session-closeout-efficiency-and-milestone-2-handoff.md), [180](000-aars/180-AA-AACR-a-broken-model-connection-is-retried.md), [179](000-aars/179-AA-AACR-a-password-link-without-a-confirmed-address.md), [178](000-aars/178-AA-AACR-letters-that-arrive-after-an-erasure.md), [177](000-aars/177-AA-AACR-independent-proof-of-stored-agreements.md), [176](000-aars/176-AA-AACR-release-live-and-recovery-closed.md), [175](000-aars/175-AA-AACR-operational-continuity-and-consolidated-release.md), [174](000-aars/174-AA-AACR-mail-without-an-application-stays-in-the-report.md), [173](000-aars/173-AA-AACR-signing-link-again-after-a-return.md), [172](000-aars/172-AA-AACR-line-breaks-of-an-html-only-reply.md), [171](000-aars/171-AA-AACR-shorter-times-for-new-requests-only.md), [170](000-aars/170-AA-AACR-fewer-of-our-own-notes-hold-a-step.md), [169](000-aars/169-AA-AACR-the-owners-answers-on-ai-tools-and-naming.md), [168](000-aars/168-AA-AACR-a-copy-of-every-signed-agreement.md), [167](000-aars/167-AA-AACR-two-corrections-before-the-next-release.md), [166](000-aars/166-AA-AACR-last-blocked-applicants-and-member-password-reset.md), [165](000-aars/165-AA-AACR-production-recovery-access-and-applicant-delivery.md), [164](000-aars/164-AA-AACR-permanent-journeys-and-reply-automation-readiness.md), [163](000-aars/163-AA-AACR-applicant-recovery-window-and-missing-operations.md), [162](000-aars/162-AA-AACR-reply-continuation-qualification-and-release-readiness.md), [161](000-aars/161-AA-AACR-autonomous-onboarding-operational-acceptance-and-applicant-backlog-recovery.md), [160](000-aars/160-AA-AACR-staff-assistance-and-mail-verification.md), [159](000-aars/159-AA-AACR-private-staff-browser-access.md), [158](000-aars/158-AA-AACR-approved-admissions-and-applicant-progression.md), [157](000-aars/157-AA-AACR-applicant-operations-and-correspondence.md), [156](000-aars/156-AA-AACR-operational-recovery-and-applicant-obligations.md), [155](000-aars/155-AA-AACR-production-release-and-applicant-recovery.md), [154](000-aars/154-AA-AACR-applicant-recovery-and-automation-integrity.md) |
 
+## December 29 engineering handoff
+
+[Report 194](000-aars/194-AA-AACR-later-signing-links.md) resumes Milestone 2 with `catalyst-v2-dy7.9.17`.
+The candidate changes the correspondence evidence for later signing links. It has no production effect.
+The repository release `v0.3.0` at `4b20ba1` follows the serving revision `cab5bee` by documentation and version changes.
+The independent cycle is disabled. [The PRD crosswalk](002-PP-PROD-product-requirements.md#operating-evidence-update-december-29-2026-utc)
+tracks remaining acceptance. Operational dates and exceptions remain separate from engineering.
+
 ## December 28 release and reconciliation
 
 Production runs `cab5bee` since December 28, 22:39 UTC. The one-time reconciliation recorded 41 holders of existing
@@ -28,7 +36,7 @@ password or a request to apply again. Three listed cases finish under an allowan
 Obsolete training-site accounts are deactivated, reversibly. Work on separate mail credentials is tracked
 (catalyst-v2-bbl.35). Three matters are held for counsel until at least January 4. The temporary
 command stays until the dated steps end on January 13 (catalyst-v2-bbl.23.3, catalyst-v2-bbl.23.7).
-See [193](000-aars/193-AA-AACR-release-live-and-holders-attached.md). Stop for the owner's audit.
+See [193](000-aars/193-AA-AACR-release-live-and-holders-attached.md). The next engineering scope is recorded in report 194.
 
 ## December 28 existing mailbox recovery
 
@@ -145,8 +153,8 @@ remain enabled. Community grants, hold notices and shorter waits stay off. The
   evidence ([report 184](000-aars/184-AA-AACR-completed-import-and-membership.md), `catalyst-v2-dy7.9.1` and
   `catalyst-v2-dy7.9.4`) replace the archive address list. The mailbox source ([report 185](000-aars/185-AA-AACR-mailbox-and-first-credential-evidence.md),
   `catalyst-v2-dy7.9.5`) completes the seven implementation paths. Commissioning still needs provider coverage checks and owner decisions.
-- **Letters after an erasure** can be settled by a recorded decision ([report 178](000-aars/178-AA-AACR-letters-that-arrive-after-an-erasure.md), `catalyst-v2-9kg.128`). It is built
-  and not released, and the next restore of a real backup needs it.
+- **Letters after an erasure** can be settled by a recorded decision ([report 178](000-aars/178-AA-AACR-letters-that-arrive-after-an-erasure.md), `catalyst-v2-9kg.128`). It is deployed,
+  and the next restore of a real backup needs it.
 - **Model use** remains `minimax:MiniMax-M3` for all seven approved purposes. There is no
   independently qualified fallback route. See `catalyst-v2-9dx`.
 - **March 31, 2027** is the last day of the temporary V2 history, for people who started in this system. It was moved once and is
@@ -161,9 +169,8 @@ remain enabled. Community grants, hold notices and shorter waits stay off. The
 
 ## Next milestone
 
-The release and the first part of the one-time reconciliation are done ([report 193](000-aars/193-AA-AACR-release-live-and-holders-attached.md)). Its dated steps run
-to January 13 and are short operations. After the owner's audit Milestone 2 goes on one initiative at a time under document 009, in a fresh session. The next one there is the User Agreement signing link (`catalyst-v2-dy7.9.17`). [Report 181](000-aars/181-AA-AACR-session-closeout-efficiency-and-milestone-2-handoff.md), sections 16, 17 and 19, says how to start,
-what follows and what the release needs. The next release needs its own owner approval, and either a receipt of a real restore or an exception for that one
+The dated reconciliation continues separately. Finish `dy7.9.17` through review, then prioritize signing reminders
+(`dy7.11.7`) and supplier coverage (`dy7.9.14`) before the commissioning trial in 141. The next release needs its own owner approval, and either a receipt of a real restore or an exception for that one
 release. Review [register 090](090-RA-REFF-remediation-register.md) before any new implementation.
 
 ## Authoritative evidence

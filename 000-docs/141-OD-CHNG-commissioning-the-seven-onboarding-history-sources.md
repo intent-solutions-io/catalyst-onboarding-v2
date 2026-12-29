@@ -1314,7 +1314,19 @@ The reasons are two closed sets (`EXPECTED` and `FAULTS` in `workflow/onboarding
 | `held_by_exceptions`, `held_by_instruments`, `held_by_envelopes`, `held_by_signatures`, `held_by_custody` (agreements) | An earlier, foreign, declined, expired, cancelled or replaced agreement, one with an unknown outcome, or a completed one with nothing stored (`custody_unproven`) | Bob settles the agreement in the case. Nothing is signed or issued a second time from here |
 | `held_by_suppression`, `held_by_uncertain`, `held_by_outbound`, `held_by_smtp`, `held_by_sent`, `held_by_filing`, `held_by_frozen` (correspondence) | The same letter went out before, nobody knows whether one did, the person wrote and waits for an answer, or this letter is not (or no longer) approved for this address | Bob reads the correspondence and answers or closes it. Nothing is repeated from here |
 
-The correspondence source attests an NDA's first signing link: only while its wording is approved and not synthetic, and no earlier link, credential or welcome exists. It does not attest the link of another agreement yet; the capture says `link_not_covered` and the reason is `held_by_suppression`. The V2-records mode covers that link. Before the mode ends, this source has to attest it, or everybody's User Agreement would wait here (bead `dy7.9.17`).
+The correspondence source checks the first link per instrument (`dy7.9.17`). A later link needs its own approved
+notice and the same case's executed NDA. Each earlier instrument must be complete in order, including custody where
+required. A missing or inconsistent history produces a hold. An accepted earlier link counts as a prior step only
+when its system event matches the case, instance, kind, action and attempt, template and destination. An unplaced
+Sent entry, uncertain attempt or another case's link still holds. The agreements source independently verifies
+provider signatures and custody. Reminder and reissue coverage remain separate.
+
+Before the trial, verify workflow migration `0021_later_link_grants` and repeat the step 8a correspondence query
+identity check. The role gains column reads for agreement state and sequence, staff item case, reason and status,
+and outbound template and attempt number across rows. No staff notes or new contact columns. Install the matching
+publisher digest and start with fresh pins. With synthetic recipients verify the NDA, User Agreement, uncertain
+send and withdrawal cases. On mismatch keep the timer disabled, withdraw the pins, restore the previous publisher
+and producer together, reverse only the new grant to 0020 and verify the previous privileges.
 
 **A fault: the evidence is missing, broken, out of date or does not fit the configuration, or it shows something that is nobody's own state.** The unit ends with status 1, the health report names it, and whoever operates the host repairs it (the agent on duty, not the person who is waiting). Never go on with a fault, and never relax a rule to make it go away.
 

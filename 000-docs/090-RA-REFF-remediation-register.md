@@ -88,6 +88,10 @@ Allowed status values are Not started, Authorized, In progress, Blocked, Awaitin
 
 ## Operational recovery integration
 
+[Report 194](000-aars/194-AA-AACR-later-signing-links.md) resumes Milestone 2 (`catalyst-v2-dy7.9.17`).
+The correspondence producer checks earlier completion before a later signing link. Candidate only.
+See 002 §7 for the mission crosswalk and 141 for the independent trial. Recovery stays with `catalyst-v2-9kg.127`.
+
 [Report 193](000-aars/193-AA-AACR-release-live-and-holders-attached.md) records the release of `cab5bee` on December 28, 2026 and the one-time
 reconciliation that followed (catalyst-v2-bbl.25.29, catalyst-v2-bbl.23.2): 41 holders of existing mailboxes are
 recorded on one case each, 5 are active, 25 have an NDA to sign and 11 start on December 30 (catalyst-v2-bbl.23.8).
