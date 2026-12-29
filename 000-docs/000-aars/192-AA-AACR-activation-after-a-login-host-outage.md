@@ -2,6 +2,10 @@
 
 ## Owner report
 
+**Update, December 28, 22:41 UTC.** The change was released with the deployment of
+[report 193](193-AA-AACR-release-live-and-holders-attached.md), and the member who waited became active two minutes
+later with no new link and no password change. The text below is the report as written before the release.
+
 **Result.** A new member who signs both agreements and sets their password now becomes active even when the mail
 host's login check failed once during setup. The change is small, tested with invented data and reviewed by two
 independent specialists, with no blocking finding. It is not released: it goes out with the release that [report 191](191-AA-AACR-existing-mailboxes-kept-and-one-time-reconciliation.md)

@@ -10,32 +10,44 @@ tables) is in git history at `579255f`.
 | Earlier snapshot | 2026-12-20T19:10Z (`catalyst_health` and named settings in the running worker, read-only counts, repository state) |
 | Classification | Public; aggregate counts only |
 | Latest operational review | [188](000-aars/188-AA-AACR-production-release-and-member-support.md) covers individual support and the release verified on December 27 at 21:47 UTC. |
+| Production | `cab5bee` (#401), deployment `20261228T190000Z-cab5bee-r1`, verified 2026-12-28T22:39Z ([193](000-aars/193-AA-AACR-release-live-and-holders-attached.md)). |
+| Release and reconciliation | [193](000-aars/193-AA-AACR-release-live-and-holders-attached.md) records the release and the one-time reconciliation of December 28: 41 holders attached to one case each, 5 active, 25 with an NDA to sign, 11 dated December 30. |
 | Mailbox investigation | [189](000-aars/189-AA-AACR-company-mailbox-investigation.md) covers all 218 company mailboxes. |
-| Existing mailbox recovery | [191](000-aars/191-AA-AACR-existing-mailboxes-kept-and-one-time-reconciliation.md) fixes the second-mailbox defect and builds the one-time reconciliation of the holders outside active membership. Merged and not released; the run has not started. |
-| Activation after an outage | [192](000-aars/192-AA-AACR-activation-after-a-login-host-outage.md) lets a member become active after a login-host outage closed the first setup round. Merged and not released; one finished member waits for it. |
-| Membership remediation | [190](000-aars/190-AA-AACR-membership-and-access-remediation.md) gives each of the 81 holders a status and a next action. Agreements for existing holders wait for catalyst-v2-bbl.25.30. |
+| Existing mailbox recovery | [191](000-aars/191-AA-AACR-existing-mailboxes-kept-and-one-time-reconciliation.md) fixes the second-mailbox defect and builds the one-time reconciliation of the holders outside active membership. Released December 28; the run is reported in 193. |
+| Activation after an outage | [192](000-aars/192-AA-AACR-activation-after-a-login-host-outage.md) lets a member become active after a login-host outage closed the first setup round. Released December 28; the member who waited is active. |
+| Membership remediation | [190](000-aars/190-AA-AACR-membership-and-access-remediation.md) gives each of the 81 holders a status and a next action. The fix for catalyst-v2-bbl.25.30 is live since December 28. |
 | Membership review | [187](000-aars/187-AA-AACR-membership-and-identity-review.md) supplies the baseline. The restricted register holds individual evidence. Discretionary distributions and unverified attachments remain suspended. |
 | Milestone reports | [185](000-aars/185-AA-AACR-mailbox-and-first-credential-evidence.md), [184](000-aars/184-AA-AACR-completed-import-and-membership.md), [183](000-aars/183-AA-AACR-the-alarm-tells-known-people-from-a-fault.md), [182](000-aars/182-AA-AACR-two-lists-that-show-who-is-already-known.md), [181](000-aars/181-AA-AACR-session-closeout-efficiency-and-milestone-2-handoff.md), [180](000-aars/180-AA-AACR-a-broken-model-connection-is-retried.md), [179](000-aars/179-AA-AACR-a-password-link-without-a-confirmed-address.md), [178](000-aars/178-AA-AACR-letters-that-arrive-after-an-erasure.md), [177](000-aars/177-AA-AACR-independent-proof-of-stored-agreements.md), [176](000-aars/176-AA-AACR-release-live-and-recovery-closed.md), [175](000-aars/175-AA-AACR-operational-continuity-and-consolidated-release.md), [174](000-aars/174-AA-AACR-mail-without-an-application-stays-in-the-report.md), [173](000-aars/173-AA-AACR-signing-link-again-after-a-return.md), [172](000-aars/172-AA-AACR-line-breaks-of-an-html-only-reply.md), [171](000-aars/171-AA-AACR-shorter-times-for-new-requests-only.md), [170](000-aars/170-AA-AACR-fewer-of-our-own-notes-hold-a-step.md), [169](000-aars/169-AA-AACR-the-owners-answers-on-ai-tools-and-naming.md), [168](000-aars/168-AA-AACR-a-copy-of-every-signed-agreement.md), [167](000-aars/167-AA-AACR-two-corrections-before-the-next-release.md), [166](000-aars/166-AA-AACR-last-blocked-applicants-and-member-password-reset.md), [165](000-aars/165-AA-AACR-production-recovery-access-and-applicant-delivery.md), [164](000-aars/164-AA-AACR-permanent-journeys-and-reply-automation-readiness.md), [163](000-aars/163-AA-AACR-applicant-recovery-window-and-missing-operations.md), [162](000-aars/162-AA-AACR-reply-continuation-qualification-and-release-readiness.md), [161](000-aars/161-AA-AACR-autonomous-onboarding-operational-acceptance-and-applicant-backlog-recovery.md), [160](000-aars/160-AA-AACR-staff-assistance-and-mail-verification.md), [159](000-aars/159-AA-AACR-private-staff-browser-access.md), [158](000-aars/158-AA-AACR-approved-admissions-and-applicant-progression.md), [157](000-aars/157-AA-AACR-applicant-operations-and-correspondence.md), [156](000-aars/156-AA-AACR-operational-recovery-and-applicant-obligations.md), [155](000-aars/155-AA-AACR-production-release-and-applicant-recovery.md), [154](000-aars/154-AA-AACR-applicant-recovery-and-automation-integrity.md) |
+
+## December 28 release and reconciliation
+
+Production runs `cab5bee` since December 28, 22:39 UTC. The one-time reconciliation attached 41 holders of existing
+company mailboxes to one case each: 5 are active, 25 have an NDA to sign, 11 are recorded and start on December 30
+when their old User Agreement requests lapse (catalyst-v2-bbl.23.8). No holder received a second mailbox, a new
+password or a request to apply again. Three listed cases finish under an allowance that ends March 31, 2027.
+Obsolete training-site accounts are deactivated, reversibly. Work on separate mail credentials is tracked
+(catalyst-v2-bbl.35). Three matters are held for counsel until at least January 4. The temporary
+command stays until the dated steps end on January 13 (catalyst-v2-bbl.23.3, catalyst-v2-bbl.23.7).
+See [193](000-aars/193-AA-AACR-release-live-and-holders-attached.md). Stop for the owner's audit.
 
 ## December 28 existing mailbox recovery
 
 A case can now carry a verified record of the person's existing mailbox. Release then attaches the case to that
 mailbox and creates nothing (catalyst-v2-bbl.25.30). One temporary command reconciles the verified holders once from
 the private register (catalyst-v2-bbl.23.2). Three unfinished imported cases can finish once the owner names them
-(catalyst-v2-bbl.25.31); the list ships empty. A member whose expired link was replaced on the staff screen becomes
-active after setting the password (catalyst-v2-bbl.25.32). All of it is on `main` and **not released**. Production
-still runs `3d7b5d0`: send no agreement to an existing holder, and reissue an expired link only by command, until the
-release is verified. 18 holders received an individual confirmation request on December 28; day 14 is January 11.
-A member whose first setup round was closed by a login-host outage also becomes active only after the release
+(catalyst-v2-bbl.25.31); the list shipped empty and now names the three cases the owner approved. A member whose expired link was replaced on the staff screen becomes
+active after setting the password (catalyst-v2-bbl.25.32). All of it was released on December 28 at
+22:39 UTC ([193](000-aars/193-AA-AACR-release-live-and-holders-attached.md)). 18 holders received an individual confirmation request on December 28; day 14 is January 11.
+A member whose first setup round was closed by a login-host outage became active with that release
 (catalyst-v2-bbl.25.35, [192](000-aars/192-AA-AACR-activation-after-a-login-host-outage.md)).
-See [191](000-aars/191-AA-AACR-existing-mailboxes-kept-and-one-time-reconciliation.md). Stop for the owner's audit.
+See [191](000-aars/191-AA-AACR-existing-mailboxes-kept-and-one-time-reconciliation.md).
 
 ## December 28 membership remediation
 
 All 81 holders outside active membership have a status, a next action and a responsible party. Two of their mailboxes
 match existing cases, so 76 lack one. One waiting applicant was admitted and received the NDA. V2 would normally
-create a second mailbox for an existing holder who finishes onboarding (catalyst-v2-bbl.25.30). Send no agreement to an
-existing holder until that is fixed. See [190](000-aars/190-AA-AACR-membership-and-access-remediation.md). Stop for the owner's audit.
+create a second mailbox for an existing holder who finishes onboarding (catalyst-v2-bbl.25.30). Superseded on December 28 at 22:39 UTC: the fix is live, and a holder whose mailbox is recorded on
+their case receives agreements ([193](000-aars/193-AA-AACR-release-live-and-holders-attached.md)). A holder who is not recorded yet receives none through Catalyst's ordinary path. See [190](000-aars/190-AA-AACR-membership-and-access-remediation.md).
 
 ## December 28 mailbox investigation
 
@@ -97,7 +109,7 @@ to the signed document. Automatic answers to replies stay off: they need a newer
 | Item | Value |
 |---|---|
 | Main at start of review | `cb9142f` (#396). The PR for report 188 records the integration revision. |
-| Production | `3d7b5d0` (#395), runtime `sha256:4e1b17a8bf68…f57b`, deployment `20261227T214000Z-3d7b5d0-r1`, verified 2026-12-27T21:47Z. Correspondence 0034, provisioning 0014, erasure 0013, workflow 0020. |
+| Production | `cab5bee` (#401), runtime `sha256:a9c04e472f20…9607`, deployment `20261228T190000Z-cab5bee-r1`, verified 2026-12-28T22:39Z. Applications 0013, correspondence 0034, provisioning 0016, erasure 0013, workflow 0020. Before that: `3d7b5d0`, verified 2026-12-27T21:47Z. |
 | Gap | No later application code in #396 or the report 188 change. The independent journal copy, successful restore, evidence commissioning and individual decisions still need proof. |
 | Released tag | `v0.2.0` (`21c29a5`) |
 
@@ -149,8 +161,8 @@ remain enabled. Community grants, hold notices and shorter waits stay off. The
 
 ## Next milestone
 
-First the release of the existing-mailbox change and the one-time reconciliation run ([report 191](000-aars/191-AA-AACR-existing-mailboxes-kept-and-one-time-reconciliation.md), sections 8
-and 9). Then Milestone 2 goes on one initiative at a time under document 009, in a fresh session. The next one there is the User Agreement signing link (`catalyst-v2-dy7.9.17`). [Report 181](000-aars/181-AA-AACR-session-closeout-efficiency-and-milestone-2-handoff.md), sections 16, 17 and 19, says how to start,
+The release and the first part of the one-time reconciliation are done ([report 193](000-aars/193-AA-AACR-release-live-and-holders-attached.md)). Its dated steps run
+to January 13 and are short operations. After the owner's audit Milestone 2 goes on one initiative at a time under document 009, in a fresh session. The next one there is the User Agreement signing link (`catalyst-v2-dy7.9.17`). [Report 181](000-aars/181-AA-AACR-session-closeout-efficiency-and-milestone-2-handoff.md), sections 16, 17 and 19, says how to start,
 what follows and what the release needs. The next release needs its own owner approval, and either a receipt of a real restore or an exception for that one
 release. Review [register 090](090-RA-REFF-remediation-register.md) before any new implementation.
 

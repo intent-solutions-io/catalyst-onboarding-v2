@@ -88,18 +88,26 @@ Allowed status values are Not started, Authorized, In progress, Blocked, Awaitin
 
 ## Operational recovery integration
 
+[Report 193](000-aars/193-AA-AACR-release-live-and-holders-attached.md) records the release of `cab5bee` on December 28, 2026 and the one-time
+reconciliation that followed (catalyst-v2-bbl.25.29, catalyst-v2-bbl.23.2): 41 holders of existing mailboxes are
+attached to one case each, 5 are active, 25 have an NDA to sign and 11 start on December 30 (catalyst-v2-bbl.23.8).
+Three listed cases finish under the allowance of catalyst-v2-bbl.25.31, which ends March 31, 2027. Open after it:
+the dated steps to January 13, removal of the temporary command and of the setting entries added for the run
+(catalyst-v2-bbl.23.3, catalyst-v2-bbl.23.7), the User Agreement alone (catalyst-v2-bbl.23.6) and separate mail
+credentials (catalyst-v2-bbl.35).
+
 [Report 191](000-aars/191-AA-AACR-existing-mailboxes-kept-and-one-time-reconciliation.md) fixes the second-mailbox defect
 (catalyst-v2-bbl.25.30) and builds the one-time reconciliation of the mailbox holders outside active membership
 (catalyst-v2-bbl.23.2), without a permanent workflow for that group. It also lets three named imported cases finish
 on an owner decision (catalyst-v2-bbl.25.31), opens the access decision when a recorded holder leaves before the attach
 (catalyst-v2-bbl.31, first gap) and repairs activation after a link reissued on the staff screen
-(catalyst-v2-bbl.25.32). Merged and not released. Open after it: the release and the run, the daily comparison with
+(catalyst-v2-bbl.25.32). Released December 28 (report 193). Open after it: the daily comparison with
 the mail host (catalyst-v2-bbl.30), removal of the temporary command (catalyst-v2-bbl.23.3), and the follow-ups
 catalyst-v2-bbl.23.4 to 23.6, catalyst-v2-bbl.25.33, catalyst-v2-bbl.25.34 and catalyst-v2-bbl.33.
 
 [Report 192](000-aars/192-AA-AACR-activation-after-a-login-host-outage.md) lets a member become active when the
 mail host's login check failed once during setup and Catalyst opened a second setup round by itself
-(catalyst-v2-bbl.25.35). Found by the closing read of session 191. Merged and not released; it goes out with the
+(catalyst-v2-bbl.25.35). Found by the closing read of session 191. Released December 28 (report 193); it went out with the
 release of report 191's change.
 
 [Report 190](000-aars/190-AA-AACR-membership-and-access-remediation.md) carries out the owner's decisions on the 81
