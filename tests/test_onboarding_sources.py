@@ -31,6 +31,8 @@ def _request(effect):
         "action": 1,
     }
 
+    if effect == sources.REMINDER:
+        r["clarification"] = receipts.digest("prior question and current reminder")
     if effect in sources.CONTINUATION:
         r["history"] = _history(effect)
         r["held"] = False
@@ -267,6 +269,7 @@ def _streams(source, r):
                 rows[stream].append({**instrument, "state": state})
     if source == "correspondence" and r["effect"] in (
         sources.QUESTION,
+        sources.REMINDER,
         sources.SERVICE_REPLY,
     ):
         rows["frozen"] = [
@@ -274,11 +277,13 @@ def _streams(source, r):
                 "case": r["case"],
                 "input": r["input"],
                 "content": r["content"],
-                "kind": "question"
-                if r["effect"] == sources.QUESTION
-                else "staff_message",
+                "kind": "staff_message"
+                if r["effect"] == sources.SERVICE_REPLY
+                else r["effect"],
             }
         ]
+        if r["effect"] == sources.REMINDER:
+            rows["frozen"][0]["clarification"] = r["clarification"]
     return rows
 
 

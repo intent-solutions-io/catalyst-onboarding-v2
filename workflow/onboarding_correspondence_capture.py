@@ -181,6 +181,7 @@ from correspondence.models import (
     StaffItem,
 )
 from correspondence.common import OPEN_WITHDRAWAL_STATES
+from correspondence.messages import message_id as outbound_id
 from correspondence.transport import refused_attempt
 from provisioning import credential_history as history
 from provisioning.models import (
@@ -331,6 +332,7 @@ PASSED = {
     sources.VERIFY: AFTER_RECEIPT | {VERIFICATION},
     sources.RECEIPT: AFTER_RECEIPT | {RECEIPT},
     sources.QUESTION: AFTER_RECEIPT,
+    sources.REMINDER: AFTER_RECEIPT,
     sources.NDA: AFTER_QUESTION,
     # A first link: an equivalent link, credential or welcome means a link was sent or the journey is past it.
     SIGNING_LINK: AFTER_QUESTION,
@@ -353,6 +355,7 @@ PASSED = {
 # The effects whose own frozen approved message the capture binds, by the kind of that message.
 FROZEN_KIND = {
     sources.QUESTION: ("question", "question"),
+    sources.REMINDER: ("reminder", "reminder"),
     sources.SERVICE_REPLY: ("staff_message", "staff_message"),
     sources.WELCOME: ("welcome", "welcome"),
 }
@@ -396,7 +399,7 @@ OPEN_WITHDRAWAL = (
     OPEN_WITHDRAWAL_STATES  # one set with the send handler (correspondence.common)
 )
 # Bumped whenever a rule below changes what a capture says, so a pin from before the change is never accepted after it.
-RULES = 12
+RULES = 13
 QUERY_SHA256 = receipts.digest(
     {
         "dataset": DATASET,
@@ -610,6 +613,13 @@ class CorrespondenceDeriver:
             app, key, keys, request, state, identities
         )
         attempts = self._attempts(app["id"], typed, keys, digests, frozen=message)
+        if effect == sources.REMINDER and frozen:
+            proof, question_id = self._place_question_history(
+                app, key, message, attempts
+            )
+            frozen[0]["clarification"] = proof
+        else:
+            question_id = None
         if effect in sources.SIGNING_STEPS and frozen:
             self._place_previous_links(app["id"], key, request, attempts)
         # A Sent entry is accounted for by a (message, recipient) pair, never by the message alone: the same mail copied to
@@ -687,7 +697,7 @@ class CorrespondenceDeriver:
                     + uncertain_credentials
                 ),
                 "suppression": _ordered(
-                    self._suppression(case, app, keys, effect, request)
+                    self._suppression(case, app, keys, effect, request, question_id)
                     + [{"case": case, "kind": k, "state": s} for k, s in stops]
                 ),
             },
@@ -963,7 +973,7 @@ class CorrespondenceDeriver:
                 message["authority"] == "staff"
                 and message["staff_draft_id"] is not None
             )
-        elif kind == "welcome":
+        elif kind in ("welcome", "reminder"):
             live = live and message["authority"] == "system_policy"
         elif kind == "question":
             links = list(
@@ -995,6 +1005,107 @@ class CorrespondenceDeriver:
             "kind": label,
         }
         return [frozen], message, []
+
+    @staticmethod
+    def _place_question_history(app, key, message, attempts):
+        """Only the proven question and previous rounds are expected history.
+
+        Recompute the binding without trusting the native list. Earlier
+        reminders often have identical wording. Their distinct frozen letter,
+        action, recipient and accepted attempt must all match. Keep the
+        attempts in the Sent accounting, including any unplaced copies.
+        """
+        link = (
+            ApprovedMessageQuestion.objects.filter(approved_message_id=message["id"])
+            .values(
+                "question_id",
+                "purpose",
+                "question__approval_state",
+                "question__status",
+                "question__application_id",
+                "question__round",
+            )
+            .get()
+        )
+        if not (
+            app["stage"] == "awaiting_answers"
+            and link["purpose"] == "reminder"
+            and link["question__approval_state"] == "approved"
+            and link["question__status"] in ("open", "partially_answered")
+            and link["question__application_id"] == app["id"]
+            and link["question__round"] == 1
+        ):
+            raise Refusal("not_derivable")
+        question = link["question_id"]
+        letters = list(
+            ApprovedMessage.objects.filter(question_links__question_id=question)
+            .order_by("pk")
+            .values(
+                "id",
+                "application_id",
+                "send_ref",
+                "kind",
+                "content_sha256",
+                "recipient",
+                "disposition",
+                "question_links__purpose",
+            )[: MAX_ROWS + 1]
+        )
+        if not 2 <= len(letters) <= MAX_ROWS or letters[-1]["id"] != message["id"]:
+            raise Refusal("not_derivable")
+        history = []
+        for n, letter in enumerate(letters[:-1]):
+            matches = sorted(
+                (a for a in attempts if a["approved"] == letter["id"]),
+                key=lambda a: a["number"],
+            )
+            if not matches:
+                raise Refusal("not_derivable")
+            attempt = matches[-1]
+            recovered = letter["disposition"] == EVIDENCE_ACCEPTED
+            if not (
+                letter["application_id"] == app["id"]
+                and letter["kind"] == ("reminder" if n else "question")
+                and letter["question_links__purpose"]
+                == ("reminder" if n else "initial")
+                and (recovered or letter["disposition"] == "accepted_by_server")
+                and attempt["accepted"]
+                and attempt["status"]
+                == ("unknown" if recovered else "accepted_by_server")
+                and _address(letter["recipient"]) == _address(key)
+            ):
+                raise Refusal("not_derivable")
+            # A temporary channel or recipient refusal may precede this
+            # success. A hard block ends the action. A later staff series
+            # cannot supply this same-action, contiguous acceptance proof.
+            expected_id = _message(outbound_id(letter["send_ref"]))
+            if not all(
+                row["own"]
+                and row["keyed"]
+                and row["number"] == index
+                and row["action"] == attempt["action"]
+                and (row is attempt or row["nonacceptance"])
+                and row["template"]
+                == ("question_reminder" if n else "question_request")
+                and row["purpose"] == (ONGOING if n else QUESTION)
+                and row["recipient"] == _address(key)
+                and row["message"] == expected_id
+                and row["rendered"] == letter["content_sha256"]
+                for index, row in enumerate(matches, 1)
+            ):
+                raise Refusal("not_derivable")
+            history.append(
+                [
+                    str(letter["send_ref"]),
+                    letter["content_sha256"],
+                    attempt["action"],
+                    letter["disposition"],
+                ]
+            )
+            for row in matches:
+                row["purpose"] = ONGOING
+                row["same"] = False
+        return receipts.digest([question, history]), question
 
     def _attempts(self, app_id, typed, keys, digests, *, frozen):
         """Every attempt to the case or to any of its addresses, from any application, placed by purpose.
@@ -1085,18 +1196,22 @@ class CorrespondenceDeriver:
             # that message is still active (no staff item, no disposition, no filing, no acceptance): the send handler will
             # retry it within its bound, so it is neither an earlier send nor an uncertain one. It stays among the
             # equivalent attempts (below), so a Sent entry that matches it is still found and still holds.
+            nonacceptance = refused_attempt(
+                status, phase, accepted=accepted_at is not None, filing=filing
+            )
             refused = (
                 own
                 and frozen is not None
                 and approved_id == frozen["id"]
                 and disposition == ApprovedMessage.Disposition.ACTIVE
-                and refused_attempt(
-                    status, phase, accepted=accepted_at is not None, filing=filing
-                )
+                and nonacceptance
             )
             attempts.append(
                 {
                     "action": action_id,
+                    "approved": approved_id,
+                    "rendered": rendered,
+                    "nonacceptance": nonacceptance,
                     "number": number,
                     "template": template,
                     "recipient": to,
@@ -1238,7 +1353,7 @@ class CorrespondenceDeriver:
             record("", -1, "supersede_unplaceable")
         return delivered, uncertain
 
-    def _suppression(self, case, app, keys, effect, request):
+    def _suppression(self, case, app, keys, effect, request, question_id=None):
         rows = []
         if app["stage"] == "withdrawn":
             rows.append({"case": case, "kind": "withdrawn", "state": "stage"})
@@ -1282,7 +1397,9 @@ class CorrespondenceDeriver:
             {"case": case, "kind": "question_response_outstanding", "state": status}
             for status in Question.objects.filter(
                 application_id=app["id"], status__in=OWED_REPLY
-            ).values_list("status", flat=True)
+            )
+            .exclude(pk=question_id, status="partially_answered")
+            .values_list("status", flat=True)
         ]
         return rows
 

@@ -60,6 +60,7 @@ ATTEMPT_COLUMNS = {
 RETENTION_GRANTS = importlib.import_module(
     "workflow.migrations.0017_address_retention_source_grant"
 )
+CADENCE_GRANTS = {("correspondence_question", "approved_at")}
 REVEAL_GRANTS = {("provisioning_credentialsetup", "revealed_at")}
 GRANTED = (
     {
@@ -70,6 +71,7 @@ GRANTED = (
     }
     | REVEAL_GRANTS
     | ATTEMPT_COLUMNS
+    | CADENCE_GRANTS
 )
 READ_ONLY_ROLES = (
     ROLES["source"],
@@ -1089,7 +1091,12 @@ def test_dy792_estate_in_progress_to_activation_under_source_grants(
 
 
 def test_dy792_every_attested_effect_is_observed_under_the_source_role():
-    covered = set().union(*ESTATES.values()) | {sources.VERIFY, sources.QUESTION}
+    # test_clarification_reminders exercises the first question and each follow-up under the actual source login.
+    covered = set().union(*ESTATES.values()) | {
+        sources.VERIFY,
+        sources.QUESTION,
+        sources.REMINDER,
+    }
     assert covered == sources.EFFECTS, sources.EFFECTS ^ covered
 
 
@@ -1226,7 +1233,13 @@ def test_dy7112_migration_0010_grants_exactly_its_columns_and_reverses_to_0009(c
     }  # workflow 0017, reversed with the leaves before it
     assert (
         _source_readable(owner)
-        == nine | ten | eleven | retention | REVEAL_GRANTS | ATTEMPT_COLUMNS
+        == nine
+        | ten
+        | eleven
+        | retention
+        | REVEAL_GRANTS
+        | ATTEMPT_COLUMNS
+        | CADENCE_GRANTS
     )
     try:
         manage_as_owner("migrate", "workflow", "0009", "--verbosity", "0")
@@ -1241,7 +1254,13 @@ def test_dy7112_migration_0010_grants_exactly_its_columns_and_reverses_to_0009(c
         manage_as_owner("migrate", "--verbosity", "0")
     assert (
         _source_readable(owner)
-        == nine | ten | eleven | retention | REVEAL_GRANTS | ATTEMPT_COLUMNS
+        == nine
+        | ten
+        | eleven
+        | retention
+        | REVEAL_GRANTS
+        | ATTEMPT_COLUMNS
+        | CADENCE_GRANTS
     )
 
 
@@ -1254,6 +1273,9 @@ def test_dy7112_migration_0010_refuses_when_the_source_role_is_missing(settings)
 
     with pytest.raises(RuntimeError, match="does not exist"):
         JOURNEY_GRANTS.forward(None, Editor)
+    cadence = importlib.import_module("workflow.migrations.0022_question_cadence_grant")
+    with pytest.raises(RuntimeError, match="does not exist"):
+        cadence.forward(None, Editor)
     with pytest.raises(RuntimeError, match="does not exist"):
         ATTEMPT_GRANTS.forward(
             None, Editor
@@ -1449,9 +1471,13 @@ def test_dy795_mailbox_grants_reverse_and_reapply_without_touching_other_roles(c
     original = _source_readable(owner)
     assert _source_readable(owner, "capture_mailbox") == columns
     try:
+        assert CADENCE_GRANTS <= original
+        manage_as_owner("migrate", "workflow", "0021", "--verbosity", "0")
+        assert _source_readable(owner) == original - CADENCE_GRANTS
+        assert _source_readable(owner, "capture_mailbox") == columns
         manage_as_owner("migrate", "workflow", "0019", "--verbosity", "0")
         assert not _source_readable(owner, "capture_mailbox")
-        assert _source_readable(owner) == original
+        assert _source_readable(owner) == original - CADENCE_GRANTS
     finally:
         manage_as_owner("migrate", "--verbosity", "0")
     assert _source_readable(owner, "capture_mailbox") == columns

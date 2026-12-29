@@ -597,6 +597,7 @@ def with_custody(document):
 NON_AGREEMENT = [
     sources.VERIFY,
     sources.QUESTION,
+    sources.REMINDER,
     sources.RECEIPT,
     sources.EVIDENCE,
     sources.ASSESS,

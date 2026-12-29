@@ -310,9 +310,13 @@ def test_dy7161_the_guarded_class_is_derived_from_the_onboarding_guard_registry(
             kind
             in readback.GUARDED_KINDS | readback.DECIDING_KINDS | readback.MESSAGE_KINDS
         ), kind
+    # The timer decides. Its queued reminder is discovered and classified at the message send.
+    assert sources.REMINDER in sources.DISCOVERED
+    assert sources.REMINDER not in sources.HELD
+    assert sources.DISCOVERY_KIND[sources.REMINDER] == "send_message"
+    assert "send_message" in readback.MESSAGE_KINDS
     # The held effects that are ledger kinds of their own.
     for effect in (
-        "reminder",
         "lapse",
         "decline",
         "hold_notice",

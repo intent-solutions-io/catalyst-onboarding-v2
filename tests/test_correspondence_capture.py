@@ -109,7 +109,7 @@ UNITS = ROOT / "deploy" / "production"
 # A frozen value: the producer's own query identity. It changes only when what the projection reads, or a rule that
 # changes what a capture says (including the table of what each effect holds on), changes, and then this line is the
 # review that says so.
-QUERY_SHA256_FROZEN = "1012d789c99b071ca1a7dd47cba4133e70915ae826a4005908139d0cb23239bf"
+QUERY_SHA256_FROZEN = "8c107a5df445e67e6914b04bdef7346cc2e227c3bf52f9cc161eeeb108175616"
 # The message canary every supplier document carries: the digest of the key of one fixed Message-ID.
 CANARY_MESSAGE_ID_FROZEN = "  <Canary.Msg+1.Id@Example.TEST>  "
 CANARY_MESSAGE_KEY_FROZEN = "Canary.Msg+1.Id@Example.TEST"
@@ -537,7 +537,14 @@ def ask(cap, effect, **extra):
     asked = {**cap.request, "effect": effect, **extra}
     if effect in sources.CONTINUATION:
         asked.setdefault("held", False)
-    if effect in (sources.QUESTION, sources.SERVICE_REPLY, sources.WELCOME):
+    if effect == sources.REMINDER:
+        asked.setdefault("clarification", receipts.digest("expected prior rounds"))
+    if effect in (
+        sources.QUESTION,
+        sources.REMINDER,
+        sources.SERVICE_REPLY,
+        sources.WELCOME,
+    ):
         asked.setdefault("content", receipts.digest("a content the request names"))
     return asked
 
@@ -665,6 +672,7 @@ def test_dy797_a_case_with_no_history_is_clear_for_every_effect_with_no_frozen_m
         return
     needs_something = {
         sources.QUESTION,
+        sources.REMINDER,
         sources.SERVICE_REPLY,
         sources.ACTIVATE,
         sources.WELCOME,
@@ -2021,7 +2029,7 @@ def test_dy7915_a_refusal_next_to_an_unknown_attempt_holds_on_the_unknown_one(ca
 
 @pytest.mark.django_db
 def test_dy7915_the_rules_and_the_query_identity_moved_with_the_refusal_rule():
-    assert corr.RULES == 12  # dy7.9.18 requires a counted Sent listing
+    assert corr.RULES == 13  # dy7.11.4 binds the exact question and prior rounds
     assert (
         "protocol_phase_reached" in corr.READS["correspondence_outboundmessage"]
     )  # granted by workflow 0015

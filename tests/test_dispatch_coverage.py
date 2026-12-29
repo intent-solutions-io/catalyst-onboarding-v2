@@ -373,6 +373,8 @@ def test_dy7112_every_dispatched_effect_is_in_exactly_one_category_with_a_reason
 
 
 def test_dy7112_every_discovered_effect_is_requested_by_the_cycle():
+    assert "reminder" in sources.DISCOVERED
+    assert sources.DISCOVERY_KIND["reminder"] == "send_message"
     assert set(sources.DISCOVERED) == sources.EFFECTS | {sources.ADOPTION}
     assert sources.ADOPTION not in sources.DISCOVERY_KIND
     for effect in sources.EFFECTS:

@@ -17,7 +17,8 @@ from django.core.exceptions import (
 )
 from django.core.management.base import BaseCommand, CommandError
 from django.db import DatabaseError, connection, connections, transaction
-from django.db.models import Exists, F, OuterRef, Q
+from django.db.models import CharField, Exists, F, OuterRef, Q
+from django.db.models.functions import Cast
 
 from applications.identity import email_key
 from applications.models import Application, MemberAgreementOnFile, Stage
@@ -107,11 +108,23 @@ def _snapshot():
 
 
 def _due(now):
+    # A reply can defer an already frozen reminder. Offer that exact kind
+    # again after settlement or a lost lease, never another send_message.
+    reminders = (
+        ApprovedMessage.objects.filter(
+            application__public_ref=OuterRef("subject_id"),
+            kind=ApprovedMessage.Kind.REMINDER,
+            disposition=ApprovedMessage.Disposition.ACTIVE,
+        )
+        .annotate(ref=Cast("send_ref", CharField()))
+        .filter(ref=OuterRef("input_ref"))
+    )
     queued = Q(
         Q(due_at__lte=now)
         | Q(last_error=guard.HISTORY, due_at__lte=now + timedelta(seconds=LOOKAHEAD)),
         Q(attempts=0, last_error__in=("", guard.HISTORY))
         | Q(kind__in=RETRIED, attempts__lt=F("max_attempts"))
+        | (Q(kind="send_message", attempts__lt=F("max_attempts")) & Exists(reminders))
         | (
             Q(kind__in=RETRIED_SENDS, attempts__lt=F("max_attempts"))
             & ~Exists(OutboundMessage.objects.filter(pending_action_id=OuterRef("pk")))
@@ -146,9 +159,11 @@ def _request(action):
         effect, ref, scope_action = continuation.obligation(action, app)
     elif action.kind == "send_message":
         message = ApprovedMessage.objects.get(
-            application=app, send_ref=ref, kind=ApprovedMessage.Kind.QUESTION
+            application=app,
+            send_ref=ref,
+            kind__in=(ApprovedMessage.Kind.QUESTION, ApprovedMessage.Kind.REMINDER),
         )
-        effect = sources.QUESTION
+        effect = message.kind
         extra["content"] = message.content_sha256
     elif action.kind == SEND_STAFF:
         # The guard binds a staff reply to its exact human-approved content (service_digest).
@@ -201,6 +216,9 @@ def _request(action):
         aliases={app.email_key},
         action_id=scope_action,
     )
+    if effect == sources.REMINDER:
+        sources.require("reminder" in scope)
+        extra["clarification"] = scope["reminder"]["clarification"]
     if effect == sources.SERVICE_REPLY:
         scope["content"] = extra["content"]
     if effect == sources.RECEIPT:
@@ -364,6 +382,12 @@ def native(request):
             )
             if request["effect"] == sources.QUESTION:
                 detail = question_evidence(action, app)
+            elif request["effect"] == sources.REMINDER:
+                # _request just recomputed the exact binding under this login.
+                detail = {
+                    "content": request["content"],
+                    "clarification": request["clarification"],
+                }
             elif request["effect"] == sources.NDA:
                 detail = nda_evidence(action, app)
             elif request["effect"] in sources.NDA_STEPS:

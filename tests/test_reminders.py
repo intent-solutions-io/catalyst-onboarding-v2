@@ -59,6 +59,10 @@ REMINDER_BODY = (
 def remind(mailbox, settings):
     """`mailbox` plus an approved reminder template and synthetic cadence settings: reminders are scheduled far
     ahead, so each test decides when one falls due; no quiet hours and no gap unless a test sets them."""
+    return approve_reminder(mailbox, settings)
+
+
+def approve_reminder(mailbox, settings):
     settings.CATALYST_REMINDER_MAX = 2
     settings.CATALYST_REMINDER_INTERVAL_BUSINESS_DAYS = (
         0  # the seconds interval below (the pre-bgl.7 synthetic cadence)

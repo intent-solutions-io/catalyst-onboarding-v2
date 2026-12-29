@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Check each clarification reminder against its own question, earlier deliveries and incoming replies before sending. ([Report 197](000-docs/000-aars/197-AA-AACR-clarification-reminder-evidence.md))
 - Refuse incomplete Sent listings and allow one recheck for new mail within the same deadline. ([Report 196](000-docs/000-aars/196-AA-AACR-complete-sent-listing.md))
 - A signing reminder and its numbered link can each be checked against earlier deliveries and the still unsigned agreement. ([Report 195](000-docs/000-aars/195-AA-AACR-signing-reminder-evidence.md))
 - The correspondence check can distinguish a completed NDA’s link from a duplicate User Agreement link. ([PR #404](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/404), [report 194](000-docs/000-aars/194-AA-AACR-later-signing-links.md))
