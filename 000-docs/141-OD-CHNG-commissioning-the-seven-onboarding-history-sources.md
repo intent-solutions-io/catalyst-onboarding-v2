@@ -1319,7 +1319,16 @@ notice and the same case's executed NDA. Each earlier instrument must be complet
 required. A missing or inconsistent history produces a hold. An accepted earlier link counts as a prior step only
 when its system event matches the case, instance, kind, action and attempt, template and destination. An unplaced
 Sent entry, uncertain attempt or another case's link still holds. The agreements source independently verifies
-provider signatures and custody. Reminder and reissue coverage remain separate.
+provider signatures and custody. An authorized reissue remains a separate obligation.
+
+For `dy7.11.7.1` use correspondence rules 10 and the matching publisher digest. No additional grants.
+Keep the cycle under hold. In the isolated trial, advance a synthetic unsigned instrument to its due timer.
+Require fresh evidence once for `remind_signing` and again for the numbered `send_signing_link`.
+Prove the timer cannot substitute for the send. Withhold a prior acceptance, corrupt the queue reference,
+sign between checks and replay an accepted row. None may produce another email. A verified NDA with both
+an original link and a reminder must still permit the first User Agreement link. On rollback withdraw pins
+and receipts, restore the previous image and publisher digest together and verify the timer is held again.
+Reverting only this change leaves 0021 installed. No live reminder is authorized by this trial.
 
 Before the trial, verify workflow migration `0021_later_link_grants` and repeat the step 8a correspondence query
 identity check. The role gains column reads for agreement state and sequence, staff item case, reason and status,

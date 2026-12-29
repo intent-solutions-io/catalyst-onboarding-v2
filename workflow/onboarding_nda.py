@@ -1,4 +1,4 @@
-"""Native evidence for first NDA handoff, service-mode envelopes and initial signing notices.
+"""Native evidence for first NDA handoff, service-mode envelopes and signing rounds.
 
 The first NDA is the original case. A later agreement of the same case (the User Agreement)
 uses the same provider evidence, bound to its own kind and the case's completed history.
@@ -34,7 +34,14 @@ from firstgen.agreements import unadopted
 from workflow.models import AutomationPause, PendingAction
 from workflow.onboarding_guard import earlier_journey, unreconciled_repeat
 from workflow.onboarding_receipts import digest
-from workflow.onboarding_sources import NDA_STEPS, Held, awaiting_release
+from workflow.onboarding_sources import (
+    NDA_STEPS,
+    REMIND_SIGNING,
+    SIGNING_STEPS,
+    Held,
+    awaiting_release,
+)
+from workflow.onboarding_signing import prior_links
 
 
 def current_template(kind):
@@ -255,7 +262,11 @@ def first_provider_action(instance, effect, action_id):
     The first NDA was issued by issue_nda; a later agreement by the case's advance. Preserve
     separately reconciled paths (other distribution modes, reminders, reissues).
     """
-    if settings.CATALYST_AGREEMENT_DISTRIBUTION != "service" or not action_id:
+    if (
+        effect == REMIND_SIGNING
+        or settings.CATALYST_AGREEMENT_DISTRIBUTION != "service"
+        or not action_id
+    ):
         return False
     case = instance.application
     ref = str(instance.public_id)
@@ -290,18 +301,132 @@ def first_provider_action(instance, effect, action_id):
     ).exists()
 
 
+def _numbered_action(instance, effect, action_id):
+    """Return a canonical due round anchored to the instance's original native send."""
+    from agreements.signing_reminder import last_number
+
+    ref = str(instance.public_id)
+    rows = PendingAction.objects.filter(
+        subject_type="application",
+        subject_id=instance.application.public_ref,
+    )
+    current = (
+        rows.filter(pk=action_id, kind=effect)
+        .values_list("input_ref", "idempotency_key")
+        .first()
+    )
+    if not current:
+        return None
+    value, key = current
+    match = re.fullmatch(re.escape(f"{effect}:{ref}:") + "([1-9][0-9]*)", key)
+    if not match:
+        return None
+    n = int(match[1])
+    if value != (f"{ref}:{n}" if effect == REMIND_SIGNING else ref) or n > last_number(
+        instance
+    ):
+        return None
+    first = (
+        rows.filter(
+            kind="send_signing_link",
+            input_ref=ref,
+            status="done",
+            idempotency_key=f"send_signing_link:{ref}:0",
+        )
+        .values_list("pk", flat=True)
+        .first()
+    )
+    return n if first_provider_action(instance, "send_signing_link", first) else None
+
+
+def _signing_history(app, instance, effect, series, history):
+    """Reconcile system events with exact completed ledger rows and native accepted sends.
+
+    The correspondence role independently matches the attempt number, recipient,
+    message key and Sent inventory. It has no access to ledger keys or subjects.
+    """
+    ref = str(instance.public_id)
+    kinds = {item["instance"]: item["kind"] for item in history}
+    kinds[ref] = instance.agreement_type.key
+    sent, queued = prior_links(app.pk, kinds, ref, effect, series)
+    expected = {
+        actor: ("send_signing_link", instrument, f"send_signing_link:{instrument}:{n}")
+        for (instrument, n), (actor, _) in sent.items()
+    }
+    expected.update(
+        {
+            actor: (
+                REMIND_SIGNING,
+                f"{instrument}:{n}",
+                f"remind_signing:{instrument}:{n}",
+            )
+            for (instrument, n), actor in queued.items()
+        }
+    )
+    rows = PendingAction.objects.filter(
+        subject_type="application",
+        subject_id=app.public_ref,
+        status="done",
+        kind__in=SIGNING_STEPS,
+    ).values_list("pk", "kind", "input_ref", "idempotency_key")[: len(expected) + 1]
+    actual = {
+        f"pending_action:{pk}": (kind, value, key) for pk, kind, value, key in rows
+    }
+    if actual != expected:
+        raise ValueError("unplaced signing action")
+    accepted = {
+        actor: f"agreement_link_{kinds[instrument]}"
+        for (instrument, _), (actor, _) in sent.items()
+    }
+    deliveries = list(
+        OutboundMessage.objects.filter(
+            application=app,
+            pending_action__kind="send_signing_link",
+        )
+        .order_by("pending_action_id")
+        .values_list("pending_action_id", "template_key", "status", "sent_at")[
+            : len(accepted) + 1
+        ]
+    )
+    for pk, template, status, at in deliveries:
+        if (
+            status not in ("accepted", "accepted_by_server")
+            or accepted.pop(f"pending_action:{pk}", None) != template
+            or not at
+        ):
+            raise ValueError("unplaced signing delivery")
+    if accepted:
+        raise ValueError("missing signing delivery")
+    return digest(
+        [
+            sorted(
+                (instrument, n, actor, attempt)
+                for (instrument, n), (actor, attempt) in sent.items()
+            ),
+            sorted((instrument, n, actor) for (instrument, n), actor in queued.items()),
+            [
+                (pk, template, status, at.isoformat())
+                for pk, template, status, at in deliveries
+            ],
+        ]
+    )
+
+
+def _local_records(app):
+    from workflow.onboarding_guard import records_answer, v2_records_in_force
+
+    return v2_records_in_force() and records_answer(app)
+
+
 def own_provider_action(instance, effect, action_id):
     """The first provider action or, in the owner's V2-records mode only, a later step V2 itself recorded for the same
-    envelope: a signing reminder's copy of the link, or a distribution a decision-maker ordered again. The seven-source
-    path still attests the first step only (provider_evidence).
+    envelope: a signing reminder's copy of the link, or a distribution a decision-maker ordered again.
+    Numbered seven-source steps separately require the complete native history in provider_binding.
     """
     if first_provider_action(instance, effect, action_id):
         return True
-    # Imported here: the guard imports this module.
-    from workflow.onboarding_guard import records_answer, v2_records_in_force
-
     case = instance.application
-    if not action_id or not v2_records_in_force() or not records_answer(case):
+    if not action_id or not _local_records(case):
         return False
     ref = str(instance.public_id)
     rows = PendingAction.objects.filter(
@@ -342,7 +467,9 @@ def own_provider_action(instance, effect, action_id):
 
 
 def envelope_expectation(instance, effect, action_id):
-    if not own_provider_action(instance, effect, action_id):
+    if not own_provider_action(instance, effect, action_id) and not (
+        effect == "send_signing_link" and _numbered_action(instance, effect, action_id)
+    ):
         return None
     participants = tuple(
         sorted(
@@ -367,7 +494,7 @@ def enrolled(effect):
             ]
         ),
     }
-    if effect == "send_signing_link":
+    if effect in SIGNING_STEPS:
         values["signing_origin"] = digest(
             settings.CATALYST_AGREEMENT_SIGNING_BASE_URL.rstrip("/")
         )
@@ -379,8 +506,13 @@ def provider_binding(app, effect, ref, action_id):
     instance = app.agreements.select_related("agreement_type", "template_version").get(
         public_id=ref
     )
+    series = 0
     if not own_provider_action(instance, effect, action_id):
-        return None
+        if effect not in SIGNING_STEPS or _local_records(app):
+            return None
+        series = _numbered_action(instance, effect, action_id)
+        if not series:
+            return None
     version = instance.template_version
     kind = instance.agreement_type.key
     notice = f"agreement_link_{kind}"
@@ -436,7 +568,7 @@ def provider_binding(app, effect, ref, action_id):
         "cancelled": bool(instance.cancel_requested_at or instance.replaced_at),
         **enrolled(effect),
     }
-    if effect == "send_signing_link":
+    if effect in SIGNING_STEPS:
         binding["wording"] = notices.status(notice)
     if kind != "nda":
         from workflow.onboarding_continuation import history
@@ -445,13 +577,27 @@ def provider_binding(app, effect, ref, action_id):
         # other instruments, which custodians must show as this case's and complete.
         binding["kind"] = kind
         binding["history"] = history(app, exclude=instance)
+    if series:
+        binding["series"] = series
+    if series or (
+        effect == "send_signing_link"
+        and "history" in binding
+        and not _local_records(app)
+    ):
+        binding["link_history"] = _signing_history(
+            app, instance, effect, series, binding.get("history", [])
+        )
     return binding
 
 
 def provider_evidence(action, app):
-    instance = app.agreements.select_related("agreement_type").get(
-        public_id=action.input_ref
+    effect = action.kind
+    ref = (
+        action.input_ref.partition(":")[0]
+        if effect == REMIND_SIGNING
+        else action.input_ref
     )
+    instance = app.agreements.select_related("agreement_type").get(public_id=ref)
     if instance.agreement_type.key == "nda":
         decision, version, evidence = _admission(app)
         original = PendingAction.objects.get(
@@ -472,8 +618,8 @@ def provider_evidence(action, app):
         from workflow.onboarding_continuation import agreement_admission
 
         version, evidence, origin = agreement_admission(app, instance)
-    effect = action.kind
-    binding = provider_binding(app, effect, action.input_ref, action.pk)
+    binding = provider_binding(app, effect, ref, action.pk)
+    series = binding.get("series", 0) if binding else 0
     if binding is not None and not all(
         re.fullmatch(r"[0-9a-f]{64}", binding[key]) for key in ("tenant", "writer")
     ):
@@ -483,19 +629,21 @@ def provider_evidence(action, app):
         "create_agreement": "create_pending",
         "distribute_agreement": "distribute_pending",
         "send_signing_link": "issued",
+        REMIND_SIGNING: "issued",
     }
     create = effect == "create_agreement"
-    signing = effect == "send_signing_link"
+    signing = effect in SIGNING_STEPS
     if (
         effect not in NDA_STEPS
         or app.stage != Stage.AGREEMENTS
         or binding is None
-        or action.input_ref != str(instance.public_id)
+        or ref != str(instance.public_id)
+        or (effect == REMIND_SIGNING and not series)
         or action.idempotency_key
-        != f"{effect}:{instance.public_id}:{instance.external_key if create else 0}"
+        != f"{effect}:{instance.public_id}:{instance.external_key if create else series}"
         or instance.template_version_id != version.pk
         or binding["legacy_route"]
-        or binding["sent_signing_notice"]
+        or binding["sent_signing_notice"] != bool(series)
         or binding["blocked"]
         or binding["current_template"] != binding["template"]
         or binding["distribution"] != "service"
@@ -559,7 +707,7 @@ def provider_evidence(action, app):
             kind=kind,
             subject_type="application",
             subject_id=app.public_ref,
-            input_ref=action.input_ref,
+            input_ref=ref,
             idempotency_key=f"{kind}:{instance.public_id}:{key}",
         ).values("pk")
         attempts = attempts.exclude(
@@ -577,7 +725,7 @@ def provider_evidence(action, app):
             kind=kind,
             subject_type="application",
             subject_id=app.public_ref,
-            input_ref=action.input_ref,
+            input_ref=ref,
             status="done",
             idempotency_key=f"{kind}:{instance.public_id}:{instance.external_key if step == 'create' else 0}",
         )

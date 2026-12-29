@@ -930,6 +930,7 @@ ESTATES = {
         "create_agreement",
         "distribute_agreement",
         "send_signing_link",
+        "remind_signing",
     },
     "continuation": {"provision_create"},
     "provider_binding": {"create_agreement"},
@@ -1048,7 +1049,7 @@ def test_dy792_estate_original_nda_under_source_grants(
     from tests import test_onboarding_outcomes as outcomes
 
     outcomes.test_original_nda_published_created_distributed_and_mailed_once(
-        otp, settings, monkeypatch, publisher_estate, tmp_path
+        otp, settings, monkeypatch, publisher_estate, tmp_path, signed_late=False
     )
     _estate("original_nda", source_grants)
 

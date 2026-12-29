@@ -55,9 +55,9 @@ reads and compares, and a difference is refused (`binding_mismatch`, no pin), ne
 - Stage: a link is attested only for a case whose stored stage is `agreements` and equals the stage the request carries;
   otherwise a `suppression` row `{kind: "stage", state: <stage>}` is reported (a lapsed, declined, closed or active case,
   or one that moved), which `qualify` holds, with the reason recorded rather than a refusal.
-- Series: here only the first send (series 0) has a binding. `own_provider_action` gives a series above 0 (a signing
-  reminder) a `provider` binding only in the owner's V2-records mode, where no receipt is asked for; otherwise it and a
-  reissue carry none and are refused (`binding_mismatch`).
+- Series: the initial link is zero. A reminder and its numbered send are different obligations. For either, derive
+  every previous delivery and its queue event. An accepted attempt matches at most one event, and series never stand
+  in for retry numbers. The native observer separately verifies the action keys, case and issuing trail.
 For a later link the earlier instruments must start with this case's verified NDA. Compare the request's history
 with the case's own issued, unreplaced, completed agreements and their custody gates. Only an accepted attempt
 matched to the earlier instrument's system send event is ordinary history. Other links, uncertain attempts,
@@ -189,6 +189,7 @@ from provisioning.models import (
 
 from . import onboarding_receipts as receipts
 from . import onboarding_sources as sources
+from .onboarding_signing import prior_links
 from .onboarding_capture import Derived, Refusal, read_input, require_fresh
 from .onboarding_digests import (  # noqa: F401  (CANARY_MESSAGE_ID is part of the module's contract)
     CANARY_DIGEST,
@@ -332,6 +333,7 @@ PASSED = {
     sources.NDA: AFTER_QUESTION,
     # A first link: an equivalent link, credential or welcome means a link was sent or the journey is past it.
     SIGNING_LINK: AFTER_QUESTION,
+    sources.REMIND_SIGNING: AFTER_QUESTION,
     "create_agreement": AFTER_SIGNING,
     "distribute_agreement": AFTER_SIGNING,
     sources.EVIDENCE: AFTER_QUESTION,
@@ -393,7 +395,7 @@ OPEN_WITHDRAWAL = (
     OPEN_WITHDRAWAL_STATES  # one set with the send handler (correspondence.common)
 )
 # Bumped whenever a rule below changes what a capture says, so a pin from before the change is never accepted after it.
-RULES = 9
+RULES = 10
 QUERY_SHA256 = receipts.digest(
     {
         "dataset": DATASET,
@@ -606,10 +608,8 @@ class CorrespondenceDeriver:
             app, key, keys, request, state, identities
         )
         attempts = self._attempts(app["id"], typed, keys, digests, frozen=message)
-        if effect == SIGNING_LINK and frozen and "history" in request["provider"]:
-            self._place_previous_links(
-                app["id"], key, request["provider"]["history"], attempts
-            )
+        if effect in sources.SIGNING_STEPS and frozen:
+            self._place_previous_links(app["id"], key, request, attempts)
         # A Sent entry is accounted for by a (message, recipient) pair, never by the message alone: the same mail copied to
         # another of the person's addresses is a send nothing recorded.
         # An attempt whose stored id is not a message id (blank, or text the supplier cannot key) is digested by the unkeyed
@@ -762,47 +762,50 @@ class CorrespondenceDeriver:
         return True
 
     @staticmethod
-    def _place_previous_links(app_id, key, history, attempts):
+    def _place_previous_links(app_id, key, request, attempts):
         """Keep earlier deliveries in Sent accounting. Only the exact successful attempt is exempt."""
-        kinds = {item["instance"]: item["kind"] for item in history}
-        events = list(
-            ApplicationEvent.objects.filter(
-                application_id=app_id, kind="agreement_link_sent", actor_type="system"
-            ).values_list("actor_ref", "data")[: MAX_ROWS + 1]
-        )
-        if len(events) > MAX_ROWS:
-            raise Refusal("capture_too_large")
-        sent = {}
-        for actor, data in events:
-            if not isinstance(data, dict) or actor in sent:
-                raise Refusal("not_derivable")
-            sent[actor] = data
+        native = request["provider"]
+        kinds = {item["instance"]: item["kind"] for item in native.get("history", [])}
+        kinds[request["input"]] = native.get("kind", NDA_KIND)
+        try:
+            sent, _ = prior_links(
+                app_id,
+                kinds,
+                request["input"],
+                request["effect"],
+                native.get("series", 0),
+                limit=MAX_ROWS,
+            )
+        except ValueError:
+            raise Refusal("not_derivable") from None
+        expected = {
+            actor: (kinds[ref], number) for (ref, _), (actor, number) in sent.items()
+        }
+        used = set()
         for attempt in attempts:
             actor = f"pending_action:{attempt['action']}"
-            event = sent.get(actor, {})
-            kind = kinds.get(str(event.get("instance")))
+            if actor not in expected:
+                continue
+            kind, number = expected[actor]
             if (
-                kind
-                and event.get("type") == kind
-                and type(event.get("attempt")) is int
-                and event["attempt"] == attempt["number"]
+                attempt["number"] == number
                 and attempt["purpose"] == SIGNING
                 and attempt["template"] == SIGNING_NOTICE + kind
                 and attempt["own"]
                 and attempt["status"] in ACCEPTED
                 and attempt["recipient"] == _address(key)
                 and attempt["keyed"]
+                and attempt["message"] not in used
             ):
                 attempt["purpose"] = ONGOING
-                del sent[actor]
-                del kinds[event["instance"]]
-        # A success event survives independently of Sent. Missing or conflicting
-        # attempt evidence cannot make a delivery safe to repeat after recovery.
-        if sent:
+                used.add(attempt["message"])
+                del expected[actor]
+        # A success survives independently of Sent. Its absence there never permits a retry.
+        if expected:
             raise Refusal("not_derivable")
 
     def _signing_link(self, app, key, keys, request, state, identities):
-        """The one frozen record of an instrument's first signing link, derived from the agreement and notice records, and what
+        """The one frozen record of this instrument's signing round, derived from the agreement and notice records, and what
         stops this person's link for good, as `(kind, state)` for `suppression`; never both.
 
         Each bound value is read here and compared with the request's binding: a difference refuses, it never clears.
@@ -835,13 +838,18 @@ class CorrespondenceDeriver:
         if kind == NDA_KIND:
             if "kind" in native or "history" in native:
                 raise Refusal("binding_mismatch")
-        elif (
+        if (
             instance["issue_status"] != "issued"
             or instance["signing_status"] != "not_started"
             or instance["custody_status"] != "not_due"
             or instance["cancel_requested_at"]
             or instance["replaced_at"]
-            or not self._previous_complete(app["id"], instance, native.get("history"))
+            or (
+                kind != NDA_KIND
+                and not self._previous_complete(
+                    app["id"], instance, native.get("history")
+                )
+            )
         ):
             return [], [("agreement_history", "unverified")]
         rows = list(
@@ -904,14 +912,14 @@ class CorrespondenceDeriver:
                 "participants": own["participants"],
                 "wording": own["wording"],
                 "signing_origin": own["signing_origin"],
-                "series": 0,
+                "series": native.get("series", 0),
             }
         ], []
 
     def _frozen(self, app, key, keys, request, state, identities):
         """`(frozen records, the approved message the input names or None, what stops the person for good)` for an effect
         that binds one."""
-        if request["effect"] == SIGNING_LINK:
+        if request["effect"] in sources.SIGNING_STEPS:
             frozen, stops = self._signing_link(
                 app, key, keys, request, state, identities
             )
@@ -1229,7 +1237,7 @@ class CorrespondenceDeriver:
         rows = []
         if app["stage"] == "withdrawn":
             rows.append({"case": case, "kind": "withdrawn", "state": "stage"})
-        if effect == SIGNING_LINK and (
+        if effect in sources.SIGNING_STEPS and (
             app["stage"] != LINK_STAGE or request.get("stage") != app["stage"]
         ):
             # A link is sent to a case in the agreements stage only (`onboarding_nda.provider_evidence`). A lapsed, declined,

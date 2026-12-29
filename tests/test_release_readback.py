@@ -314,7 +314,6 @@ def test_dy7161_the_guarded_class_is_derived_from_the_onboarding_guard_registry(
     for effect in (
         "reminder",
         "lapse",
-        "remind_signing",
         "decline",
         "hold_notice",
         "agent_answer",
