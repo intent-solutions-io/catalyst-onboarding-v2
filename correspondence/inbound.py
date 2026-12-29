@@ -134,20 +134,22 @@ def _pass_number(claim) -> int:
         return 0
 
 
-def refresh_question_status(question: Question) -> str:
-    """016 3.3: one function derives the status from the links (withdrawn is terminal)."""
+def projected_question_status(question: Question) -> str:
+    """016 §3.3. Derive without writing so a delayed send can check the recorded result."""
     if question.status == Question.Status.WITHDRAWN:
-        sync_reminders(question, question.status)
         return question.status
     links = question.reply_links.all()
     if links.filter(state="pending").exists():
-        status = Question.Status.REPLY_PENDING
-    elif links.filter(state="applied", outcome="satisfied").exists():
-        status = Question.Status.SATISFIED
-    elif links.filter(state="applied", outcome="partial").exists():
-        status = Question.Status.PARTIALLY_ANSWERED
-    else:
-        status = Question.Status.OPEN
+        return Question.Status.REPLY_PENDING
+    if links.filter(state="applied", outcome="satisfied").exists():
+        return Question.Status.SATISFIED
+    if links.filter(state="applied", outcome="partial").exists():
+        return Question.Status.PARTIALLY_ANSWERED
+    return Question.Status.OPEN
+
+
+def refresh_question_status(question: Question) -> str:
+    status = projected_question_status(question)
     if status != question.status:
         Question.objects.filter(pk=question.pk).update(status=status, updated_at=Now())
     sync_reminders(

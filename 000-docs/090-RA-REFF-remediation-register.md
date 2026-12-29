@@ -88,8 +88,15 @@ Allowed status values are Not started, Authorized, In progress, Blocked, Awaitin
 
 ## Operational recovery integration
 
+[Report 197](000-aars/197-AA-AACR-clarification-reminder-evidence.md) covers `catalyst-v2-dy7.11.4.1`, independent evidence for a frozen clarification reminder.
+Candidate pending review and integration. Parent `dy7.11.4` retains real dispatch and Sent verification.
+
 [Report 196](000-aars/196-AA-AACR-complete-sent-listing.md) covers `catalyst-v2-dy7.9.18.1`, the complete Sent read and refusal controls.
-Candidate pending review and integration. Parent `dy7.9.18` retains real sizing and first start.
+[PR #406](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/406) integrated
+`765906e621cafc9a68e03b5c1cf406ff6e908813` at `3c42c61e21d46c9f447ed2080e715e88d748aa18`.
+The reviewed and integrated tree was `702ee60b4ac31e4ddcf0be6953e93770ca8dc030`.
+[The integration receipt](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/406#issuecomment-8179385946) records
+7,262 tests and 428 groups. Parent `dy7.9.18` retains real sizing and first start.
 The real provider copy trial is separate under `dy7.9.14`.
 
 [Report 195](000-aars/195-AA-AACR-signing-reminder-evidence.md) covers `catalyst-v2-dy7.11.7.1`, the signing

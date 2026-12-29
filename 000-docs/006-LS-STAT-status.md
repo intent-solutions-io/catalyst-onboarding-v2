@@ -28,7 +28,11 @@ the signing timer and numbered link under `catalyst-v2-dy7.11.7.1`.
 [PR #405](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/405) integrated both checks at
 `f922fcc4b7e1922acfb23855a8eba6e3688df262`. Production deployment and trial of a real due reminder remain separate.
 [Report 196](000-aars/196-AA-AACR-complete-sent-listing.md) covers the Sent reader under `catalyst-v2-dy7.9.18.1`.
-Real folder timing, credential isolation and the authorized copy trial under `dy7.9.14` remain open.
+[PR #406](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/406) integrated the counted listing at
+`3c42c61e21d46c9f447ed2080e715e88d748aa18`. Real folder timing, credential isolation and the authorized copy trial
+under `dy7.9.14` remain open. [Report 197](000-aars/197-AA-AACR-clarification-reminder-evidence.md) covers the engineering child of
+`dy7.11.4`. It checks the outstanding question and earlier deliveries again when a reminder is due.
+The live trial still needs the installed sources and separate authority.
 The repository release `v0.3.0` at `4b20ba1` follows the serving revision `cab5bee` by documentation and version changes.
 The independent cycle is disabled. [The PRD crosswalk](002-PP-PROD-product-requirements.md#operating-evidence-update-december-29-2026-utc)
 tracks remaining acceptance. Operational dates and exceptions remain separate from engineering.

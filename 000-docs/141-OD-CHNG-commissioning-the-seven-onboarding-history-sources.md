@@ -1338,8 +1338,9 @@ when its system event matches the case, instance, kind, action and attempt, temp
 Sent entry, uncertain attempt or another case's link still holds. The agreements source independently verifies
 provider signatures and custody. An authorized reissue remains a separate obligation.
 
-The signing checks in `dy7.11.7.1` used correspondence rules 11. For `dy7.9.18.1` use rules 12 and
-publisher query `1012d789c99b071ca1a7dd47cba4133e70915ae826a4005908139d0cb23239bf`.
+The signing checks in `dy7.11.7.1` used correspondence rules 11. The counted Sent inventory in `dy7.9.18.1`
+used rules 12. With clarification reminders under `dy7.11.4`, use rules 13 and publisher query
+`8c107a5df445e67e6914b04bdef7346cc2e227c3bf52f9cc161eeeb108175616`.
 No additional grants. Under hold replace the supplier, producer and matching publisher together.
 Require a new complete listing before the first pass. Withdraw previous pins and receipts.
 On rollback keep the hold and restore the matched set. Never qualify an inherited file.
@@ -1357,6 +1358,21 @@ and outbound template and attempt number across rows. No staff notes or new cont
 publisher digest and start with fresh pins. With synthetic recipients verify the NDA, User Agreement, uncertain
 send and withdrawal cases. On mismatch keep the timer disabled, withdraw the pins, restore the previous publisher
 and producer together, reverse only the new grant to 0020 and verify the previous privileges.
+
+For the clarification trial, check workflow `0022_question_cadence_grant` on top of 0021. Compare
+the native role's column grants before and after. The only addition is SELECT on
+`correspondence_question.approved_at` across rows. Verify that question text and individual reply outcomes
+remain inaccessible. Start with an empty publication directory in the synthetic trial. A queued reminder
+must wait. Collect the original accepted question, current reminder and all seven matching sources.
+Publish, then commit a reply before dispatch. The old receipt must no longer suffice. Exercise settlement,
+including a partial answer with another question open and a round that has moved on to reassessment.
+Check a second due reminder independently even when its text repeats. Interrupt after SMTP acceptance
+and confirm a single copy. See [report 197](000-aars/197-AA-AACR-clarification-reminder-evidence.md).
+
+For rollback retain the dispatch hold, withdraw old publications and restore the matching previous
+reader, worker and publisher configuration. Reverse 0022 to 0021, verify that only the new column
+read was removed and confirm the prior worker still holds independent reminders. Do not replay mail.
+An installed source cycle, provider evidence and separate authorization are required for the live trial.
 
 **A fault: the evidence is missing, broken, out of date or does not fit the configuration, or it shows something that is nobody's own state.** The unit ends with status 1, the health report names it, and whoever operates the host repairs it (the agent on duty, not the person who is waiting). Never go on with a fault, and never relax a rule to make it go away.
 

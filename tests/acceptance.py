@@ -3571,6 +3571,15 @@ P6_SUPPORTING = {
         "test_correspondence_capture::test_dy7912_a_link_sent_to_an_address_the_case_asked_to_change_to_holds",
         "test_correspondence_capture::test_dy7912_the_command_derives_the_signing_link_as_its_own_read_only_login",
     ],
+    "dy7.11.4 Each reminder of an open clarification needs its own evidence, settled predecessors and a fresh reply check at dispatch": [
+        "test_clarification_reminders::test_two_distinct_reminders_follow_only_the_accepted_question",
+        "test_clarification_reminders::test_a_reply_invalidates_the_receipt_and_only_an_outstanding_round_can_resume",
+        "test_clarification_reminders::test_recovery_does_not_repeat_a_lost_smtp_acceptance",
+        "test_clarification_reminders::test_foreign_history_and_unrelated_sent_copies_never_clear_the_current_round",
+        "test_clarification_reminders::test_missing_and_expired_publication_after_restart_cannot_consume_an_attempt",
+        "test_clarification_reminders::test_one_frozen_reminder_needs_the_original_approval_and_a_completed_timer",
+        "test_clarification_reminders::test_delayed_dispatch_rechecks_collection_quiet_hours_and_gap",
+    ],
     "dy7.9.18 a Sent inventory is complete within one deadline or refused, an unexplained provider copy stays unmatched and a sustained failure alerts once": [
         "test_correspondence_capture::test_dy7918_an_uncounted_listing_withdraws_the_pin_until_a_new_complete_read",
         "test_sent_supplier::test_dy7918_search_must_agree_with_unsolicited_folder_updates",

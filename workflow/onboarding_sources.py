@@ -22,6 +22,7 @@ from . import onboarding_receipts as receipts
 VERIFY = "send_verification"
 CREDENTIALS = {"provision_invite", "provision_welcome_password"}
 QUESTION = "question"
+REMINDER = "reminder"
 NDA = "issue_nda"
 REMIND_SIGNING = "remind_signing"
 SIGNING_STEPS = {"send_signing_link", REMIND_SIGNING}
@@ -68,7 +69,16 @@ SIGNED_COPY = "send_signed_copy"
 JOURNEY = {RECEIPT, EVIDENCE, ASSESS, ROUTINE, *COORDINATOR, SERVICE_REPLY}
 # Worker discovery only. The owner discovers a single adoption separately.
 ADOPTION = "historical_member_adoption"
-EFFECTS = {VERIFY, QUESTION, NDA, *CREDENTIALS, *NDA_STEPS, *CONTINUATION, *JOURNEY}
+EFFECTS = {
+    VERIFY,
+    QUESTION,
+    REMINDER,
+    NDA,
+    *CREDENTIALS,
+    *NDA_STEPS,
+    *CONTINUATION,
+    *JOURNEY,
+}
 ENVELOPE_STATUS = {
     "distribute_pending": "DRAFT",
     "issued": "PENDING",
@@ -150,6 +160,7 @@ DISCOVERED = {
     ADOPTION: "one owner-discovered entry, never a pending action",
     VERIFY: "the first contact challenge of a new submission",
     QUESTION: "the first clarification question of a verified applicant",
+    REMINDER: "one due reminder for a verified applicant’s approved question",
     NDA: "the initial NDA of an admitted applicant",
     **{step: "a provider step of the case's own next agreement" for step in NDA_STEPS},
     **{
@@ -174,7 +185,6 @@ HELD = {
     "issue_invitation": "an owner path: an invitation can precede any application",
     "continue_imported_assessment": "imported cases always carry first-generation history",
     "reprepare_legacy_review": "imported cases always carry first-generation history",
-    "reminder": "a later message to an applicant already in correspondence",
     "decline": "a closing message after a decision; no first-time journey to discover",
     "lapse_note": "a closing message after a lapse; no first-time journey to discover",
     "hold_notice": "a message after a hold decision; no first-time journey to discover",
@@ -230,6 +240,7 @@ SERVICE = {SERVICE_REPLY, MEMBER_SERVICE_REPLY, *EXEMPT}
 DISCOVERY_KIND = {
     VERIFY: VERIFY,
     QUESTION: "send_message",
+    REMINDER: "send_message",
     NDA: NDA,
     **{step: step for step in NDA_STEPS},
     **{effect: effect for effect in CREDENTIALS},
@@ -479,6 +490,11 @@ def qualify(
             records["frozen"] = [_message(request, "welcome")]
     elif source == "correspondence" and effect == QUESTION:
         records["frozen"] = [_message(request, "question")]
+    elif source == "correspondence" and effect == REMINDER:
+        require(hex_digest(request["clarification"]))
+        records["frozen"] = [
+            {**_message(request, "reminder"), "clarification": request["clarification"]}
+        ]
     elif source == "correspondence" and effect == SERVICE_REPLY:
         # The one frozen, human-approved reply; nothing else for this purpose or subject.
         records["frozen"] = [_message(request, "staff_message")]

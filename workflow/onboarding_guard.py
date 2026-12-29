@@ -36,6 +36,7 @@ from .onboarding_sources import (
     NDA_STEPS,
     PROVIDER_STEPS,
     REMIND_SIGNING,
+    REMINDER,
     QUESTION,
     MEMBER_RESET,
     REVEAL,
@@ -1057,6 +1058,11 @@ def problem(
         application, effect, scope, aliases, service_reply=service_reply
     )
     if disposition is None:
+        if effect == REMINDER:
+            from workflow.onboarding_question import dispatch_ready
+
+            if "reminder" not in scope or not dispatch_ready(application, input_ref):
+                return HISTORY
         disposition = independent_disposition(scope, service_reply=service_reply)
     if member_service and disposition == HISTORY:
         return MEMBER_SERVICE_HELD
@@ -1073,6 +1079,22 @@ def obligation_scope(application, effect, *, input_ref, aliases, action_id):
 
         extra["template"] = nda_template()
         if protected(application):
+            extra["blocked"] = True
+    elif effect == REMINDER and not (
+        v2_records_in_force() and records_answer(application)
+    ):
+        from django.core.exceptions import (
+            MultipleObjectsReturned,
+            ObjectDoesNotExist,
+            ValidationError,
+        )
+        from workflow.onboarding_question import reminder_binding
+
+        try:
+            extra["reminder"] = reminder_binding(application, input_ref, action_id)
+        except ObjectDoesNotExist, MultipleObjectsReturned, ValidationError, ValueError:
+            # No discovery can attest a blocked scope. A reply or a changed
+            # timer invalidates the receipt even after the message was frozen.
             extra["blocked"] = True
     elif effect in NDA_STEPS and not (
         effect == REMIND_SIGNING
