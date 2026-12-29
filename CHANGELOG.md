@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The correspondence check can distinguish a completed NDA’s link from a duplicate User Agreement link. ([PR #404](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/404), [report 194](000-docs/000-aars/194-AA-AACR-later-signing-links.md))
+
 ## [v0.3.0] - 2026-12-28
 
 This is a version of the repository, not a deployment. Production has served `cab5bee` (PR #401) since 2026-12-28

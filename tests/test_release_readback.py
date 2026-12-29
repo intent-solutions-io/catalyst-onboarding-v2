@@ -928,11 +928,10 @@ def test_dy7161_roles_reports_the_effective_matrix_including_the_source_role(set
     for key in readback.READ_ONLY_ROLE_KEYS:
         assert data[key]["readable_tables"] > 0, key
         assert data[key]["writable_tables"] == 0 and data[key]["schema_create"] is False
-    # A capture role reads only the tables its projection names: three for the identity producer, 17 for the
-    # correspondence producer (12 by workflow 0013 and the five of the signing-link derivation by 0014); the source
-    # role reads more of them.
+    # Pin the effective count independently of the capture projection. Correspondence
+    # reads 12 tables from workflow 0013, five from 0014 and staff holds from 0021.
     assert data["capture_identity"]["readable_tables"] == 3
-    assert data["capture_correspondence"]["readable_tables"] == 17
+    assert data["capture_correspondence"]["readable_tables"] == 18
     assert data["capture_flask_history"]["readable_tables"] == 4
     assert data["capture_membership"]["readable_tables"] == 6
     assert data["capture_mailbox"]["readable_tables"] == 6
