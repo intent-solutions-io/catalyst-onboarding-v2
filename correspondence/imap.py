@@ -45,12 +45,75 @@ _UIDVALIDITY = re.compile(rb"UIDVALIDITY (\d+)")
 _UIDNEXT = re.compile(rb"UIDNEXT (\d+)")
 _SIZE = re.compile(rb"RFC822\.SIZE (\d+)")
 _DATE = re.compile(rb'INTERNALDATE ("[^"]*")')
-_FETCHED_UID = re.compile(rb"\bUID (\d+)")
-_RESPONSE_START = re.compile(rb"\s*\d+ \(")
+_RESPONSE_START = re.compile(rb"[1-9][0-9]* \(")
+_FLAGS_UPDATE = re.compile(
+    rb"(?:UID [1-9][0-9]* )?FLAGS \([^()]*\)(?: UID [1-9][0-9]*)?", re.I
+)
+_LISTING_ITEM = re.compile(
+    rb'UID (?P<uid>[0-9]+)|INTERNALDATE (?P<date>"[^"\r\n]*")'
+    rb'|BODY\[HEADER\.FIELDS \((?:MESSAGE-ID TO|TO MESSAGE-ID)\)\] (?P<body>\{[0-9]+\}|"")',
+    re.I,
+)
 # dy7.9.13: what the supplier of the Sent listing asks for, and nothing more: the internal date and the Message-ID and To
 # header fields. BODY.PEEK never sets a flag and never returns a body.
 LISTING_ITEMS = "(INTERNALDATE BODY.PEEK[HEADER.FIELDS (MESSAGE-ID TO)])"
 LISTING_BATCH = 500  # UIDs asked for in one FETCH (about 100 bytes of header fields each: a 20,000-mail folder is 40 commands)
+
+
+def _listing_number(raw: bytes, *, allow_zero=False) -> int:
+    """IMAP uses unsigned 32-bit values. Only an EXISTS count can be zero."""
+    if (
+        not isinstance(raw, bytes)
+        or len(raw) > 10
+        or not raw.isdigit()
+        or (raw.startswith(b"0") and not (allow_zero and raw == b"0"))
+        or (value := int(raw)) > 0xFFFFFFFF
+    ):
+        raise MailboxError("protocol_error")
+    return value
+
+
+def _listing_rows(data):
+    """Parse exactly our three attributes, in any order. imaplib splits a literal from its trailer."""
+    parts = iter(data)
+    for part in parts:
+        if part is None:  # imaplib's no-response marker
+            raise MailboxError("listing_incomplete")
+        literal = b""
+        marker = b'""'
+        if isinstance(part, tuple) and len(part) == 2:
+            part, literal = part
+            suffix = next(parts, None)
+            if not all(isinstance(x, bytes) for x in (part, literal, suffix)):
+                raise MailboxError("protocol_error")
+            marker = b"{%d}" % len(literal)
+            if not part.endswith(marker):
+                raise MailboxError("protocol_error")
+            part += suffix
+        start = _RESPONSE_START.match(part) if isinstance(part, bytes) else None
+        if not start or not part.endswith(b")"):
+            raise MailboxError("protocol_error")
+        payload = part[start.end() : -1]
+        if marker == b'""' and _FLAGS_UPDATE.fullmatch(payload):
+            continue  # unsolicited flags update, never an answer to our fetch
+        values = {}
+        pos = 0
+        for _ in range(3):
+            item = _LISTING_ITEM.match(payload, pos)
+            if not item or item.lastgroup in values:
+                raise MailboxError("protocol_error")
+            values[item.lastgroup] = item.group(item.lastgroup)
+            pos = item.end()
+            if len(values) < 3:
+                if payload[pos : pos + 1] != b" ":
+                    raise MailboxError("protocol_error")
+                pos += 1
+        if pos != len(payload) or values["body"] != marker:
+            raise MailboxError("protocol_error")
+        yield (
+            _listing_number(values["uid"]),
+            (values["date"].decode(errors="replace"), literal),
+        )
 
 
 def _uid_set(uids: list[int]) -> str:
@@ -125,11 +188,14 @@ class MailboxClient:
             raise MailboxError("protocol_error")
         return data
 
-    def examine(self, folder: str) -> tuple[int, int]:
-        """Read-only selection. Returns (UIDVALIDITY, UIDNEXT)."""
+    def _select_readonly(self, folder: str) -> None:
         typ, _ = self.imap.select(f'"{folder}"', readonly=True)
         if typ != "OK":
             raise MailboxError("folder_missing")
+
+    def examine(self, folder: str) -> tuple[int, int]:
+        """Read-only selection. Returns (UIDVALIDITY, UIDNEXT)."""
+        self._select_readonly(folder)
         validity = self.imap.untagged_responses.get("UIDVALIDITY", [None])[-1]
         uidnext = self.imap.untagged_responses.get("UIDNEXT", [None])[-1]
         if validity is None or uidnext is None:
@@ -139,20 +205,48 @@ class MailboxClient:
     def examine_counted(self, folder: str) -> tuple[int, int, int]:
         """dy7.9.13: `examine`, and the EXISTS count the server reported with it: (UIDVALIDITY, UIDNEXT, EXISTS). A server
         that reports none is a protocol error, never a folder assumed empty."""
-        validity, uidnext = self.examine(folder)
-        exists = self.imap.untagged_responses.get("EXISTS", [None])[-1]
+        self._select_readonly(folder)
+
+        def number(name):
+            values = self.imap.untagged_responses.get(name, [])
+            if not isinstance(values, list) or len(values) != 1:
+                raise MailboxError("protocol_error")
+            return _listing_number(values[0], allow_zero=name == "EXISTS")
+
+        return number("UIDVALIDITY"), number("UIDNEXT"), number("EXISTS")
+
+    def _listing_search(self) -> list[int]:
+        """An empty SEARCH is explicit. Never treat an absent or split response as a complete list."""
+        data = self._ok(self.imap.uid("SEARCH", "UID", "1:*"))
         if (
-            exists is None
-            or not str(
-                exists.decode() if isinstance(exists, bytes) else exists
-            ).isdigit()
+            not isinstance(data, list)
+            or len(data) != 1
+            or not isinstance(data[0], bytes)
         ):
             raise MailboxError("protocol_error")
-        return (
-            validity,
-            uidnext,
-            int(exists.decode() if isinstance(exists, bytes) else exists),
+        result = (
+            [_listing_number(raw) for raw in data[0].split(b" ")] if data[0] else []
         )
+        if len(set(result)) != len(result):
+            raise MailboxError("listing_incomplete")
+        # imaplib retains unsolicited updates across SEARCH and FETCH until reselect.
+        # Only increasing EXISTS counts covered by this search can accompany an arrival.
+        updates = self.imap.untagged_responses
+        if (
+            "EXPUNGE" in updates
+            or "VANISHED" in updates
+            or len(updates.get("UIDVALIDITY", ())) != 1
+            or len(updates.get("UIDNEXT", ())) != 1
+            or not updates.get("EXISTS")
+        ):
+            raise MailboxError("listing_incomplete")
+        previous = 0
+        for value in updates["EXISTS"]:
+            count = _listing_number(value, allow_zero=True)
+            if not previous <= count <= len(result):
+                raise MailboxError("listing_incomplete")
+            previous = count
+        return sorted(result)
 
     def uids_after(self, last_uid: int) -> list[int]:
         """UIDs strictly greater than `last_uid`, ascending. The server's answer to `n:*` is re-filtered here,
@@ -192,33 +286,19 @@ class MailboxClient:
         found: dict[int, tuple[str, bytes]] = {}
         ordered = sorted(set(uids))
         for start in range(0, len(ordered), LISTING_BATCH):
+            batch = ordered[start : start + LISTING_BATCH]
             data = self._ok(
                 self.imap.uid(
                     "FETCH",
-                    _uid_set(ordered[start : start + LISTING_BATCH]),
+                    _uid_set(batch),
                     LISTING_ITEMS,
                 )
             )
-            # One response per message: a (prefix, literal) pair then the rest of the line, or a line with no literal.
-            responses: list[list] = []
-            for part in data:
-                if isinstance(part, tuple) and len(part) == 2:
-                    responses.append([part[0], part[1]])
-                elif isinstance(part, bytes) and part.strip(b" )"):
-                    if _RESPONSE_START.match(part) or not responses:
-                        responses.append([part, b""])
-                    else:
-                        responses[-1][0] += b" " + part
-            for prefix, literal in responses:
-                uid, date = _FETCHED_UID.search(prefix), _DATE.search(prefix)
-                if uid is None or date is None:
-                    if literal:
-                        raise MailboxError("protocol_error")
-                    continue  # an unsolicited update (flags and the like) that is no answer to this FETCH
-                found[int(uid.group(1))] = (
-                    date.group(1).decode(errors="replace"),
-                    literal,
-                )
+            requested = set(batch)
+            for uid, row in _listing_rows(data):
+                if uid not in requested or uid in found:
+                    raise MailboxError("listing_incomplete")
+                found[uid] = row
         return found
 
     def search_message_id(self, folder: str, message_id: str) -> list[int]:
@@ -363,16 +443,16 @@ class SentListingMailbox:
 
     def search_all(self) -> list[int]:
         """Every UID of the selected folder, ascending."""
-        return self.__run(self.__client.uids_after, 0)
+        return self.__run(self.__client._listing_search)
 
     def fetch_listing(self, uids: list[int]) -> dict[int, tuple[str, bytes]]:
         """`{uid: (INTERNALDATE, header fields)}` for `uids`, one FETCH per batch of `LISTING_BATCH`."""
         found: dict[int, tuple[str, bytes]] = {}
         ordered = sorted(set(uids))
         for start in range(0, len(ordered), LISTING_BATCH):
-            found.update(
-                self.__run(
-                    self.__client.fetch_listing, ordered[start : start + LISTING_BATCH]
-                )
-            )
+            batch = ordered[start : start + LISTING_BATCH]
+            rows = self.__run(self.__client.fetch_listing, batch)
+            if rows.keys() != set(batch):
+                raise MailboxError("listing_incomplete")
+            found.update(rows)
         return found

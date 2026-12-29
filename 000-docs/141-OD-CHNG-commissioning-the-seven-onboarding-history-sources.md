@@ -273,10 +273,11 @@ says what step 8c does):
   its `inputs` and cannot write it.
 - **Identity inputs.** `provider_proof.json` (at most 180 seconds old) in `inputs`, written in every cycle by the identity
   supplier. Step 8c sets it up. Historical addresses come from the completed import.
-- **Correspondence input.** `sent_listing.json` (at most 180 seconds old): every mail in the service mailbox's Sent
+- **Correspondence input.** `sent_listing.json` (version 2, at most 180 seconds old): every mail in the service mailbox's Sent
   folder, as digests, including mail without a usable Message-ID. It lists the To recipients only (a Cc or Bcc
   recipient is not listed), and a file larger than 8 MiB is refused, not truncated. It needs read-only access to that
-  folder, which the producer must never hold: it is written by the supplier below.
+  folder, which the producer must never hold. The supplier writes it. Even a fresh version 1 file
+  lacks a count-checked inventory and must be replaced by a new supplier run before publication.
 - **Inputs, both.** Digests only, `complete`, a count, and the canaries that prove the supplier's tool normalizes as
   the producer does (they prove the tool, not each record). The contracts are the module docstrings of
   `workflow/onboarding_identity_capture.py` and `workflow/onboarding_correspondence_capture.py`. A supplier must
@@ -350,14 +351,15 @@ application's settings or secrets, so the producer still holds no mailbox creden
   directory records it, and a written listing clears it. MXroute's own login and rate limits are not known; this keeps a
   wrong or rotated credential from being tried every cycle against the provider, and the owner reviews the periods once
   the provider's limits are known. After fixing a credential, remove the state file to retry at once.
-- **Completeness and timing.** A listing is complete or refused: the supplier searches the folder twice around its fetch
-  and refuses (`listing_incomplete`) when a message either search named did not come back, and when the folder was counted
-  non-empty and the search returned none. One pass is bounded at 6 seconds (checked before each command, as the
-  socket's own timeout for each wait and while digesting) with one more connection wait of 5 seconds inside the unit's 12: the margin is **1
-  second**, and the unit's own timeout is the backstop for the connection and login waits. On the in-process synthetic server of the test suite, a folder of 20,000 messages is listed in about 5.4 seconds
-  (2.1 of them digesting, in batches of 500, 40 FETCH commands): inside the bound with little margin, so a real folder much
-  larger than that is refused (`deadline_exceeded`), never partly written, and the live figure for the real folder is to be
-  recorded in the first manual run (`elapsed_ms` in the status line); a folder that cannot be listed in 6 seconds is refused, not truncated.
+- **Completeness and timing.** Compare the EXAMINE message count with the distinct UIDs from SEARCH.
+  Check every header batch and repeat SEARCH. Both inventories must agree. Gaps between UIDs are valid.
+  Only new UIDs at or beyond the original UIDNEXT allow one repeat under the same login, original
+  observation time and six-second read budget. A new UID namespace, loss of a message, second change,
+  short batch or ambiguous response refuses publication. See [RFC 9051 §2.3.1.1](https://www.rfc-editor.org/rfc/rfc9051.html#section-2.3.1.1).
+  Preserve the five-second socket limit and twelve-second unit limit. A 20,000-message synthetic folder
+  required 40 batches of 500 with little spare time. Measure real size and elapsed time at the authorized
+  first start. A timeout leaves the prior file to expire. If the folder does not fit, keep the cycle held
+  and review the supplier and whole-cycle budgets together under `dy7.9.18`. Never truncate the inventory.
 - **Digests are pseudonymous.** The recipient digests are unsalted SHA-256 of normalized addresses: pseudonymous, not
   anonymous, and reversible by a dictionary of addresses. Keyed digests are an owner decision (bead `dy7.21.1`); until it is
   made the file's mode and group, and the supplier's and the producer's isolation, are its protection.
@@ -368,14 +370,11 @@ application's settings or secrets, so the producer still holds no mailbox creden
   would take 140). A pin may rest on the listing until 180 seconds after its `observed_at`, so a listing refreshed on a separate
   schedule would only shorten what the pin can be relied on for. A supplier that fails is named in the cycle's output and stops
   nothing else; the producer refuses the stale listing, withdraws its pins and the correspondence publisher holds.
-- **The one item the owner must supply: a read-only credential for the service mailbox's Sent folder.** MXroute has no
-  per-folder read-only users, so a credential limited to the Sent folder and to reading cannot be created for the mailbox as
-  it is. The two honest options are (a) the service mailbox's own credential, a second copy held only by
-  `catalyst-supply-correspondence`, in which case read-only is enforced by the supplier's code and sandbox (EXAMINE, UID SEARCH,
-  BODY.PEEK of two header fields; no body, no write command) and not by the provider, or (b) a provider-side read-only
-  alternative for that mailbox, if the provider offers one (the owner would have to confirm that it exists and what it
-  covers). This request does not choose. Either way the host change that installs the user, the group membership, the secret
-  and the configuration needs the owner's authorization, and nothing here creates, enables or starts any of it.
+- **Credential separation.** The supplier needs read-only access to the service mailbox's Sent folder.
+  Under `bbl.35`, the technical operator must confirm the provider's available IMAP restrictions, distinct
+  login and revocation procedure. A panel API key does not establish an IMAP grant. Using a mailbox
+  password with a read-only client still gives the holder the password's wider privileges. Keep access
+  blocked until the credential arrangement and host change have separate authorization.
 - **Verify** (after the host change, with a synthetic mailbox first where one exists). The unit starts under its own identity
   with its sandbox directives and reaches the mail host and nothing else (confining it to the host's addresses needs those
   addresses and is open below); `systemctl show` reports `User=catalyst-supply-correspondence`; the credential file under
@@ -386,6 +385,24 @@ application's settings or secrets, so the producer still holds no mailbox creden
   or wrong, the unit exits non-zero with a code, no new file appears and the producer refuses the old one after 180
   seconds. Start the unit by hand once before the cycle script is reinstalled and keep the status line it prints (codes,
   counts, `elapsed_ms`; no identifier). Run one cycle by hand and record its elapsed time against 135 seconds.
+- **Failed first start.** Leave the immediate hold in place and timer disabled. Record the UTC time, revision,
+  unit result, exit status, reason, aggregate counts and elapsed time in restricted custody. Preserve the
+  failed run. Check the credential mount, declared identity, service permissions and unit journal without
+  reading or printing a password. Honor login backoff. For a proved sandbox mount conflict, only with
+  explicit owner authorization may the operator remove the one token hiding the source secrets directory
+  from this supplier's `InaccessiblePaths`. Preserve every other path and control. Verify filesystem
+  permissions still deny that directory to the service user. Otherwise leave it blocked. Compare the
+  effective unit, reload, repeat once under hold and restore the approved baseline on failure. Escalate
+  unresolved provider administration to the designated technical contact.
+- **Monitor.** Verify a failed or stale supplier reaches the existing health report. Follow the confirmed
+  change notification through an unchanged outage, a recovery and a fresh failure. Verify the saved
+  cursor survives restart and an unsuccessful notification stays pending. Never create a second timer.
+- **Provider copy trial (`dy7.9.14`).** Under its own staging approval use a synthetic recipient. Establish
+  the correct mailbox and folder first. Run one credential link, one setup invitation and one withdrawal
+  link separately. Before and after each, retain the independent folder counts, times, accepted submission
+  and matching outcome privately. Check exact ID and destination. A missing or rewritten ID or an
+  unexplained copy holds. Do not resend to test a missing copy. If copies are stored, prove an exact
+  durable match to a single delivery before commissioning. A recipient or event alone cannot clear it.
 - **Rollback of the supplier.** Remove its drop-in, and only that: the unit template, the launcher, the shared group and the
   directory `/etc/catalyst/onboarding-supply` belong to the other three suppliers as well and go only with the last of
   the four. Remove the supplier's copy of the credential
@@ -1321,7 +1338,11 @@ when its system event matches the case, instance, kind, action and attempt, temp
 Sent entry, uncertain attempt or another case's link still holds. The agreements source independently verifies
 provider signatures and custody. An authorized reissue remains a separate obligation.
 
-For `dy7.11.7.1` use correspondence rules 11 and the matching publisher digest. No additional grants.
+The signing checks in `dy7.11.7.1` used correspondence rules 11. For `dy7.9.18.1` use rules 12 and
+publisher query `1012d789c99b071ca1a7dd47cba4133e70915ae826a4005908139d0cb23239bf`.
+No additional grants. Under hold replace the supplier, producer and matching publisher together.
+Require a new complete listing before the first pass. Withdraw previous pins and receipts.
+On rollback keep the hold and restore the matched set. Never qualify an inherited file.
 Keep the cycle under hold. In the isolated trial, advance a synthetic unsigned instrument to its due timer.
 Require fresh evidence once for `remind_signing` and again for the numbered `send_signing_link`.
 Prove the timer cannot substitute for the send. Withhold a prior acceptance, corrupt the queue reference,

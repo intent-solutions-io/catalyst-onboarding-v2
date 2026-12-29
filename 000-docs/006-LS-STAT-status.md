@@ -24,8 +24,11 @@ tables) is in git history at `579255f`.
 [Report 194](000-aars/194-AA-AACR-later-signing-links.md) resumed Milestone 2 with `catalyst-v2-dy7.9.17`.
 [PR #404](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/404) integrated the later link check at
 `02bf437bd46f3e3cc9298cee466b313bf2306b5b`. [Report 195](000-aars/195-AA-AACR-signing-reminder-evidence.md) covers
-the signing timer and numbered link under `catalyst-v2-dy7.11.7.1`. Both steps require their own evidence.
-Production deployment and trial of a real due reminder remain separate.
+the signing timer and numbered link under `catalyst-v2-dy7.11.7.1`.
+[PR #405](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/405) integrated both checks at
+`f922fcc4b7e1922acfb23855a8eba6e3688df262`. Production deployment and trial of a real due reminder remain separate.
+[Report 196](000-aars/196-AA-AACR-complete-sent-listing.md) covers the Sent reader under `catalyst-v2-dy7.9.18.1`.
+Real folder timing, credential isolation and the authorized copy trial under `dy7.9.14` remain open.
 The repository release `v0.3.0` at `4b20ba1` follows the serving revision `cab5bee` by documentation and version changes.
 The independent cycle is disabled. [The PRD crosswalk](002-PP-PROD-product-requirements.md#operating-evidence-update-december-29-2026-utc)
 tracks remaining acceptance. Operational dates and exceptions remain separate from engineering.

@@ -19,6 +19,7 @@ import sys
 import time
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 from django.test import override_settings
@@ -224,7 +225,7 @@ def test_dy7913_the_supplier_writes_the_document_the_contract_names(est, monkeyp
         "count",
         "entries",
     }
-    assert (doc["version"], doc["kind"], doc["complete"]) == (1, "sent_listing", True)
+    assert (doc["version"], doc["kind"], doc["complete"]) == (2, "sent_listing", True)
     assert doc["canary"] == identity.CANARY_DIGEST == digests.CANARY_DIGEST
     assert doc["message_canary"] == corr.MESSAGE_CANARY_DIGEST == FROZEN_MESSAGE_CANARY
     assert doc["observed_at"] == NOW and doc["count"] == len(doc["entries"]) == 1
@@ -721,7 +722,7 @@ def test_dy7913_a_document_over_eight_mebibytes_is_refused_by_the_real_limit(tmp
     os.chmod(inputs, 0o750)
     row = {"message": "a" * 64, "recipient": "b" * 64, "date": 1}
     big = {
-        "version": 1,
+        "version": 2,
         "kind": "sent_listing",
         "canary": digests.CANARY_DIGEST,
         "message_canary": digests.MESSAGE_CANARY_DIGEST,
@@ -1152,6 +1153,11 @@ class Scripted:
 
     def __init__(self, answer, status="OK"):
         self.answer, self.status, self.asked = answer, status, []
+        self.untagged_responses = {
+            "UIDVALIDITY": [b"7"],
+            "UIDNEXT": [b"2"],
+            "EXISTS": [b"0"],
+        }
 
     def uid(self, command, *args):
         self.asked.append((command, *args))
@@ -1168,8 +1174,8 @@ HEADERS = b"Message-ID: <p@example.test>\r\nTo: x@example.test\r\n\r\n"
 
 
 def test_dy7913_the_fetch_parser_reads_the_date_before_or_after_the_literal_and_skips_unsolicited_lines():
-    prefix = b'1 (UID 7 INTERNALDATE "13-Oct-2026 10:00:00 +0000" BODY[HEADER.FIELDS (MESSAGE-ID TO)] {58}'
-    late = b"2 (BODY[HEADER.FIELDS (MESSAGE-ID TO)] {58}"
+    prefix = b'1 (UID 7 INTERNALDATE "13-Oct-2026 10:00:00 +0000" BODY[HEADER.FIELDS (MESSAGE-ID TO)] {52}'
+    late = b"2 (BODY[HEADER.FIELDS (MESSAGE-ID TO)] {52}"
     answer = [
         (prefix, HEADERS),
         b")",
@@ -1206,9 +1212,114 @@ def test_dy7913_a_fetch_the_server_refuses_or_garbles_is_a_protocol_error():
     assert exc.value.code == "protocol_error"
     with pytest.raises(MailboxError) as exc:
         client_with(
-            [(b"1 (BODY[HEADER.FIELDS (MESSAGE-ID TO)] {58}", HEADERS), b")"]
+            [(b"1 (BODY[HEADER.FIELDS (MESSAGE-ID TO)] {52}", HEADERS), b")"]
         ).fetch_listing([1])  # no UID, no date
     assert exc.value.code == "protocol_error"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [[], [None], [b"1", b"2"], [b"1 1"], [b"0"], [b"01"], [b"1 +2"], [b"4294967296"]],
+)
+def test_dy7918_search_needs_one_complete_response_with_distinct_uids(answer):
+    assert client_with([b""])._listing_search() == []
+    assert client_with([b"9 1 4294967295"])._listing_search() == [1, 9, 4294967295]
+    with pytest.raises(MailboxError):
+        client_with(answer)._listing_search()
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        {"EXISTS": [b"1", b"2"]},
+        {"EXISTS": [b"1", b"0"]},
+        {"EXISTS": [b"1", b"2", b"1"]},
+        {"EXPUNGE": [b"1"]},
+        {"VANISHED": [b"1"]},
+        {"UIDVALIDITY": [b"7", b"8"]},
+        {"UIDNEXT": [b"2", b"1"]},
+    ],
+)
+def test_dy7918_search_must_agree_with_unsolicited_folder_updates(update):
+    client = client_with([b"1"])
+    client.imap.untagged_responses.update(update)
+    with pytest.raises(MailboxError, match="listing_incomplete"):
+        client._listing_search()
+    grown = client_with([b"1 2"])
+    grown.imap.untagged_responses["EXISTS"] = [b"1", b"2"]
+    assert grown._listing_search() == [1, 2]
+
+
+@pytest.mark.parametrize("line", [b"bad", b"", b"Subject: unexpected"])
+def test_dy7918_ambiguous_header_literal_preserves_previous_file(
+    est, monkeypatch, line
+):
+    put(est, mail("first@example.test"))
+    supplier.supply(est.conf)
+    assert listing(est)["count"] == 1
+    raw = (
+        b"Message-ID: <q@example.test>\r\n"
+        + line
+        + b"\r\nTo: hidden@example.test\r\n\r\n"
+    )
+    prefix = (
+        b'1 (UID 1 INTERNALDATE "13-Oct-2026 10:00:00 +0000" BODY[HEADER.FIELDS (MESSAGE-ID TO)] {%d}'
+        % len(raw)
+    )
+    scripted = client_with([(prefix, raw), b")"]).fetch_listing
+    monkeypatch.setattr(
+        MailboxClient, "fetch_listing", lambda self, uids: scripted(uids)
+    )
+    refused(est, "unreadable_entry")
+
+
+@pytest.mark.parametrize(
+    ("key", "bad"),
+    [
+        ("EXISTS", []),
+        ("EXISTS", [b"1", b"2"]),
+        ("EXISTS", [b"-1"]),
+        ("UIDNEXT", [b"0"]),
+        ("UIDNEXT", [None]),
+        ("UIDVALIDITY", [b"4294967296"]),
+        ("UIDVALIDITY", [b"2", b"2"]),
+    ],
+)
+def test_dy7918_examine_requires_one_valid_count_and_uid_namespace(key, bad):
+    client = object.__new__(MailboxClient)
+    client.imap = SimpleNamespace(
+        select=lambda *a, **k: ("OK", [b"1"]),
+        untagged_responses={
+            "UIDVALIDITY": [b"7"],
+            "UIDNEXT": [b"3"],
+            "EXISTS": [b"1"],
+            key: bad,
+        },
+    )
+    with pytest.raises(MailboxError, match="protocol_error"):
+        client.examine_counted("Sent")
+
+
+def test_dy7918_fetch_refuses_ambiguous_headers_metadata_and_other_batches():
+    prefix = b'1 (UID 7 INTERNALDATE "13-Oct-2026 10:00:00 +0000" '
+    header = b"BODY[HEADER.FIELDS (MESSAGE-ID TO)] "
+    row = prefix + header + b'"")'
+    for answer in (
+        [row, row],
+        [row.replace(b"UID 7", b"UID 7 UID 8")],
+        [row.replace(b"INTERNALDATE", b'INTERNALDATE "different" INTERNALDATE')],
+        [row.replace(b"UID 7", b"UID 8")],
+        [row.replace(b"MESSAGE-ID TO", b"CC")],
+        [prefix + b")"],
+        [prefix + header + b"NIL)"],
+        [prefix + header + b'"" ' + header + b'"")'],
+        [(prefix + header + b"{52}", HEADERS[:-1]), b")"],
+        [(prefix + header + b"{52}", HEADERS)],
+        [(prefix + header + b"{52}", HEADERS), b" UID 7)"],
+        [None, row],
+    ):
+        with pytest.raises(MailboxError):
+            client_with(answer).fetch_listing([7])
 
 
 # --- the deployed definition -------------------------------------------------------------------------------------------
@@ -1573,22 +1684,26 @@ def test_dy7913_a_mail_that_arrives_during_the_listing_is_listed_or_the_pass_ref
             )
 
     est.imap.after_fetch = deliver
-    before = {p.name: p.read_bytes() for p in est.inputs.iterdir()}
-    with pytest.raises(supplier.Refused) as exc:
-        supplier.supply(est.conf)
-    assert exc.value.code == "listing_incomplete"
-    assert {
-        p.name: p.read_bytes() for p in est.inputs.iterdir()
-    } == before  # nothing written
-    # The next pass sees it from the start and lists both.
-    est.imap.after_fetch = None
     supplier.supply(est.conf)
+    assert est.imap.commands.count("EXAMINE") == 2
+    assert est.imap.commands.count("UID SEARCH") == 4
+    assert est.imap.commands.count("UID FETCH") == 2
+    assert est.imap.commands.count("LOGIN") == 1
     assert {e["message"] for e in listing(est)["entries"]} == {
         digests.message_digest("<first@example.test>"),
         digests.message_digest("<late@example.test>"),
     }
-    # A mail delivered before the first search is listed, not refused.
     assert arrived
+
+    # A second change during the one repeat still refuses, preserving the last complete document.
+    def continuous(server):
+        put(est, mail("late@example.test", message_id="<again@example.test>"))
+
+    est.imap.after_fetch = continuous
+    refused(est, "listing_incomplete")
+    assert est.imap.commands.count("EXAMINE") == 4
+    est.imap.after_fetch = None
+    assert supplier.supply(est.conf)["mails"] == 4
 
 
 def test_dy7913_a_folder_count_the_server_does_not_report_is_a_protocol_error():
@@ -1602,6 +1717,79 @@ def test_dy7913_a_folder_count_the_server_does_not_report_is_a_protocol_error():
     assert exc.value.code == "protocol_error"
     client.imap.untagged_responses["EXISTS"] = [b"12"]
     assert client.examine_counted("Sent") == (7, 3, 12)
+
+
+@pytest.mark.parametrize(
+    ("searches", "retry"),
+    [
+        ([[1], [1]], None),  # two equally short answers
+        ([[1, 2, 4]], None),  # unexplained extra old UID
+        ([[1, 4], [1]], None),  # expunge after fetch
+        ([[1, 4], [1, 3]], None),  # substitution with the same count
+        ([[1, 5]], None),  # an arrival cannot hide a missing old message
+        ([[1, 4], [1, 4, 5]], (8, 6, 3)),  # UIDVALIDITY changed
+        ([[1, 4], [1, 4, 5], [1, 5]], (7, 6, 2)),  # retry lost an old message
+        ([[1, 4], [1, 4, 5], [1, 4]], (7, 6, 2)),  # retry lost the arrival
+        ([[1, 4, 5], [1, 4, 5, 6]], (7, 6, 3)),  # more growth on the second pass
+        # An old UID missing from the first inventory or another arrival before reselect.
+        ([[1, 4, 5], [1, 2, 4, 5], [1, 2, 4, 5]], (7, 6, 4)),
+        ([[1, 4, 5], [1, 4, 5, 6], [1, 4, 5, 6]], (7, 7, 4)),
+    ],
+)
+def test_dy7918_a_partial_or_changing_inventory_cannot_publish(
+    monkeypatch, searches, retry
+):
+    session = MagicMock()
+    box = session.return_value.__enter__.return_value
+    box.examine.side_effect = [(7, 5, 2)] + ([retry] if retry else [])
+    box.search_all.side_effect = searches
+    box.fetch_listing.side_effect = lambda uids: dict.fromkeys(uids)
+    monkeypatch.setattr(supplier, "SentListingMailbox", session)
+    with pytest.raises(supplier.Refused) as exc:
+        supplier.read_listing("Sent")
+    assert exc.value.code == "listing_incomplete"
+    assert session.call_count == 1 and box.examine.call_count == (2 if retry else 1)
+
+
+def test_dy7918_a_new_arrival_before_search_is_fetched_only_after_a_fresh_count(
+    est, monkeypatch
+):
+    # No prior messages. A new one appears between EXAMINE and the first SEARCH.
+    search = SentListingMailbox.search_all
+
+    def arrive(box):
+        if not est.imap.folders["Sent"].messages:
+            put(est, mail("p@example.test"))
+        return search(box)
+
+    monkeypatch.setattr(SentListingMailbox, "search_all", arrive)
+    assert supplier.supply(est.conf)["mails"] == 1
+    assert est.imap.commands.count("EXAMINE") == 2
+    assert est.imap.commands.count("UID FETCH") == 1
+    assert est.imap.commands.count("LOGIN") == 1
+
+
+def test_dy7918_a_retry_shares_the_original_deadline_and_preserves_the_previous_file(
+    est, monkeypatch
+):
+    put(est, mail("p@example.test"))
+    supplier.supply(est.conf)
+    clock = SimpleNamespace(time=time.time, monotonic=lambda: 1)
+    monkeypatch.setattr(supplier, "time", clock)
+    search = SentListingMailbox.search_all
+
+    def late(box):
+        result = search(box)
+        if len(result) == 2:
+            clock.monotonic = lambda: 1 + supplier.PASS_DEADLINE
+        return result
+
+    monkeypatch.setattr(SentListingMailbox, "search_all", late)
+    est.imap.after_fetch = lambda server: put(est, mail("later@example.test"))
+    refused(est, "deadline_exceeded")
+    assert listing(est)["count"] == 1
+    est.imap.after_fetch = None
+    assert supplier.supply(est.conf)["mails"] == 2
 
 
 # --- review: a To header never loses a recipient ------------------------------------------------------------------------

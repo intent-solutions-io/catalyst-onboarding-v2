@@ -113,13 +113,14 @@ Wherever the stored state is ambiguous the capture holds: an unclassifiable mail
 Sent entry and every non-`active` or mismatched frozen message produce a record or no frozen record, and `qualify`
 refuses either. Nothing here resolves or clears anything.
 
+Version 2 requires a stable counted inventory. Version 1 cannot establish that, even if fresh.
 The supplier input, `sent_listing.json`, in `config["inputs"]`, owned by the supplier (`config["inputs_uid"]`, a third
 identity beside the producer and the publisher), complete for the service mailbox's Sent folder as of `observed_at`. The
 supplier is `workflow.onboarding_sent_supplier` (dy7.9.13): it reads the Sent folder read-only under its own identity, which
 holds the mailbox credential this producer never does, and digests with `workflow.onboarding_digests`, the module this one
 imports `message_key`, `message_digest` and `address_digest` from, so the two sides cannot drift:
 
-    {"version": 1, "kind": "sent_listing", "canary": <CANARY_DIGEST>, "message_canary": <MESSAGE_CANARY_DIGEST>,
+    {"version": 2, "kind": "sent_listing", "canary": <CANARY_DIGEST>, "message_canary": <MESSAGE_CANARY_DIGEST>,
      "observed_at": <unix seconds>, "complete": true, "count": <n>,
      "entries": [{"message": <64 hex>, "recipient": <64 hex>, "date": <unix seconds>}]}
 
@@ -395,7 +396,7 @@ OPEN_WITHDRAWAL = (
     OPEN_WITHDRAWAL_STATES  # one set with the send handler (correspondence.common)
 )
 # Bumped whenever a rule below changes what a capture says, so a pin from before the change is never accepted after it.
-RULES = 11
+RULES = 12
 QUERY_SHA256 = receipts.digest(
     {
         "dataset": DATASET,
@@ -448,7 +449,8 @@ def _sent(config, now):
                 "count",
                 "entries",
             }
-            and doc["version"] == 1
+            and type(doc["version"]) is int
+            and doc["version"] == 2
             and doc["kind"] == "sent_listing"
             and doc["canary"] == CANARY_DIGEST
             and doc["message_canary"] == MESSAGE_CANARY_DIGEST
