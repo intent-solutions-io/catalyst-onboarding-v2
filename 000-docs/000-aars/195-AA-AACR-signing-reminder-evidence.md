@@ -24,8 +24,8 @@ step. Keep the production hold through the independent trial in [141](../141-OD-
 ## 1. Objective and scope
 
 December 29, 2026 UTC. [002 §7](../002-PP-PROD-product-requirements.md#7-traceability-matrix),
-REQ-011 and REQ-031, J-11 and J-12. `catalyst-v2-dy7.11.7.1` covers the engineering part of
-`catalyst-v2-dy7.11.7`. The latter retains the real due delivery and independent supplier requirements.
+REQ-011 and REQ-031, J-11 and J-12. The first child of `catalyst-v2-dy7.11.7` covers the engineering work.
+The parent retains the real due delivery and independent supplier requirements.
 Base `02bf437bd46f3e3cc9298cee466b313bf2306b5b` includes [194](194-AA-AACR-later-signing-links.md).
 See [006](../006-LS-STAT-status.md) and [090](../090-RA-REFF-remediation-register.md).
 
@@ -109,6 +109,9 @@ review of closing clocks. Selection reached 179 of 192 modules. Hosted CI owns t
 After review, three revised checks passed including a timer moved early, recovery of the copy and
 the actual transition to the User Agreement after late cancellation. A further 26 selected tests passed
 including altered cancellation records, immediate returns and the earlier instrument series.
+Hosted CI then flagged the numeric suffix of the child Bead in this report as an IPv4 address.
+The report now identifies the first child by its parent. The PR and tracker retain the exact identifier.
+Run the committed-evidence scan before publishing. No scanner exception or runtime change was needed.
 The PR records timed verification and independent review against the published revision.
 
 ## PR handoff
