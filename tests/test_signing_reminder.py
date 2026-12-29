@@ -7,6 +7,9 @@ Against the local fake Documenso (tests/test_agreements.py fixture chain) and th
 
 from datetime import timedelta
 from importlib import import_module
+from io import StringIO
+
+from django.core.management import call_command
 
 import pytest
 
@@ -183,9 +186,7 @@ def test_bgl7_without_a_service_signing_mail_the_reminder_records_once_that_the_
     )
 
 
-def test_bgl7_through_the_seam_the_reminder_goes_once_and_the_lapse_and_the_signature_follow(
-    s, monkeypatch
-):
+def test_bbl25_9_handoff_alone_does_not_start_the_clock(s, monkeypatch):
     app = issued(s, monkeypatch)
     instance = nda(app)
     sent = []
@@ -211,16 +212,22 @@ def test_bgl7_through_the_seam_the_reminder_goes_once_and_the_lapse_and_the_sign
     assert (
         len(reminders_for(instance)) == 1
     )  # the maximum is one: no second reminder is scheduled
-    [lapse] = lapses()
-    assert (
-        lapse.input_ref == f"agreement:{instance.public_id}"
-        and lapse.due_at == business_days.after(lapse.created_at, 10)
-    )
     due_now("remind_signing")
     run_worker()
-    assert len(sent) == 1  # a finished reminder is never run again
-    # Ten quiet business days later (made due): the application lapses from `agreements` with one closing note.
-    approve_lapse_wording(s)
+    assert len(sent) == 1
+    assert not lapses()  # a handoff without an acceptance cannot start the clock
+
+
+def test_bbl25_9_accepted_reminder_then_signature_after_closure(service, monkeypatch):
+    app = issued(service, monkeypatch)
+    instance = nda(app)
+    due_now("remind_signing")
+    [lapse] = lapses()
+    sent = app.outbound_messages.get(pending_action=link(instance, 1))
+    assert lapse.input_ref == f"agreement:{instance.public_id}"
+    assert lapse.due_at == business_days.after(sent.sent_at, 10)
+    approve_lapse_wording(service)
+    thirty_days_pass(service, app)
     collection_complete()
     due_now("lapse")
     assert Application.objects.get(pk=app.pk).stage == "lapsed"
@@ -236,7 +243,7 @@ def test_bgl7_through_the_seam_the_reminder_goes_once_and_the_lapse_and_the_sign
         nda(Application.objects.get(pk=app.pk)).issue_status == "issued"
     )  # nothing is cancelled at the provider
     # The applicant signs after all: the next read reopens the application to `agreements`, then verifies as usual.
-    s.fake.sign(instance.envelope_id)
+    service.fake.sign(instance.envelope_id)
     reads_now()
     app = Application.objects.get(pk=app.pk)
     [reopened] = events(app, "application_reopened")
@@ -368,14 +375,13 @@ def test_bgl7_under_the_service_distribution_the_reminder_sends_the_signing_link
 
 
 def test_bgl11_the_lapse_note_is_sent_multipart_and_greets_by_first_name(
-    s, monkeypatch
+    service, monkeypatch
 ):
     """bgl.11 x bgl.7 (parity integration): the closing note goes through the frozen-message path, so an approved
     version with an HTML part is frozen with its values and sent as text plus HTML."""
     from correspondence.rendering import version_digest
 
-    app = issued(s, monkeypatch)
-    instance = nda(app)
+    app = issued(service, monkeypatch)
     if not MessageTemplateVersion.objects.filter(
         template__key="lapse_note", version=1
     ).exists():
@@ -396,10 +402,11 @@ def test_bgl11_the_lapse_note_is_sent_multipart_and_greets_by_first_name(
         content_sha256=version_digest(subject, body, page),
     )
     outbound.approve_template_version(
-        version.pk, staff(s, "lapse-html-owner", TEMPLATE_OWNER)
+        version.pk, staff(service, "lapse-html-owner", TEMPLATE_OWNER)
     )
     collection_complete()
-    signing_reminder.schedule_lapse(instance)
+    due_now("remind_signing")
+    thirty_days_pass(service, app)
     due_now("lapse")
     run_worker()
     first = app.display_name.split()[0]
@@ -409,7 +416,7 @@ def test_bgl11_the_lapse_note_is_sent_multipart_and_greets_by_first_name(
         and note.reproducible_inputs["html_values"] == {"first_name": first}
     )
     assert note.disposition == "accepted_by_server"
-    sent = s.server.parsed()
+    sent = service.server.parsed()
     assert sent.get_content_type() == "multipart/alternative"
     text, html = (
         part.get_content().replace("\r\n", "\n") for part in sent.iter_parts()
@@ -572,16 +579,17 @@ def after_ten_quiet_days(monkeypatch):
     """The handler's clock, sixteen days on: at least ten business days, whatever today is."""
     later = timezone.now() + timedelta(days=16)
     monkeypatch.setattr(reminders, "db_now", lambda: later)
+    MailboxCursor.objects.update(complete_through_at=later)
 
 
-def test_bbl18_5_lapse_holds_for_reply_older_than_anchor(s, monkeypatch):
-    app = issued(s, monkeypatch)
-    instance = nda(app)
-    message = a_reply(
-        app
-    )  # before the lapse exists, so the lapse's own "heard from since" rule does not see it
-    signing_reminder.schedule_lapse(instance)
-    approve_lapse_wording(s)
+def test_bbl18_5_lapse_holds_for_reply_older_than_anchor(service, monkeypatch):
+    app = issued(service, monkeypatch)
+    message = a_reply(app, status="processed")
+    due_now("remind_signing")
+    thirty_days_pass(service, app)
+    # The message predates this cycle but a person still owes a response.
+    type(message).objects.filter(pk=message.pk).update(status="awaiting_processing")
+    approve_lapse_wording(service)
     collection_complete()
     due_now("lapse")
     [lapse] = lapses()
@@ -610,18 +618,19 @@ def test_bbl18_5_lapse_holds_for_reply_older_than_anchor(s, monkeypatch):
 
 @pytest.mark.parametrize("hold", ["pause", "item"])
 def test_bbl25_a_hold_that_covered_the_quiet_days_starts_them_again(
-    s, monkeypatch, hold
+    service, monkeypatch, hold
 ):
     """The closing fell due while the case was paused, or a person settled its reply shortly before. The applicant was
     waiting for us, so the note must not follow within the hour: the ten quiet days count from the end of the hold."""
     from correspondence.staff_items import open_item, resolve_item
 
-    app = issued(s, monkeypatch)
-    signing_reminder.schedule_lapse(nda(app))
-    approve_lapse_wording(s)
+    app = issued(service, monkeypatch)
+    due_now("remind_signing")
+    thirty_days_pass(service, app)
+    approve_lapse_wording(service)
     collection_complete()
     if hold == "pause":
-        operator = staff(s, "quiet-days-operator", OPERATOR)
+        operator = staff(service, "quiet-days-operator", OPERATOR)
         staff_actions.pause(app.pk, operator, "Their questions wait for us")
         due_now("lapse")
         assert lapses()[0].last_error == ""  # never looked at while paused
@@ -643,14 +652,15 @@ def test_bbl25_a_hold_that_covered_the_quiet_days_starts_them_again(
 
 
 def test_bbl25_an_item_that_reserves_nothing_leaves_the_quiet_days_alone(
-    s, monkeypatch
+    service, monkeypatch
 ):
     """Bob's own items and internal ones never kept an applicant waiting, so their end moves no closing."""
     from correspondence.staff_items import open_item, resolve_item
 
-    app = issued(s, monkeypatch)
-    signing_reminder.schedule_lapse(nda(app))
-    approve_lapse_wording(s)
+    app = issued(service, monkeypatch)
+    due_now("remind_signing")
+    thirty_days_pass(service, app)
+    approve_lapse_wording(service)
     collection_complete()
     for reason, key in (
         ("agent_operational_blocker", f"coordinator:{app.public_ref}"),
@@ -780,13 +790,20 @@ def queued_days_ago(env, days, *rows):
     )
 
 
+def run_only(kind):
+    PendingAction.objects.filter(kind=kind, status="queued").update(due_at=Now())
+    call_command("run_worker", only=kind, exit_when_idle=True, stdout=StringIO())
+
+
 def a_reminder_that_left_no_link(env, monkeypatch, **state):
     """As the release before this one leaves it: the first link went out three weeks ago, the reminder queued its copy and
     dated the closing two weeks ago, and the copy did not leave."""
     app = issued(env, monkeypatch)
     instance = nda(app)
     app.outbound_messages.update(sent_at=Now() - timedelta(days=21))
-    again = signing_mail.enqueue_signing_link(instance, series=1)
+    run_only("remind_signing")
+    again = link(instance, 1)
+    assert not lapses()
     PendingAction.objects.filter(pk=again.pk).update(
         due_at=Now() + timedelta(days=1), **state
     )
@@ -830,11 +847,24 @@ def test_9kg789_the_closing_counts_from_the_day_the_last_link_left(
     assert Application.objects.get(pk=app.pk).stage == "lapsed" and notes.count() == 1
 
 
-def test_9kg789_a_link_with_no_known_outcome_counts_from_its_attempt(
+def assert_unproven_closing(app):
+    assert step("lapse")[:2] == ("held", "signing_reminder_unproven")
+    assert Application.objects.get(pk=app.pk).stage == "agreements"
+    assert not ApprovedMessage.objects.filter(
+        application=app, kind="lapse_note"
+    ).exists()
+    assert (
+        StaffItem.objects.filter(
+            application=app, reason_code=signing_reminder.UNAVAILABLE_ITEM
+        ).count()
+        == 1
+    )
+
+
+def test_bbl25_9_unknown_delivery_cannot_close_even_after_ten_quiet_days(
     service, monkeypatch
 ):
-    """The mail server may have taken the reminder's link although its answer never came. The applicant may have it, so
-    the closing keeps ten quiet business days from that attempt. Then it runs: nothing waits for the answer."""
+    """Uncertainty may defer a decision. Elapsed time cannot turn it into acceptance."""
     app, again = a_reminder_that_left_no_link(
         service,
         monkeypatch,
@@ -858,22 +888,21 @@ def test_9kg789_a_link_with_no_known_outcome_counts_from_its_attempt(
         [attempt.pk],
     )
     due_now("lapse")
-    assert Application.objects.get(pk=app.pk).stage == "lapsed"
+    assert_unproven_closing(app)
 
 
 @pytest.mark.parametrize(
     "status, reason", [("failed", ""), ("held", "onboarding_source_evidence_invalid")]
 )
-def test_9kg789_a_repeated_link_that_never_leaves_does_not_hold_the_closing(
+def test_bbl25_9_a_repeated_link_that_never_leaves_holds_the_closing(
     service, monkeypatch, status, reason
 ):
-    """Waiting for it would keep the case open without end and nobody would hear of it: the closing counts from the
-    link that did leave."""
+    """The first link alone cannot authorize closing. Make the missing copy visible."""
     app, again = a_reminder_that_left_no_link(
         service, monkeypatch, status=status, last_error=reason
     )
     due_now("lapse")
-    assert Application.objects.get(pk=app.pk).stage == "lapsed"
+    assert_unproven_closing(app)
     again.refresh_from_db()
     assert (again.status, again.last_error) == (status, reason)
 
@@ -1083,18 +1112,18 @@ def test_bbl18_5_an_untrusted_sender_is_held_through_its_review_item_not_the_mes
     assert reminders_for(instance)[0].status == "done"
 
 
-def test_bbl18_5_lapse_holds_for_open_reserved_item(s, monkeypatch):
+def test_bbl18_5_lapse_holds_for_open_reserved_item(service, monkeypatch):
     from correspondence.staff_items import open_item, resolve_item
 
-    app = issued(s, monkeypatch)
-    instance = nda(app)
+    app = issued(service, monkeypatch)
+    due_now("remind_signing")
+    thirty_days_pass(service, app)
     item = open_item(
         "reply_needs_review",
         "inbound:00000000-0000-0000-0000-00000000bb19",
         application=app,
     )
-    signing_reminder.schedule_lapse(instance)
-    approve_lapse_wording(s)
+    approve_lapse_wording(service)
     collection_complete()
     due_now("lapse")
     [lapse] = lapses()
@@ -1222,7 +1251,7 @@ def test_bbl18_5_a_trusted_message_still_received_holds_the_reminder(
 
 @pytest.mark.parametrize("asked", ["before the switch", "after the switch"])
 def test_bbl25_10_an_agreement_keeps_the_times_it_was_sent_with(
-    s, settings, monkeypatch, asked
+    service, settings, monkeypatch, asked
 ):
     """The owner's decision of December 21, 2026: three and five business days, only for agreements created after the
     switch. One created before it keeps five and ten, also for what is scheduled after the switch."""
@@ -1231,7 +1260,7 @@ def test_bbl25_10_an_agreement_keeps_the_times_it_was_sent_with(
             timezone.now() - timedelta(minutes=5)
         ).isoformat()
     remind, close = (3, 5) if asked == "after the switch" else (5, 10)
-    app = issued(s, monkeypatch)
+    app = issued(service, monkeypatch)
     instance = nda(app)
     [reminder] = reminders_for(instance)
     assert reminder.due_at == business_days.after(reminder.created_at, remind)
@@ -1243,18 +1272,19 @@ def test_bbl25_10_an_agreement_keeps_the_times_it_was_sent_with(
         waits.append((claim.kind, days))
 
     monkeypatch.setattr(signing_reminder.signing_mail, "link_wait", link_wait)
-    monkeypatch.setattr(
-        signing_reminder.signing_mail,
-        "resend_link",
-        lambda instance, *, actor_ref, series: "synthetic-send-ref",
-    )
     due_now("remind_signing")
     [lapse] = lapses()
     assert lapse.due_at == business_days.after(lapse.created_at, close)
-    approve_lapse_wording(s)
+    approve_lapse_wording(service)
+    thirty_days_pass(service, app)
     collection_complete()
     due_now("lapse")
-    assert waits == [("remind_signing", remind), ("lapse", close)]
+    assert waits == [
+        ("remind_signing", remind),
+        (signing_mail.KIND, remind),
+        (signing_mail.KIND, remind),
+        ("lapse", close),
+    ]
     assert Application.objects.get(pk=app.pk).stage == "lapsed"
 
 
@@ -1521,6 +1551,11 @@ def test_bbl25_13_somebody_who_came_back_to_withdraw_gets_no_link(
     closing = lapses()[-1]
     assert closing.idempotency_key == f"lapse:agreement:{instance.public_id}:2"
     assert closing.due_at == business_days.after(closing.created_at, 10)
+    due_now("lapse")
+    assert lapses()[-1].last_error == "signing_link_recent"
+    after_ten_quiet_days(monkeypatch)
+    due_now("lapse")
+    assert lapses()[-1].status == "done" and len(link_mails()) == 2
 
 
 def test_bbl25_13_a_case_from_the_first_generation_goes_to_a_person(
@@ -1578,3 +1613,279 @@ def test_bbl25_13_the_reply_page_says_that_the_link_waits_for_the_answer(
     assert note in viewer.get(page).content.decode()
     dealt_with(app, message)
     assert note not in viewer.get(page).content.decode()
+
+
+@pytest.mark.parametrize(
+    "boundary",
+    [
+        "unknown",
+        "interrupted",
+        "reservation_changed",
+        "reply",
+        "signature",
+        "two_reminders",
+    ],
+)
+def test_bbl25_9_only_a_fenced_final_acceptance_starts_the_clock(
+    service, settings, monkeypatch, boundary
+):
+    if boundary == "two_reminders":
+        settings.CATALYST_SIGNING_REMINDER_MAX = 2
+    app = issued(service, monkeypatch)
+    instance = nda(app)
+    assert not lapses()  # an accepted initial link is not a reminder
+    approve_lapse_wording(service)
+    collection_complete()
+    finish = ledger.finish
+
+    def interleave(claim, handler, **kwargs):
+        if claim.kind == signing_mail.KIND and kwargs["status"] == "done":
+            if boundary == "interrupted":
+                raise RuntimeError("synthetic interruption after SMTP")
+            if boundary == "reply":
+                a_reply(app, status="processed")
+            if boundary == "signature":
+                service.fake.sign(instance.envelope_id)
+                run_only("read_agreement")
+            if boundary == "reservation_changed":
+                assert (
+                    app.outbound_messages.filter(
+                        pending_action_id=claim.id, status="sending"
+                    ).update(status="unknown")
+                    == 1
+                )
+        return finish(claim, handler, **kwargs)
+
+    run_only("remind_signing")
+    assert not lapses()
+    with monkeypatch.context() as during_send:
+        during_send.setattr(ledger, "finish", interleave)
+        if boundary == "unknown":
+            during_send.setattr(
+                signing_mail.EmailMultiAlternatives,
+                "send",
+                lambda self, *, fail_silently: 0,
+            )
+        run_only(signing_mail.KIND)
+    action = link(instance, 1)
+    if action.status == "running":
+        PendingAction.objects.filter(pk=action.pk).update(
+            lease_expires_at=Now() - timedelta(seconds=1)
+        )
+        run_only(signing_mail.KIND)
+        action.refresh_from_db()
+    assert len(link_mails()) == (1 if boundary == "unknown" else 2)
+    if boundary in ("unknown", "interrupted", "reservation_changed"):
+        assert action.status == "uncertain"
+        assert len(events(app, "agreement_link_sent")) == 1
+        if boundary == "unknown":
+            [failure] = events(app, "agreement_link_send_failed")
+            assert failure.data["error"] == "SendCountMismatch"
+        assert not lapses()
+    elif boundary == "signature":
+        assert (
+            action.status == "done"
+            and nda(app).signing_status == "signing_complete_verified"
+        )
+        assert not lapses()
+    elif boundary == "reply":
+        due_now("lapse")
+        assert step("lapse")[:2] == ("cancelled", "applicant_replied")
+    else:
+        assert not lapses()
+        thirty_days_pass(service, app)
+        due_now("remind_signing")
+        assert len(link_mails()) == 3 and len(lapses()) == 1
+        due_now("lapse")
+        assert step("lapse") == ("queued", "signing_link_recent", 0)
+    assert not ApprovedMessage.objects.filter(
+        application=app, kind="lapse_note"
+    ).exists()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "early",
+        "duplicate_receipt",
+        "another_attempt",
+        "changed_max",
+        "cancel_requested",
+        "missing_time",
+        "different_recipient",
+        "different_template",
+    ],
+)
+def test_bbl25_9_an_existing_timer_requires_the_same_accepted_final_copy(
+    service, settings, monkeypatch, change
+):
+    from correspondence.staff_items import event
+
+    app = issued(service, monkeypatch)
+    instance = nda(app)
+    approve_lapse_wording(service)
+    collection_complete()
+    due_now("remind_signing")
+    action = link(instance, 1)
+    mail = app.outbound_messages.get(pending_action=action)
+    sent = app.events.get(
+        kind="agreement_link_sent", actor_ref=f"pending_action:{action.pk}"
+    )
+    if change == "early":
+        due_now("lapse")
+        assert step("lapse") == ("queued", "signing_link_recent", 0)
+        assert (
+            timedelta()
+            <= lapses()[0].due_at - business_days.after(mail.sent_at, 10)
+            < timedelta(minutes=1)
+        )
+        return
+    thirty_days_pass(service, app)
+    if change == "duplicate_receipt":
+        event(app, sent.kind, {**sent.data, "attempt": 2}, actor_ref=sent.actor_ref)
+    elif change == "another_attempt":
+        app.outbound_messages.create(
+            pending_action=action,
+            attempt_number=2,
+            template_key=mail.template_key,
+            template_version=mail.template_version,
+            recipient=mail.recipient,
+            status="unknown",
+        )
+    elif change == "changed_max":
+        settings.CATALYST_SIGNING_REMINDER_MAX = 2
+    elif change == "cancel_requested":
+        type(instance).objects.filter(pk=instance.pk).update(cancel_requested_at=Now())
+    elif change == "missing_time":
+        app.outbound_messages.filter(pk=mail.pk).update(sent_at=None)
+    elif change == "different_recipient":
+        # The historical recipient and template are immutable. Change the
+        # current comparison, leaving the recorded delivery untouched.
+        monkeypatch.setattr(
+            signing_reminder, "verified_address", lambda app: "other@example.test"
+        )
+    else:
+        monkeypatch.setattr(signing_mail, "template_key", lambda key: "other")
+    due_now("lapse")
+    if change == "cancel_requested":
+        assert step("lapse")[:2] == ("cancelled", "agreement_moved")
+    else:
+        assert_unproven_closing(app)
+
+
+@pytest.mark.parametrize(
+    "trust,classification,counts",
+    [
+        ("staff_associated", "human", True),
+        ("proved_both_mailboxes", "human", True),
+        ("staff_associated", "bounce", False),
+        ("unverified", "human", False),
+    ],
+)
+def test_bbl25_33_settled_human_history_can_only_stop_closing(
+    service, monkeypatch, trust, classification, counts
+):
+    from correspondence import lapse
+
+    app = issued(service, monkeypatch)
+    before = business_days.db_now()
+    message = a_reply(
+        app, status="processed", classification=classification, trust=trust
+    )
+    assert lapse.heard_from_since(app, before) is counts
+    assert not lapse.heard_from_since(app, message.received_at)
+    assert not lapse.verified_reply_since(app, before)
+    assert not lapses()
+
+
+@pytest.mark.parametrize(
+    "change,expected",
+    [
+        ("missing", ("held", "lapse_clock_unproven")),
+        ("later_receipt", ("held", "lapse_clock_unproven")),
+        ("early", ("queued", "signing_link_recent")),
+        ("cancelling", ("cancelled", "agreement_moved")),
+    ],
+)
+def test_bbl25_9_a_frozen_note_still_needs_the_original_signing_clock(
+    service, monkeypatch, change, expected
+):
+    app = issued(service, monkeypatch)
+    instance = nda(app)
+    approve_lapse_wording(service)
+    collection_complete()
+    due_now("remind_signing")
+    thirty_days_pass(service, app)
+    run_only("lapse")
+    note = ApprovedMessage.objects.get(application=app, kind="lapse_note")
+    assert note.disposition == "active"
+    if change == "cancelling":
+        type(instance).objects.filter(pk=instance.pk).update(cancel_requested_at=Now())
+    elif change == "later_receipt":
+        from correspondence.staff_items import event
+
+        event(
+            app,
+            "agreement_link_sent",
+            {"instance": str(instance.public_id), "series": 3},
+            actor_ref="pending_action:unknown",
+        )
+    else:
+        app.outbound_messages.filter(pending_action=link(instance, 1)).update(
+            sent_at=None if change == "missing" else Now()
+        )
+    run_only("send_message")
+    action = PendingAction.objects.get(input_ref=note.send_ref)
+    assert (action.status, action.last_error) == expected
+    assert not note.attempts.exists()
+
+
+@pytest.mark.parametrize("later", ["failed", "held", "timer"])
+def test_bbl25_9_lowering_the_limit_cannot_hide_a_later_copy(
+    service, settings, monkeypatch, later
+):
+    settings.CATALYST_SIGNING_REMINDER_MAX = 2
+    app = issued(service, monkeypatch)
+    instance = nda(app)
+    approve_lapse_wording(service)
+    collection_complete()
+    due_now("remind_signing")
+    thirty_days_pass(service, app)
+    if later in ("failed", "held"):
+        run_only("remind_signing")
+        second = link(instance, 2)
+        PendingAction.objects.filter(pk=second.pk).update(
+            status=later, last_error="onboarding_source_evidence_invalid"
+        )
+    # The previous worker started the clock on queueing. With a lower
+    # limit the first acceptance now looks final, but it never was.
+    assert not lapses()
+    signing_reminder.schedule_lapse(instance)
+    settings.CATALYST_SIGNING_REMINDER_MAX = 1
+    due_now("lapse")
+    assert_unproven_closing(app)
+
+
+def test_bbl25_9_a_stale_pass_at_the_old_deadline_cannot_authorize_closure(
+    service, monkeypatch
+):
+    app = issued(service, monkeypatch)
+    approve_lapse_wording(service)
+    collection_complete()
+    due_now("remind_signing")
+    app.outbound_messages.update(sent_at=Now() - timedelta(days=16))
+    MailboxCursor.objects.update(complete_through_at=Now() - timedelta(days=10))
+    PendingAction.objects.filter(kind="lapse").update(due_at=Now() - timedelta(days=14))
+    run_worker()
+    assert step("lapse")[:2] == ("queued", "watermark_stale")
+    assert Application.objects.get(pk=app.pk).stage == "agreements"
+    # Advance only the watermark. An upsert also tries to update the protected creation time.
+    assert MailboxCursor.objects.update(complete_through_at=Now()) == 1
+    due_now("lapse")
+    assert Application.objects.get(pk=app.pk).stage == "lapsed"
+    assert (
+        ApprovedMessage.objects.filter(
+            application=app, kind="lapse_note", disposition="accepted_by_server"
+        ).count()
+        == 1
+    )

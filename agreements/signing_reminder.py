@@ -17,8 +17,8 @@ waits as well while an earlier link can still leave, and until the applicant has
 agreements.signing_mail, the seam bead bgl.8 fills: under distribution "service" it queues the link mail once more
 (`send_signing_link`, series n); under "provider" it reports `NOT_AVAILABLE` and the reminder records that the
 applicant was not reminded (`signing_reminder_withheld`, one `signing_reminder_unavailable` staff item) and schedules
-nothing further; once a reminder is handed to the outbound path, the next one or, after the last, the `lapse` action
-(`lapse:agreement:<instance>`, correspondence.lapse) is scheduled in the same transaction.
+nothing further. Handing off a copy may schedule the next reminder. Only the mail handler's fenced acceptance
+of the final copy starts the normal closing clock (bbl.25.9).
 
 bbl.25.13: the closing note promises that a reply is enough to carry on. When a reply opens a case again that was closed
 over an unsigned agreement, `after_return` records the return and runs this reminder once more, due at once, under the
@@ -39,6 +39,7 @@ from applications.models import TERMINAL_STAGES, Application, Stage
 from correspondence import cadence, reminders, scheduling
 from correspondence.staff_items import identity_held
 from correspondence.messages import verified_address
+from correspondence.models import OutboundMessage
 from correspondence.staff_items import event, hard_bounce_open, open_item
 from workflow import business_days, ledger, onboarding_guard
 from workflow.models import AutomationPause, PendingAction
@@ -189,18 +190,191 @@ def schedule(instance, n: int = 1) -> bool:
     return True
 
 
-def schedule_lapse(instance) -> bool:
-    due = scheduling.lapse_due(cadence.signing_closing_days(instance))
-    if due is None:
+def schedule_lapse(instance, *, accepted_at=None) -> bool:
+    """The sole no-link exception is a return stating withdrawal."""
+    days = cadence.signing_closing_days(instance)
+    if days <= 0:
         return False
     scheduling.create_action(
         scheduling.LAPSE,
         lapse_key(instance),
         instance.application.public_ref,
         f"agreement:{instance.public_id}",
-        due,
+        business_days.after(accepted_at or business_days.db_now(), days),
     )
     return True
+
+
+def _one(rows):
+    """Missing and conflicting evidence both fail closed."""
+    found = list(rows[:2])
+    return found[0] if len(found) == 1 else None
+
+
+def _timer(instance, n):
+    return _one(
+        PendingAction.objects.filter(
+            kind=REMIND_SIGNING,
+            subject_type="application",
+            subject_id=instance.application.public_ref,
+            input_ref=f"{instance.public_id}:{n}",
+            idempotency_key=remind_key(instance, n),
+            completed_at__isnull=False,
+        )
+    )
+
+
+def _receipt(application, action, kind, match):
+    actor = f"pending_action:{action.pk}"
+    recorded = _one(
+        application.events.filter(Q(actor_ref=actor) | Q(**match), kind=kind)
+    )
+    if (
+        recorded
+        and recorded.actor_type == "system"
+        and recorded.actor_ref == actor
+        and isinstance(recorded.data, dict)
+    ):
+        return recorded.data
+    return {}
+
+
+def _later_copy(instance, number):
+    """Lowering the configured maximum cannot erase a later handoff, even one that failed."""
+    ref = str(instance.public_id)
+    actions = PendingAction.objects.filter(
+        Q(kind=REMIND_SIGNING, input_ref__startswith=f"{ref}:")
+        | Q(kind=signing_mail.KIND, input_ref=ref)
+    )
+    for kind, key in actions.values_list("kind", "idempotency_key"):
+        prefix, _, suffix = key.rpartition(":")
+        if prefix != f"{kind}:{ref}" or not suffix.isdecimal() or int(suffix) > number:
+            return True
+    return instance.application.events.filter(
+        Q(
+            kind__in=("signing_reminder_queued", "signing_reminder_withheld"),
+            data__n__gt=number,
+        )
+        | Q(kind="agreement_link_sent", data__series__gt=number),
+        data__instance=ref,
+    ).exists()
+
+
+def _accepted_copy(instance, n, *, action_id=None):
+    """Prove the final native handoff and acceptance, including for an already queued closing."""
+    if n < 1 or _later_copy(instance, n):
+        return None
+    app, ref = instance.application, str(instance.public_id)
+    timer = _timer(instance, n)
+    key = signing_mail.action_key(instance, n)
+    if not timer or timer.status != Status.DONE:
+        return None
+    queued = _receipt(
+        app, timer, "signing_reminder_queued", {"data__instance": ref, "data__n": n}
+    )
+    if type(queued.get("n")) is not int or queued != {
+        "instance": ref,
+        "n": n,
+        "send_ref": key,
+    }:
+        return None
+    link = PendingAction.objects.filter(
+        kind=signing_mail.KIND,
+        subject_type="application",
+        subject_id=app.public_ref,
+        input_ref=ref,
+        idempotency_key=key,
+        status=Status.DONE,
+        completed_at__isnull=False,
+    ).first()
+    if not link or (action_id is not None and link.pk != action_id):
+        return None
+    mail = _one(OutboundMessage.objects.filter(pending_action=link))
+    success = _receipt(
+        app, link, "agreement_link_sent", {"data__instance": ref, "data__series": n}
+    )
+    kind = instance.agreement_type.key
+    digest = success.get("template_sha256")
+    if (
+        not mail
+        or mail.application_id != app.pk
+        or mail.status != OutboundMessage.Status.ACCEPTED
+        or not mail.sent_at
+        or not mail.message_id
+        or mail.approved_message_id is not None
+        or mail.recipient != verified_address(app)
+        or mail.template_key != signing_mail.template_key(kind)
+        or not isinstance(digest, str)
+        or len(digest) != 64
+        or mail.template_version != f"{success.get('template_version')}:{digest[:24]}"
+        or success.get("instance") != ref
+        or success.get("type") != kind
+        or type(success.get("series")) is not int
+        or success["series"] != n
+        or type(success.get("attempt")) is not int
+        or not (success["attempt"] == mail.attempt_number == link.attempts > 0)
+    ):
+        return None
+    # A reply during delivery counts even if the receiving transaction committed
+    # before the SMTP result could be recorded.
+    return mail.sent_at, timer.completed_at
+
+
+def after_acceptance(instance_id, series, claim):
+    """Within the fenced finish, after recording both acceptance and the send event."""
+    instance = AgreementInstance.objects.select_related(
+        "application", "agreement_type"
+    ).get(pk=instance_id)
+    if (
+        instance.application.stage != Stage.AGREEMENTS
+        or (instance.issue_status, instance.signing_status) != UNSIGNED
+        or instance.replaced_at
+        or instance.cancel_requested_at
+        or series != last_number(instance)
+        or cadence.signing_closing_days(instance) <= 0
+    ):
+        return
+    proof = _accepted_copy(instance, series, action_id=claim.id)
+    if proof:
+        schedule_lapse(instance, accepted_at=proof[0])
+    elif _timer(instance, series):
+        open_item(
+            UNAVAILABLE_ITEM,
+            f"{instance.public_id}:{series}",
+            application=instance.application,
+            pending_action_id=claim.id,
+        )
+
+
+def closing_evidence(instance, closing):
+    """Return the closing anchor and the start of reply observation, or no proof."""
+    if closing.subject_type != "application" or closing.idempotency_key != lapse_key(
+        instance
+    ):
+        return None
+    returned = returns(instance).first()
+    if returned:
+        number = returned.data["n"]
+        timer = _timer(instance, number)
+        if (
+            returned.actor_type == "system"
+            and returned.actor_ref == f"inbound:{returned.data.get('message')}"
+            and timer
+            and timer.status == Status.CANCELLED
+            and timer.last_error == "withdrawal_stated"
+            and not _later_copy(instance, number)
+            and not PendingAction.objects.filter(
+                idempotency_key=signing_mail.action_key(instance, number)
+            ).exists()
+        ):
+            return timer.completed_at, timer.completed_at
+    else:
+        from firstgen.signing_cadence import transferred_closing
+
+        anchor = transferred_closing(instance, closing.pk)
+        if anchor and not _later_copy(instance, 0):
+            return anchor, anchor
+    return _accepted_copy(instance, last_number(instance))
 
 
 def stopped(application) -> bool:
@@ -397,9 +571,6 @@ class RemindSigning:
                 {**data, "send_ref": outcome},
                 actor_ref=actor,
             )
-            if not schedule(instance, number + 1):
-                schedule_lapse(
-                    instance
-                )  # bgl.7: the quiet period before the closing note starts at the last reminder
+            schedule(instance, number + 1)
 
         return Decision(Status.DONE, write=write)

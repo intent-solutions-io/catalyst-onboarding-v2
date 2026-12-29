@@ -353,3 +353,35 @@ def test_timer_handover_rechecks_history_after_provider_read(timers, monkeypatch
     assert not PendingAction.objects.filter(
         kind__in=("lapse", "remind_signing")
     ).exists()
+
+
+@pytest.mark.parametrize("reviewed", [True, False])
+def test_transferred_closing_requires_its_reviewed_spent_allowance(
+    timers, monkeypatch, reviewed
+):
+    from tests.test_signing_reminder import (
+        approve_lapse_wording,
+        collection_complete,
+        after_ten_quiet_days,
+    )
+    from correspondence.models import ApprovedMessage
+
+    record_reminder(timers)
+    receipt = prepare(timers)
+    action = PendingAction.objects.get(pk=receipt.data["action"])
+    resume(timers)
+    approve_lapse_wording(timers)
+    collection_complete()
+    after_ten_quiet_days(monkeypatch)
+    if not reviewed:
+        monkeypatch.setattr(signing_cadence, "PREPARED", "no_such_event")
+    PendingAction.objects.filter(pk=action.pk).update(due_at=Now())
+    handler = lapse.Lapse()
+    claim = ledger.claim_next({"lapse": handler})
+    assert claim and claim.id == action.pk
+    handler.run(claim)
+    action.refresh_from_db()
+    assert action.status == ("done" if reviewed else "held")
+    assert ApprovedMessage.objects.filter(
+        application=timers.application, kind="lapse_note"
+    ).count() == int(reviewed)

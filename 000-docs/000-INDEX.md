@@ -164,7 +164,8 @@ Every document in this directory is **preliminary and subject to review** until 
 | [194-AA-AACR-later-signing-links.md](000-aars/194-AA-AACR-later-signing-links.md) | Evidence for a later signing link after the verified NDA and the remaining onboarding gates | Merged in #404 |
 | [195-AA-AACR-signing-reminder-evidence.md](000-aars/195-AA-AACR-signing-reminder-evidence.md) | Evidence for a signing timer, numbered link and prior deliveries | Merged in #405 |
 | [196-AA-AACR-complete-sent-listing.md](000-aars/196-AA-AACR-complete-sent-listing.md) | Sent folder completeness, bounded retry, copy matching and sustained failure reporting | Merged in #406 |
-| [197-AA-AACR-clarification-reminder-evidence.md](000-aars/197-AA-AACR-clarification-reminder-evidence.md) | Prior deliveries, reply races and numbered reminders for open questions | Candidate |
+| [197-AA-AACR-clarification-reminder-evidence.md](000-aars/197-AA-AACR-clarification-reminder-evidence.md) | Prior deliveries, reply races and numbered reminders for open questions | Merged in #407 |
+| [198-AA-AACR-closing-after-accepted-reminders.md](000-aars/198-AA-AACR-closing-after-accepted-reminders.md) | Accepted signing reminders, staff-linked replies and a fresh check before sending a closing note | Candidate |
 | [189a-RA-ANLY-scope-method-and-limits.md](189-mailbox-security-investigation/189a-RA-ANLY-scope-method-and-limits.md) | Mailbox investigation: scope, method and limits | Evidence of December 28, 2026 |
 | [189b-RA-ANLY-timeline-and-root-causes.md](189-mailbox-security-investigation/189b-RA-ANLY-timeline-and-root-causes.md) | Mailbox investigation: timeline and six root causes | Evidence of December 28, 2026 |
 | [189c-RA-ANLY-aggregate-reconciliation.md](189-mailbox-security-investigation/189c-RA-ANLY-aggregate-reconciliation.md) | Mailbox investigation: aggregate counts and definitions | Evidence of December 28, 2026 |

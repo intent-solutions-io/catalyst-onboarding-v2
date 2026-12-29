@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Count quiet days only after the final signing reminder is accepted. A reply linked by staff stops a pending closing note. ([Report 198](000-docs/000-aars/198-AA-AACR-closing-after-accepted-reminders.md))
 - Check each clarification reminder against its own question, earlier deliveries and incoming replies before sending. ([Report 197](000-docs/000-aars/197-AA-AACR-clarification-reminder-evidence.md))
 - Refuse incomplete Sent listings and allow one recheck for new mail within the same deadline. ([Report 196](000-docs/000-aars/196-AA-AACR-complete-sent-listing.md))
 - A signing reminder and its numbered link can each be checked against earlier deliveries and the still unsigned agreement. ([Report 195](000-docs/000-aars/195-AA-AACR-signing-reminder-evidence.md))

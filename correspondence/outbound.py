@@ -766,6 +766,12 @@ class SendMessage:
                     ).exists()
                 ):
                     return Stop(Status.HELD, "initial_question_needs_review")
+            if message.kind == ApprovedMessage.Kind.LAPSE_NOTE:
+                from .lapse import closing_note_stop
+
+                stop = closing_note_stop(application, message)
+                if stop is not None:
+                    return stop
             if message.kind == ApprovedMessage.Kind.REMINDER and questions:
                 # A frozen reminder still waiting to be sent follows its question (2B.4 review): an answered
                 # question cancels it, and a pending reply defers it until staff decide.

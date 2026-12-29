@@ -88,8 +88,16 @@ Allowed status values are Not started, Authorized, In progress, Blocked, Awaitin
 
 ## Operational recovery integration
 
+[Report 198](000-aars/198-AA-AACR-closing-after-accepted-reminders.md) covers `catalyst-v2-bbl.25.9` and the linked reply control `bbl.25.33`.
+The signing timer and closing note must honor the full quiet interval. Candidate pending review and integration.
+`dy7.11.5` retains independent evidence and commissioning for both effects.
+
 [Report 197](000-aars/197-AA-AACR-clarification-reminder-evidence.md) covers `catalyst-v2-dy7.11.4.1`, independent evidence for a frozen clarification reminder.
-Candidate pending review and integration. Parent `dy7.11.4` retains real dispatch and Sent verification.
+[PR #407](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/407) integrated
+`5e8fef7c18855ac0971366acb9ed7836e1555502` at `60be3f3bb5715cfcc42a4161291644c8058bd982`.
+The reviewed tree `6e0b272b5a1a44d2d3d03d7ece6dd1e0bc5d8e26` matched main.
+[The integration receipt](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/407#issuecomment-8182798790) records
+7,279 tests and 429 groups. Parent `dy7.11.4` retains real dispatch and Sent verification.
 
 [Report 196](000-aars/196-AA-AACR-complete-sent-listing.md) covers `catalyst-v2-dy7.9.18.1`, the complete Sent read and refusal controls.
 [PR #406](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/406) integrated

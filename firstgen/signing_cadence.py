@@ -302,6 +302,27 @@ def prepare(
         )
 
 
-def quiet_since(application, action_id, default):
-    receipt = application.events.filter(kind=PREPARED, data__action=action_id).first()
-    return min(default, instant(receipt.data["quiet_since"])) if receipt else default
+def transferred_closing(instance, action_id):
+    """The one reviewed transfer with no native reminder, bound to this exact timer."""
+    receipts = list(
+        instance.application.events.filter(kind=PREPARED, data__action=action_id)[:2]
+    )
+    if len(receipts) != 1:
+        return None
+    receipt = receipts[0]
+    data = receipt.data
+    if (
+        receipt.actor_type != "staff"
+        or data.get("instance") != str(instance.public_id)
+        or data.get("kind") != scheduling.LAPSE
+        or data.get("reason") != "reminder_budget_already_spent"
+        or data.get("source_stopped_attested") is not True
+        or data.get("timers_reviewed") is not True
+        or type(data.get("delivered_followups")) is not int
+        or data["delivered_followups"] < 1
+    ):
+        return None
+    try:
+        return instant(data.get("quiet_since"))
+    except Refused:
+        return None
