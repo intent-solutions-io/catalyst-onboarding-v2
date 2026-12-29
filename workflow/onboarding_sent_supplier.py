@@ -54,9 +54,8 @@ What it refuses, writing nothing (a previous file is left to age out, which make
 180 seconds; nothing is truncated, and nothing is ever withdrawn or deleted):
 - any failure of the mailbox: not configured, TLS refused, unreachable, peer refused, login refused, folder missing,
   protocol error;
-- a listing that is not whole (`listing_incomplete`): EXAMINE counted mail and the search returned none, or a UID either
-  search named did not come back from the fetch (a short or empty answer, a mail expunged during the read, a mail that
-  arrived during it);
+- a listing that is not whole (`listing_incomplete`): the folder count, searches and per-batch answers must agree. Only proven
+  arrivals allow one repeat, under the same login and deadline. An expunge, substitution or second change refuses;
 - a document over 8 MiB (`workflow.onboarding_capture.INPUT_LIMIT`), `listing_too_large`;
 - a read that is not whole in time (`deadline_exceeded`: 6 seconds in all, enforced before each command, as the socket's
   own timeout for each wait and while digesting, with one more connection wait of 5 inside the unit's 12), or a mail whose internal date it
@@ -403,7 +402,7 @@ def build_document(fetched, validity, observed_at, deadline=None):
         for (message, recipient), date in sorted(pairs.items())
     ]
     document = {
-        "version": 1,
+        "version": 2,
         "kind": "sent_listing",
         "canary": CANARY_DIGEST,
         "message_canary": MESSAGE_CANARY_DIGEST,
@@ -415,13 +414,26 @@ def build_document(fetched, validity, observed_at, deadline=None):
     return document, counts
 
 
-def read_listing(folder, deadline=None):
-    """`(fetched, validity, observed_at)` of the whole Sent folder, through the supplier's narrow mailbox view, or Refused.
+def _counted_search(mailbox, uidnext, exists, required):
+    """Require every previously observed message and the full population at EXAMINE."""
+    found = mailbox.search_all()
+    current = set(found)
+    original = {uid for uid in current if uid < uidnext}
+    if (
+        len(current) != len(found)
+        or len(original) != exists
+        or not required <= original
+    ):
+        raise Refused("listing_incomplete")
+    return current
 
-    The listing claims to be complete, so it is complete or it is refused: a folder EXAMINE counted mail in that the search
-    then returned none of is refused; and after the fetch the folder is searched again, and every UID either search named
-    must have come back from the fetch (a short or empty FETCH, a mail expunged during the read and a mail that arrived
-    during it all end the pass with `listing_incomplete`, never in a document that is silently missing a mail)."""
+
+def read_listing(folder, deadline=None):
+    """Read a stable snapshot or refuse. UIDs need not be contiguous (RFC 9051 §2.3.1.1).
+
+    At EXAMINE, every existing UID precedes UIDNEXT. Only additions at or above that boundary
+    justify one rescan. It must account for everything already seen in the same UID namespace.
+    """
     deadline = deadline if deadline is not None else time.monotonic() + PASS_DEADLINE
     try:
         with SentListingMailbox(
@@ -429,28 +441,40 @@ def read_listing(folder, deadline=None):
             deadline=deadline,
             clock=lambda: time.monotonic(),
         ) as mailbox:
-            validity, _, exists = mailbox.examine(folder)
-            # The time just before the search: a mail that arrives during the read is dated after it and lowered to it.
+            validity, uidnext, exists = mailbox.examine(folder)
             observed_at = int(time.time())
-            first = mailbox.search_all()
-            if exists > 0 and not first:
-                raise Refused("listing_incomplete")
-            fetched = mailbox.fetch_listing(first)
-            second = mailbox.search_all()
-            if not (set(first) | set(second)) <= set(fetched):
-                raise Refused("listing_incomplete")
+            previous = set()
+            for attempt in range(2):
+                current = _counted_search(mailbox, uidnext, exists, previous)
+                if len(current) == exists:
+                    fetched = mailbox.fetch_listing(sorted(current))
+                    if fetched.keys() != current:
+                        raise Refused("listing_incomplete")
+                    final = _counted_search(mailbox, uidnext, exists, current)
+                    if final == current:
+                        return fetched, validity, observed_at
+                    current = final
+                # Only growth since EXAMINE can reach here, before or after the fetch.
+                if attempt:
+                    break
+                previous = current
+                again, uidnext, exists = mailbox.examine(folder)
+                if again != validity:
+                    raise Refused("listing_incomplete")
     except Refused:
         raise
     except MailboxError as exc:
         raise Refused(exc.code) from None
     except NETWORK_ERRORS as exc:
         raise Refused(classify(exc).code) from None
-    return fetched, validity, observed_at
+    raise Refused("listing_incomplete")
 
 
-def write_document(directory, document):
+def write_document(directory, document, *, deadline=None):
     """The listing as the producer reads it, atomically: refused, never truncated, when it is over the producer's limit."""
     size = len(json.dumps(document, separators=(",", ":"), sort_keys=True).encode())
+    if deadline is not None and time.monotonic() >= deadline:
+        raise Refused("deadline_exceeded")
     if size > INPUT_LIMIT:
         raise Refused("listing_too_large")
     try:
@@ -469,7 +493,7 @@ def supply(conf):
     )  # the whole pass: the read and the digesting both
     fetched, validity, observed_at = read_listing(conf["folder"], deadline)
     document, counts = build_document(fetched, validity, observed_at, deadline)
-    size = write_document(conf["inputs"], document)
+    size = write_document(conf["inputs"], document, deadline=deadline)
     return {**counts, "entries": document["count"], "bytes": size}
 
 

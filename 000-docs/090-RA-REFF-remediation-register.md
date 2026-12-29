@@ -88,9 +88,16 @@ Allowed status values are Not started, Authorized, In progress, Blocked, Awaitin
 
 ## Operational recovery integration
 
+[Report 196](000-aars/196-AA-AACR-complete-sent-listing.md) covers `catalyst-v2-dy7.9.18.1`, the complete Sent read and refusal controls.
+Candidate pending review and integration. Parent `dy7.9.18` retains real sizing and first start.
+The real provider copy trial is separate under `dy7.9.14`.
+
 [Report 195](000-aars/195-AA-AACR-signing-reminder-evidence.md) covers `catalyst-v2-dy7.11.7.1`, the signing
-timer and its separately guarded link. Candidate pending exact revision review, hosted checks and guarded
-integration. The parent retains production qualification. The clock for a closing notice is separate (`bbl.25.9`).
+timer and its separately guarded link. [PR #405](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/405)
+integrated `c9ab9380021e773543115fc3b3823ef760de6bae` at `f922fcc4b7e1922acfb23855a8eba6e3688df262`.
+The reviewed and integrated tree was `28bf5397c8ea89e45baffca0dd6653af6fa07380`.
+[The integration receipt](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/405#issuecomment-8178060579)
+covers engineering criteria 1–4. Live qualification remains with the parent. The closing clock is separate (`bbl.25.9`).
 
 [Report 194](000-aars/194-AA-AACR-later-signing-links.md) resumed Milestone 2 (`catalyst-v2-dy7.9.17`).
 [PR #404](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/404) integrated

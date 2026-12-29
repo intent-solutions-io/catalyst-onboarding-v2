@@ -693,10 +693,13 @@ def report(tmp_path):
         + "printf '%s\\n' \"${extra[@]}\"\n"
     )
 
-    def said(run_begins_at=(), run_ends_after=0, **ended):
+    def said(run_begins_at=(), run_ends_after=0, sent_failed=False, **ended):
         for name in ("asked", "slept", "running"):
             (results / name).unlink(missing_ok=True)
         (results / "began").write_text("0\n")
+        (results / "catalyst-onboarding-supply@correspondence.service").write_text(
+            "exit-code\n" if sent_failed else "success\n"
+        )
         for role, status in ended.items():
             (results / f"catalyst-onboarding-source@{role}.service").write_text(
                 "exit-code\n" if status else "success\n"
@@ -723,6 +726,44 @@ def report(tmp_path):
     said.slept = lambda: [int(seconds) for seconds in lines("slept")]
     said.asked = lambda: len(lines("asked"))
     return said
+
+
+def test_dy7918_a_sustained_sent_supplier_failure_alerts_once_and_rearms(
+    report, tmp_path
+):
+    """Pass the report's actual code through the observer's durable change cursor."""
+    from deploy.production import health_changes
+
+    failed = report(sent_failed=True)
+    assert failed == ["onboarding.supply_correspondence_failed"]
+    assert report() == []
+    down = health_changes.FINDINGS + " ".join(failed)
+    up = health_changes.HEALTHY
+    samples = {1: up, 2: down, 3: down, 4: down, 5: up, 6: down}
+    cursor = tmp_path / "cursor.json"
+    received = []
+
+    def notify(level, text):
+        received.append((level, text))
+
+    def unavailable(*_):
+        raise OSError
+
+    def poll(latest, send=notify, **kwargs):
+        health_changes.poll(cursor, "test", latest, samples.__getitem__, send, **kwargs)
+
+    poll(1, bootstrap=1)
+    with pytest.raises(OSError):
+        poll(3, unavailable)
+    poll(3)
+    poll(4)
+    poll(4)
+    assert len(received) == 1
+    assert received[0][0] == "high" and f"New: {failed[0]}." in received[0][1]
+    poll(6)
+    assert len(received) == 3
+    assert f"Cleared: {failed[0]}." in received[1][1]
+    assert f"New: {failed[0]}." in received[2][1]
 
 
 def test_dy7923_the_health_report_names_a_source_with_a_fault_and_is_quiet_about_known_people(

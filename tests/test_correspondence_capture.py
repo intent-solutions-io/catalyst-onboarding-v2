@@ -109,7 +109,7 @@ UNITS = ROOT / "deploy" / "production"
 # A frozen value: the producer's own query identity. It changes only when what the projection reads, or a rule that
 # changes what a capture says (including the table of what each effect holds on), changes, and then this line is the
 # review that says so.
-QUERY_SHA256_FROZEN = "1154f70edd9b0efe766300d9b609e52ee6fcb6171373d291c61dc93c82b8f577"
+QUERY_SHA256_FROZEN = "1012d789c99b071ca1a7dd47cba4133e70915ae826a4005908139d0cb23239bf"
 # The message canary every supplier document carries: the digest of the key of one fixed Message-ID.
 CANARY_MESSAGE_ID_FROZEN = "  <Canary.Msg+1.Id@Example.TEST>  "
 CANARY_MESSAGE_KEY_FROZEN = "Canary.Msg+1.Id@Example.TEST"
@@ -192,7 +192,7 @@ def build(estate, tmp_path, client, *, app=None, request=None):
             else entries
         )
         doc = {
-            "version": 1,
+            "version": 2,
             "kind": "sent_listing",
             "canary": CANARY_DIGEST,
             "message_canary": corr.MESSAGE_CANARY_DIGEST,
@@ -2021,7 +2021,7 @@ def test_dy7915_a_refusal_next_to_an_unknown_attempt_holds_on_the_unknown_one(ca
 
 @pytest.mark.django_db
 def test_dy7915_the_rules_and_the_query_identity_moved_with_the_refusal_rule():
-    assert corr.RULES == 11  # dy7.11.7 places each signing round and its timer
+    assert corr.RULES == 12  # dy7.9.18 requires a counted Sent listing
     assert (
         "protocol_phase_reached" in corr.READS["correspondence_outboundmessage"]
     )  # granted by workflow 0015
@@ -3450,7 +3450,9 @@ LISTING_FAULTS = {
         lambda cap: cap.write_listing(kind="provider_proof"),
         "input_malformed",
     ),
-    "wrong_version": (lambda cap: cap.write_listing(version=2), "input_malformed"),
+    "wrong_version": (lambda cap: cap.write_listing(version=3), "input_malformed"),
+    "version_boolean": (lambda cap: cap.write_listing(version=True), "input_malformed"),
+    "version_float": (lambda cap: cap.write_listing(version=2.0), "input_malformed"),
     "entries_not_a_list": (
         lambda cap: cap.write_listing(entries={}, count=0),
         "input_malformed",
@@ -3587,6 +3589,19 @@ def test_dy797_an_oversized_listing_is_refused(cap):
     )
     assert cap.run()["reasons"] == {"input_untrusted": 1}
     assert cap.pins() == []
+
+
+@pytest.mark.django_db
+def test_dy7918_an_uncounted_listing_withdraws_the_pin_until_a_new_complete_read(cap):
+    cap.write_batch()
+    cap.write_listing()
+    assert cap.run()["captured"] == 1
+    cap.write_listing(version=1)
+    assert cap.run()["reasons"] == {"input_malformed": 1}
+    assert cap.pins() == []
+    cap.write_listing()
+    assert cap.run()["captured"] == 1
+    assert cap.pins() == [cap.request["scope"] + ".json"]
 
 
 @pytest.mark.django_db
