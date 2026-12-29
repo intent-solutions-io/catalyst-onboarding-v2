@@ -77,6 +77,11 @@ and the declared projection had two columns out of canonical order. Corrected bo
 the pinned query digest. The rollback suite passed against the corrected serving baseline.
 Final test results and hosted checks are recorded against the candidate in the PR and Bead.
 
+Hosted run 52444962814 caught a stale release readback test. The correspondence role had
+17 readable tables before 0021. It now reads three hold metadata columns on one additional
+table. The release readback independently expects 18. The exact column matrix, reversal and
+zero-write assertions remain in force. This correction changes no runtime code or permissions.
+
 ## 5. Findings
 
 The previous signing rule equated every link with the first link. Suppressing the unsupported case
@@ -129,6 +134,8 @@ changed. Hosted CI owns that gate. The local selection covered the changed relea
 database, correspondence and both test inventories. The retry adds source-cycle and runbook checks and
 reuses unchanged rollback evidence. The failed local smoke cost a second image build. A clean export
 avoids this repeat. Review and hosted time are measured separately in the PR.
+The local selection missed the independent role count in the release readback. Include that
+check with the projection and reversal tests for future changes to capture grants.
 
 ## PR handoff
 
