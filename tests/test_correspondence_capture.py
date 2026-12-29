@@ -109,7 +109,7 @@ UNITS = ROOT / "deploy" / "production"
 # A frozen value: the producer's own query identity. It changes only when what the projection reads, or a rule that
 # changes what a capture says (including the table of what each effect holds on), changes, and then this line is the
 # review that says so.
-QUERY_SHA256_FROZEN = "9f07940a9dd1beb8493d8cb9b8570c224a10e6430e5c745bd1aeb5b07ff9fbca"
+QUERY_SHA256_FROZEN = "9443a8a9ce8c9a2fd016020f50d4b0d8525c99b72263a81c92380225755d1e31"
 # The message canary every supplier document carries: the digest of the key of one fixed Message-ID.
 CANARY_MESSAGE_ID_FROZEN = "  <Canary.Msg+1.Id@Example.TEST>  "
 CANARY_MESSAGE_KEY_FROZEN = "Canary.Msg+1.Id@Example.TEST"
@@ -1033,6 +1033,7 @@ def test_dy7917_later_link_follows_verified_nda(cap, settings):
         "status",
         "custody",
         "integrity",
+        "unmatched_success",
         "wrong_notice",
         "unknown",
         "withdrawal",
@@ -1041,7 +1042,7 @@ def test_dy7917_later_link_follows_verified_nda(cap, settings):
 def test_dy7917_later_link_holds_on_incomplete_or_conflicting_evidence(cap, problem):
     from correspondence.models import StaffItem
 
-    _, _, extra = later_link(
+    later, _, extra = later_link(
         cap,
         attempt="unknown" if problem == "unknown" else "accepted",
         prior_template="agreement_link_user_agreement"
@@ -1049,6 +1050,21 @@ def test_dy7917_later_link_holds_on_incomplete_or_conflicting_evidence(cap, prob
         else LINK_NOTICE,
     )
     history = extra["provider"]["history"]
+    if problem == "unmatched_success":
+        ApplicationEvent.objects.create(
+            application=cap.app,
+            kind="agreement_link_sent",
+            actor_type="system",
+            actor_ref="pending_action:999999",
+            data={
+                "instance": str(later.public_id),
+                "type": "user_agreement",
+                "attempt": 1,
+            },
+        )
+    if problem in ("unmatched_success", "wrong_notice", "unknown"):
+        refused_link(cap, ask(cap, "send_signing_link", **extra), "not_derivable")
+        return
     if problem == "absent":
         history.clear()
     elif problem == "integrity":
@@ -1060,12 +1076,10 @@ def test_dy7917_later_link_holds_on_incomplete_or_conflicting_evidence(cap, prob
         )
     elif problem == "withdrawal":
         Application.objects.filter(pk=cap.app.pk).update(stage="withdrawn")
-    elif problem not in ("unknown", "wrong_notice"):
+    else:
         history[0][problem] = "wrong"
     streams = held(cap, "send_signing_link", **extra)
-    assert streams[
-        {"unknown": "uncertain", "wrong_notice": "outbound"}.get(problem, "suppression")
-    ]
+    assert streams["suppression"]
 
 
 @pytest.mark.django_db
@@ -1764,7 +1778,7 @@ def test_dy7915_a_refusal_next_to_an_unknown_attempt_holds_on_the_unknown_one(ca
 
 @pytest.mark.django_db
 def test_dy7915_the_rules_and_the_query_identity_moved_with_the_refusal_rule():
-    assert corr.RULES == 8  # dy7.9.17 changes which earlier links count
+    assert corr.RULES == 9  # dy7.9.17 also requires every success event to be placed
     assert (
         "protocol_phase_reached" in corr.READS["correspondence_outboundmessage"]
     )  # granted by workflow 0015

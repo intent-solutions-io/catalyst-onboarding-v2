@@ -84,6 +84,12 @@ prevented a false technical alarm but left a real coverage gap. The old task tit
 the January recovery date with the March operating deadline. The release rehearsal still referenced
 the previous serving migrations. It now targets the verified `cab5bee` leaves.
 
+Security review of the first candidate found that a success event without its outbound attempt
+could be missed after recovery. Each system success must now match a distinct earlier instrument
+and accepted attempt. Any unmatched event stops capture. A synthetic User Agreement success
+without a corresponding attempt exercises that refusal. The 12 focused cases passed. The rule
+version changed again to invalidate earlier pins. No live duplicate was observed.
+
 ## 6. Mission acceptance
 
 Keep ordinary and clarification journeys separate. Prove confirmation, automatic assessment and

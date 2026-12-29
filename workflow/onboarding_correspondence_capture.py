@@ -393,7 +393,7 @@ OPEN_WITHDRAWAL = (
     OPEN_WITHDRAWAL_STATES  # one set with the send handler (correspondence.common)
 )
 # Bumped whenever a rule below changes what a capture says, so a pin from before the change is never accepted after it.
-RULES = 8
+RULES = 9
 QUERY_SHA256 = receipts.digest(
     {
         "dataset": DATASET,
@@ -778,7 +778,8 @@ class CorrespondenceDeriver:
                 raise Refusal("not_derivable")
             sent[actor] = data
         for attempt in attempts:
-            event = sent.get(f"pending_action:{attempt['action']}", {})
+            actor = f"pending_action:{attempt['action']}"
+            event = sent.get(actor, {})
             kind = kinds.get(str(event.get("instance")))
             if (
                 kind
@@ -793,6 +794,12 @@ class CorrespondenceDeriver:
                 and attempt["keyed"]
             ):
                 attempt["purpose"] = ONGOING
+                del sent[actor]
+                del kinds[event["instance"]]
+        # A success event survives independently of Sent. Missing or conflicting
+        # attempt evidence cannot make a delivery safe to repeat after recovery.
+        if sent:
+            raise Refusal("not_derivable")
 
     def _signing_link(self, app, key, keys, request, state, identities):
         """The one frozen record of an instrument's first signing link, derived from the agreement and notice records, and what
