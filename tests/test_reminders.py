@@ -2274,3 +2274,120 @@ def test_bbl25_10_the_service_refuses_to_start_with_an_unusable_switch(settings)
         [problem] = guards.follow_up_problems(settings)
         assert problem.startswith("CATALYST_SHORTER_TIMES_FROM"), value
         assert problem in guards.all_problems(settings, {}), value
+
+
+def associate_reply(env, *, settle):
+    from correspondence.models import InboundMessage
+
+    item = StaffItem.objects.get(reason_code="unmatched")
+    processing.resolve_exception(
+        item.pk, "associate", env.decider, target_application_id=env.app.pk
+    )
+    if settle:
+        run_one_kind("process_reply")
+        received = InboundMessage.objects.get()
+        if received.status != "processed":
+            processing.close_reply_without_outcome(received.pk, env.operator)
+
+
+@pytest.mark.parametrize("collected_before_clock", [False, True])
+def test_bbl25_33_association_is_a_reply_for_closing_only(
+    parity, monkeypatch, collected_before_clock
+):
+    from correspondence import lapse
+    from tests.test_processing import _without_slice_j
+    from tests.test_signing_reminder import after_ten_quiet_days
+
+    _without_slice_j(monkeypatch)
+    _, original = sent_question(parity)
+    if not collected_before_clock:
+        fire()
+    parity.imap.deliver(reply(original, in_reply_to=False))
+    collect()
+    if collected_before_clock:
+        fire()
+    [timer] = lapse_actions()
+    associate_reply(parity, settle=True)
+    assert lapse.heard_from_since(parity.app, timer.created_at)
+    assert not lapse.verified_reply_since(parity.app, timer.created_at)
+    fire("lapse")
+    after_ten_quiet_days(monkeypatch)
+    fire("lapse")
+    [timer] = lapse_actions()
+    assert (timer.status, timer.last_error) == ("cancelled", "applicant_replied")
+    assert stage(parity) == "awaiting_answers"
+    assert not ApprovedMessage.objects.filter(kind="lapse_note").exists()
+
+
+def run_one_kind(kind):
+    from io import StringIO
+    from django.core.management import call_command
+
+    call_command("run_worker", only=kind, exit_when_idle=True, stdout=StringIO())
+
+
+def freeze_closing(env):
+    _, original = sent_question(env)
+    fire()
+    fire()
+    collect()
+    watermark = MailboxCursor.objects.get().complete_through_at
+    PendingAction.objects.filter(kind="lapse", status="queued").update(due_at=watermark)
+    run_one_kind("lapse")
+    assert stage(env) == "lapsed"
+    note = ApprovedMessage.objects.get(kind="lapse_note")
+    assert note.disposition == "active"
+    return original, note
+
+
+@pytest.mark.parametrize("settled", [False, True])
+def test_bbl25_33_staff_association_stops_the_frozen_note_before_dispatch(
+    parity, monkeypatch, settled
+):
+    from tests.test_processing import _without_slice_j
+
+    _without_slice_j(monkeypatch)
+    original, note = freeze_closing(parity)
+    parity.imap.deliver(reply(original, in_reply_to=False))
+    PendingAction.objects.filter(kind="collect", status="queued").update(due_at=Now())
+    run_one_kind("collect")
+    associate_reply(parity, settle=settled)
+    before = len(parity.server.messages)
+    run_one_kind("send_message")
+    send = PendingAction.objects.get(input_ref=note.send_ref)
+    assert (send.status, send.last_error) == ("cancelled", "applicant_replied")
+    assert len(parity.server.messages) == before
+    assert not note.attempts.exists()
+
+
+def test_bbl25_33_a_late_company_hold_restarts_the_frozen_closing_interval(
+    parity, monkeypatch
+):
+    from correspondence.staff_items import open_item, resolve_item
+    from tests.test_signing_reminder import after_ten_quiet_days
+
+    _, note = freeze_closing(parity)
+    item = open_item("reply_needs_review", "inbound:late-hold", application=parity.app)
+    run_one_kind("send_message")
+    send = PendingAction.objects.get(input_ref=note.send_ref)
+    assert (send.status, send.last_error, send.attempts) == (
+        "queued",
+        "reserved_item_open",
+        0,
+    )
+    assert resolve_item(item, code="answered", actor_ref="synthetic-staff")
+    PendingAction.objects.filter(pk=send.pk).update(due_at=Now())
+    run_one_kind("send_message")
+    send.refresh_from_db()
+    item.refresh_from_db()
+    assert (send.status, send.last_error, send.attempts) == ("queued", "hold_ended", 0)
+    assert (
+        timedelta()
+        <= send.due_at - business_days.after(item.resolution.resolved_at, 10)
+        < timedelta(minutes=1)
+    )
+    assert not note.attempts.exists()
+    after_ten_quiet_days(monkeypatch)
+    PendingAction.objects.filter(pk=send.pk).update(due_at=Now())
+    run_one_kind("send_message")
+    assert note.attempts.filter(status="accepted_by_server").count() == 1

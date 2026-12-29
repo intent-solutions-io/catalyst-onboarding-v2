@@ -422,9 +422,11 @@ class SendSigningLink:
             return
 
         def write_success():
-            OutboundMessage.objects.filter(
-                pk=attempt.pk, status=OutboundMessage.Status.SENDING
+            accepted = OutboundMessage.objects.filter(
+                pk=attempt.pk, status=OutboundMessage.Status.SENDING, **outbound
             ).update(status=OutboundMessage.Status.ACCEPTED, sent_at=Now())
+            if accepted != 1:
+                raise RuntimeError("signing_reservation_changed")
             self.record(
                 claim,
                 "agreement_link_sent",
@@ -435,6 +437,11 @@ class SendSigningLink:
                     "draft": mail.draft,
                 },
             )
+
+            if decision.series:
+                from .signing_reminder import after_acceptance
+
+                after_acceptance(decision.instance_id, decision.series, claim)
 
         try:
             recorded = ledger.finish(

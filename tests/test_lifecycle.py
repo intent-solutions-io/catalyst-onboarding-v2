@@ -648,6 +648,7 @@ def test_confirmed_closure_of_lapsed_signing_reconciles_the_original_envelope(
     from provisioning import closure
     from tests.test_signing_reminder import (
         approve_lapse_wording,
+        thirty_days_pass,
         collection_complete,
         due_now,
         grant,
@@ -666,6 +667,7 @@ def test_confirmed_closure_of_lapsed_signing_reconciles_the_original_envelope(
     approve_lapse_wording(s)
     collection_complete()
     due_now("remind_signing")
+    thirty_days_pass(s, app)
     due_now("lapse")
     app.refresh_from_db()
     assert app.stage == "lapsed" and instance.envelope_id

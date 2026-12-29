@@ -755,7 +755,7 @@ def offer_for_held(
     actor_ref, actor_type = authority.registered_actor(actor_ref, actor_type)
 
     from .inbound import ANSWERABLE
-    from .lapse import heard_from_since
+    from .lapse import verified_reply_since
     from .messages import verified_address
 
     seen = (
@@ -811,7 +811,7 @@ def offer_for_held(
             return "case_closed"
         if verified_address(application) is None:
             return "no_verified_address"
-        if heard_from_since(application, message.received_at):
+        if verified_reply_since(application, message.received_at):
             return "later_verified_reply"
         if not eligible(message, application):
             return "not_eligible"  # a first-generation or unthreaded reply, not a person's, or a provider failure

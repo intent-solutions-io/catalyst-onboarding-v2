@@ -13,8 +13,8 @@ Two triggers schedule the `lapse` action, each under its own unique key so one c
 - `lapse:question:<question>`: correspondence.scheduling creates it in the transaction that records the acceptance of
   the last clarification reminder (or of the question itself when no reminder is configured), beside the staff
   escalation that already exists. The E3 projection holds it while a reply is pending and cancels it with the question.
-- `lapse:agreement:<instance>`: agreements.signing_reminder creates it once the signing reminder has been handed to the
-  outbound path. After a return it has the number of the mail that answered the return at its end.
+- `lapse:agreement:<instance>`: agreements.signing_reminder creates it on recorded acceptance of the final
+  signing reminder. After a return it has the number of the mail that answered the return at its end.
 
 `Lapse` (`lapse`, automated, redeliverable: its whole effect is one fenced database transaction) locks the application,
 then the question when there is one, and lapses only if every condition still holds: the stage is the one the trigger
@@ -38,7 +38,9 @@ automation then continues: the reply is processed, the completed envelope advanc
 agreement that still waits for its signature gets its link once more (agreements.signing_reminder.after_return).
 """
 
-from datetime import timedelta
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from uuid import UUID
 
 from django.conf import settings
 from django.db import transaction
@@ -74,7 +76,7 @@ def trigger_of(input_ref: str) -> tuple[str, str]:
     return kind, ref
 
 
-def heard_from_since(application, since) -> bool:
+def verified_reply_since(application, since) -> bool:
     """Whether a trusted human message from the applicant arrived after `since` (a reply is any sign of life). A reply
     that was held and released later (9kg.100) counts from its release: its `received_at` is when it was collected,
     which may be before `since`, yet the system only learned it could be believed afterwards."""
@@ -91,6 +93,93 @@ def heard_from_since(application, since) -> bool:
             occurred_at__gt=since,
         ).exists()
     )
+
+
+def heard_from_since(application, since) -> bool:
+    """Staff can stop a closing without proving identity or authorizing a reply.
+
+    Count late association even when collection predates the clock. A pending
+    message without an association receipt is still covered by person_owed.
+    """
+    return (
+        verified_reply_since(application, since)
+        or application.events.filter(
+            kind="inbound_associated_by_staff",
+            actor_type=ApplicationEvent.ActorType.STAFF,
+            occurred_at__gt=since,
+        ).exists()
+        or InboundMessage.objects.filter(
+            application=application,
+            classification="human",
+            trust_decision__in=("staff_associated", association.PROVED),
+            received_at__gt=since,
+        )
+        .exclude(
+            status__in=(
+                InboundMessage.Status.RECEIVED,
+                InboundMessage.Status.AWAITING_PROCESSING,
+            )
+        )
+        .exists()
+    )
+
+
+def closing_note_stop(application, message):
+    """Recheck the original clock under the send lock, after settling any earlier exchange."""
+    from .outbound import Stop
+    from .staff_items import person_owes_applicant
+
+    if application.stage != Stage.LAPSED:
+        return Stop(Status.CANCELLED, "stage_moved")
+    latest = application.events.filter(kind=LAPSED_EVENT).order_by("-id").first()
+    if not latest or latest.actor_ref != message.authorized_by:
+        return Stop(Status.HELD, "lapse_trigger_not_found")
+    trigger = latest.data.get("trigger")
+    if (
+        not isinstance(trigger, str)
+        or not application.events.filter(
+            kind="lapse_note_queued",
+            actor_ref=message.authorized_by,
+            data__trigger=trigger,
+            data__send_ref=str(message.send_ref),
+        ).exists()
+    ):
+        return Stop(Status.HELD, "lapse_trigger_not_found")
+    timer = (
+        PendingAction.objects.filter(
+            kind=LAPSE,
+            subject_type="application",
+            subject_id=application.public_ref,
+            input_ref=trigger,
+            status=Status.DONE,
+            completed_at__isnull=False,
+        )
+        .order_by("-id")
+        .first()
+    )
+    if not timer or message.authorized_by != f"pending_action:{timer.pk}":
+        return Stop(Status.HELD, "lapse_trigger_not_found")
+    window = closing_window(application, timer)
+    if isinstance(window, Decision):
+        return Stop(window.status, window.reason)
+    if heard_from_since(application, window.since):
+        return Stop(Status.CANCELLED, "applicant_replied")
+    owed = person_owes_applicant(application)
+    if owed:
+        return Stop(Status.QUEUED, owed, settings.CATALYST_REMINDER_STALE_RETRY_SECONDS)
+    now = reminders.db_now()
+    if window.days <= 0 or (window.signing and not window.due):
+        return Stop(Status.HELD, "lapse_clock_unproven")
+    if window.due and window.due > now:
+        return Stop(
+            Status.QUEUED, "signing_link_recent", (window.due - now).total_seconds()
+        )
+    ended = hold_ended(application)
+    if ended and ended > message.authorized_at:
+        delay = business_days.after(ended, window.days) - now
+        if delay > timedelta():
+            return Stop(Status.QUEUED, "hold_ended", delay.total_seconds())
+    return None
 
 
 def reopen(
@@ -125,18 +214,65 @@ def reopen(
     return True
 
 
-def closing_days(application, trigger: str, ref: str) -> int:
-    """The quiet business days before the closing note of this question or agreement (correspondence.cadence)."""
-    if trigger == "question":
-        return cadence.question_closing_days(
-            Question.objects.get(public_id=ref, application=application)
-        )
-    from agreements.models import (
-        AgreementInstance,
-    )  # agreements builds on correspondence; imported here only
+@dataclass(frozen=True)
+class ClosingWindow:
+    """Observe replies from the earlier clock, but count quiet days from acceptance."""
 
-    return cadence.signing_closing_days(
-        AgreementInstance.objects.get(public_id=ref, application=application)
+    days: int
+    since: datetime
+    signing: bool = False
+    due: datetime | None = None
+
+
+def closing_window(application, timer) -> ClosingWindow | Decision:
+    """Use the same subject and silence evidence before the transition and the frozen send."""
+    trigger, ref = trigger_of(timer.input_ref)
+    try:
+        UUID(ref)
+    except ValueError:
+        return Decision(Status.HELD, "lapse_trigger_not_found")
+    if trigger == "question":
+        question = Question.objects.filter(
+            public_id=ref, application=application
+        ).first()
+        if question is None:
+            return Decision(Status.FAILED, "question_not_found")
+        if question.status in (Question.Status.SATISFIED, Question.Status.WITHDRAWN):
+            return Decision(Status.CANCELLED, f"question_{question.status}")
+        if (
+            question.status == Question.Status.REPLY_PENDING
+            or question.reply_links.filter(state="pending").exists()
+        ):
+            return Decision(Status.HELD, "reply_pending", refund=True)
+        return ClosingWindow(cadence.question_closing_days(question), timer.created_at)
+    if trigger != "agreement":
+        return Decision(Status.HELD, "lapse_trigger_not_found")
+    from agreements import signing_reminder
+    from agreements.models import AgreementInstance
+
+    instance = (
+        AgreementInstance.objects.select_related("agreement_type")
+        .filter(public_id=ref, application=application)
+        .first()
+    )
+    if instance is None:
+        return Decision(Status.FAILED, "agreement_not_found")
+    if (
+        (instance.issue_status, instance.signing_status) != signing_reminder.UNSIGNED
+        or instance.replaced_at
+        or instance.cancel_requested_at
+    ):
+        return Decision(Status.CANCELLED, "agreement_moved")
+    days = cadence.signing_closing_days(instance)
+    evidence = signing_reminder.closing_evidence(instance, timer)
+    if not evidence or days <= 0:
+        return ClosingWindow(days, timer.created_at, signing=True)
+    accepted, listen_from = evidence
+    return ClosingWindow(
+        days,
+        min(timer.created_at, listen_from),
+        signing=True,
+        due=business_days.after(accepted, days),
     )
 
 
@@ -187,45 +323,6 @@ class Lapse:
                 refund_attempt=decision.refund,
             )
 
-    def _subject_still_waits(
-        self, application, trigger: str, ref: str
-    ) -> Decision | None:
-        if trigger == "question":
-            question = Question.objects.filter(
-                public_id=ref, application=application
-            ).first()
-            if question is None:
-                return Decision(Status.FAILED, "question_not_found")
-            if question.status in (
-                Question.Status.SATISFIED,
-                Question.Status.WITHDRAWN,
-            ):
-                return Decision(Status.CANCELLED, f"question_{question.status}")
-            if (
-                question.status == Question.Status.REPLY_PENDING
-                or question.reply_links.filter(state="pending").exists()
-            ):
-                return Decision(Status.HELD, "reply_pending", refund=True)
-            return None
-        from agreements.models import (
-            AgreementInstance,
-        )  # agreements builds on correspondence; imported here only
-
-        instance = AgreementInstance.objects.filter(
-            public_id=ref, application=application
-        ).first()
-        if instance is None:
-            return Decision(Status.FAILED, "agreement_not_found")
-        if (
-            instance.issue_status != "issued"
-            or instance.signing_status != "not_started"
-            or instance.replaced_at
-        ):
-            return Decision(
-                Status.CANCELLED, "agreement_moved"
-            )  # signed, declined, cancelled or replaced meanwhile
-        return None
-
     def decide(self, claim) -> Decision:
         application = Application.objects.filter(public_ref=claim.subject_id).first()
         trigger, ref = trigger_of(claim.input_ref)
@@ -237,9 +334,10 @@ class Lapse:
             return Decision(Status.CANCELLED, "already_lapsed")
         if application.stage != FROM_STAGE[trigger]:
             return Decision(Status.CANCELLED, "stage_moved")
-        waiting = self._subject_still_waits(application, trigger, ref)
-        if waiting is not None:
-            return waiting
+        timer = PendingAction.objects.get(pk=claim.id)
+        window = closing_window(application, timer)
+        if isinstance(window, Decision):
+            return window
         if AutomationPause.objects.filter(
             subject_type="application", subject_id=application.public_ref
         ).exists():
@@ -249,23 +347,14 @@ class Lapse:
                 refund=True,
                 due_in=timedelta(seconds=settings.CATALYST_WORKER_POLL_SECONDS),
             )
-        row = (
-            PendingAction.objects.filter(pk=claim.id)
-            .values("due_at", "created_at", "idempotency_key")
-            .first()
-        )
-        from firstgen.signing_cadence import quiet_since
-
-        if heard_from_since(
-            application, quiet_since(application, claim.id, row["created_at"])
-        ):
+        if heard_from_since(application, window.since):
             return Decision(Status.CANCELLED, "applicant_replied")
         owed = reminders.owed_hold(
             claim, application
         )  # bbl.18.5: a cancel (above) wins; a held reply or item defers
         if owed is not None:
             return owed
-        now, days = reminders.db_now(), closing_days(application, trigger, ref)
+        now, days = reminders.db_now(), window.days
         # The quiet days start again when a hold of ours ends. A reply that was settled without an item leaves no time of
         # its own: the look before this one saw the hold, so it counts from this look.
         ended = now if reminders.was_held(claim) else hold_ended(application)
@@ -285,6 +374,25 @@ class Lapse:
             if early is not None:
                 reason, delay = early
                 return Decision(Status.QUEUED, reason, refund=True, due_in=delay)
+            if not window.due:
+                from agreements import signing_reminder
+
+                instance = application.agreements.get(public_id=ref)
+                return Decision(
+                    Status.HELD,
+                    "signing_reminder_unproven",
+                    write=lambda: open_item(
+                        signing_reminder.UNAVAILABLE_ITEM,
+                        f"{ref}:{signing_reminder.last_number(instance)}",
+                        application=application,
+                        pending_action_id=claim.id,
+                    ),
+                )
+            due = window.due
+            if due > now:
+                return Decision(
+                    Status.QUEUED, "signing_link_recent", refund=True, due_in=due - now
+                )
         quiet = quiet_until(now)
         if (
             quiet is not None
@@ -292,7 +400,7 @@ class Lapse:
             return Decision(
                 Status.QUEUED, "quiet_hours", due_in=quiet - now, refund=True
             )
-        if collection_stale(row["due_at"], now):
+        if collection_stale(timer.due_at, now):
             retry = timedelta(seconds=settings.CATALYST_REMINDER_STALE_RETRY_SECONDS)
             if not claim.final:
                 return Decision(
@@ -305,7 +413,7 @@ class Lapse:
                 refund=True,
                 write=lambda: open_item(
                     "collector_stale",
-                    row["idempotency_key"],
+                    timer.idempotency_key,
                     application=application,
                     pending_action_id=claim.id,
                 ),

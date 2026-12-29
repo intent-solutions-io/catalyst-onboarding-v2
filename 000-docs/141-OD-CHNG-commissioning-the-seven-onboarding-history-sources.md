@@ -1352,6 +1352,16 @@ an original link and a reminder must still permit the first User Agreement link.
 and receipts, restore the previous image and publisher digest together and verify the timer is held again.
 Reverting only this change leaves 0021 installed. No live reminder is authorized by this trial.
 
+The local safeguards in [Report 198](000-aars/198-AA-AACR-closing-after-accepted-reminders.md) apply to old timers as well as new ones.
+With synthetic cases, separate the initial link, the final reminder, its acceptance and the closing note.
+Stop after reservation or make the result uncertain. An overdue timer must leave the case open.
+With an accepted final copy, move the timer early and check the whole promised interval from acceptance.
+Associate a human reply before the timer and again in a separate trial between closing and dispatch.
+Neither trial may send a note. Check that ending a company hold restarts the interval.
+Keep independent discovery of the lapse and note held pending `dy7.11.5`. Before any later deployment,
+reconcile pending notes and earlier clocks under hold. Retain the original send evidence and never
+replay an uncertain exchange to create an acceptance.
+
 Before the trial, verify workflow migration `0021_later_link_grants` and repeat the step 8a correspondence query
 identity check. The role gains column reads for agreement state and sequence, staff item case, reason and status,
 and outbound template and attempt number across rows. No staff notes or new contact columns. Install the matching
