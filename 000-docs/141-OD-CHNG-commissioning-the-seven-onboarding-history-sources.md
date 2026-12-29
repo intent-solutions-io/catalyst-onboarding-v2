@@ -1363,6 +1363,15 @@ when its system event matches the case, instance, kind, action and attempt, temp
 Sent entry, uncertain attempt or another case's link still holds. The agreements source independently verifies
 provider signatures and custody. An authorized reissue remains a separate obligation.
 
+[Report 200](000-aars/200-AA-AACR-countersignature-recovery.md) adds a countersignature recovery trial. Hold and drain older writers first.
+With a synthetic instrument verify both recipients, order, template and fields. Deny the first request and
+require a successful bounded retry. Then lose an answer after accepting a field. Even a stale pending
+view must produce no second signature. Require a fresh read of both signatures or one uncertain review.
+Repeat across a backup point with a reservation before it and an effect after it. Resolve the restore
+review under the existing authority and prove the sweep leaves the instance alone. If rolling back,
+keep automatic signing disabled. An older worker cannot distinguish these findings. Reconcile against
+the provider and preserve the journal before considering any separately authorized lift.
+
 The signing checks in `dy7.11.7.1` used correspondence rules 11. The counted Sent inventory in `dy7.9.18.1`
 used rules 12. With clarification reminders under `dy7.11.4`, use rules 13 and publisher query
 `8c107a5df445e67e6914b04bdef7346cc2e227c3bf52f9cc161eeeb108175616`.

@@ -42,6 +42,10 @@ evidence cycle for lapse and note remains open under `dy7.11.5`.
 covers the first engineering child of `dy7.14.1`, `dy7.9.24` and `dy7.14.2`. The synthetic verification worker
 waits on missing evidence and checks new holds after publication. Four source query identities change.
 Follow [141 step 9](141-OD-CHNG-commissioning-the-seven-onboarding-history-sources.md#step-9-the-first-all-seven-cycle-under-hold-a-sandboxed-synthetic-positive-and-the-trials) before commissioning.
+[PR #409](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/409) integrated the synthetic trial at
+`5412c176347e2b32e33f8fa7a4c1f74957bc87d1`. [Report 200](000-aars/200-AA-AACR-countersignature-recovery.md)
+covers `dy7.10.3` and `dy7.11.18`. An uncertain countersignature requires a fresh read or reconciliation.
+An older image must keep automatic signing disabled during rollback.
 The repository release `v0.3.0` at `4b20ba1` follows the serving revision `cab5bee` by documentation and version changes.
 The independent cycle is disabled. [The PRD crosswalk](002-PP-PROD-product-requirements.md#operating-evidence-update-december-29-2026-utc)
 tracks remaining acceptance. Operational dates and exceptions remain separate from engineering.

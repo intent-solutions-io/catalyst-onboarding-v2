@@ -88,8 +88,18 @@ Allowed status values are Not started, Authorized, In progress, Blocked, Awaitin
 
 ## Operational recovery integration
 
+[Report 200](000-aars/200-AA-AACR-countersignature-recovery.md) covers `catalyst-v2-dy7.10.3` and `dy7.11.18`.
+The worker distinguishes definite nonacceptance from a possible signature and checks both parties.
+Restore replay suppresses another write. Awaiting review.
+
 [Report 199](000-aars/199-AA-AACR-first-verification-evidence.md) covers the first engineering child of `catalyst-v2-dy7.14.1`,
-with supplier checks under `dy7.9.24` and final holds under `dy7.14.2`. Awaiting review.
+with supplier checks under `dy7.9.24` and final holds under `dy7.14.2`.
+[PR #409](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/409) integrated
+`d1407754a5d29df27cb89bf910c1c69cfe47b3c4` at `5412c176347e2b32e33f8fa7a4c1f74957bc87d1`.
+The reviewed tree `6bea8fd4e65c5fb74fe14b8be31b34ade7849b8a` matched main over parent
+`2779f5d3e2f9634c7c62032c567d3ef92bf0008d`.
+[The integration receipt](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/409#issuecomment-8185691330)
+records 7,345 tests and 431 groups. The records-mode diagnostic follow-up is `dy7.14.3`.
 The host proofs, custody, live folder trial and complete journey remain open.
 
 [Report 198](000-aars/198-AA-AACR-closing-after-accepted-reminders.md) covers `catalyst-v2-bbl.25.9` and the linked reply control `bbl.25.33`.

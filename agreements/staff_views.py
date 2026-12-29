@@ -117,6 +117,17 @@ def _next_action(application, instances) -> tuple[str, str]:
         subject_type="application", subject_id=application.public_ref
     ).exists():
         return "Automation is paused; the sequence waits", "staff"
+    from . import countersign
+
+    if StaffItem.objects.filter(
+        application=application,
+        status="open",
+        reason_code__in=(countersign.UNCERTAIN, countersign.RESTORED),
+    ).exists():
+        return (
+            "Check the provider record and reconcile the uncertain countersignature before any further signing",
+            "staff",
+        )
     if StaffItem.objects.filter(
         application=application, status="open", reason_code=completion.REFERENCE_BLOCKED
     ).exists():

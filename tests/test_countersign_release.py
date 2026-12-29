@@ -384,7 +384,10 @@ def test_bgl9_a_foreign_envelope_is_refused_and_never_touched(cs, monkeypatch):
         provider.CountersignRefused, match="not_a_v2_envelope"
     ):  # refused before any request
         provider.countersign(
-            instance.envelope_id, "onb_legacy_case_1", COMPANY, "APPROVER", SIGNATURE
+            provider.envelope(cs.fake.envelopes[instance.envelope_id]),
+            COMPANY,
+            "APPROVER",
+            SIGNATURE,
         )
     assert len(cs.fake.requests) == before
     assert countersign.schedule_sweep()
@@ -411,14 +414,15 @@ def test_bgl9_a_foreign_envelope_is_refused_and_never_touched(cs, monkeypatch):
 def test_bgl9_a_failure_is_retried_and_the_retry_signs_once(cs, monkeypatch, settings):
     app = issued(cs, monkeypatch)
     instance = applicant_signs(cs, app)
-    cs.fake.trpc_fault("envelope.field.sign", ("status", 500))
+    cs.fake.trpc_fault("envelope.field.sign", ("status", 429))
     reads_now()
     claim = CountersignClaim.objects.get()
     assert (claim.state, claim.last_code) == (
         "failed",
-        "http_500",
+        countersign.NO_WRITE,
     ) and claim.first_failure_at is not None
     action = countersign_actions().get()
+    assert action.last_error == "rate_limited"
     assert action.status == "queued" and action.due_at > timezone.now() + timedelta(
         seconds=500
     )  # the retry interval
@@ -441,7 +445,7 @@ def test_bgl9_after_thirty_minutes_of_failure_the_owner_countersigns_by_hand(
     )
     app = issued(cs, monkeypatch)
     instance = applicant_signs(cs, app)
-    cs.fake.trpc_fault("envelope.field.sign", ("status", 500), ("status", 500))
+    cs.fake.trpc_fault("envelope.field.sign", ("status", 429), ("status", 429))
     reads_now()
     assert CountersignClaim.objects.get().state == "failed"
     CountersignClaim.objects.update(
@@ -450,7 +454,7 @@ def test_bgl9_after_thirty_minutes_of_failure_the_owner_countersigns_by_hand(
     due_now(countersign.COUNTERSIGN)
     run_worker()
     claim = CountersignClaim.objects.get()
-    assert (claim.state, claim.last_code) == ("handed_off", "http_500")
+    assert (claim.state, claim.last_code) == ("handed_off", "rate_limited")
     assert countersign_actions().get().status == "failed"
     item = StaffItem.objects.get(
         application=app, reason_code=countersign.HANDED_OFF, status="open"

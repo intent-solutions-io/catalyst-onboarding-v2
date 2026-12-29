@@ -28,6 +28,7 @@ provider (029 section 6.2: no automatic repair of provider state).
 """
 
 import re
+import uuid
 from datetime import timedelta
 
 from django.conf import settings
@@ -57,6 +58,49 @@ MOVED = {
 KEY = re.compile(
     r"ag_[0-9a-f]{32}"
 )  # handlers.new_key: an envelope without it is not Catalyst's (one writer per team)
+
+
+def replay(entries, opener) -> dict:
+    """Cover both sides of the backup boundary. A stale PENDING read cannot disprove an effect.
+
+    A reservation can predate the anchor. A later begun or done entry can outlive the whole
+    action and claim. Collapse both onto the same key as uncertain_outward, even after a rerun.
+    """
+    keys = {entry.key for entry in entries}
+    keys.update(
+        f"countersign:{ref}"
+        for ref in countersign.unresolved_claims().values_list(
+            "instance__public_id", flat=True
+        )
+    )
+    report = {"items": 0, "reflected": 0, "target_missing": 0}
+    for key in sorted(keys):
+        try:
+            ref = uuid.UUID(key.removeprefix("countersign:"))
+        except ValueError:
+            ref = None
+        instance = (
+            AgreementInstance.objects.select_related("application")
+            .filter(public_id=ref)
+            .first()
+        )
+        if instance is None:
+            report["target_missing"] += 1
+        elif (
+            instance.signing_status == "signing_complete_verified"
+            or instance.countersign_claims.filter(
+                state__in=(countersign.State.SIGNED, countersign.State.HANDED_OFF)
+            ).exists()
+        ):
+            report["reflected"] += 1
+            continue
+        if opener(
+            countersign.RESTORED,
+            countersign._key(instance) if instance else key,
+            application=instance.application if instance else None,
+        ):
+            report["items"] += 1
+    return report
 
 
 def _direct_envelope(instance):
