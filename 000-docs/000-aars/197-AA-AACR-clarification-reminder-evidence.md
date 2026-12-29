@@ -113,6 +113,13 @@ the changed roles, migrations, worker, projections, acceptance register and sele
 The staging rollback ladder ran alongside the reply, retry and interruption checks. The PR
 records measured results and follow-up checks. The ledger and provider contracts are unchanged.
 
+Hosted CI 52488819404 caught one outdated release inspection assertion. The timer still
+decides whether to queue a reminder. The cycle now discovers the resulting message for
+independent verification. The corrected test checks both roles explicitly, including the
+guarded message classification. Release inspection, application code and grants are
+unchanged by this correction. Future changes to the discovery registry need the release
+inspection checks alongside the dispatch inventory.
+
 ## PR handoff
 
 Business acceptance: Each due clarification reminder needs its own prior delivery evidence and must still be owed at dispatch.
