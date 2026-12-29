@@ -3980,6 +3980,18 @@ P6_SUPPORTING = {
         "test_source_waits::test_twins_that_differ_outside_the_digest_are_refused_alone_never_collapsed",
         "test_source_role::test_dy7101_the_source_role_reads_the_wait_columns_and_cannot_write_them",
     ],
+    "dy7.10.3 countersignatures bind both signers and only retry proven nonacceptance": [
+        "test_countersign_recovery::test_lost_history_after_a_field_can_only_reconcile",
+        "test_countersign_recovery::test_unknown_and_later_failures_do_not_permit_another_write",
+        "test_countersign_recovery::test_replaced_lease_cannot_reauthorize_or_record_a_failed_write",
+        "test_countersign_recovery::test_only_proven_pre_dispatch_failure_can_resume_writes",
+        "test_countersign_recovery::test_entire_final_view_must_match_before_any_field_is_sent",
+        "test_countersign_recovery::test_already_signed_is_observation_without_system_authorship",
+        "test_countersign_recovery::test_sweep_never_replaces_a_held_or_uncertain_obligation",
+        "test_countersign_recovery::test_unreadable_field_reply_stops_before_completion",
+        "test_countersign_recovery::test_completed_alone_never_proves_both_signatures",
+        "test_countersign_recovery::test_restore_anchor_prevents_repeated_countersign_even_after_resolution",
+    ],
     "dy7.14.1 first verification rechecks seven current sources and resumes only after repair": [
         "test_verification_evidence::test_verification_rechecks_new_protections_and_resumes_once",
         "test_verification_evidence::test_verification_wait_escalation_and_obsolete_challenge_items_do_not_block_recovery",

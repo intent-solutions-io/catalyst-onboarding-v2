@@ -588,8 +588,7 @@ def test_handover_keeps_legacy_recipients_and_allows_only_adopted_countersigning
     envelopes.fake.sign(data["id"], 0)
     assert (
         provider.countersign(
-            data["id"],
-            data["externalId"],
+            provider.envelope(data),
             recipient.email,
             recipient.role,
             "Synthetic Company",
@@ -614,8 +613,7 @@ def test_handover_keeps_legacy_recipients_and_allows_only_adopted_countersigning
     )
     with pytest.raises(provider.CountersignRefused, match="not_a_v2_envelope"):
         provider.countersign(
-            data["id"],
-            data["externalId"],
+            provider.envelope(data),
             recipient.email,
             recipient.role,
             "Synthetic Company",

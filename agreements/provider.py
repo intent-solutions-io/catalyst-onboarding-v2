@@ -161,6 +161,9 @@ class Envelope:
     created_at: str = ""
     items: tuple = ()  # the envelope's item ids (validated), for custody
     distribution: str = ""
+    document_number: int | None = (
+        None  # only the validated number used by recipient completion
+    )
 
 
 @dataclass(frozen=True)
@@ -493,7 +496,9 @@ def envelope(raw) -> Envelope:
     ):
         raise ProviderError("response_unreadable", sent=True, status=200)
     number = raw.get("templateId")
+    secondary = DOCUMENT_NUMBER.fullmatch(_text(raw.get("secondaryId")))
     return Envelope(
+        document_number=int(secondary.group(1)) if secondary else None,
         id=_envelope_id(raw["id"]),
         external_id=_text(raw.get("externalId"), 64),
         status=_enum(raw.get("status"), STATUSES),
@@ -803,9 +808,74 @@ class CountersignRefused(Exception):
         self.code = code
 
 
+def signer_pair(env: Envelope) -> tuple:
+    """Canonical binding for the two recipient reads. A missing or ambiguous pair never matches."""
+    pair = sorted(env.recipients, key=lambda r: r.signing_order or 0)
+    if (
+        len(pair) != 2
+        or [r.signing_order for r in pair] != [1, 2]
+        or pair[0].role != "SIGNER"
+        or pair[1].role not in ("SIGNER", "APPROVER")
+        or any(not r.email or r.id is None or r.id <= 0 for r in pair)
+        or pair[0].id == pair[1].id
+        or pair[0].email.lower() == pair[1].email.lower()
+    ):
+        return ()
+    return tuple((r.email.lower(), r.role, r.id) for r in pair)
+
+
+def _company_fields(raw, applicant_id, recipient_id):
+    """Validate the entire inventory before the first write, including collisions with other recipients."""
+    fields = raw.get("fields")
+    if not isinstance(fields, list):
+        raise CountersignRefused("company_fields_unexpected")
+    ids = set()
+    signatures = []
+    for field in fields:
+        if not isinstance(field, dict):
+            raise CountersignRefused("company_fields_unexpected")
+        field_id = _int(field.get("id"))
+        owner = _int(field.get("recipientId"))
+        if (
+            not field_id
+            or field_id < 0
+            or field_id in ids
+            or owner not in (applicant_id, recipient_id)
+        ):
+            raise CountersignRefused("company_fields_unexpected")
+        ids.add(field_id)
+        if owner != recipient_id:
+            continue
+        if (
+            field.get("envelopeId", raw["id"]) != raw["id"]
+            or not isinstance(field.get("inserted"), bool)
+            or (
+                not field["inserted"]
+                and field.get("type") not in UNSIGNED_COMPANY_FIELDS
+            )
+        ):
+            raise CountersignRefused("company_fields_unexpected")
+        if field.get("type") == "SIGNATURE":
+            signatures.append(field)
+    if not signatures:
+        raise CountersignRefused("company_signature_field_missing")
+    return [field["id"] for field in signatures if not field["inserted"]]
+
+
+def _recipient_reply(response):
+    # Even a 200 can contain an error. Never continue a partial signature on an unreadable result.
+    value = _json(response)
+    for name in ("result", "data", "json"):
+        if not isinstance(value, dict) or "error" in value:
+            raise ProviderError("countersign_unexpected_response", sent=True)
+        value = value.get(name)
+    if not isinstance(value, dict) or "error" in value:
+        raise ProviderError("countersign_unexpected_response", sent=True)
+    return value
+
+
 def countersign(
-    envelope_id: str,
-    external_key: str,
+    expected: Envelope,
     email: str,
     role: str,
     signature: str,
@@ -815,12 +885,13 @@ def countersign(
     for the completion (`SIGNED`, or `ALREADY_SIGNED` when the recipient had completed meanwhile).
 
     A fresh `GET envelope/{id}` first, and nothing is sent unless it shows our envelope (`externalId` equal to
-    `external_key`, which must be a v2 `ag_` key: an envelope v2 did not create is never touched), PENDING, exactly two
+    the validated native or explicitly adopted key, same document, template and signer pair), PENDING, exactly two
     recipients in order with the applicant SIGNER signed, the company recipient not signed and not expired, nobody
     rejected, the company's own unsigned fields only signatures (and dates the provider fills), at least one signature
     field, and a plain token. Raises CountersignRefused for a failed condition (nothing sent) and ProviderError for an
     exchange that failed (its `sent` says whether a write may have reached the provider). The recipient token is used
     in memory for these two calls and never returned, recorded or logged."""
+    envelope_id, external_key = expected.id, expected.external_id
     if not external_key.startswith("ag_") and not legacy_owned(
         envelope_id, external_key
     ):
@@ -838,24 +909,20 @@ def countersign(
         raise CountersignRefused("not_a_v2_envelope")
     if raw.get("status") != "PENDING":
         raise CountersignRefused("envelope_not_pending")
-    recipients = raw.get("recipients")
+    current = envelope(raw)
     if (
-        not isinstance(recipients, list)
-        or len(recipients) != 2
-        or not all(isinstance(r, dict) for r in recipients)
+        current.type != "DOCUMENT"
+        or current.type != expected.type
+        or current.template_number != expected.template_number
     ):
+        raise CountersignRefused("identity_mismatch")
+    pair = signer_pair(current)
+    if not pair or pair != signer_pair(expected):
         raise CountersignRefused("recipients_unexpected")
-    applicant, company = sorted(
-        recipients,
-        key=lambda r: (
-            r.get("signingOrder") if isinstance(r.get("signingOrder"), int) else 99
-        ),
-    )
-    if (applicant.get("signingOrder"), company.get("signingOrder")) != (
-        1,
-        2,
-    ) or applicant.get("role") != "SIGNER":
-        raise CountersignRefused("recipients_unexpected")
+    recipients = raw["recipients"]
+    applicant, company = sorted(recipients, key=lambda r: r["signingOrder"])
+    if any(r.expired for r in current.recipients):
+        raise CountersignRefused("recipient_expired")
     if (
         not isinstance(company.get("email"), str)
         or company["email"].casefold() != email.casefold()
@@ -871,45 +938,30 @@ def countersign(
     if company.get("signingStatus") != "NOT_SIGNED" or company.get("expired"):
         raise CountersignRefused("company_recipient_not_signable")
     token = company.get("token")
-    if not isinstance(token, str) or not RECIPIENT_TOKEN.fullmatch(token):
-        raise CountersignRefused("recipient_token_missing")
-    number = DOCUMENT_NUMBER.fullmatch(str(raw.get("secondaryId") or ""))
-    if number is None:
-        raise CountersignRefused("document_number_missing")
-    fields = raw.get("fields", [])
-    own = (
-        [
-            f
-            for f in fields
-            if isinstance(f, dict) and f.get("recipientId") == company.get("id")
-        ]
-        if isinstance(fields, list) and company.get("id") is not None
-        else []
-    )
-    if not any(f.get("type") == "SIGNATURE" for f in own):
-        raise CountersignRefused("company_signature_field_missing")
-    if any(
-        f.get("inserted") is not True and f.get("type") not in UNSIGNED_COMPANY_FIELDS
-        for f in own
+    if (
+        not isinstance(token, str)
+        or not RECIPIENT_TOKEN.fullmatch(token)
+        or token == applicant.get("token")
     ):
-        raise CountersignRefused("company_fields_unexpected")
-    for field in own:
-        if field.get("type") != "SIGNATURE" or field.get("inserted") is True:
-            continue
-        if not isinstance(field.get("id"), int) or isinstance(field.get("id"), bool):
-            raise CountersignRefused("company_fields_unexpected")
+        raise CountersignRefused("recipient_token_missing")
+    if (
+        not current.document_number
+        or current.document_number != expected.document_number
+    ):
+        raise CountersignRefused("document_number_mismatch")
+    for field_id in _company_fields(raw, applicant["id"], company["id"]):
         body = json.dumps(
             {
                 "json": {
                     "token": token,
-                    "fieldId": field["id"],
+                    "fieldId": field_id,
                     "fieldValue": {"type": "SIGNATURE", "value": signature},
                 }
             }
         ).encode()
         if before_write is not None:
             before_write()
-        _json(
+        _recipient_reply(
             exchange(
                 "POST",
                 SIGN_FIELD,
@@ -919,11 +971,11 @@ def countersign(
             )
         )
     body = json.dumps(
-        {"json": {"token": token, "documentId": int(number.group(1))}}
+        {"json": {"token": token, "documentId": current.document_number}}
     ).encode()
     if before_write is not None:
         before_write()
-    data = _json(
+    result = _recipient_reply(
         exchange(
             "POST",
             COMPLETE,
@@ -932,12 +984,7 @@ def countersign(
             recipient_route=True,
         )
     )
-    result = (
-        ((data.get("result") or {}).get("data") or {}).get("json")
-        if isinstance(data, dict)
-        else None
-    )
-    status = result.get("status") if isinstance(result, dict) else None
+    status = result.get("status")
     if status not in ("SIGNED", "ALREADY_SIGNED"):
         raise ProviderError(
             "countersign_unexpected_response", sent=True

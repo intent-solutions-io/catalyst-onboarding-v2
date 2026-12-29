@@ -297,6 +297,7 @@ def replay_journal(report: dict, hold_row) -> tuple[list, "EffectOpener"]:
     the entries and the opener, for the provider reads. A journal problem is reported (`effects.journal`) and leaves
     nothing replayed: reconciliation without evidence is no reconciliation."""
     from accounts import restore as accounts_restore
+    from agreements import restore as agreements_restore
     from correspondence import restore as correspondence_restore
     from provisioning import restore as provisioning_restore
     from provisioning import community_restore
@@ -318,12 +319,14 @@ def replay_journal(report: dict, hold_row) -> tuple[list, "EffectOpener"]:
     if marker is not None:
         opener = EffectOpener(next(e for e in journal.read() if e.seq == marker).when)
     replays = {
+        "agreements": agreements_restore,
         "correspondence": correspondence_restore,
         "provisioning": provisioning_restore,
         "accounts": accounts_restore,
         "community": community_restore,
     }
     by_app = {
+        "agreements": [e for e in entries if e.kind == "agreement_countersign"],
         "correspondence": [
             e
             for e in entries
@@ -409,6 +412,7 @@ def uncertain_outward(report: dict, opener) -> None:
     """Phase 3 (PR #89 review): an outward action queued, running or held at T may have run after T. It becomes
     uncertain, with one item per action; a send gets its decidable `send_outcome_unknown` item, which the Sent read
     settles when it finds the copy."""
+    from agreements import countersign
     from applications.models import Application
     from correspondence.models import ApprovedMessage
     from correspondence.outbound import SEND_KINDS, SEND_OUTCOME_UNKNOWN
@@ -433,6 +437,13 @@ def uncertain_outward(report: dict, opener) -> None:
                 str(action.input_ref or action.pk),
                 application=application,
                 approved_message=message,
+                pending_action_id=action.pk,
+            )
+        elif action.kind == countersign.COUNTERSIGN and action.input_ref:
+            opener(
+                countersign.RESTORED,
+                f"countersign:{action.input_ref}",
+                application=application,
                 pending_action_id=action.pk,
             )
         else:

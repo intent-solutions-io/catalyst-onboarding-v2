@@ -14,10 +14,9 @@ Under "automatic":
   unique on the envelope, `ag_` keys only), journals the effect, signs as the company recipient through the provider
   (`provider.countersign`) and verifies by a second fresh read. The completed envelope is then verified by the ordinary
   read path (a read queued at once), never by this module.
-- A failure retries every `CATALYST_AGREEMENT_COUNTERSIGN_RETRY_SECONDS`; once `CATALYST_AGREEMENT_COUNTERSIGN_HANDOFF_SECONDS`
-  (30 minutes) have passed since the first failure, or the attempts are spent, the claim is handed off: one staff item
-  (`agreement_countersign_needs_owner`) and the owner countersigns by hand, the manual handoff that is today's only path.
-  The first generation emailed the owner a link at that point; v2 has no owner mail, so the staff queue carries it.
+- Only a proven pre-write failure or definite denial of the first request permits another write. Otherwise
+  attempts are read-only. The existing retry interval, handoff window and attempt limit bound unresolved
+  outcomes. A possible signature needs reconciliation before any manual action.
 - A refusal (not our envelope, recipients changed, the company recipient expired or not signable, unexpected company
   fields) signs nothing and opens one staff item per agreement and reason (`agreement_countersign_refused`).
 
@@ -54,6 +53,11 @@ HOLDER = "catalyst_v2"  # the writer recorded on the claim
 JOURNAL_KIND = "agreement_countersign"
 HANDED_OFF = "agreement_countersign_needs_owner"  # the owner countersigns by hand (the manual handoff)
 REFUSED = "agreement_countersign_refused"
+UNCERTAIN = "agreement_countersign_uncertain"
+RESTORED = "restore_effect_countersign"
+NO_WRITE = (
+    "no_provider_write"  # only a fenced pre-dispatch outcome or a definite first denial
+)
 WAITING = ("not_started", "partially_signed")
 Status = PendingAction.Status
 State = CountersignClaim.State
@@ -78,8 +82,18 @@ def _settled(instance) -> bool:
         instance=instance, state__in=(State.SIGNED, State.HANDED_OFF)
     ).exists():
         return True
+    # Older restores may have only an uncertain action, without a claim or an instance-specific item.
+    if PendingAction.objects.filter(
+        kind=COUNTERSIGN, input_ref=str(instance.public_id), status=Status.UNCERTAIN
+    ).exists():
+        return True
+    # Disposing a restore review never grants permission to repeat an outward action.
+    if StaffItem.objects.filter(
+        reason_code=RESTORED, dedupe_key=_key(instance)
+    ).exists():
+        return True
     return StaffItem.objects.filter(
-        reason_code__in=(REFUSED, HANDED_OFF),
+        reason_code__in=(REFUSED, HANDED_OFF, UNCERTAIN),
         dedupe_key__startswith=_key(instance),
         status=StaffItem.Status.OPEN,
     ).exists()
@@ -133,12 +147,14 @@ def eligible(instance) -> str:
 
 
 def enqueue(instance, due_in: timedelta | None = None) -> PendingAction | None:
-    """One queued or running countersign per agreement at most. Inside the caller's transaction."""
+    """A held obligation must resume through release. Neither sweep nor reader can create a replacement."""
     if not automatic() or eligible(instance) or _settled(instance):
         return None
     ref = str(instance.public_id)
     live = PendingAction.objects.filter(
-        kind=COUNTERSIGN, input_ref=ref, status__in=(Status.QUEUED, Status.RUNNING)
+        kind=COUNTERSIGN,
+        input_ref=ref,
+        status__in=(Status.QUEUED, Status.RUNNING, Status.HELD),
     ).first()
     if live is not None:
         return live
@@ -184,26 +200,57 @@ def _signing_states(instance, env) -> tuple:
 def check(instance, env: provider.Envelope) -> str:
     """The provider half, on a fresh read: an empty string when the company may countersign now; otherwise "waiting",
     "already_signed", "not_pending" (nothing for staff) or a refusal code."""
-    from .completion import facts, read_identity
+    from .completion import read_identity
 
     if not read_identity(instance, env) or not owned(instance):
-        return "not_a_v2_envelope"  # never ours to touch
-    if env.status == "COMPLETED":
-        return "already_signed"
-    if env.status != "PENDING":
-        return "not_pending"  # declined, cancelled or still a draft: the read path handles it
-    if not facts(instance, env.status, env.recipients, identity=True)[
-        "recipients_match"
+        return "not_a_v2_envelope"
+    if env.status not in ("PENDING", "COMPLETED"):
+        return "not_pending"
+    pair = provider.signer_pair(env)
+    expected = [
+        (r.who, r.signing_order, r.email.lower(), r.role)
+        for r in instance.recipients.order_by("signing_order")
+    ]
+    if not pair or expected != [
+        ("applicant", 1, *pair[0][:2]),
+        ("staff", 2, *pair[1][:2]),
     ]:
         return "recipients_changed"
-    applicant, staff = _signing_states(instance, env)
-    if staff == "SIGNED":
-        return "already_signed"
     if any(r.expired for r in env.recipients):
         return "recipient_expired"
+    applicant, staff = _signing_states(instance, env)
+    if env.status == "COMPLETED" or staff == "SIGNED":
+        return (
+            "already_signed"
+            if applicant == staff == "SIGNED"
+            else "signatures_inconsistent"
+        )
     if applicant != "SIGNED":
         return "waiting"
     return "" if staff == "NOT_SIGNED" else "company_recipient_not_signable"
+
+
+def unresolved_claims():
+    """Older failure codes only describe the last attempt. They cannot exclude an earlier acceptance."""
+    return CountersignClaim.objects.filter(
+        state__in=(State.SIGNING, State.FAILED)
+    ).exclude(state=State.FAILED, last_code=NO_WRITE)
+
+
+def _other_writer(row, action_id):
+    return (
+        row.action_id != action_id
+        and PendingAction.objects.filter(
+            pk=row.action_id, status__in=(Status.QUEUED, Status.RUNNING)
+        ).exists()
+    )
+
+
+def _no_write(claim, instance):
+    # Called only inside ledger.finish's fenced transaction. Never clear a sibling's reservation.
+    CountersignClaim.objects.filter(
+        instance=instance, action_id=claim.id, holder=HOLDER, state=State.SIGNING
+    ).update(state=State.FAILED, last_code=NO_WRITE, updated_at=Now())
 
 
 def take_claim(instance, action_id: int) -> str:
@@ -240,16 +287,12 @@ def take_claim(instance, action_id: int) -> str:
         return "already_claimed"
     if row.state in (State.SIGNED, State.HANDED_OFF):
         return f"claim_{row.state}"
-    if (
-        row.action_id != action_id
-        and PendingAction.objects.filter(
-            pk=row.action_id, status=Status.RUNNING, lease_expires_at__gt=Now()
-        ).exists()
-    ):
-        return "already_claimed"  # another action is working under it right now
+    if _other_writer(row, action_id) or unresolved_claims().filter(pk=row.pk).exists():
+        return "already_claimed"
     CountersignClaim.objects.filter(pk=row.pk).update(
         action_id=action_id,
         state=State.SIGNING,
+        last_code="",
         attempts=F("attempts") + 1,
         updated_at=Now(),
     )
@@ -271,30 +314,40 @@ def _refuse(claim, instance, code: str) -> None:
             {"instance": str(instance.public_id), "reason": code},
             actor_ref=f"pending_action:{claim.id}",
         )
-    CountersignClaim.objects.filter(
-        instance=instance, state__in=(State.SIGNING, State.FAILED)
-    ).update(state=State.FAILED, last_code=code[:64], updated_at=Now())
+    _no_write(claim, instance)
 
 
-def _hand_off(claim_id, instance, code: str) -> None:
-    CountersignClaim.objects.filter(instance=instance).exclude(
-        state=State.SIGNED
-    ).update(
-        state=State.HANDED_OFF, last_code=code[:64], updated_at=Now(), finished_at=Now()
-    )
+def _hand_off(claim_id, instance, code: str, *, uncertain: bool) -> None:
+    row = CountersignClaim.objects.filter(instance=instance).first()
+    if row is not None:
+        if (
+            row.holder != HOLDER
+            or row.state in (State.SIGNED, State.HANDED_OFF)
+            or _other_writer(row, claim_id)
+        ):
+            return
+        CountersignClaim.objects.filter(pk=row.pk).update(
+            state=State.HANDED_OFF,
+            last_code=code[:64],
+            updated_at=Now(),
+            finished_at=Now(),
+        )
+    reason = UNCERTAIN if uncertain else HANDED_OFF
     key = _key(instance)
     if not StaffItem.objects.filter(
-        reason_code=HANDED_OFF, dedupe_key=key, status=StaffItem.Status.OPEN
+        reason_code=reason, dedupe_key=key, status=StaffItem.Status.OPEN
     ).exists():
         open_item(
-            HANDED_OFF,
+            reason,
             key,
             application=instance.application,
             pending_action_id=claim_id,
         )
         event(
             instance.application,
-            "agreement_countersign_handed_off",
+            "agreement_countersign_uncertain"
+            if uncertain
+            else "agreement_countersign_handed_off",
             {"instance": str(instance.public_id), "reason": code},
             actor_ref=f"pending_action:{claim_id}",
         )
@@ -328,13 +381,14 @@ class CountersignAgreement:
         if kind == "action_attempts_exhausted" or (
             kind == "action_failed" and data.get("final")
         ):
-            instance = (
-                AgreementInstance.objects.select_related("application")
-                .filter(public_id=claim.input_ref)
-                .first()
-            )
+            instance = self._instance(claim)
             if instance is not None:
-                _hand_off(claim.id, instance, "attempts_exhausted")
+                _hand_off(
+                    claim.id,
+                    instance,
+                    "attempts_exhausted",
+                    uncertain=unresolved_claims().filter(instance=instance).exists(),
+                )
 
     def _instance(self, claim):
         instance = (
@@ -348,39 +402,47 @@ class CountersignAgreement:
             return None
         return instance
 
-    def _failed(self, claim, instance, code: str) -> None:
-        """Bounded retries; then the hand-off, once the window since the first failure has passed or no attempt is
-        left."""
+    def _failed(self, claim, instance, code: str, *, uncertain: bool = False) -> None:
+        """A possible effect spends the attempt and can only be reconciled by reading."""
         window = timedelta(
             seconds=settings.CATALYST_AGREEMENT_COUNTERSIGN_HANDOFF_SECONDS
         )
-        CountersignClaim.objects.filter(instance=instance, state=State.SIGNING).update(
-            state=State.FAILED,
-            last_code=code[:64],
-            first_failure_at=Coalesce("first_failure_at", Now()),
-            updated_at=Now(),
+        rows = CountersignClaim.objects.filter(instance=instance)
+        first = (
+            Coalesce("first_failure_at", "updated_at")
+            if uncertain
+            else F("first_failure_at")
         )
-        row = CountersignClaim.objects.filter(instance=instance).first()
-        overdue = (
-            row is not None
-            and CountersignClaim.objects.filter(
-                pk=row.pk, first_failure_at__lte=Now() - window
-            ).exists()
+        terminal = (
+            claim.final
+            or rows.annotate(since=first).filter(since__lte=Now() - window).exists()
         )
-        if claim.final or overdue:
-            ledger.finish(
-                claim,
-                self,
-                status=Status.FAILED,
-                error=code,
-                write=lambda: _hand_off(claim.id, instance, code),
+
+        def write():
+            if terminal:
+                _hand_off(claim.id, instance, code, uncertain=uncertain)
+                return
+            rows.filter(
+                action_id=claim.id,
+                holder=HOLDER,
+                state__in=(State.SIGNING, State.FAILED),
+            ).update(
+                state=State.FAILED,
+                last_code=code[:64] if uncertain else NO_WRITE,
+                first_failure_at=first
+                if uncertain
+                else Coalesce("first_failure_at", Now()),
+                updated_at=Now(),
             )
-            return
+
         ledger.finish(
             claim,
             self,
-            status=Status.QUEUED,
+            status=(Status.UNCERTAIN if uncertain else Status.FAILED)
+            if terminal
+            else Status.QUEUED,
             error=code,
+            write=write,
             due_in=timedelta(
                 seconds=settings.CATALYST_AGREEMENT_COUNTERSIGN_RETRY_SECONDS
             ),
@@ -396,7 +458,7 @@ class CountersignAgreement:
             due_in=timedelta(seconds=settings.CATALYST_RELEASE_RECHECK_SECONDS),
         )
 
-    def _check_before_write(self, claim):
+    def _check_before_write(self, claim, *, expected=None, undispatched=False):
         from .handlers import onboarding_problem, paused
 
         with transaction.atomic():
@@ -405,6 +467,19 @@ class CountersignAgreement:
             instance = self._instance(claim)
             if instance is None:
                 raise _DispatchHeld("instance_not_found")
+            if expected is not None and (
+                _settled(instance)
+                or check(instance, expected)
+                or not CountersignClaim.objects.filter(
+                    instance=instance,
+                    holder=HOLDER,
+                    action_id=claim.id,
+                    state=State.SIGNING,
+                    envelope_id=expected.id,
+                    external_key=expected.external_id,
+                ).exists()
+            ):
+                raise _DispatchHeld("countersign_reservation_changed")
             if not automatic() or paused(instance.application):
                 raise _DispatchHeld("automation_paused")
             if identity_held(instance.application):
@@ -420,6 +495,7 @@ class CountersignAgreement:
                     instance.agreement_type.key,
                     input_ref=str(instance.public_id),
                     claim=claim,
+                    undispatched=undispatched,
                 )
             )
             if reason:
@@ -427,30 +503,48 @@ class CountersignAgreement:
 
     def run(self, claim) -> None:
         instance = self._instance(claim)
-        reason = (
-            "countersign_manual"
-            if not automatic()
-            else ("instance_not_found" if instance is None else "")
-        )
-        reason = (
-            reason or eligible(instance) or ("settled" if _settled(instance) else "")
-        )
-        if reason:
-            ledger.finish(claim, self, status=Status.DONE, error=reason)
+        if instance is None or _settled(instance):
+            ledger.finish(
+                claim,
+                self,
+                status=Status.DONE,
+                error="settled" if instance else "instance_not_found",
+            )
             return
-        if identity_held(instance.application):
-            # bbl.18.5: held before any provider read or journal entry, so a held case costs nothing each cycle. The same
-            # dispatch hold as `_check_before_write`: the row waits and looks again, never ends.
-            self._identity_hold(claim)
+        prior = unresolved_claims().filter(instance=instance).first()
+        if prior is not None and _other_writer(prior, claim.id):
+            ledger.finish(claim, self, status=Status.DONE, error="already_claimed")
+            return
+        reason = "countersign_manual" if not automatic() else eligible(instance)
+        if (
+            prior is not None
+            and reason == "not_waiting_for_signatures"
+            and instance.signing_status
+            in ("signing_complete_observed", "signing_complete_verified")
+        ):
+            # The normal reader may have advanced during recovery. Verify the signers without dispatch.
+            reason = ""
+        if reason or identity_held(instance.application):
+            if prior is not None:
+                self._failed(claim, instance, reason or "identity_held", uncertain=True)
+            elif reason:
+                ledger.finish(claim, self, status=Status.DONE, error=reason)
+            else:
+                self._identity_hold(claim)
             return
         try:
-            env = provider.read(
-                instance.envelope_id
-            )  # the first fresh read, outside any transaction
+            env = provider.read(instance.envelope_id)
         except provider.ProviderError as exc:
-            self._failed(claim, instance, f"read_{exc.code}")
+            self._failed(
+                claim, instance, f"read_{exc.code}", uncertain=prior is not None
+            )
             return
         problem = check(instance, env)
+        if prior is not None and problem != "already_signed":
+            self._failed(
+                claim, instance, problem or "signature_unconfirmed", uncertain=True
+            )
+            return
         if problem in ("waiting", "not_pending"):
             ledger.finish(claim, self, status=Status.DONE, error=problem)
             return
@@ -484,6 +578,17 @@ class CountersignAgreement:
                         claim, self, status=Status.FAILED, error="instance_not_found"
                     )
                     return
+                blocked = (
+                    "countersign_manual" if not automatic() else eligible(instance)
+                )
+                if blocked or _settled(instance):
+                    ledger.finish(
+                        claim,
+                        self,
+                        status=Status.DONE,
+                        error=blocked or "already_claimed",
+                    )
+                    return
                 if identity_held(instance.application):
                     # a hold that opened during the read: no claim is taken and nothing is journaled
                     self._identity_hold(claim)
@@ -509,29 +614,45 @@ class CountersignAgreement:
         if taken != "taken":
             ledger.finish(claim, self, status=Status.DONE, error=taken)
             return
-        # The effect is journaled before it is attempted (workflow.effects): a restore to before this point learns
-        # that a countersignature may exist; the restored run reads first and finds it.
-        journal.append(JOURNAL_KIND, _key(instance), {"phase": "begun"})
+        # The reservation is already durable. A crash from here onwards permits only reads.
+        entry = journal.append(JOURNAL_KIND, _key(instance), {"phase": "begun"})
+        if entry is None and journal.configured():
+            self._failed(claim, instance, "journal_unavailable")
+            return
         recipient = company(instance)
+        writes = 0
+
+        def before_write():
+            nonlocal writes
+            self._check_before_write(claim, expected=env, undispatched=not writes)
+            writes += 1
+
         try:
-            provider.countersign(
-                instance.envelope_id,
-                instance.external_key,
+            result = provider.countersign(
+                env,
                 recipient.email,
                 recipient.role,
                 settings.CATALYST_AGREEMENT_COUNTERSIGN_SIGNATURE,
-                lambda: self._check_before_write(claim),
+                before_write,
             )
         except ledger.LeaseLost:
             return
+        except ledger.AwaitingSourceEvidence as exc:
+            if writes:
+                self._failed(claim, instance, str(exc), uncertain=True)
+                return
+            ledger.source_wait(
+                claim,
+                self,
+                reason=str(exc),
+                cause=exc.cause,
+                write=lambda _: _no_write(claim, instance),
+            )
+            return
         except _DispatchHeld as exc:
-            # The next worker first reads the envelope. A prior field write may
-            # have been accepted while the final recipient completion is still due.
-            # dy7.10.1: deliberately NOT ledger.source_wait. This hold can fire between the provider writes
-            # (`before_write` runs before each field write and before the completion), after an earlier write was
-            # accepted, so the guard's HISTORY here is not an undispatched wait. The pre-dispatch check in `run`
-            # (undispatched=True) raises AwaitingSourceEvidence and does go through the ledger's bounded wait. Here the
-            # prior behaviour stays: the same row is queued again and the next worker reads the envelope first.
+            if writes:
+                self._failed(claim, instance, str(exc), uncertain=True)
+                return
             ledger.finish(
                 claim,
                 self,
@@ -539,9 +660,13 @@ class CountersignAgreement:
                 error=str(exc),
                 refund_attempt=True,
                 due_in=timedelta(seconds=settings.CATALYST_RELEASE_RECHECK_SECONDS),
+                write=lambda: _no_write(claim, instance),
             )
             return
         except provider.CountersignRefused as exc:
+            if writes:
+                self._failed(claim, instance, exc.code, uncertain=True)
+                return
             code = exc.code
             ledger.finish(
                 claim,
@@ -552,36 +677,71 @@ class CountersignAgreement:
             )
             return
         except provider.ProviderError as exc:
-            self._failed(claim, instance, exc.code)
+            # A denial of a later request says nothing about the accepted fields before it.
+            self._failed(
+                claim,
+                instance,
+                exc.code,
+                uncertain=writes > 1 or (writes == 1 and exc.unknown),
+            )
             return
         try:
             after = provider.read(
                 instance.envelope_id
             )  # verified by a fresh read, never by the call's answer
         except provider.ProviderError as exc:
-            self._failed(claim, instance, f"verify_{exc.code}")
+            self._failed(claim, instance, f"verify_{exc.code}", uncertain=True)
             return
-        if check(instance, after) != "already_signed":
-            self._failed(claim, instance, "not_signed_after_countersign")
+        if (
+            check(instance, after) != "already_signed"
+            or provider.signer_pair(after) != provider.signer_pair(env)
+            or after.document_number != env.document_number
+        ):
+            self._failed(
+                claim, instance, "not_signed_after_countersign", uncertain=True
+            )
             return
         ledger.finish(
             claim,
             self,
             status=Status.DONE,
-            write=lambda: self._signed(claim, instance, True),
+            write=lambda: self._signed(
+                claim, instance, bool(writes) and result == "SIGNED"
+            ),
         )
 
     def _signed(self, claim, instance, ours: bool) -> None:
         from .completion import enqueue_read
 
-        CountersignClaim.objects.filter(instance=instance).exclude(
-            state=State.SIGNED
-        ).update(
-            state=State.SIGNED,
-            last_code="" if ours else "signed_elsewhere",
-            updated_at=Now(),
-            finished_at=Now(),
+        # The first read can already prove both signatures. Make that observation durable
+        # so a later stale PENDING response cannot make the sweep sign this envelope.
+        row, created = CountersignClaim.objects.get_or_create(
+            envelope_id=instance.envelope_id,
+            defaults=dict(
+                instance=instance,
+                external_key=instance.external_key,
+                holder=HOLDER,
+                action_id=claim.id,
+                state=State.SIGNED,
+                last_code="observed_signed",
+                finished_at=Now(),
+            ),
         )
+        if not created:
+            if (
+                row.holder != HOLDER
+                or row.instance_id != instance.pk
+                or row.external_key != instance.external_key
+                or row.state in (State.SIGNED, State.HANDED_OFF)
+                or _other_writer(row, claim.id)
+            ):
+                return
+            CountersignClaim.objects.filter(pk=row.pk).update(
+                state=State.SIGNED,
+                last_code="" if ours else "observed_signed",
+                updated_at=Now(),
+                finished_at=Now(),
+            )
         if ours:
             journal.record(
                 JOURNAL_KIND, _key(instance), {"phase": "done", "outcome": "signed"}

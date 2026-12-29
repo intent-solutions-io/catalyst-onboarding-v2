@@ -136,8 +136,8 @@ REGISTRY = {
             by="agreements.handlers:DistributeAgreement.call",
         )
     },
-    # bgl.9: the automated countersignature reads the envelope first and signs only for a company recipient that has not
-    # signed (a restored run finds a signature already there); `begun` is appended before the call, `done` on commit.
+    # A possible countersignature permits only reconciliation. Replay and uncertain_outward
+    # hold the restored instance even if a stale provider read still shows it pending.
     "agreements.countersign:CountersignAgreement.run": {
         "journal": Site(
             JOURNALED_BEFORE,
@@ -146,7 +146,7 @@ REGISTRY = {
         ),
         "documenso": Site(
             CHECKED_BEFORE,
-            "reads the envelope first; signs only a company recipient not yet signed",
+            "reads first and refuses another write after any possible acceptance",
             by="agreements.countersign:CountersignAgreement.run",
         ),
     },

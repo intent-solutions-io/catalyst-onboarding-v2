@@ -596,9 +596,9 @@ class CountersignClaim(models.Model):
     a second consumer cannot both sign it. The database requires a native V2 identity or an exact imported
     source identity with a recorded, reviewed adoption after source shutdown.
 
-    `state`: `signing` (taken; the exchange may have started, so the next attempt reads first and never signs blindly), `signed` (a fresh read showed the company recipient signed), `failed` (the last attempt failed;
-    a retry is due), `handed_off` (retries ran for the hand-off window: the owner countersigns by hand). No token, link,
-    name or address is kept."""
+    Signing reserves a possible effect. A failed attempt only permits another write after an explicit
+    no-write finding. A signed row reflects a verified provider read. A handoff after an uncertain
+    attempt requires reconciliation before signing. No token, name, link or address is kept."""
 
     class State(models.TextChoices):
         SIGNING = "signing"
