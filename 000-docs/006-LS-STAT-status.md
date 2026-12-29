@@ -111,7 +111,7 @@ to the signed document. Automatic answers to replies stay off: they need a newer
 | Main at start of review | `cb9142f` (#396). The PR for report 188 records the integration revision. |
 | Production | `cab5bee` (#401), runtime `sha256:a9c04e472f20…9607`, deployment `20261228T190000Z-cab5bee-r1`, verified 2026-12-28T22:39Z. Applications 0013, correspondence 0034, provisioning 0016, erasure 0013, workflow 0020. Before that: `3d7b5d0`, verified 2026-12-27T21:47Z. |
 | Gap | No later application code in #396 or the report 188 change. The independent journal copy, successful restore, evidence commissioning and individual decisions still need proof. |
-| Released tag | `v0.2.0` (`21c29a5`) |
+| Released tag | The [releases page](https://github.com/intent-solutions-io/catalyst-onboarding-v2/releases) is authoritative. `v0.2.0` is `21c29a5`; `v0.3.0` was prepared on December 28 (#403) and counts as released once it is listed there. A tag is a repository version, not a deployment. |
 
 ## Automation profile in production (named-setting readback)
 
