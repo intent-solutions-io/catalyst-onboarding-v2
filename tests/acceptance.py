@@ -3579,6 +3579,7 @@ P6_SUPPORTING = {
         "test_clarification_reminders::test_missing_and_expired_publication_after_restart_cannot_consume_an_attempt",
         "test_clarification_reminders::test_one_frozen_reminder_needs_the_original_approval_and_a_completed_timer",
         "test_clarification_reminders::test_delayed_dispatch_rechecks_collection_quiet_hours_and_gap",
+        "test_clarification_reminders::test_two_delayed_reminders_cannot_reserve_smtp_together",
     ],
     "dy7.9.18 a Sent inventory is complete within one deadline or refused, an unexplained provider copy stays unmatched and a sustained failure alerts once": [
         "test_correspondence_capture::test_dy7918_an_uncounted_listing_withdraws_the_pin_until_a_new_complete_read",

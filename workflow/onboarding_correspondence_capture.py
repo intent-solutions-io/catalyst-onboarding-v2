@@ -1075,15 +1075,16 @@ class CorrespondenceDeriver:
                 and _address(letter["recipient"]) == _address(key)
             ):
                 raise Refusal("not_derivable")
-            # Only a proven pre-acceptance 4yz may precede that one success.
-            # A recovered unknown, hard block or a second action never can.
+            # A temporary channel or recipient refusal may precede this
+            # success. A hard block ends the action. A later staff series
+            # cannot supply this same-action, contiguous acceptance proof.
             expected_id = _message(outbound_id(letter["send_ref"]))
             if not all(
                 row["own"]
                 and row["keyed"]
                 and row["number"] == index
                 and row["action"] == attempt["action"]
-                and (row is attempt or row["temporary_refusal"])
+                and (row is attempt or row["nonacceptance"])
                 and row["template"]
                 == ("question_reminder" if n else "question_request")
                 and row["purpose"] == (ONGOING if n else QUESTION)
@@ -1210,8 +1211,7 @@ class CorrespondenceDeriver:
                     "action": action_id,
                     "approved": approved_id,
                     "rendered": rendered,
-                    "temporary_refusal": status == "rejected_temporary"
-                    and nonacceptance,
+                    "nonacceptance": nonacceptance,
                     "number": number,
                     "template": template,
                     "recipient": to,

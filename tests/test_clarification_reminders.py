@@ -150,7 +150,16 @@ def asked(c, monkeypatch, settings, tls, publisher_estate, request):
         yield c, question, first, message, action
 
 
-@pytest.mark.parametrize("retry", [False, True])
+@pytest.mark.parametrize(
+    "retry",
+    [
+        None,
+        ("rcpt", [450, 250], "rejected_temporary"),
+        ("greeting", [421, 220], "transport_blocked"),
+        ("mail", [451, 250], "transport_blocked"),
+    ],
+    ids=["direct", "rcpt", "greeting", "mail"],
+)
 def test_two_distinct_reminders_follow_only_the_accepted_question(
     asked, settings, publisher_estate, retry
 ):
@@ -164,13 +173,11 @@ def test_two_distinct_reminders_follow_only_the_accepted_question(
     _wake(action)
     if retry:
         settings.CATALYST_MAIL_REFUSAL_RETRY_SECONDS = (3600, 3600, 3600, 3600)
-        env.server.script["rcpt"] = [450, 250]
+        step, replies, status = retry
+        env.server.script[step] = list(replies)
         run_worker()
         assert not reminder_mails(env)
-        assert (
-            OutboundMessage.objects.get(approved_message=message).status
-            == "rejected_temporary"
-        )
+        assert OutboundMessage.objects.get(approved_message=message).status == status
         _wake(action)
         assert _publish_one(publisher_estate, settings, action) == one
     # The next timer needs a new collector watermark after this delivery.
@@ -255,13 +262,14 @@ def test_a_reply_invalidates_the_receipt_and_only_an_outstanding_round_can_resum
         if result == "not_addressed":
             # A restored status that disagrees with its applied reply must
             # not be sent, even with an otherwise matching fresh receipt.
-            question.reply_links.update(outcome="satisfied")
-            run_worker()
-            assert not reminder_mails(env)
-            action.refresh_from_db()
-            assert action.last_error == guard.HISTORY
-            question.reply_links.update(outcome=result)
-            _wake(action)
+            for outcome in ("satisfied", ""):
+                question.reply_links.update(outcome=outcome)
+                run_worker()
+                assert not reminder_mails(env)
+                action.refresh_from_db()
+                assert action.last_error == guard.HISTORY
+                question.reply_links.update(outcome=result)
+                _wake(action)
         run_worker()
         assert len(reminder_mails(env)) == 1
 
@@ -300,6 +308,17 @@ def test_recovery_does_not_repeat_a_lost_smtp_acceptance(
         next_send = _send(second)
         _wake(next_send)
         _publish_one(publisher_estate, settings, next_send)
+        _age_initial_delivery(env, first)
+        settings.CATALYST_REMINDER_MIN_GAP_SECONDS = 3600
+        run_worker()
+        next_send.refresh_from_db()
+        assert next_send.last_error == guard.HISTORY
+        assert len(reminder_mails(env)) == 1
+        settings.CATALYST_REMINDER_MIN_GAP_SECONDS = 0
+        monkeypatch.setattr(outbound, "_after_send", lambda *args: None)
+        _wake(next_send)
+        run_worker()
+        assert len(reminder_mails(env)) == 2
     else:
         assert not PendingAction.objects.filter(kind="remind", status="queued").exists()
 
@@ -510,3 +529,51 @@ def test_delayed_dispatch_rechecks_collection_quiet_hours_and_gap(
     MailboxCursor.objects.update(complete_through_at=None)
     refused()
     assert not OutboundMessage.objects.filter(approved_message=message).exists()
+
+
+def _age_initial_delivery(env, first):
+    owner = env.committed.connect("owner", autocommit=True)
+    owner.execute(
+        "UPDATE correspondence_outboundmessage SET server_accepted_at = now() - interval '2 hours'"
+        " WHERE approved_message_id = %s",
+        [first.pk],
+    )
+
+
+@pytest.mark.parametrize("asked", ["pair"], indirect=True)
+def test_two_delayed_reminders_cannot_reserve_smtp_together(
+    asked, settings, publisher_estate
+):
+    from workflow import ledger
+
+    env, question, first, message, action = asked
+    fire("remind")
+    other = ApprovedMessage.objects.filter(kind="reminder").exclude(pk=message.pk).get()
+    sibling = _send(other)
+    _age_initial_delivery(env, first)
+    settings.CATALYST_REMINDER_MIN_GAP_SECONDS = 3600
+    _wake(action)
+    _wake(sibling)
+    _publish_one(publisher_estate, settings, action)
+    _publish_one(publisher_estate, settings, sibling)
+    worker = outbound.SendMessage()
+    registry = {worker.kind: worker}
+    one = ledger.claim_next(registry)
+    two = ledger.claim_next(registry)
+    assert (one.id, two.id) == (action.pk, sibling.pk)
+    # Independently eligible before either reservation.
+    with transaction.atomic():
+        assert isinstance(worker.check(two), outbound.Proceed)
+        transaction.set_rollback(True)
+    # The first worker has committed its reservation and released the
+    # application lock. SMTP has yet to return when the second checks.
+    assert isinstance(worker.check(one), outbound.Proceed)
+    with pytest.raises(ledger.AwaitingSourceEvidence, match=guard.HISTORY):
+        worker.check(two)
+    assert (
+        OutboundMessage.objects.filter(status="sending").update(status="unknown") == 1
+    )
+    with pytest.raises(ledger.AwaitingSourceEvidence, match=guard.HISTORY):
+        worker.check(two)
+    assert not OutboundMessage.objects.filter(pending_action=sibling).exists()
+    assert not reminder_mails(env)

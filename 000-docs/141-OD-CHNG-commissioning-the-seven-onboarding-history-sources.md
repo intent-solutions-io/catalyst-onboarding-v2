@@ -1362,12 +1362,16 @@ and producer together, reverse only the new grant to 0020 and verify the previou
 For the clarification trial, check workflow `0022_question_cadence_grant` on top of 0021. Compare
 the native role's column grants before and after. The only addition is SELECT on
 `correspondence_question.approved_at` across rows. Verify that question text and individual reply outcomes
-remain inaccessible. Start with an empty publication directory in the synthetic trial. A queued reminder
+remain inaccessible. Confirm that the worker and capture service use the same mail domain when
+reconstructing the original Message-ID. A mismatch must refuse the proof. Use an empty synthetic
+publication directory. A queued reminder
 must wait. Collect the original accepted question, current reminder and all seven matching sources.
 Publish, then commit a reply before dispatch. The old receipt must no longer suffice. Exercise settlement,
 including a partial answer with another question open and a round that has moved on to reassessment.
 Check a second due reminder independently even when its text repeats. Interrupt after SMTP acceptance
-and confirm a single copy. See [report 197](000-aars/197-AA-AACR-clarification-reminder-evidence.md).
+and confirm a single copy. Hold the first SMTP reservation while another reminder becomes due.
+Require spacing after a recovered acceptance and refuse an applied reply with no outcome.
+See [report 197](000-aars/197-AA-AACR-clarification-reminder-evidence.md).
 
 For rollback retain the dispatch hold, withdraw old publications and restore the matching previous
 reader, worker and publisher configuration. Reverse 0022 to 0021, verify that only the new column

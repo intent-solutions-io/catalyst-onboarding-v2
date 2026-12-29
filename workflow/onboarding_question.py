@@ -346,10 +346,23 @@ def dispatch_ready(app, ref):
     now = business_days.db_now()
     if quiet_until(now) or collection_stale(now, now):
         return False
-    if app.outbound_messages.filter(
-        server_accepted_at__gt=now
-        - timedelta(seconds=settings.CATALYST_REMINDER_MIN_GAP_SECONDS)
-    ).exists():
+    # A sibling may have reserved its SMTP attempt and released the case
+    # lock, or its acceptance may have been proved after a crash. Neither
+    # has a server timestamp. Never send into that gap.
+    cutoff = now - timedelta(seconds=settings.CATALYST_REMINDER_MIN_GAP_SECONDS)
+    if (
+        app.outbound_messages.filter(
+            Q(server_accepted_at__gt=cutoff)
+            | Q(status="sending")
+            | (
+                Q(status="unknown")
+                & ~Q(approved_message__disposition="accepted_by_evidence")
+            )
+        ).exists()
+        or app.approved_messages.filter(
+            disposition="accepted_by_evidence", disposition_at__gt=cutoff
+        ).exists()
+    ):
         return False
     question = Question.objects.filter(
         application=app,
@@ -359,5 +372,8 @@ def dispatch_ready(app, ref):
     return (
         question is not None
         and question.status in ("open", "partially_answered")
+        and not question.reply_links.exclude(
+            state="applied", outcome__in=("satisfied", "partial", "not_addressed")
+        ).exists()
         and projected_question_status(question) == question.status
     )

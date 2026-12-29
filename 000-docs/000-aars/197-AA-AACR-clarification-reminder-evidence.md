@@ -68,6 +68,14 @@ owner now prepares those damaged rows. A read-only scan rejected an in-memory up
 The implementation uses explicit local assignments and retains the scan. A zero-second test
 retry originally completed before inspection. The revised fixture isolates the two exchanges.
 
+Independent review found three gaps. A temporary SMTP channel fault followed by a successful
+retry stranded the next reminder. A delayed sibling could race a reservation or a recovered
+acceptance. A damaged reply could be marked applied with no outcome. The reader now verifies
+the contiguous chain on one action, including temporary channel faults. The worker respects
+unsettled sends and the time of a recovered acceptance. It requires a recorded reply decision.
+The database also prevented simulated edits to a completed run and a frozen letter. The tests
+create a later run and present a conflicting copy without changing those records.
+
 ## 6. Mission acceptance
 
 The eligible case has a verified address, an approved open first-round clarification, and no
