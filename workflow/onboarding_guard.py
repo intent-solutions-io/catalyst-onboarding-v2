@@ -8,7 +8,6 @@ import errno
 import json
 import logging
 import os
-import stat
 from pathlib import Path
 from uuid import UUID
 
@@ -43,6 +42,7 @@ from .onboarding_sources import (
     SERVICE_REPLY,
     SIGNED_COPY,
     V2_RECORDS_ELIGIBLE,
+    VERIFY,
     category,
 )
 
@@ -113,35 +113,16 @@ def read_receipt(key):
     The commissioning operator must verify the mount's provenance before enabling it.
     """
     try:
-        directory = os.open(DIRECTORY, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            ds = os.fstat(directory)
-            if ds.st_uid != TRUSTED_UID or ds.st_mode & 0o027:
-                return INVALID
-            # A protected operator hold fences future lookups immediately, including
-            # previously assembled observations still within their normal lifetime.
+        with receipts.open_directory(DIRECTORY, uid=TRUSTED_UID) as directory:
+            # A hold also fences an already assembled and still current publication.
             try:
                 os.stat("IMMEDIATE_HOLD", dir_fd=directory, follow_symlinks=False)
             except FileNotFoundError:
                 pass
             else:
                 return INVALID
-            fd = os.open(
-                key + ".json",
-                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-                dir_fd=directory,
-            )
-            with os.fdopen(fd, "rb") as stream:
-                meta = os.fstat(stream.fileno())
-                if (
-                    not stat.S_ISREG(meta.st_mode)
-                    or meta.st_uid != TRUSTED_UID
-                    or meta.st_mode & 0o027
-                ):
-                    return INVALID
-                data = json.loads(stream.read(8193)) if meta.st_size <= 8192 else None
-        finally:
-            os.close(directory)
+            raw = receipts._read_file(directory, key + ".json", 8192, TRUSTED_UID)
+            data = json.loads(raw, object_pairs_hook=receipts._unique_fields)
     except FileNotFoundError:
         return None
     except OSError as exc:
@@ -153,7 +134,7 @@ def read_receipt(key):
         return UNREADABLE
     except ValueError, RecursionError:
         return INVALID
-    return data if data is not None else INVALID
+    return data if isinstance(data, dict) else INVALID
 
 
 def hold_active():
@@ -822,6 +803,39 @@ def _owned_condition(application) -> bool:
     return bool(owned_conditions(application))
 
 
+def _verification_response_pending(application):
+    """Current local counterparts of the correspondence source's unanswered mail and withdrawal checks."""
+    from correspondence.common import OPEN_WITHDRAWAL_STATES
+    from correspondence.models import InboundMessage, Question
+
+    return (
+        application.withdrawals.filter(state__in=OPEN_WITHDRAWAL_STATES).exists()
+        or InboundMessage.objects.filter(
+            Q(application=application)
+            | Q(approved_message__application=application)
+            | Q(application__isnull=True, from_normalized=application.email_key),
+            status__in=("received", "awaiting_processing", "exception"),
+        )
+        .exclude(classification__in=("own_copy", "automatic"))
+        .exists()
+        or Question.objects.filter(
+            application=application, status__in=("reply_pending", "partially_answered")
+        ).exists()
+    )
+
+
+def verification_held(application):
+    """Recheck at observation, release and dispatch. The wait and its escalation cannot block their own cure."""
+    from correspondence.models import StaffItem
+    from correspondence.staff_items import HELD_WAIT_REASON, reserved_items
+
+    return StaffItem.objects.filter(
+        application=application, status=StaffItem.Status.OPEN
+    ).filter(reserved_items()).exclude(
+        reason_code=HELD_WAIT_REASON
+    ).exists() or _verification_response_pending(application)
+
+
 def _unowned_cause(application, effect, scope) -> bool:
     """A cause of a wait that no record clears by itself: a blocked or unresolved scope, a provider binding that is not
     there, and, for a continuation, an unprocessed inbound message, a pending withdrawal link or a settled address
@@ -830,6 +844,9 @@ def _unowned_cause(application, effect, scope) -> bool:
 
     if scope.get("blocked") or (effect in PROVIDER_STEPS and "provider" not in scope):
         return True
+    if effect == VERIFY:
+        # Unassigned mail needs the bounded wait even beside a separate, owned staff condition.
+        return _verification_response_pending(application)
     if effect not in CONTINUATION:
         return False
     if scope.get("history") is None:
@@ -1032,6 +1049,8 @@ def problem(
     # All real deployments require independent evidence, even for a reserved-domain address.
     # A hermetic test estate has no external roster or first-generation service.
     if not service_reply and _isolated_recipient(aliases):
+        if effect == VERIFY and verification_held(application):
+            return INVALID if hold_active() else HISTORY
         return ""
     scope = obligation_scope(
         application,
@@ -1064,6 +1083,9 @@ def problem(
             if "reminder" not in scope or not dispatch_ready(application, input_ref):
                 return HISTORY
         disposition = independent_disposition(scope, service_reply=service_reply)
+    # A late case hold can veto a positive, never downgrade a malformed publication to a wait.
+    if effect == VERIFY and not disposition and verification_held(application):
+        return HISTORY
     if member_service and disposition == HISTORY:
         return MEMBER_SERVICE_HELD
     if staff_intent and disposition == HISTORY:

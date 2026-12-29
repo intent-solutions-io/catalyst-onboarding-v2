@@ -102,7 +102,7 @@ READS = {
     "correspondence_addresschange": ("application_id", "new_address", "state"),
 }
 # Bumped whenever a rule below changes what a capture says, so a pin from before the change is never accepted after it.
-RULES = 5
+RULES = 6
 QUERY_SHA256 = receipts.digest({"dataset": DATASET, "reads": READS, "rules": RULES})
 PENDING, CONFIRMED, UNPROVEN = (
     "pending_first_challenge",
@@ -158,12 +158,14 @@ def validate_listing(doc, config, now):
                 "mailboxes",
                 "forwarders",
             }
+            and type(doc["version"]) is int
             and doc["version"] == 1
             and doc["kind"] == "provider_proof"
             and doc["canary"] == CANARY_DIGEST
             and doc["complete"] is True
             and isinstance(doc["counts"], dict)
             and set(doc["counts"]) == {"mailboxes", "forwarders"}
+            and all(type(count) is int for count in doc["counts"].values())
         )
         mailboxes = _hex_list(doc["mailboxes"])
         forwarders = _hex_list(doc["forwarders"])

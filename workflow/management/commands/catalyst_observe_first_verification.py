@@ -15,7 +15,7 @@ from applications.models import Application, Stage
 from applications.services import SEND_VERIFICATION, send_verification_key
 from workflow import onboarding_receipts as receipts
 from workflow.models import PendingAction
-from workflow.onboarding_guard import obligation_scope
+from workflow.onboarding_guard import obligation_scope, verification_held
 from workflow.onboarding_journey import native_journey
 
 
@@ -83,6 +83,7 @@ def _observe(action_id, expected, *, refunded_lookahead=0):
     if (
         receipts.digest(scope) != expected
         or not app.email_key
+        or verification_held(app)
         or email_key(challenge.email_at_issue) != app.email_key
         or email_key(app.email) != app.email_key
         or action.idempotency_key != send_verification_key(challenge.public_id)

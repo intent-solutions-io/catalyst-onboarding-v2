@@ -73,7 +73,7 @@ ALL_COLUMNS = {**GRANTED_COLUMNS, **CUSTODY_COLUMNS}
 UNITS = ROOT / "deploy" / "production"
 # A frozen value: the producer's own query identity. It changes only when what the projection reads, or a rule that
 # changes what a capture says, changes, and then this line is the review that says so.
-QUERY_SHA256_FROZEN = "e9720f19d7cf44d057551591eb00111f06fbac8d85c429433220a4bb6ade67c1"
+QUERY_SHA256_FROZEN = "90fc590c07b2daa74ca85c253a5f2728e7934397fc95d2b1863cde1a2ca3846f"
 TENANT = receipts.digest("synthetic agreement account")
 FENCE = receipts.digest("synthetic writer fence")
 OTHER = receipts.digest("another account")
@@ -1089,15 +1089,15 @@ def test_dy796_case09_a_request_for_another_identity_is_refused_and_pins_nothing
 
 @pytest.mark.django_db
 def test_dy796_case10_duplicate_envelopes_for_one_instance_hold(cap):
-    """Case 10 (a hold): two envelopes under the instance's external key, or one envelope listed twice, are
-    `duplicate_envelope`: which of them is the agreement cannot be said."""
+    """Two distinct envelopes under one external key hold that case. A repeated id invalidates the inventory."""
     instance = instance_of(cap)
     first = entry_of(instance)
     again = entry_of(instance, envelope=receipts.digest("a second envelope"))
     streams = held(cap, sources.VERIFY, [first, again])
     assert "duplicate_envelope" in reasons(streams)
-    streams = held(cap, sources.VERIFY, [first, dict(first)])
-    assert "duplicate_envelope" in reasons(streams)
+    cap.write_listing([first, dict(first)])
+    assert cap.run()["reasons"] == {"input_malformed": 1}
+    assert not cap.pins()
 
 
 @pytest.mark.django_db
@@ -1216,6 +1216,7 @@ def test_dy796_case12_a_stale_listing_refuses_every_request_and_pins_nothing(cap
         {"count": 7},
         {"envelopes": "none"},
         {"version": 1},
+        {"version": 2.0},
         {"kind": "sent_listing"},
         {"observed_at": "yesterday"},
         {"tenant": "not a digest"},

@@ -1286,6 +1286,31 @@ on any fault. Revert the units, credentials and permissions with the rest of the
 
 ### Step 9: the first all-seven cycle under hold, a sandboxed synthetic positive and the trials
 
+**Verification cutover and rollback.** [Report 199](000-aars/199-AA-AACR-first-verification-evidence.md) changes the identity rules to 6
+and the agreement rules to 5. Membership and mailbox depend on these queries. The installed
+configuration must agree with the release for all four observers. Verify the calculated query
+digests against the reviewed code before installing them.
+
+| Source | Query SHA-256 for report 199 |
+|---|---|
+| identity | `f62aed16978eab6914a1e067a2025a5f549d71e277d91d30ea85b0d73494316e` |
+| agreements | `90fc590c07b2daa74ca85c253a5f2728e7934397fc95d2b1863cde1a2ca3846f` |
+| mailbox | `9475cfa9dbc1cb32bf5e55d61634726bf78312cc3e7501223ebf16add47385d8` |
+| membership | `ed88a17d4562e725222ce605fbc2c816ace492524a1001eda8dea0f839407f7f` |
+
+Before replacing either direction, assert `IMMEDIATE_HOLD`, prove refusal at each reader,
+stop new work and drain the cycle and workers. A new query digest alone cannot revoke a
+receipt already in the ready directory. Preserve the protected history. Withdraw old captures,
+pins, exports and assembled positives through the authorized procedure. Install matching code
+and configuration together and rebuild from fresh inventories. Never reintroduce a saved positive.
+
+In the isolated trial change one query digest at a time. Require refusal and withdrawal, then
+restore the correct configuration and repeat. Reject an older Sent format after a positive,
+recover the original action once and check that a late hold still stops it. Before any lift,
+verify two clean cycles under the hold including host timing, privileges and monitoring.
+On rollback keep the hold until the corresponding previous release passes the same safety
+checks or a reviewed repair replaces it.
+
 **Do (a: the live cycle, evidence kept).** With the hold in place and the timer still disabled, first compare every installed unit, every launcher and the health report with the release. This prints nothing. Install again whatever it names (steps 4, 8a, 8b and 8c have the commands), because a file from an earlier release can hold everybody or hide a fault:
 
 ```sh

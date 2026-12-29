@@ -770,6 +770,8 @@ def baseline(cap, vault):
         ("files not a list", lambda d: d.update(files="none"), "input_malformed"),
         ("an extra field", lambda d: d.update(extra=1), "input_malformed"),
         ("another version", lambda d: d.update(version=2), "input_malformed"),
+        ("boolean version", lambda d: d.update(version=True), "input_malformed"),
+        ("decimal version", lambda d: d.update(version=1.0), "input_malformed"),
         (
             "another kind",
             lambda d: d.update(kind="envelope_listing"),

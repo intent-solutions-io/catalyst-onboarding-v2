@@ -245,7 +245,7 @@ UNCERTAIN_ISSUE = ("create_uncertain", "distribute_uncertain")
 CANCELLED_ISSUE = ("cancel_pending", "cancel_uncertain", "cancelled")
 UNCERTAIN_ATTEMPTS = ("sending", "unknown")
 # Bumped whenever a rule below changes what a capture says, so a pin from before the change is never accepted after it.
-RULES = 4
+RULES = 5
 QUERY_SHA256 = receipts.digest(
     {
         "dataset": DATASET,
@@ -292,6 +292,7 @@ def _listing(config, now):
                 "count",
                 "envelopes",
             }
+            and type(doc["version"]) is int
             and doc["version"] == LISTING_VERSION
             and doc["kind"] == "envelope_listing"
             and doc["canary"] == CANARY_DIGEST
@@ -326,6 +327,7 @@ def _listing(config, now):
                     "recipients",
                 }
                 and sources.hex_digest(entry["envelope"])
+                and entry["envelope"] not in by_envelope
                 and sources.hex_digest(entry["external"])
                 and (entry["template"] == "" or sources.hex_digest(entry["template"]))
                 and entry["status"] in STATUSES
@@ -361,7 +363,7 @@ def _listing(config, now):
                     and recipient["signing"] in SIGNING
                     and type(recipient["expired"]) is bool
                 )
-            by_envelope.setdefault(entry["envelope"], []).append(entry)
+            by_envelope[entry["envelope"]] = [entry]
             by_external.setdefault(entry["external"], []).append(entry)
             for address in {r["address"] for r in entry["recipients"]}:
                 by_address.setdefault(address, []).append(entry)
@@ -404,6 +406,7 @@ def _custody_listing(config, now):
                 "count",
                 "files",
             }
+            and type(doc["version"]) is int
             and doc["version"] == 1
             and doc["kind"] == "custody_listing"
             and doc["canary"] == CUSTODY_CANARY_DIGEST

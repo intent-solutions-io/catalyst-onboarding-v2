@@ -88,8 +88,16 @@ Allowed status values are Not started, Authorized, In progress, Blocked, Awaitin
 
 ## Operational recovery integration
 
+[Report 199](000-aars/199-AA-AACR-first-verification-evidence.md) covers the first engineering child of `catalyst-v2-dy7.14.1`,
+with supplier checks under `dy7.9.24` and final holds under `dy7.14.2`. Awaiting review.
+The host proofs, custody, live folder trial and complete journey remain open.
+
 [Report 198](000-aars/198-AA-AACR-closing-after-accepted-reminders.md) covers `catalyst-v2-bbl.25.9` and the linked reply control `bbl.25.33`.
-The signing timer and closing note must honor the full quiet interval. Candidate pending review and integration.
+[PR #408](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/408) integrated
+`366da763bc8c7b72485633cf3315ea801e237a66` at `2779f5d3e2f9634c7c62032c567d3ef92bf0008d`.
+The reviewed tree `9b648bb543e890916ca58940737ccbfbd9b7e94b` matched main.
+[The integration receipt](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/408#issuecomment-8184404645) records
+7,313 tests and 430 groups. Check the full quiet interval at the signing timer and at delivery.
 `dy7.11.5` retains independent evidence and commissioning for both effects.
 
 [Report 197](000-aars/197-AA-AACR-clarification-reminder-evidence.md) covers `catalyst-v2-dy7.11.4.1`, independent evidence for a frozen clarification reminder.

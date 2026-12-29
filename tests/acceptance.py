@@ -3980,6 +3980,13 @@ P6_SUPPORTING = {
         "test_source_waits::test_twins_that_differ_outside_the_digest_are_refused_alone_never_collapsed",
         "test_source_role::test_dy7101_the_source_role_reads_the_wait_columns_and_cannot_write_them",
     ],
+    "dy7.14.1 first verification rechecks seven current sources and resumes only after repair": [
+        "test_verification_evidence::test_verification_rechecks_new_protections_and_resumes_once",
+        "test_verification_evidence::test_verification_wait_escalation_and_obsolete_challenge_items_do_not_block_recovery",
+        "test_verification_evidence::test_verification_final_reader_refuses_ambiguous_positive_evidence",
+        "test_verification_evidence::test_unanswered_mail_beside_an_owned_hold_still_has_a_bounded_wait",
+        "test_verification_evidence::test_verification_seven_producers_withdraw_and_restore_the_same_obligation",
+    ],
     "dy7.10.2 scheduled publication resumes the original row without recursive refresh": [
         "test_source_cycle::test_dy7102_one_cycle_resumes_the_original_row_and_dispatches_exactly_once",
         "test_source_cycle::test_dy7102_a_held_row_is_never_discovered",
