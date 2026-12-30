@@ -88,9 +88,21 @@ Allowed status values are Not started, Authorized, In progress, Blocked, Awaitin
 
 ## Operational recovery integration
 
+[Report 202](000-aars/202-AA-AACR-request-form-boot-recovery.md) covers the public
+form outage under `catalyst-v2-737` and the host service policy under `catalyst-v2-ck7`.
+Starting the existing proxy restored the form. The candidate adds a bounded readiness
+check and failure retries. Awaiting review. Follow the [implementation PR](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/411)
+and shared Bead for integration and the separate installation result. `catalyst-v2-701`
+retains the next actual boot observation.
+
 [Report 200](000-aars/200-AA-AACR-countersignature-recovery.md) covers `catalyst-v2-dy7.10.3` and `dy7.11.18`.
 The worker distinguishes definite nonacceptance from a possible signature and checks both parties.
-Restore replay suppresses another write. Awaiting review.
+Restore replay suppresses another write. [PR #410](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/410)
+integrated `88f710c95df11b920a1fa54e803edb712b8ebba1` at `b26a2d5426eaef743516f8fd9a5c6a76aed700f4`.
+The reviewed tree `bc7e71a6018c4acdb9343dba4be055055baf35b6` matched main over parent
+`5412c176347e2b32e33f8fa7a4c1f74957bc87d1`.
+[The integration receipt](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/410#issuecomment-8187254188)
+records 7,381 tests and 432 groups. Deployment remains separate.
 
 [Report 199](000-aars/199-AA-AACR-first-verification-evidence.md) covers the first engineering child of `catalyst-v2-dy7.14.1`,
 with supplier checks under `dy7.9.24` and final holds under `dy7.14.2`.

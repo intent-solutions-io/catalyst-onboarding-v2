@@ -1,5 +1,9 @@
 # Production configuration
 
+The [host proxy boot policy](proxy-boot/README.md) covers a delayed private
+network after a host restart. Its installation is separate from the application
+rollout and does not change the stack proxy or any route.
+
 Production runs the base stack with the `parity.compose.yaml` overlay, which admits
 the workflow through a mounted, digest-bound JSON file. The base stack alone is the
 earlier wave-one configuration and does not serve applicants. The overlay does not approve models, templates, custody or case migration.
