@@ -19,6 +19,14 @@ tables) is in git history at `579255f`.
 | Membership review | [187](000-aars/187-AA-AACR-membership-and-identity-review.md) supplies the baseline. The restricted register holds individual evidence. Discretionary distributions and unverified attachments remain suspended. |
 | Milestone reports | [185](000-aars/185-AA-AACR-mailbox-and-first-credential-evidence.md), [184](000-aars/184-AA-AACR-completed-import-and-membership.md), [183](000-aars/183-AA-AACR-the-alarm-tells-known-people-from-a-fault.md), [182](000-aars/182-AA-AACR-two-lists-that-show-who-is-already-known.md), [181](000-aars/181-AA-AACR-session-closeout-efficiency-and-milestone-2-handoff.md), [180](000-aars/180-AA-AACR-a-broken-model-connection-is-retried.md), [179](000-aars/179-AA-AACR-a-password-link-without-a-confirmed-address.md), [178](000-aars/178-AA-AACR-letters-that-arrive-after-an-erasure.md), [177](000-aars/177-AA-AACR-independent-proof-of-stored-agreements.md), [176](000-aars/176-AA-AACR-release-live-and-recovery-closed.md), [175](000-aars/175-AA-AACR-operational-continuity-and-consolidated-release.md), [174](000-aars/174-AA-AACR-mail-without-an-application-stays-in-the-report.md), [173](000-aars/173-AA-AACR-signing-link-again-after-a-return.md), [172](000-aars/172-AA-AACR-line-breaks-of-an-html-only-reply.md), [171](000-aars/171-AA-AACR-shorter-times-for-new-requests-only.md), [170](000-aars/170-AA-AACR-fewer-of-our-own-notes-hold-a-step.md), [169](000-aars/169-AA-AACR-the-owners-answers-on-ai-tools-and-naming.md), [168](000-aars/168-AA-AACR-a-copy-of-every-signed-agreement.md), [167](000-aars/167-AA-AACR-two-corrections-before-the-next-release.md), [166](000-aars/166-AA-AACR-last-blocked-applicants-and-member-password-reset.md), [165](000-aars/165-AA-AACR-production-recovery-access-and-applicant-delivery.md), [164](000-aars/164-AA-AACR-permanent-journeys-and-reply-automation-readiness.md), [163](000-aars/163-AA-AACR-applicant-recovery-window-and-missing-operations.md), [162](000-aars/162-AA-AACR-reply-continuation-qualification-and-release-readiness.md), [161](000-aars/161-AA-AACR-autonomous-onboarding-operational-acceptance-and-applicant-backlog-recovery.md), [160](000-aars/160-AA-AACR-staff-assistance-and-mail-verification.md), [159](000-aars/159-AA-AACR-private-staff-browser-access.md), [158](000-aars/158-AA-AACR-approved-admissions-and-applicant-progression.md), [157](000-aars/157-AA-AACR-applicant-operations-and-correspondence.md), [156](000-aars/156-AA-AACR-operational-recovery-and-applicant-obligations.md), [155](000-aars/155-AA-AACR-production-release-and-applicant-recovery.md), [154](000-aars/154-AA-AACR-applicant-recovery-and-automation-integrity.md) |
 
+## December 30 public intake
+
+The request form and signing return served HTTP 200 again on December 30 after a
+failed proxy start at boot. The application stayed on `cab5bee`. [Report 202](000-aars/202-AA-AACR-request-form-boot-recovery.md)
+covers the incident and proposed persistent service policy. Check the [integration record](090-RA-REFF-remediation-register.md#operational-recovery-integration)
+and `catalyst-v2-ck7` for installation evidence. `catalyst-v2-701` tracks the first
+subsequent boot. No application release or change to admission follows from this work.
+
 ## December 29 engineering handoff
 
 [Report 194](000-aars/194-AA-AACR-later-signing-links.md) resumed Milestone 2 with `catalyst-v2-dy7.9.17`.
@@ -45,7 +53,8 @@ Follow [141 step 9](141-OD-CHNG-commissioning-the-seven-onboarding-history-sourc
 [PR #409](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/409) integrated the synthetic trial at
 `5412c176347e2b32e33f8fa7a4c1f74957bc87d1`. [Report 200](000-aars/200-AA-AACR-countersignature-recovery.md)
 covers `dy7.10.3` and `dy7.11.18`. An uncertain countersignature requires a fresh read or reconciliation.
-An older image must keep automatic signing disabled during rollback.
+[PR #410](https://github.com/intent-solutions-io/catalyst-onboarding-v2/pull/410) integrated the change at
+`b26a2d5426eaef743516f8fd9a5c6a76aed700f4`. An older image must keep automatic signing disabled during rollback.
 The repository release `v0.3.0` at `4b20ba1` follows the serving revision `cab5bee` by documentation and version changes.
 The independent cycle is disabled. [The PRD crosswalk](002-PP-PROD-product-requirements.md#operating-evidence-update-december-29-2026-utc)
 tracks remaining acceptance. Operational dates and exceptions remain separate from engineering.

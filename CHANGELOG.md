@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Add a host policy to retry the public request form and signing proxy after a slow network start. [Report 202](000-docs/000-aars/202-AA-AACR-request-form-boot-recovery.md)
 - Stop repeat countersignatures after a lost reply, a worker interruption or a restore. [Report 200](000-docs/000-aars/200-AA-AACR-countersignature-recovery.md)
 - Recheck holds before sending a verification and refuse ambiguous receipts or inconsistent supplier lists. [Report 199](000-docs/000-aars/199-AA-AACR-first-verification-evidence.md)
 - Count quiet days only after the final signing reminder is accepted. A reply linked by staff stops a pending closing note. ([Report 198](000-docs/000-aars/198-AA-AACR-closing-after-accepted-reminders.md))
