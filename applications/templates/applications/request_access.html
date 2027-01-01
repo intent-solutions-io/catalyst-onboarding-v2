@@ -4,8 +4,8 @@
   <p class="eyebrow">Learn and build with us</p>
   <h1>Request access</h1>
   <p class="lead">We’re glad you’re here. Join the Intent Solutions technical partner community to learn, share ideas and build practical AI skills.</p>
-  <p class="small">Applying is free. Requests are reviewed. Accepted members sign a Mutual NDA and a User Agreement, receive a company mailbox, and use it to register for the Claude certification exams (Associate, Developer and Architect). Exam fees are paid by the member to Pearson, which can’t take payment from some countries: <a href="https://learn.intentsolutions.io/start#register">check yours before you apply</a>. Joining creates no employment relationship and guarantees no work, no certification and no partner-program standing.</p>
-  <p class="small"><a href="#application">Get started</a> · <a href="#journey-title">What happens next</a> · <a href="mailto:agreements@intentsolutions.io">Ask us a question</a></p>
+  <p class="small intro-note">Applying is free. Requests are reviewed. Accepted members sign a Mutual NDA and a User Agreement, receive a company mailbox, and use it to register for the Claude certification exams (Associate, Developer and Architect). Exam fees are paid by the member to Pearson, which can’t take payment from some countries: <a href="https://learn.intentsolutions.io/start#register">check yours before you apply</a>. Joining creates no employment relationship and guarantees no work, no certification and no partner-program standing.</p>
+  <p class="small intro-links"><a href="#application">Get started</a> · <a href="#journey-title">What happens next</a> · <a href="mailto:agreements@intentsolutions.io">Ask us a question</a></p>
 </div>
 {% if invitation_only %}<p>Access is currently by invitation. Use the email address your invitation was sent to; a request from any other address receives no reply.</p>{% endif %}
 <div class="application-layout">
@@ -27,17 +27,24 @@
       <fieldset class="form-section">
         <legend>Your contact details</legend>
         <p class="section-help">Choose an email you check regularly. We’ll send you a confirmation link before we review your request. Required fields are marked.</p>
-        {% include "applications/field.html" with field=form.name %}
-        {% include "applications/field.html" with field=form.email %}
+        <div class="field-grid">
+          {% include "applications/field.html" with field=form.name %}
+          {% include "applications/field.html" with field=form.email %}
+        </div>
         {% include "applications/field.html" with field=form.residence_country %}
-        {% include "applications/field.html" with field=form.phone_country %}
-        {% include "applications/field.html" with field=form.phone %}
+        <div class="field-grid field-grid--phone">
+          {% include "applications/field.html" with field=form.phone_country %}
+          {% include "applications/field.html" with field=form.phone %}
+        </div>
       </fieldset>
       <fieldset class="form-section">
         <legend>Your interests</legend>
         <p class="section-help">Choose what interests you most. Certification support covers learning and preparation; it doesn’t itself award a certification. Choosing an interest doesn’t commit you to project work.</p>
         {% include "applications/field.html" with field=form.interest_track %}
         {% include "applications/field.html" with field=form.reason %}
+        <div class="referral">
+          {% include "applications/field.html" with field=form.referred_by %}
+        </div>
       </fieldset>
       <fieldset class="form-section">
         <legend>Share something you’ve worked on</legend>
@@ -59,16 +66,16 @@
         <p class="section-help">You don’t need a degree or certification to apply. For each category, either share an entry or choose “none to list.” Only choose “none” when you leave that category empty.</p>
         <h3>Education</h3>
         <p class="small muted">Each entry needs both an institution and a degree or qualification.</p>
-        {% for row in form.education_rows %}{% if forloop.first %}{% for field in row %}{% include "applications/field.html" with conditional=True %}{% endfor %}{% endif %}{% endfor %}
+        {% for row in form.education_rows %}{% if forloop.first %}<div class="field-grid">{% for field in row %}{% include "applications/field.html" with conditional=True %}{% endfor %}</div>{% endif %}{% endfor %}
         {% include "applications/field.html" with field=form.no_degree %}
         <h3>Certifications</h3>
         <p class="small muted">Each entry needs its name and either an identifier or a verification link. The issuer is optional.</p>
-        {% for row in form.credential_rows %}{% if forloop.first %}{% for field in row %}{% include "applications/field.html" with conditional=True %}{% endfor %}{% endif %}{% endfor %}
+        {% for row in form.credential_rows %}{% if forloop.first %}<div class="field-grid">{% for field in row %}{% include "applications/field.html" with conditional=True %}{% endfor %}</div>{% endif %}{% endfor %}
         {% include "applications/field.html" with field=form.no_certifications %}
         <details{% if form.extra_background_open %} open{% endif %}>
           <summary>Additional education or certifications (optional)</summary>
-          {% for row in form.education_rows %}{% if not forloop.first %}<fieldset class="entry"><legend>Education entry {{ forloop.counter }}</legend>{% for field in row %}{% include "applications/field.html" with conditional=True %}{% endfor %}</fieldset>{% endif %}{% endfor %}
-          {% for row in form.credential_rows %}{% if not forloop.first %}<fieldset class="entry"><legend>Certification entry {{ forloop.counter }}</legend>{% for field in row %}{% include "applications/field.html" with conditional=True %}{% endfor %}</fieldset>{% endif %}{% endfor %}
+          {% for row in form.education_rows %}{% if not forloop.first %}<fieldset class="entry"><legend>Education entry {{ forloop.counter }}</legend><div class="field-grid">{% for field in row %}{% include "applications/field.html" with conditional=True %}{% endfor %}</div></fieldset>{% endif %}{% endfor %}
+          {% for row in form.credential_rows %}{% if not forloop.first %}<fieldset class="entry"><legend>Certification entry {{ forloop.counter }}</legend><div class="field-grid">{% for field in row %}{% include "applications/field.html" with conditional=True %}{% endfor %}</div></fieldset>{% endif %}{% endfor %}
         </details>
       </fieldset>
       <fieldset class="form-section">
@@ -78,7 +85,7 @@
         <p class="before-submit">The full data notice below explains how we use your information to review your request and stay in touch. For a question or a request for human review, email <a href="mailto:agreements@intentsolutions.io">agreements@intentsolutions.io</a>.</p>
         <details class="data-panel" open>
           <summary>How we use your information — full data notice</summary>
-          <section id="data-notice" aria-label="Data notice" data-notice-version="{{ notice.version }}" data-notice-sha256="{{ notice.sha256 }}">
+          <section id="data-notice" class="notice-scroll" tabindex="0" aria-label="Data notice" data-notice-version="{{ notice.version }}" data-notice-sha256="{{ notice.sha256 }}">
             {% if notice.draft %}<p><strong class="draft-marker">Draft notice.</strong> This wording is a placeholder that has not been approved; it is shown only outside a live environment.</p>{% endif %}
             <p>{{ notice.text|linebreaksbr }}</p>
           </section>
@@ -90,8 +97,10 @@
         {% include "applications/field.html" with field=form.marketing_opt_in %}
         {% include "applications/field.html" with field=form.age_attested %}
       </fieldset>
-      <button type="submit">Send request</button>
-      <p class="small muted" style="margin:12px 0 0">Next, check your inbox for a link to confirm your email.</p>
+      <div class="submit-row">
+        <button type="submit">Send request</button>
+        <p class="small muted">Next, check your inbox for a link to confirm your email.</p>
+      </div>
     </form>
   </div>
   <aside class="journey" aria-labelledby="journey-title">

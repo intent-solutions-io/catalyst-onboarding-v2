@@ -11,6 +11,7 @@
   <dt>Country of residence</dt><dd>{{ preview.fields.residence_country }}</dd>
   <dt>Phone</dt><dd>{{ preview.fields.phone_e164 }} ({{ preview.fields.phone_country }})</dd>
   <dt>Interest</dt><dd>{% if preview.fields.interest_track == "cert_only" %}Certification support only{% elif preview.fields.interest_track == "cert_and_work" %}Certification support, and consider me for project work{% elif preview.fields.interest_track == "undecided" %}Not sure yet{% else %}{{ preview.fields.interest_track }}{% endif %}</dd>
+  {% if preview.fields.referred_by %}<dt>Referred by</dt><dd>{{ preview.fields.referred_by }}</dd>{% endif %}
   <dt>Age 18 or older</dt><dd>{{ preview.fields.age_attested|yesno:"Yes,No" }}</dd>
   {% for entry in preview.fields.education %}<dt>Education</dt><dd>{{ entry.institution }} — {{ entry.credential }}</dd>{% endfor %}
   <dt>No post-secondary education to list</dt><dd>{{ preview.fields.no_degree|yesno:"Yes,No" }}</dd>

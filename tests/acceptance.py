@@ -1926,6 +1926,14 @@ P6_SUPPORTING = {
         "test_guards::test_9kg_49_only_the_sent_folder_reader_is_an_evidence_source_outside_test",
         "test_guards::test_9kg_49_a_live_peer_must_be_the_allow_listed_host_on_a_global_address",
     ],
+    # bgl.26 (owner request 2027-01-01): the optional referral answer on the request form.
+    "bgl.26 an optional referral is stored only when given, shown to the applicant and staff, bounded, and never sent to the model assessment": [
+        "test_referred_by::test_bgl26_a_given_referral_is_stored_tidied_and_shown_to_the_applicant_and_staff",
+        "test_referred_by::test_bgl26_a_blank_referral_leaves_the_stored_shape_unchanged",
+        "test_referred_by::test_bgl26_a_referral_past_its_limit_is_a_form_error_and_records_nothing",
+        "test_referred_by::test_bgl26_the_form_offers_the_optional_referral_field",
+        "test_referred_by::test_bgl26_the_referral_never_reaches_the_model_assessment",
+    ],
     # bgl.6 (034 rows 10 and 22, section 3.2; the owner's answer of 2026-10-31): the drop-in sender and the mailbox takeover.
     "bgl.6 applicant mail carries the configured display name and Reply-To, the swap lifts the first-generation denial only to read the mailbox v2 sends from, first-generation replies associate through an optional resolver, and the cursor starts where the first generation stopped (034)": [
         "test_mailbox_takeover::test_bgl6_the_p2_sender_and_the_verification_mail_carry_the_display_name_and_reply_to",

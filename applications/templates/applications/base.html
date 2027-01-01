@@ -71,6 +71,23 @@
     .error-summary a,.errorlist { color:#922b20; }
     .errorlist { padding-left:20px; margin:6px 0; font-size:14px; }
     [aria-invalid=true] { border-color:#a43224 !important; }
+    /* bgl.26: layout polish for the request form. Numbered sections, paired short fields, a bounded notice panel and a
+       next-steps panel that stays in view on wide screens. Wording is unchanged. */
+    .intro-note { background:white; border:1px solid var(--line); border-left:4px solid var(--teal); border-radius:6px; padding:14px 18px; color:var(--ink); }
+    .intro-links a { font-weight:600; }
+    .form-card { counter-reset:section; box-shadow:0 1px 2px rgba(22,27,29,.04),0 8px 24px rgba(22,27,29,.05); }
+    .form-section > legend { display:flex; align-items:center; gap:12px; }
+    .form-section > legend::before { counter-increment:section; content:counter(section); display:inline-grid; place-items:center; flex:0 0 auto; width:32px; height:32px; border-radius:50%; background:var(--ink); color:white; font:700 15px/1 system-ui,sans-serif; }
+    .form-section > .section-help { margin-left:44px; }
+    .field-grid--phone { grid-template-columns:minmax(0,2fr) minmax(0,3fr); }
+    .field-grid > .field { display:grid; grid-row:span 4; grid-template-rows:subgrid; row-gap:0; align-content:start; }
+    .field-grid > .field > label { align-self:end; }
+    .referral { background:var(--paper); border:1px dashed var(--line); border-radius:6px; padding:16px 16px 0; margin-top:4px; }
+    .notice-scroll { max-height:340px; overflow:auto; padding-right:8px; }
+    .submit-row { display:flex; flex-wrap:wrap; align-items:center; gap:12px 20px; }
+    .submit-row p { margin:0; }
+    input:not([type=checkbox]):not([type=radio]):not([type=hidden]):focus,textarea:focus,select:focus { border-color:var(--teal); box-shadow:0 0 0 3px rgba(46,92,89,.15); }
+    @media (min-width:801px) { .journey { position:sticky; top:24px; } }
     .site-footer { border-top:1px solid var(--line); max-width:1056px; margin:0 auto; padding:24px 0 36px; color:var(--muted); font-size:13px; }
     .footer-links { display:flex; flex-wrap:wrap; gap:12px 24px; margin-bottom:16px; }
     .site-footer address { font-style:normal; }
@@ -88,7 +105,8 @@
       .header-inner { gap:14px; align-items:flex-start; flex-direction:column; }
       .partner-badge { width:180px; }
       .header-caption { font-size:12px; }
-      .field-grid { grid-template-columns:1fr; }
+      .field-grid,.field-grid--phone { grid-template-columns:1fr; }
+      .form-section > .section-help { margin-left:0; }
       .form-card { padding:20px 16px; }
       .journey { padding:20px; }
       .journey ol { display:block; }

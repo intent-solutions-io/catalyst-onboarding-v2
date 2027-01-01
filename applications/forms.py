@@ -36,6 +36,7 @@ SLOTS = (1, 2, 3)
 CERTIFICATION_SLOTS = (1, 2, 3, 4)
 EDUCATION_SLOTS = (1, 2, 3)
 ANSWER_TEXT_MAX = 150
+REFERRED_BY_MAX = 200
 PHONE_TYPED_MAX = (
     40  # room for spaces, punctuation and a prefix around at most 15 digits
 )
@@ -121,6 +122,15 @@ class AccessRequestForm(forms.Form):
         label="Describe the kind of work only: no client names, secrets or confidential material",
     )
     interest_track = InterestTrack(label="Your interest")
+    # bgl.26 (owner request 2027-01-01): who referred the applicant, as typed. Optional, stored only when given, shown to
+    # the applicant on the confirm page and to staff in the dossier. It never reaches the model assessment: the
+    # assessment snapshot reads an explicit list of fields (assessments.snapshot), and this is not on it.
+    referred_by = forms.CharField(
+        max_length=REFERRED_BY_MAX,
+        required=False,
+        label="Referred by",
+        help_text="If someone told you about us, share their name or email so we can thank them.",
+    )
     no_degree = forms.BooleanField(
         required=False, label="I have no post-secondary education to list"
     )
@@ -199,6 +209,7 @@ class AccessRequestForm(forms.Form):
                 "confidential",
                 "confidential_description",
                 "interest_track",
+                "referred_by",
                 *(
                     f"edu_{part}_{n}"
                     for n in EDUCATION_SLOTS
@@ -309,7 +320,7 @@ class AccessRequestForm(forms.Form):
     def answers(self) -> dict:
         """The first-generation answers (034 row 3) as stored at the top level of the submission."""
         d = self.cleaned_data
-        return {
+        answers = {
             "residence_country": d["residence_country"],
             "phone_e164": d["phone_e164"],
             "phone_country": d["phone_country"],
@@ -330,6 +341,12 @@ class AccessRequestForm(forms.Form):
             "verification_consent": True,
             "verification_wording_version": VERIFICATION_WORDING_VERSION,
         }
+        referred_by = " ".join(d.get("referred_by", "").split())
+        if (
+            referred_by
+        ):  # bgl.26: stored only when given, so earlier submissions keep their shape
+            answers["referred_by"] = referred_by
+        return answers
 
     # --- validation ----------------------------------------------------------------------------------------------
 

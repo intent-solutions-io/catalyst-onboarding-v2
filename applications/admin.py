@@ -117,6 +117,7 @@ def describe_answers(fields: dict):
             f"{yes_no.get(fields.get('marketing_opt_in'), 'unknown')}"
             f" (wording {fields.get('marketing_wording_version', 'unrecorded')})",
         ),
+        ("Referred by", fields.get("referred_by") or "not given"),
         ("18 or older", yes_no.get(fields.get("age_attested"), "unknown")),
         (
             "Education",
